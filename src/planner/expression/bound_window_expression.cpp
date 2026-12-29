@@ -1,8 +1,7 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
-#include "duckdb/parser/expression/constant_expression.hpp"
-#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/parser/expression_map.hpp"
 
 #include "duckdb/function/aggregate_function.hpp"
@@ -11,6 +10,8 @@
 #include "duckdb/planner/binder.hpp"
 
 namespace duckdb {
+
+BoundWindowExpression::~BoundWindowExpression() = default;
 
 BoundWindowExpression::BoundWindowExpression(LogicalType return_type, unique_ptr<BoundAggregateFunction> aggregate,
                                              unique_ptr<BoundWindowFunction> window, cow_ptr<FunctionData> bind_info)
@@ -158,14 +159,7 @@ bool BoundWindowExpression::KeysAreCompatible(const BoundWindowExpression &other
 	return true;
 }
 
-void BoundWindowExpression::RetainSQLRange(optional_ptr<const Expression> start, optional_ptr<const Expression> end,
-                                           const LogicalType &order_type) {
-	sql_range_start = start && start->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT
-	                      ? ConstantExpression::FromValue(start->Cast<BoundConstantExpression>().GetValue())
-	                      : nullptr;
-	sql_range_end = end && end->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT
-	                    ? ConstantExpression::FromValue(end->Cast<BoundConstantExpression>().GetValue())
-	                    : nullptr;
+void BoundWindowExpression::RetainSQLRange(const LogicalType &order_type) {
 	sql_range_order_type = order_type;
 }
 
@@ -213,8 +207,6 @@ unique_ptr<Expression> BoundWindowExpression::Copy() const {
 	new_window->exclude_clause = exclude_clause;
 	new_window->start_expr = start_expr ? start_expr->Copy() : nullptr;
 	new_window->end_expr = end_expr ? end_expr->Copy() : nullptr;
-	new_window->sql_range_start = sql_range_start ? sql_range_start->Copy() : nullptr;
-	new_window->sql_range_end = sql_range_end ? sql_range_end->Copy() : nullptr;
 	new_window->sql_range_order_type = sql_range_order_type;
 	new_window->sql_range_start_boundary =
 	    sql_range_start_boundary ? make_uniq<WindowRangeBoundary>(*sql_range_start_boundary) : nullptr;
@@ -285,7 +277,6 @@ void BoundWindowExpression::Serialize(Serializer &serializer) const {
 		D_ASSERT(window);
 		FunctionSerializer::Serialize(serializer, *window, bind_info.get());
 	} // else the expression type is all we need as there is no binding info.
-	auto null_expr = unique_ptr<Expression>();
 	serializer.WriteProperty(202, "partitions", partitions);
 	serializer.WriteProperty(203, "orders", orders);
 	serializer.WritePropertyWithDefault(204, "filters", filter_expr, unique_ptr<Expression>());
@@ -299,8 +290,6 @@ void BoundWindowExpression::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty(212, "exclude_clause", exclude_clause);
 	serializer.WriteProperty(213, "distinct", distinct);
 	serializer.WriteProperty(214, "arg_orders", arg_orders);
-	serializer.WritePropertyWithDefault(215, "sql_range_start", sql_range_start, unique_ptr<ParsedExpression>());
-	serializer.WritePropertyWithDefault(216, "sql_range_end", sql_range_end, unique_ptr<ParsedExpression>());
 	serializer.WritePropertyWithDefault<LogicalType>(217, "sql_range_order_type", sql_range_order_type,
 	                                                 LogicalType::INVALID);
 	serializer.WritePropertyWithDefault(218, "sql_range_start_boundary", sql_range_start_boundary,
@@ -329,8 +318,15 @@ unique_ptr<Expression> BoundWindowExpression::Deserialize(Deserializer &deserial
 		window = make_uniq<BoundWindowFunction>(std::move(entry.first));
 		bind_info = std::move(entry.second);
 	}
+	// the function may no longer return the type the plan recorded
+	auto function_type = return_type;
+	if (aggregate) {
+		function_type = aggregate->GetReturnType();
+	} else if (window) {
+		function_type = window->GetReturnType();
+	}
 	auto result =
-	    make_uniq<BoundWindowExpression>(return_type, std::move(aggregate), std::move(window), std::move(bind_info));
+	    make_uniq<BoundWindowExpression>(function_type, std::move(aggregate), std::move(window), std::move(bind_info));
 	unique_ptr<Expression> expr;
 	result->children = std::move(children);
 	deserializer.ReadProperty(202, "partitions", result->partitions);
@@ -353,10 +349,8 @@ unique_ptr<Expression> BoundWindowExpression::Deserialize(Deserializer &deserial
 	deserializer.ReadProperty(212, "exclude_clause", result->exclude_clause);
 	deserializer.ReadProperty(213, "distinct", result->distinct);
 	deserializer.ReadPropertyWithExplicitDefault(214, "arg_orders", result->arg_orders, vector<BoundOrderByNode>());
-	deserializer.ReadPropertyWithExplicitDefault(215, "sql_range_start", result->sql_range_start,
-	                                             unique_ptr<ParsedExpression>());
-	deserializer.ReadPropertyWithExplicitDefault(216, "sql_range_end", result->sql_range_end,
-	                                             unique_ptr<ParsedExpression>());
+	deserializer.ReadDeletedProperty<unique_ptr<ParsedExpression>>(215, "sql_range_start");
+	deserializer.ReadDeletedProperty<unique_ptr<ParsedExpression>>(216, "sql_range_end");
 	deserializer.ReadPropertyWithExplicitDefault<LogicalType>(217, "sql_range_order_type", result->sql_range_order_type,
 	                                                          LogicalType::INVALID);
 	deserializer.ReadPropertyWithExplicitDefault(218, "sql_range_start_boundary", result->sql_range_start_boundary,
@@ -397,6 +391,11 @@ unique_ptr<Expression> BoundWindowExpression::Deserialize(Deserializer &deserial
 		result->window = make_uniq<BoundWindowFunction>(std::move(bound_func));
 	}
 
+	if (function_type != return_type) {
+		// return type mismatch - push a cast
+		auto &context = deserializer.Get<ClientContext &>();
+		return BoundCastExpression::AddCastToType(context, std::move(result), return_type);
+	}
 	return std::move(result);
 }
 

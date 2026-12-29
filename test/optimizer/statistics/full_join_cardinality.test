@@ -1,0 +1,135 @@
+# name: test/optimizer/statistics/full_join_cardinality.test
+# description: Estimate matching pairs and unmatched rows in a full equality join
+# group: [statistics]
+
+statement ok
+CREATE TABLE l AS
+SELECT i % 4 AS k, CASE WHEN i % 9 = 0 THEN NULL WHEN i % 2 = 0 THEN 7 ELSE 91 END AS gate
+FROM range(100) t(i);
+
+statement ok
+CREATE TABLE r AS SELECT i % 4 AS k, 2 + i % 4 AS shifted, 10 + i % 4 AS apart FROM range(8) t(i);
+
+statement ok
+ANALYZE l;
+
+statement ok
+ANALYZE r;
+
+# Each left row has two matches.
+query II
+EXPLAIN (FORMAT JSON) SELECT l.k FROM l FULL JOIN r USING (k) LIMIT 150;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "200".*
+
+query I
+SELECT count(*) FROM (SELECT l.k FROM l FULL JOIN r USING (k) LIMIT 150);
+----
+150
+
+# The two shared keys produce 100 pairs, with 50 unmatched left rows and four unmatched right rows.
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM r FULL JOIN l ON l.k = r.shifted;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "154".*
+
+query I
+SELECT count(*) FROM r FULL JOIN l ON l.k = r.shifted;
+----
+154
+
+# Disjoint keys preserve both inputs once.
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM l FULL JOIN r ON l.k = r.apart;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "108".*
+
+# An all-NULL equality key cannot match, even when the other column has no scan statistics.
+statement ok
+CREATE TABLE null_keys AS SELECT NULL::BIGINT AS k FROM range(10);
+
+statement ok
+ANALYZE null_keys;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM null_keys FULL JOIN (SELECT count(*) AS k FROM range(8)) a USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "11".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM l FULL JOIN null_keys USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "110".*
+
+# Selecting both gate values removes the NULL rows, even when the scan still estimates 100 rows.
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM (SELECT k FROM l WHERE gate IN (7, 91)) s FULL JOIN r USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "100".*
+
+# Mixed NULL and non-NULL keys keep the larger-input estimate.
+statement ok
+INSERT INTO l (k) VALUES (NULL);
+
+statement ok
+ANALYZE l;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM l FULL JOIN r USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "101".*
+
+# The width of each input range is five, but only four keys occur on each side.
+# At least one key is shared. It produces 50 pairs. The other keys contribute 81 unmatched rows.
+statement ok
+CREATE TABLE holes_left AS SELECT CASE WHEN i%4=3 THEN 4 ELSE i%4 END k,
+                                  CASE WHEN i%4=0 THEN 0 ELSE i%4+1 END other_k
+FROM range(100) t(i);
+
+statement ok
+CREATE TABLE holes_right AS SELECT CASE WHEN i%4>=2 THEN i%4+3 ELSE i%4+2 END k FROM range(8) t(i);
+
+statement ok
+ANALYZE holes_left;
+
+statement ok
+ANALYZE holes_right;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM holes_left FULL JOIN holes_right USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "131".*
+
+query I
+SELECT count(*) FROM holes_left FULL JOIN holes_right USING (k);
+----
+131
+
+# Two unfiltered reads of k share all four keys. A different column of the same table shares three.
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM holes_left l FULL JOIN holes_left r ON l.k = r.k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "2500".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM holes_left l FULL JOIN holes_left r ON l.k = r.other_k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "1925".*
+
+# With one row per key, sharing a key reduces the total by one. At most two keys can be shared.
+statement ok
+CREATE TABLE unique_left AS SELECT * FROM (VALUES (0),(1),(5),(6)) v(k);
+
+statement ok
+CREATE TABLE unique_right AS SELECT * FROM (VALUES (5),(6),(10),(11)) v(k);
+
+statement ok
+ANALYZE unique_left;
+
+statement ok
+ANALYZE unique_right;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM unique_left FULL JOIN unique_right USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "6".*

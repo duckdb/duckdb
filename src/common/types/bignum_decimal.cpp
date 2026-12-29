@@ -1,4 +1,5 @@
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/types/bignum_decimal.hpp"
 #include "duckdb/main/context.hpp"
 
@@ -232,17 +233,17 @@ string ComputePowerOfTen(idx_t exponent, optional_ptr<ClientContext> context) {
 
 //! The small constants are built once; their blobs outlive the intermediates that point into them
 const OwnedBignum &BignumConstant(int32_t value) {
-	static const OwnedBignum TWO(Bignum::VarcharToBignum(string_t("2")));
-	static const OwnedBignum ONE(Bignum::VarcharToBignum(string_t("1")));
-	static const OwnedBignum MINUS_ONE(Bignum::VarcharToBignum(string_t("-1")));
+	static const NoDestructor<OwnedBignum> TWO(Bignum::VarcharToBignum(string_t("2")));
+	static const NoDestructor<OwnedBignum> ONE(Bignum::VarcharToBignum(string_t("1")));
+	static const NoDestructor<OwnedBignum> MINUS_ONE(Bignum::VarcharToBignum(string_t("-1")));
 	switch (value) {
 	case 2:
-		return TWO;
+		return *TWO;
 	case 1:
-		return ONE;
+		return *ONE;
 	default:
 		D_ASSERT(value == -1);
-		return MINUS_ONE;
+		return *MINUS_ONE;
 	}
 }
 
@@ -256,19 +257,20 @@ bool IsOdd(const BignumIntermediate &value) {
 string DecimalHelper<bignum_t>::PowerOfTen(idx_t exponent, optional_ptr<ClientContext> context) {
 	// the powers of everyday widths are computed once and read without locking afterwards
 	static constexpr idx_t CACHED_POWERS = 512;
-	static array<string, CACHED_POWERS> small_powers;
+	static NoDestructor<array<string, CACHED_POWERS>> small_powers;
 	static array<OnceFlag, CACHED_POWERS> small_flags;
 	if (exponent < CACHED_POWERS) {
-		CallOnce(small_flags[exponent], [&]() { small_powers[exponent] = ComputePowerOfTen(exponent, context); });
-		return small_powers[exponent];
+		CallOnce(small_flags[exponent], [&]() { (*small_powers)[exponent] = ComputePowerOfTen(exponent, context); });
+		return (*small_powers)[exponent];
 	}
 	// wider powers are kept in a cache bounded by its total size
 	static constexpr idx_t MAX_CACHED_POWER_BYTES = 16ULL * 1024 * 1024;
-	static mutex wide_lock;
-	static unordered_map<idx_t, string> wide_powers;
+	static NoDestructor<mutex> wide_lock;
+	static NoDestructor<unordered_map<idx_t, string>> wide_powers_storage;
+	auto &wide_powers = *wide_powers_storage;
 	static idx_t wide_power_bytes = 0;
 	{
-		lock_guard<mutex> guard(wide_lock);
+		lock_guard<mutex> guard(*wide_lock);
 		auto entry = wide_powers.find(exponent);
 		if (entry != wide_powers.end()) {
 			return entry->second;
@@ -276,7 +278,7 @@ string DecimalHelper<bignum_t>::PowerOfTen(idx_t exponent, optional_ptr<ClientCo
 	}
 	// computed outside the lock, so that a long computation does not block the other threads
 	auto power = ComputePowerOfTen(exponent, context);
-	lock_guard<mutex> guard(wide_lock);
+	lock_guard<mutex> guard(*wide_lock);
 	if (wide_power_bytes + power.size() > MAX_CACHED_POWER_BYTES) {
 		wide_powers.clear();
 		wide_power_bytes = 0;
@@ -464,18 +466,20 @@ const string &DecimalHelper<bignum_t>::RescaleState::GetPowerOfTen(idx_t exponen
 	return cached_power;
 }
 
-static string_t DivideAndRound(const BignumIntermediate &source, const BignumIntermediate &divisor,
-                               DecimalRounding rounding, StringHeap &heap, BignumArithmeticState &state) {
+string_t DecimalHelper<bignum_t>::DivideAndRound(const BignumIntermediate &source, const BignumIntermediate &divisor,
+                                                 DecimalRounding rounding, StringHeap &heap,
+                                                 BignumArithmeticState &state) {
 	string_t quotient;
 	string_t remainder;
 	if (!BignumIntermediate::TryDivMod(heap, state, source, divisor, quotient, remainder)) {
-		throw InternalException("Decimal rescaling: division by a power of ten failed");
+		throw InternalException("DivideAndRound: division by zero");
 	}
 	if (DecimalHelper<bignum_t>::IsZero(bignum_t(remainder))) {
 		return quotient;
 	}
-	// The remainder has the sign of the value; the quotient is truncated towards zero.
-	const bool negative = source.is_negative;
+	// The remainder has the sign of the value; the quotient is truncated towards zero and is negative when the signs
+	// of the value and the divisor differ.
+	const bool negative = source.is_negative != divisor.is_negative;
 	int32_t adjustment = 0;
 	switch (rounding) {
 	case DecimalRounding::TRUNCATE:
@@ -514,7 +518,8 @@ static string_t RescaleBignum(const bignum_t &value, uint32_t source_scale, uint
 	if (target_scale > source_scale) {
 		return BignumIntermediate::Multiply(heap, state, source.intermediate, factor.intermediate);
 	}
-	return DivideAndRound(source.intermediate, factor.intermediate, DecimalRounding::HALF_AWAY_FROM_ZERO, heap, state);
+	return DecimalHelper<bignum_t>::DivideAndRound(source.intermediate, factor.intermediate,
+	                                               DecimalRounding::HALF_AWAY_FROM_ZERO, heap, state);
 }
 
 string DecimalHelper<bignum_t>::Rescale(const bignum_t &value, uint32_t source_scale, uint32_t target_scale,
@@ -553,6 +558,32 @@ bool DecimalHelper<bignum_t>::TryRescale(const bignum_t &value, uint32_t source_
 		return false;
 	}
 	result = std::move(rescaled);
+	return true;
+}
+
+bool DecimalHelper<bignum_t>::TryDivide(RescaleState &scratch, const bignum_t &dividend, const bignum_t &divisor,
+                                        int64_t scale_exponent, DecimalRounding rounding, bignum_t &result) {
+	if (IsZero(divisor)) {
+		return false;
+	}
+	auto numerator = dividend.data;
+	auto denominator = divisor.data;
+	if (scale_exponent != 0) {
+		const auto exponent = NumericCast<idx_t>(scale_exponent < 0 ? -scale_exponent : scale_exponent);
+		BorrowedBignum factor(scratch.GetPowerOfTen(exponent));
+		BorrowedBignum scaled(scale_exponent < 0 ? divisor : dividend);
+		auto product =
+		    BignumIntermediate::Multiply(scratch.heap, scratch.arithmetic, scaled.intermediate, factor.intermediate);
+		if (scale_exponent < 0) {
+			denominator = product;
+		} else {
+			numerator = product;
+		}
+	}
+	BorrowedBignum numerator_value {bignum_t(numerator)};
+	BorrowedBignum denominator_value {bignum_t(denominator)};
+	result = bignum_t(DivideAndRound(numerator_value.intermediate, denominator_value.intermediate, rounding,
+	                                 scratch.heap, scratch.arithmetic));
 	return true;
 }
 

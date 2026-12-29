@@ -15,7 +15,7 @@ add_library_unity(
   checkpoint_manager.cpp
   temporary_memory_manager.cpp
   block.cpp
-  block_allocator.cpp
+  block_allocator/block_allocator.cpp
   database_handle.cpp
   data_pointer.cpp
   data_table.cpp

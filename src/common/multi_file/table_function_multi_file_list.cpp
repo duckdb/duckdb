@@ -1,4 +1,6 @@
 #include "duckdb/common/multi_file/table_function_multi_file_list.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -80,6 +82,16 @@ TableFunctionMultiFileList::TableFunctionMultiFileList(ClientContext &context_p,
 		throw BinderException("Table function %s cannot provide a file list - its first column must be a VARCHAR "
 		                      "path or a file struct, not %s",
 		                      function.name, return_types.empty() ? "nothing" : return_types[0].ToString());
+	}
+}
+
+TableFunctionMultiFileList::TableFunctionMultiFileList(ClientContext &context_p, TableFunction function_p,
+                                                       unique_ptr<FunctionData> bind_data_p,
+                                                       vector<LogicalType> return_types_p)
+    : LazyMultiFileList(&context_p.GetContext()), context(context_p), function(std::move(function_p)),
+      bind_data(std::move(bind_data_p)), return_types(std::move(return_types_p)) {
+	if (!function.function) {
+		throw BinderException("Table function %s cannot provide a file list", function.name);
 	}
 }
 

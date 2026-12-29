@@ -11,7 +11,7 @@
 //   * third_party/thrift                       (compact-protocol footer decode)
 //   * extension/parquet/*                      (column readers, page/dictionary/
 //                                               RLE/bit-packing decoders)
-//   * third_party/{zstd,brotli,miniz} decompress (column-chunk decompression)
+//   * third_party/{zstd,brotli} and common/gzip decompress (column-chunk decompression)
 //
 // Parquet is a complex binary columnar format routinely read from untrusted
 // sources, and the metadata footer is Thrift-deserialized before any sanity

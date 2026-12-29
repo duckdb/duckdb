@@ -45,7 +45,7 @@ public:
 	struct QueryEdge {
 		optional_ptr<JoinRelationSet> relations;
 		vector<unique_ptr<NeighborInfo>> neighbors;
-		unordered_map<RelationIndex, unique_ptr<QueryEdge>> children;
+		unordered_map<RelationIndex, optional_ptr<QueryEdge>> children;
 	};
 
 public:
@@ -70,11 +70,10 @@ private:
 	//! Get the QueryEdge of a specific node
 	optional_ptr<QueryEdge> GetQueryEdge(JoinRelationSet &left);
 
-	void EnumerateNeighborsDFS(JoinRelationSet &node, reference<QueryEdge> info, idx_t index,
-	                           const std::function<bool(NeighborInfo &)> &callback) const;
-
 private:
 	QueryEdge root;
+	//! Flat ownership avoids recursive destruction of deep edge prefixes; child links keep stable node addresses.
+	vector<unique_ptr<QueryEdge>> owned_edges;
 };
 
 } // namespace duckdb

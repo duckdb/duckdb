@@ -1,5 +1,7 @@
 #include "duckdb/execution/operator/aggregate/physical_streaming_window.hpp"
+#include "duckdb/function/window_function_input.hpp"
 
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -196,15 +198,19 @@ bool PhysicalStreamingWindow::IsStreamingFunction(ClientContext &client, BoundWi
 		return false;
 	}
 	if (wexpr.GetExpressionType() == ExpressionType::WINDOW_AGGREGATE) {
-		// Aggregates with destructors (e.g., quantile) are too slow to repeatedly update/finalize
-		if (wexpr.AggregateFunction()->HasStateDestructorCallback() || !wexpr.AggregateFunction()->CanStream()) {
+		// Aggregates with destructors, and holistic ones (which copy all their input), are too slow to finalize per row
+		// Some aggregates cannot stream at all (e.g., top-N with a per-row n)
+		if (wexpr.AggregateFunction()->HasStateDestructorCallback() || wexpr.AggregateFunction()->IsHolistic() ||
+		    !wexpr.AggregateFunction()->CanStream()) {
 			return false;
 		}
 		// We can stream aggregates if they are "running totals"
 		return wexpr.WindowStart() == WindowBoundary::UNBOUNDED_PRECEDING &&
 		       wexpr.WindowEnd() == WindowBoundary::CURRENT_ROW_ROWS;
 	} else if (wexpr.WindowFunction() && wexpr.WindowFunction()->HasCanStreamCallback()) {
-		return wexpr.WindowFunction()->CanStream(client, wexpr, StreamingWindowState::MAX_BUFFER);
+		int64_t delta = 0;
+		return wexpr.WindowFunction()->CanStream(client, wexpr, delta) &&
+		       UnsafeNumericCast<idx_t>(std::abs(delta)) < StreamingWindowState::MAX_BUFFER;
 	} else {
 		return false;
 	}
@@ -283,32 +289,31 @@ void StreamingWindowState::AggregateState::Execute(ExecutionContext &context, Da
 		}
 	}
 
-	// Iterate through them using a single SV
+	// Update the state and finalize it one row at a time using a single SV.
+	// An argument keeps its last slice if that slice referenced the SV and no update replaced it.
 	sel_t s = 0;
 	SelectionVector sel(&s, 1);
 	auto &arg_cursor = aggr_state.arg_cursor;
 	arg_cursor.Reset();
-	// This doesn't work for STRUCTs and ARRAYs because
-	// slicing them does not keep a reference to the SV
-	vector<column_t> structs;
-	for (column_t col_idx = 0; col_idx < arg_chunk.ColumnCount(); ++col_idx) {
-		const auto &col_vec = arg_cursor.data[col_idx];
-		const auto internal_type = col_vec.GetType().InternalType();
-		if (internal_type == PhysicalType::STRUCT || internal_type == PhysicalType::ARRAY) {
-			structs.emplace_back(col_idx);
-		} else {
-			arg_cursor.data[col_idx].Slice(arg_chunk.data[col_idx], sel, 1);
-		}
-	}
-
-	// Update the state and finalize it one row at a time.
+	const auto column_count = arg_chunk.ColumnCount();
+	const auto args = arg_cursor.data.data();
+	const Vector *sources = arg_chunk.data.data();
+	// Per argument, its last slice if that slice references the SV
+	unsafe_vector<buffer_ptr<VectorBuffer>> row_slices(column_count);
 	AggregateFinalizeInputData aggr_input_data(*wexpr.AggregateFunction(), wexpr.BindInfo().get(),
 	                                           aggr_state.arena_allocator);
 	for (idx_t i = 0; i < count; ++i) {
 		sel.set_index(0, i);
 		if (filter_mask.RowIsValid(i) && distinct_mask.RowIsValid(i)) {
-			for (const auto struct_idx : structs) {
-				arg_cursor.data[struct_idx].Slice(arg_chunk.data[struct_idx], sel, 1);
+			for (column_t col_idx = 0; col_idx < column_count; ++col_idx) {
+				auto &arg = args[col_idx];
+				auto &row_slice = row_slices[col_idx];
+				if (!row_slice || arg.GetBufferRef() != row_slice) {
+					arg.Slice(sources[col_idx], sel, 1);
+					const auto references_row = arg.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+					                            DictionaryVector::SelVector(arg).data() == &s;
+					row_slice = references_row ? arg.GetBufferRef() : nullptr;
+				}
 			}
 			aggregate.GetStateUpdateCallback()(arg_cursor.data.data(), aggr_input_data, arg_cursor.ColumnCount(),
 			                                   statev, 1);
@@ -367,6 +372,9 @@ void PhysicalStreamingWindow::ExecuteInput(ExecutionContext &context, DataChunk 
 		output.data[col_idx].Reference(input.data[col_idx]);
 		FlatVector::SetSize(output.data[col_idx], count_t(count));
 	}
+	if (input.ColumnCount() == 0) {
+		output.SetChildCardinality(count);
+	}
 
 	ExecuteFunctions(context, output, state.delayed, gstate_p);
 }
@@ -397,6 +405,9 @@ void PhysicalStreamingWindow::ExecuteShifted(ExecutionContext &context, DataChun
 		VectorOperations::Copy(input.data[col_idx], delayed.data[col_idx], in, 0, delay - out);
 		FlatVector::SetSize(delayed.data[col_idx], count_t(new_delayed_count));
 	}
+	if (delayed.ColumnCount() == 0) {
+		delayed.SetChildCardinality(new_delayed_count);
+	}
 
 	ExecuteFunctions(context, output, delayed, gstate_p);
 }
@@ -408,6 +419,9 @@ void PhysicalStreamingWindow::ExecuteDelayed(ExecutionContext &context, DataChun
 	for (idx_t col_idx = 0; col_idx < delayed.data.size(); col_idx++) {
 		output.data[col_idx].Reference(delayed.data[col_idx]);
 		FlatVector::SetSize(output.data[col_idx], count_t(count));
+	}
+	if (delayed.ColumnCount() == 0) {
+		output.SetChildCardinality(count);
 	}
 
 	ExecuteFunctions(context, output, input, gstate_p);

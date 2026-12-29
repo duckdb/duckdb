@@ -3,6 +3,7 @@
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/common/no_destructor.hpp"
 
 namespace duckdb {
 
@@ -717,22 +718,23 @@ static const TransformFramePlan FRAME_PLAN_ChoiceFallbackIdentifierKeywordString
          ParseResultTypeBit(ParseResultType::STRING) | ParseResultTypeBit(ParseResultType::OPERATOR) |
          ParseResultTypeBit(ParseResultType::CHOICE) | ParseResultTypeBit(ParseResultType::LIST),
      false, true, 0, nullptr}};
-static const TransformChildPlan FRAME_CHILDREN_CatalogReservedSchemaIndex[] = {{PEGRuleId::ReservedSchemaQualification,
-                                                                                TransformChildKind::REPEAT,
-                                                                                1,
-                                                                                1,
-                                                                                false,
-                                                                                {0, TRANSFORM_PATH_END, 0},
-                                                                                {0, TRANSFORM_PATH_END, 0}},
-                                                                               {PEGRuleId::CatalogQualification,
-                                                                                TransformChildKind::REQUIRED,
-                                                                                0,
-                                                                                0,
-                                                                                false,
-                                                                                {0, TRANSFORM_PATH_END, 0},
-                                                                                {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_CatalogReservedSchemaIndex = {
-    FRAME_CHILDREN_CatalogReservedSchemaIndex, 2, 2, true, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_CatalogReservedSchemaIdentifier[] = {
+    {PEGRuleId::ReservedSchemaQualification,
+     TransformChildKind::REPEAT,
+     1,
+     1,
+     false,
+     {0, TRANSFORM_PATH_END, 0},
+     {0, TRANSFORM_PATH_END, 0}},
+    {PEGRuleId::CatalogQualification,
+     TransformChildKind::REQUIRED,
+     0,
+     0,
+     false,
+     {0, TRANSFORM_PATH_END, 0},
+     {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_CatalogReservedSchemaIdentifier = {
+    FRAME_CHILDREN_CatalogReservedSchemaIdentifier, 2, 2, true, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_SchemaReservedFunctionName[] = {{PEGRuleId::SchemaQualification,
                                                                                 TransformChildKind::REQUIRED,
                                                                                 0,
@@ -742,15 +744,14 @@ static const TransformChildPlan FRAME_CHILDREN_SchemaReservedFunctionName[] = {{
                                                                                 {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_SchemaReservedFunctionName = {
     FRAME_CHILDREN_SchemaReservedFunctionName, 1, 1, false, 0, {}};
-static const TransformChildPlan FRAME_CHILDREN_ParenthesisExpression[] = {{PEGRuleId::Expression,
-                                                                           TransformChildKind::OPTIONAL_LIST,
-                                                                           0,
-                                                                           0,
-                                                                           false,
-                                                                           {1, TRANSFORM_PATH_END, 0},
-                                                                           {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_ParenthesisExpression = {
-    FRAME_CHILDREN_ParenthesisExpression, 1, 1, true, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_TypeModifiers[] = {{PEGRuleId::Expression,
+                                                                   TransformChildKind::OPTIONAL_LIST,
+                                                                   0,
+                                                                   0,
+                                                                   false,
+                                                                   {1, TRANSFORM_PATH_END, 0},
+                                                                   {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_TypeModifiers = {FRAME_CHILDREN_TypeModifiers, 1, 1, true, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_RowType[] = {{PEGRuleId::ColIdTypeList,
                                                              TransformChildKind::OPTIONAL,
                                                              1,
@@ -1102,6 +1103,14 @@ static const TransformChildPlan FRAME_CHILDREN_GenericCopyOptionOrderList[] = {
      {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_GenericCopyOptionOrderList = {
     FRAME_CHILDREN_GenericCopyOptionOrderList, 1, 1, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_ColLabelIdentifier[] = {{PEGRuleId::ColLabel,
+                                                                        TransformChildKind::REQUIRED,
+                                                                        0,
+                                                                        0,
+                                                                        false,
+                                                                        {0, TRANSFORM_PATH_END, 0},
+                                                                        {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_ColLabelIdentifier = {FRAME_CHILDREN_ColLabelIdentifier, 1, 1, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_GenericCopyOptionParenthesizedExpressionList[] = {
     {PEGRuleId::OrderByExpressionList,
      TransformChildKind::REQUIRED,
@@ -1502,7 +1511,7 @@ static const TransformChildPlan FRAME_CHILDREN_SeqNoMinMax[] = {{PEGRuleId::SeqM
                                                                  {0, TRANSFORM_PATH_END, 0},
                                                                  {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_SeqNoMinMax = {FRAME_CHILDREN_SeqNoMinMax, 1, 1, false, 0, {}};
-static const TransformChildPlan FRAME_CHILDREN_SeqOwnedBy[] = {{PEGRuleId::QualifiedName,
+static const TransformChildPlan FRAME_CHILDREN_SeqOwnedBy[] = {{PEGRuleId::QualifiedOwnerName,
                                                                 TransformChildKind::REQUIRED,
                                                                 2,
                                                                 0,
@@ -1517,7 +1526,7 @@ static const TransformChildPlan FRAME_CHILDREN_CreateStatement[] = {{PEGRuleId::
                                                                      false,
                                                                      {0, TRANSFORM_PATH_END, 0},
                                                                      {0, TRANSFORM_PATH_END, 0}},
-                                                                    {PEGRuleId::Temporary,
+                                                                    {PEGRuleId::CreatePersistence,
                                                                      TransformChildKind::OPTIONAL,
                                                                      2,
                                                                      1,
@@ -1532,6 +1541,14 @@ static const TransformChildPlan FRAME_CHILDREN_CreateStatement[] = {{PEGRuleId::
                                                                      {0, TRANSFORM_PATH_END, 0},
                                                                      {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_CreateStatement = {FRAME_CHILDREN_CreateStatement, 3, 3, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_LocalTemporary[] = {{PEGRuleId::TempOrTemporary,
+                                                                    TransformChildKind::REQUIRED,
+                                                                    1,
+                                                                    0,
+                                                                    false,
+                                                                    {0, TRANSFORM_PATH_END, 0},
+                                                                    {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_LocalTemporary = {FRAME_CHILDREN_LocalTemporary, 1, 1, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_CreateTableStmt[] = {{PEGRuleId::CommitAction,
                                                                      TransformChildKind::OPTIONAL,
                                                                      4,
@@ -1659,57 +1676,6 @@ static const TransformChildPlan FRAME_CHILDREN_CreateColumnList[] = {{PEGRuleId:
                                                                       {1, TRANSFORM_PATH_END, 0},
                                                                       {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_CreateColumnList = {FRAME_CHILDREN_CreateColumnList, 3, 3, false, 0, {}};
-static const TransformChildPlan FRAME_CHILDREN_SchemaReservedIdentifierOrStringLiteral[] = {
-    {PEGRuleId::ReservedIdentifierOrStringLiteral,
-     TransformChildKind::REQUIRED,
-     1,
-     1,
-     false,
-     {0, TRANSFORM_PATH_END, 0},
-     {0, TRANSFORM_PATH_END, 0}},
-    {PEGRuleId::SchemaQualification,
-     TransformChildKind::REQUIRED,
-     0,
-     0,
-     false,
-     {0, TRANSFORM_PATH_END, 0},
-     {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_SchemaReservedIdentifierOrStringLiteral = {
-    FRAME_CHILDREN_SchemaReservedIdentifierOrStringLiteral, 2, 2, false, 0, {}};
-static const TransformChildPlan FRAME_CHILDREN_CatalogReservedSchemaIdentifier[] = {
-    {PEGRuleId::ReservedIdentifierOrStringLiteral,
-     TransformChildKind::REQUIRED,
-     2,
-     2,
-     true,
-     {0, TRANSFORM_PATH_END, 0},
-     {0, TRANSFORM_PATH_END, 0}},
-    {PEGRuleId::ReservedSchemaQualification,
-     TransformChildKind::REPEAT,
-     1,
-     1,
-     false,
-     {0, TRANSFORM_PATH_END, 0},
-     {0, TRANSFORM_PATH_END, 0}},
-    {PEGRuleId::CatalogQualification,
-     TransformChildKind::REQUIRED,
-     0,
-     0,
-     false,
-     {0, TRANSFORM_PATH_END, 0},
-     {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_CatalogReservedSchemaIdentifier = {
-    FRAME_CHILDREN_CatalogReservedSchemaIdentifier, 3, 3, true, 0, {}};
-static const char *const FRAME_NAMES_ReservedIdentifierOrStringLiteral[] = {"StringLiteral"};
-static const TransformFramePlan FRAME_PLAN_ReservedIdentifierOrStringLiteral = {
-    nullptr,
-    0,
-    1,
-    false,
-    0,
-    {ParseResultTypeBit(ParseResultType::IDENTIFIER) | ParseResultTypeBit(ParseResultType::KEYWORD) |
-         ParseResultTypeBit(ParseResultType::STRING),
-     0, true, true, 1, FRAME_NAMES_ReservedIdentifierOrStringLiteral}};
 static const TransformChildPlan FRAME_CHILDREN_CreateTableColumnList[] = {{PEGRuleId::CreateTableColumnElement,
                                                                            TransformChildKind::LIST,
                                                                            0,
@@ -2005,14 +1971,6 @@ static const TransformFramePlan FRAME_PLAN_ColLabel = {
     {ParseResultTypeBit(ParseResultType::IDENTIFIER) | ParseResultTypeBit(ParseResultType::KEYWORD) |
          ParseResultTypeBit(ParseResultType::STRING) | ParseResultTypeBit(ParseResultType::OPERATOR),
      0, false, true, 5, FRAME_NAMES_ColLabel}};
-static const TransformChildPlan FRAME_CHILDREN_ColLabelIdentifier[] = {{PEGRuleId::ColLabel,
-                                                                        TransformChildKind::REQUIRED,
-                                                                        0,
-                                                                        0,
-                                                                        false,
-                                                                        {0, TRANSFORM_PATH_END, 0},
-                                                                        {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_ColLabelIdentifier = {FRAME_CHILDREN_ColLabelIdentifier, 1, 1, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_GeneratedColumn[] = {{PEGRuleId::GeneratedColumnType,
                                                                      TransformChildKind::OPTIONAL,
                                                                      3,
@@ -3094,6 +3052,22 @@ static const TransformChildPlan FRAME_CHILDREN_FilterClauseExpression[] = {{PEGR
                                                                             {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_FilterClauseExpression = {
     FRAME_CHILDREN_FilterClauseExpression, 1, 1, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_ParenthesisExpression[] = {{PEGRuleId::OverlapsTail,
+                                                                           TransformChildKind::OPTIONAL,
+                                                                           1,
+                                                                           1,
+                                                                           true,
+                                                                           {0, TRANSFORM_PATH_END, 0},
+                                                                           {0, TRANSFORM_PATH_END, 0}},
+                                                                          {PEGRuleId::Expression,
+                                                                           TransformChildKind::OPTIONAL_LIST,
+                                                                           0,
+                                                                           0,
+                                                                           false,
+                                                                           {1, TRANSFORM_PATH_END, 0},
+                                                                           {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_ParenthesisExpression = {
+    FRAME_CHILDREN_ParenthesisExpression, 2, 2, true, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_CastExpression[] = {{PEGRuleId::CastArguments,
                                                                     TransformChildKind::REQUIRED,
                                                                     1,
@@ -4389,12 +4363,19 @@ static const TransformFramePlan FRAME_PLAN_AtTimeZoneExpressionTail = {
 static const TransformChildPlan FRAME_CHILDREN_CustomPrefixExpression[] = {{PEGRuleId::TildeExpression,
                                                                             TransformChildKind::REQUIRED,
                                                                             1,
+                                                                            1,
+                                                                            false,
+                                                                            {0, TRANSFORM_PATH_END, 0},
+                                                                            {0, TRANSFORM_PATH_END, 0}},
+                                                                           {PEGRuleId::CustomPrefixOperator,
+                                                                            TransformChildKind::REQUIRED,
+                                                                            0,
                                                                             0,
                                                                             false,
                                                                             {0, TRANSFORM_PATH_END, 0},
                                                                             {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_CustomPrefixExpression = {
-    FRAME_CHILDREN_CustomPrefixExpression, 1, 1, false, 0, {}};
+    FRAME_CHILDREN_CustomPrefixExpression, 2, 2, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_BaseExpression[] = {{PEGRuleId::IndirectionList,
                                                                     TransformChildKind::OPTIONAL,
                                                                     1,
@@ -4612,14 +4593,37 @@ static const TransformChildPlan FRAME_CHILDREN_PositionArguments[] = {{PEGRuleId
                                                                        {0, TRANSFORM_PATH_END, 0},
                                                                        {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_PositionArguments = {FRAME_CHILDREN_PositionArguments, 2, 2, false, 0, {}};
-static const TransformChildPlan FRAME_CHILDREN_RowExpression[] = {{PEGRuleId::Expression,
+static const TransformChildPlan FRAME_CHILDREN_RowExpression[] = {{PEGRuleId::OverlapsTail,
+                                                                   TransformChildKind::OPTIONAL,
+                                                                   2,
+                                                                   1,
+                                                                   true,
+                                                                   {0, TRANSFORM_PATH_END, 0},
+                                                                   {0, TRANSFORM_PATH_END, 0}},
+                                                                  {PEGRuleId::Expression,
                                                                    TransformChildKind::OPTIONAL_LIST,
                                                                    1,
                                                                    0,
                                                                    false,
                                                                    {1, TRANSFORM_PATH_END, 0},
                                                                    {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_RowExpression = {FRAME_CHILDREN_RowExpression, 1, 1, true, 0, {}};
+static const TransformFramePlan FRAME_PLAN_RowExpression = {FRAME_CHILDREN_RowExpression, 2, 2, true, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_OverlapsTail[] = {{PEGRuleId::OverlapsRow,
+                                                                  TransformChildKind::REQUIRED,
+                                                                  1,
+                                                                  0,
+                                                                  false,
+                                                                  {0, TRANSFORM_PATH_END, 0},
+                                                                  {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_OverlapsTail = {FRAME_CHILDREN_OverlapsTail, 1, 1, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_OverlapsRow[] = {{PEGRuleId::Expression,
+                                                                 TransformChildKind::OPTIONAL_LIST,
+                                                                 1,
+                                                                 0,
+                                                                 false,
+                                                                 {1, TRANSFORM_PATH_END, 0},
+                                                                 {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_OverlapsRow = {FRAME_CHILDREN_OverlapsRow, 1, 1, true, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_SubstringExpression[] = {{PEGRuleId::SubstringArguments,
                                                                          TransformChildKind::REQUIRED,
                                                                          1,
@@ -4629,15 +4633,14 @@ static const TransformChildPlan FRAME_CHILDREN_SubstringExpression[] = {{PEGRule
                                                                          {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_SubstringExpression = {
     FRAME_CHILDREN_SubstringExpression, 1, 1, false, 0, {}};
-static const TransformChildPlan FRAME_CHILDREN_OverlayExpressionList[] = {{PEGRuleId::Expression,
-                                                                           TransformChildKind::LIST,
-                                                                           0,
-                                                                           0,
-                                                                           false,
-                                                                           {0, TRANSFORM_PATH_END, 0},
-                                                                           {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_OverlayExpressionList = {
-    FRAME_CHILDREN_OverlayExpressionList, 1, 1, true, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_LimitByTargets[] = {{PEGRuleId::Expression,
+                                                                    TransformChildKind::LIST,
+                                                                    0,
+                                                                    0,
+                                                                    false,
+                                                                    {0, TRANSFORM_PATH_END, 0},
+                                                                    {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_LimitByTargets = {FRAME_CHILDREN_LimitByTargets, 1, 1, true, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_SubstringParameters[] = {{PEGRuleId::SubstringFromFor,
                                                                          TransformChildKind::REQUIRED,
                                                                          1,
@@ -5846,6 +5849,13 @@ static const TransformChildPlan FRAME_CHILDREN_SetopClause[] = {{PEGRuleId::Dist
 static const TransformFramePlan FRAME_PLAN_SetopClause = {FRAME_CHILDREN_SetopClause, 2, 2, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_ResultModifiers[] = {{PEGRuleId::LimitOffset,
                                                                      TransformChildKind::OPTIONAL,
+                                                                     2,
+                                                                     2,
+                                                                     false,
+                                                                     {0, TRANSFORM_PATH_END, 0},
+                                                                     {0, TRANSFORM_PATH_END, 0}},
+                                                                    {PEGRuleId::LimitByClause,
+                                                                     TransformChildKind::OPTIONAL,
                                                                      1,
                                                                      1,
                                                                      false,
@@ -5858,7 +5868,7 @@ static const TransformChildPlan FRAME_CHILDREN_ResultModifiers[] = {{PEGRuleId::
                                                                      false,
                                                                      {0, TRANSFORM_PATH_END, 0},
                                                                      {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_ResultModifiers = {FRAME_CHILDREN_ResultModifiers, 2, 2, false, 0, {}};
+static const TransformFramePlan FRAME_PLAN_ResultModifiers = {FRAME_CHILDREN_ResultModifiers, 3, 3, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_LimitOffsetClause[] = {{PEGRuleId::OffsetClause,
                                                                        TransformChildKind::OPTIONAL,
                                                                        1,
@@ -5973,42 +5983,79 @@ static const TransformChildPlan FRAME_CHILDREN_FromSelectClause[] = {{PEGRuleId:
                                                                       {0, TRANSFORM_PATH_END, 0},
                                                                       {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_FromSelectClause = {FRAME_CHILDREN_FromSelectClause, 2, 2, false, 0, {}};
-static const TransformChildPlan FRAME_CHILDREN_WithStatement[] = {{PEGRuleId::CTEBody,
-                                                                   TransformChildKind::REQUIRED,
-                                                                   5,
-                                                                   4,
-                                                                   false,
-                                                                   {0, TRANSFORM_PATH_END, 0},
-                                                                   {0, TRANSFORM_PATH_END, 0}},
-                                                                  {PEGRuleId::Materialized,
-                                                                   TransformChildKind::OPTIONAL,
-                                                                   4,
-                                                                   3,
-                                                                   false,
-                                                                   {0, TRANSFORM_PATH_END, 0},
-                                                                   {0, TRANSFORM_PATH_END, 0}},
-                                                                  {PEGRuleId::UsingKey,
-                                                                   TransformChildKind::OPTIONAL,
-                                                                   2,
-                                                                   2,
-                                                                   false,
-                                                                   {0, TRANSFORM_PATH_END, 0},
-                                                                   {0, TRANSFORM_PATH_END, 0}},
-                                                                  {PEGRuleId::ColumnAliases,
-                                                                   TransformChildKind::OPTIONAL,
-                                                                   1,
-                                                                   1,
-                                                                   false,
-                                                                   {0, TRANSFORM_PATH_END, 0},
-                                                                   {0, TRANSFORM_PATH_END, 0}},
-                                                                  {PEGRuleId::ColIdOrString,
-                                                                   TransformChildKind::REQUIRED,
-                                                                   0,
-                                                                   0,
-                                                                   false,
-                                                                   {0, TRANSFORM_PATH_END, 0},
-                                                                   {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_WithStatement = {FRAME_CHILDREN_WithStatement, 5, 5, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_WithMacroStatement[] = {{PEGRuleId::WithMacroOverload,
+                                                                        TransformChildKind::OPTIONAL_REPEAT,
+                                                                        3,
+                                                                        3,
+                                                                        false,
+                                                                        {0, TRANSFORM_PATH_END, 0},
+                                                                        {0, TRANSFORM_PATH_END, 0}},
+                                                                       {PEGRuleId::MacroDefinition,
+                                                                        TransformChildKind::REQUIRED,
+                                                                        2,
+                                                                        2,
+                                                                        false,
+                                                                        {0, TRANSFORM_PATH_END, 0},
+                                                                        {0, TRANSFORM_PATH_END, 0}},
+                                                                       {PEGRuleId::ColIdOrString,
+                                                                        TransformChildKind::REQUIRED,
+                                                                        1,
+                                                                        1,
+                                                                        false,
+                                                                        {0, TRANSFORM_PATH_END, 0},
+                                                                        {0, TRANSFORM_PATH_END, 0}},
+                                                                       {PEGRuleId::MacroOrFunction,
+                                                                        TransformChildKind::REQUIRED,
+                                                                        0,
+                                                                        0,
+                                                                        false,
+                                                                        {0, TRANSFORM_PATH_END, 0},
+                                                                        {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_WithMacroStatement = {FRAME_CHILDREN_WithMacroStatement, 4, 4, true, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_WithMacroOverload[] = {{PEGRuleId::MacroDefinition,
+                                                                       TransformChildKind::REQUIRED,
+                                                                       1,
+                                                                       0,
+                                                                       false,
+                                                                       {0, TRANSFORM_PATH_END, 0},
+                                                                       {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_WithMacroOverload = {FRAME_CHILDREN_WithMacroOverload, 1, 1, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_WithCTEStatement[] = {{PEGRuleId::CTEBody,
+                                                                      TransformChildKind::REQUIRED,
+                                                                      5,
+                                                                      4,
+                                                                      false,
+                                                                      {0, TRANSFORM_PATH_END, 0},
+                                                                      {0, TRANSFORM_PATH_END, 0}},
+                                                                     {PEGRuleId::Materialized,
+                                                                      TransformChildKind::OPTIONAL,
+                                                                      4,
+                                                                      3,
+                                                                      false,
+                                                                      {0, TRANSFORM_PATH_END, 0},
+                                                                      {0, TRANSFORM_PATH_END, 0}},
+                                                                     {PEGRuleId::UsingKey,
+                                                                      TransformChildKind::OPTIONAL,
+                                                                      2,
+                                                                      2,
+                                                                      false,
+                                                                      {0, TRANSFORM_PATH_END, 0},
+                                                                      {0, TRANSFORM_PATH_END, 0}},
+                                                                     {PEGRuleId::ColumnAliases,
+                                                                      TransformChildKind::OPTIONAL,
+                                                                      1,
+                                                                      1,
+                                                                      false,
+                                                                      {0, TRANSFORM_PATH_END, 0},
+                                                                      {0, TRANSFORM_PATH_END, 0}},
+                                                                     {PEGRuleId::ColIdOrString,
+                                                                      TransformChildKind::REQUIRED,
+                                                                      0,
+                                                                      0,
+                                                                      false,
+                                                                      {0, TRANSFORM_PATH_END, 0},
+                                                                      {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_WithCTEStatement = {FRAME_CHILDREN_WithCTEStatement, 5, 5, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_CTEDMLBody[] = {{PEGRuleId::Statement,
                                                                 TransformChildKind::REQUIRED,
                                                                 0,
@@ -6606,12 +6653,19 @@ static const TransformChildPlan FRAME_CHILDREN_NearestJoinBare[] = {{PEGRuleId::
 static const TransformFramePlan FRAME_PLAN_NearestJoinBare = {FRAME_CHILDREN_NearestJoinBare, 5, 5, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_NearestValuesRef[] = {{PEGRuleId::ValuesClause,
                                                                       TransformChildKind::REQUIRED,
+                                                                      1,
+                                                                      1,
+                                                                      false,
+                                                                      {0, TRANSFORM_PATH_END, 0},
+                                                                      {0, TRANSFORM_PATH_END, 0}},
+                                                                     {PEGRuleId::TableAliasColon,
+                                                                      TransformChildKind::OPTIONAL,
                                                                       0,
                                                                       0,
                                                                       false,
                                                                       {0, TRANSFORM_PATH_END, 0},
                                                                       {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_NearestValuesRef = {FRAME_CHILDREN_NearestValuesRef, 1, 1, false, 0, {}};
+static const TransformFramePlan FRAME_PLAN_NearestValuesRef = {FRAME_CHILDREN_NearestValuesRef, 2, 2, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_NearestTableFunction[] = {{PEGRuleId::WithOrdinality,
                                                                           TransformChildKind::OPTIONAL,
                                                                           3,
@@ -6644,12 +6698,19 @@ static const TransformFramePlan FRAME_PLAN_NearestTableFunction = {
     FRAME_CHILDREN_NearestTableFunction, 4, 4, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_NearestTableSubquery[] = {{PEGRuleId::SubqueryReference,
                                                                           TransformChildKind::REQUIRED,
+                                                                          2,
+                                                                          2,
+                                                                          false,
+                                                                          {0, TRANSFORM_PATH_END, 0},
+                                                                          {0, TRANSFORM_PATH_END, 0}},
+                                                                         {PEGRuleId::Lateral,
+                                                                          TransformChildKind::OPTIONAL,
                                                                           1,
                                                                           1,
                                                                           false,
                                                                           {0, TRANSFORM_PATH_END, 0},
                                                                           {0, TRANSFORM_PATH_END, 0}},
-                                                                         {PEGRuleId::Lateral,
+                                                                         {PEGRuleId::TableAliasColon,
                                                                           TransformChildKind::OPTIONAL,
                                                                           0,
                                                                           0,
@@ -6657,46 +6718,60 @@ static const TransformChildPlan FRAME_CHILDREN_NearestTableSubquery[] = {{PEGRul
                                                                           {0, TRANSFORM_PATH_END, 0},
                                                                           {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_NearestTableSubquery = {
-    FRAME_CHILDREN_NearestTableSubquery, 2, 2, false, 0, {}};
+    FRAME_CHILDREN_NearestTableSubquery, 3, 3, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_NearestBaseTableRef[] = {{PEGRuleId::SampleClause,
                                                                          TransformChildKind::OPTIONAL,
-                                                                         2,
-                                                                         2,
+                                                                         3,
+                                                                         3,
                                                                          false,
                                                                          {0, TRANSFORM_PATH_END, 0},
                                                                          {0, TRANSFORM_PATH_END, 0}},
                                                                         {PEGRuleId::AtClause,
                                                                          TransformChildKind::OPTIONAL,
-                                                                         1,
-                                                                         1,
+                                                                         2,
+                                                                         2,
                                                                          false,
                                                                          {0, TRANSFORM_PATH_END, 0},
                                                                          {0, TRANSFORM_PATH_END, 0}},
                                                                         {PEGRuleId::BaseTableName,
                                                                          TransformChildKind::REQUIRED,
+                                                                         1,
+                                                                         1,
+                                                                         false,
+                                                                         {0, TRANSFORM_PATH_END, 0},
+                                                                         {0, TRANSFORM_PATH_END, 0}},
+                                                                        {PEGRuleId::TableAliasColon,
+                                                                         TransformChildKind::OPTIONAL,
                                                                          0,
                                                                          0,
                                                                          false,
                                                                          {0, TRANSFORM_PATH_END, 0},
                                                                          {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_NearestBaseTableRef = {
-    FRAME_CHILDREN_NearestBaseTableRef, 3, 3, false, 0, {}};
+    FRAME_CHILDREN_NearestBaseTableRef, 4, 4, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_NearestParensTableRef[] = {{PEGRuleId::SampleClause,
                                                                            TransformChildKind::OPTIONAL,
-                                                                           1,
-                                                                           1,
+                                                                           2,
+                                                                           2,
                                                                            false,
                                                                            {0, TRANSFORM_PATH_END, 0},
                                                                            {0, TRANSFORM_PATH_END, 0}},
                                                                           {PEGRuleId::JoinedTableRef,
                                                                            TransformChildKind::REQUIRED,
+                                                                           1,
+                                                                           1,
+                                                                           false,
+                                                                           {1, TRANSFORM_PATH_END, 0},
+                                                                           {0, TRANSFORM_PATH_END, 0}},
+                                                                          {PEGRuleId::TableAliasColon,
+                                                                           TransformChildKind::OPTIONAL,
                                                                            0,
                                                                            0,
                                                                            false,
-                                                                           {1, TRANSFORM_PATH_END, 0},
+                                                                           {0, TRANSFORM_PATH_END, 0},
                                                                            {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_NearestParensTableRef = {
-    FRAME_CHILDREN_NearestParensTableRef, 2, 2, false, 0, {}};
+    FRAME_CHILDREN_NearestParensTableRef, 3, 3, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_RegularJoinClause[] = {{PEGRuleId::JoinQualifier,
                                                                        TransformChildKind::REQUIRED,
                                                                        4,
@@ -6941,6 +7016,28 @@ static const TransformChildPlan FRAME_CHILDREN_LimitClause[] = {{PEGRuleId::Limi
                                                                  {0, TRANSFORM_PATH_END, 0},
                                                                  {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_LimitClause = {FRAME_CHILDREN_LimitClause, 1, 1, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_LimitByClause[] = {{PEGRuleId::LimitByTargets,
+                                                                   TransformChildKind::REQUIRED,
+                                                                   4,
+                                                                   2,
+                                                                   false,
+                                                                   {0, TRANSFORM_PATH_END, 0},
+                                                                   {0, TRANSFORM_PATH_END, 0}},
+                                                                  {PEGRuleId::OffsetClause,
+                                                                   TransformChildKind::OPTIONAL,
+                                                                   2,
+                                                                   1,
+                                                                   false,
+                                                                   {0, TRANSFORM_PATH_END, 0},
+                                                                   {0, TRANSFORM_PATH_END, 0}},
+                                                                  {PEGRuleId::Expression,
+                                                                   TransformChildKind::REQUIRED,
+                                                                   1,
+                                                                   0,
+                                                                   false,
+                                                                   {0, TRANSFORM_PATH_END, 0},
+                                                                   {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_LimitByClause = {FRAME_CHILDREN_LimitByClause, 3, 3, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_OffsetClause[] = {{PEGRuleId::OffsetValue,
                                                                   TransformChildKind::REQUIRED,
                                                                   1,
@@ -7078,6 +7175,14 @@ static const TransformChildPlan FRAME_CHILDREN_SetAssignment[] = {{PEGRuleId::Va
                                                                    {0, TRANSFORM_PATH_END, 0},
                                                                    {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_SetAssignment = {FRAME_CHILDREN_SetAssignment, 1, 1, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_VariableList[] = {{PEGRuleId::VariableValue,
+                                                                  TransformChildKind::LIST,
+                                                                  0,
+                                                                  0,
+                                                                  false,
+                                                                  {0, TRANSFORM_PATH_END, 0},
+                                                                  {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_VariableList = {FRAME_CHILDREN_VariableList, 1, 1, true, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_BeginTransaction[] = {{PEGRuleId::ReadOrWrite,
                                                                       TransformChildKind::OPTIONAL,
                                                                       2,
@@ -7545,11 +7650,12 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
     {"TypeNameAsQualifiedName", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeTypeNameAsQualifiedNameTrampoline, &FRAME_PLAN_Leaf},
     {"CatalogReservedSchemaTypeName", &PEGTransformerFactory::InitializePlannedTrampoline,
-     &PEGTransformerFactory::FinalizeCatalogReservedSchemaTypeNameTrampoline, &FRAME_PLAN_CatalogReservedSchemaIndex},
+     &PEGTransformerFactory::FinalizeCatalogReservedSchemaTypeNameTrampoline,
+     &FRAME_PLAN_CatalogReservedSchemaIdentifier},
     {"SchemaReservedTypeName", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeSchemaReservedTypeNameTrampoline, &FRAME_PLAN_SchemaReservedFunctionName},
     {"TypeModifiers", &PEGTransformerFactory::InitializePlannedTrampoline,
-     &PEGTransformerFactory::FinalizeTypeModifiersTrampoline, &FRAME_PLAN_ParenthesisExpression},
+     &PEGTransformerFactory::FinalizeTypeModifiersTrampoline, &FRAME_PLAN_TypeModifiers},
     {"NestedType", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeNestedTypeTrampoline, &FRAME_PLAN_NestedType},
     {"RowType", &PEGTransformerFactory::InitializePlannedTrampoline, &PEGTransformerFactory::FinalizeRowTypeTrampoline,
@@ -7702,6 +7808,8 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizeGenericCopyOptionOrderListTrampoline, &FRAME_PLAN_GenericCopyOptionOrderList},
     {"GenericCopyOptionExpression", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeGenericCopyOptionExpressionTrampoline, &FRAME_PLAN_DatabasePath},
+    {"GenericCopyOptionKeyword", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeGenericCopyOptionKeywordTrampoline, &FRAME_PLAN_ColLabelIdentifier},
     {"GenericCopyOptionParenthesizedExpressionList", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeGenericCopyOptionParenthesizedExpressionListTrampoline,
      &FRAME_PLAN_GenericCopyOptionParenthesizedExpressionList},
@@ -7813,6 +7921,10 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizeSeqStartWithTrampoline, &FRAME_PLAN_AddDefault},
     {"SeqOwnedBy", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeSeqOwnedByTrampoline, &FRAME_PLAN_SeqOwnedBy},
+    {"QualifiedOwnerName", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
+     &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
+    {"UnqualifiedOwnerName", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeUnqualifiedOwnerNameTrampoline, &FRAME_PLAN_Leaf},
     {"SeqMinOrMax", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizeSeqMinOrMaxTrampoline,
      &FRAME_PLAN_ChoiceEarlyIdentifierKeywordStringOperatorThrow},
@@ -7834,6 +7946,12 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizeTempPersistentTrampoline, &FRAME_PLAN_Leaf},
     {"TemporaryPersistent", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeTemporaryPersistentTrampoline, &FRAME_PLAN_Leaf},
+    {"CreatePersistence", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
+     &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
+    {"LocalTemporary", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_LocalTemporary},
+    {"TempOrTemporary", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
+     &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
     {"CreateTableStmt", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeCreateTableStmtTrampoline, &FRAME_PLAN_CreateTableStmt},
     {"CreateTableDefinition", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
@@ -7864,18 +7982,14 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizeIfNotExistsTrampoline, &FRAME_PLAN_Leaf},
     {"QualifiedName", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
-    {"SchemaReservedIdentifierOrStringLiteral", &PEGTransformerFactory::InitializePlannedTrampoline,
-     &PEGTransformerFactory::FinalizeSchemaReservedIdentifierOrStringLiteralTrampoline,
-     &FRAME_PLAN_SchemaReservedIdentifierOrStringLiteral},
+    {"SchemaReservedIdentifier", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeSchemaReservedIdentifierTrampoline, &FRAME_PLAN_SchemaReservedFunctionName},
     {"CatalogReservedSchemaIdentifier", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeCatalogReservedSchemaIdentifierTrampoline,
      &FRAME_PLAN_CatalogReservedSchemaIdentifier},
     {"IdentifierOrStringLiteral", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizeIdentifierOrStringLiteralTrampoline,
      &FRAME_PLAN_ChoiceFallbackIdentifierKeywordStringOperatorChoiceListThrow},
-    {"ReservedIdentifierOrStringLiteral", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
-     &PEGTransformerFactory::FinalizeReservedIdentifierOrStringLiteralTrampoline,
-     &FRAME_PLAN_ReservedIdentifierOrStringLiteral},
     {"CatalogQualification", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeCatalogQualificationTrampoline, &FRAME_PLAN_Leaf},
     {"SchemaQualification", &PEGTransformerFactory::InitializePlannedTrampoline,
@@ -8174,7 +8288,7 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
     {"SchemaReservedIndex", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeSchemaReservedIndexTrampoline, &FRAME_PLAN_SchemaReservedFunctionName},
     {"CatalogReservedSchemaIndex", &PEGTransformerFactory::InitializePlannedTrampoline,
-     &PEGTransformerFactory::FinalizeCatalogReservedSchemaIndexTrampoline, &FRAME_PLAN_CatalogReservedSchemaIndex},
+     &PEGTransformerFactory::FinalizeCatalogReservedSchemaIndexTrampoline, &FRAME_PLAN_CatalogReservedSchemaIdentifier},
     {"DropSequence", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeDropSequenceTrampoline, &FRAME_PLAN_DropSequence},
     {"DropCollation", &PEGTransformerFactory::InitializePlannedTrampoline,
@@ -8700,8 +8814,13 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
     {"PrefixExpression", &PEGTransformerFactory::InitializePrefixExpressionTrampoline,
      &PEGTransformerFactory::FinalizePrefixExpressionTrampoline, nullptr},
+    {"PrefixedCustomExpression", &PEGTransformerFactory::InitializePrefixExpressionTrampoline,
+     &PEGTransformerFactory::FinalizePrefixedCustomExpressionTrampoline, nullptr},
     {"CustomPrefixExpression", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeCustomPrefixExpressionTrampoline, &FRAME_PLAN_CustomPrefixExpression},
+    {"CustomPrefixOperator", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
+     &PEGTransformerFactory::FinalizeCustomPrefixOperatorTrampoline,
+     &FRAME_PLAN_ChoiceEarlyIdentifierKeywordStringOperatorThrow},
     {"PrefixOperator", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizePrefixOperatorTrampoline,
      &FRAME_PLAN_ChoiceEarlyIdentifierKeywordStringOperatorThrow},
@@ -8775,12 +8894,16 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizePositionArgumentsTrampoline, &FRAME_PLAN_PositionArguments},
     {"RowExpression", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeRowExpressionTrampoline, &FRAME_PLAN_RowExpression},
+    {"OverlapsTail", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_OverlapsTail},
+    {"OverlapsRow", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeOverlapsRowTrampoline, &FRAME_PLAN_OverlapsRow},
     {"SubstringExpression", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeSubstringExpressionTrampoline, &FRAME_PLAN_SubstringExpression},
     {"SubstringArguments", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
     {"SubstringExpressionList", &PEGTransformerFactory::InitializePlannedTrampoline,
-     &PEGTransformerFactory::FinalizeSubstringExpressionListTrampoline, &FRAME_PLAN_OverlayExpressionList},
+     &PEGTransformerFactory::FinalizeSubstringExpressionListTrampoline, &FRAME_PLAN_LimitByTargets},
     {"SubstringParameters", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeSubstringParametersTrampoline, &FRAME_PLAN_SubstringParameters},
     {"SubstringFromFor", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
@@ -8815,7 +8938,7 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
     {"ForExpression", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeForExpressionTrampoline, &FRAME_PLAN_AndExpression},
     {"OverlayExpressionList", &PEGTransformerFactory::InitializePlannedTrampoline,
-     &PEGTransformerFactory::FinalizeOverlayExpressionListTrampoline, &FRAME_PLAN_OverlayExpressionList},
+     &PEGTransformerFactory::FinalizeOverlayExpressionListTrampoline, &FRAME_PLAN_LimitByTargets},
     {"ExtractArgument", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
     {"ExtractDatePartArgument", &PEGTransformerFactory::InitializePlannedTrampoline,
@@ -9214,8 +9337,14 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizeSelectFromClauseTrampoline, &FRAME_PLAN_SelectFromClause},
     {"FromSelectClause", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeFromSelectClauseTrampoline, &FRAME_PLAN_FromSelectClause},
-    {"WithStatement", &PEGTransformerFactory::InitializePlannedTrampoline,
-     &PEGTransformerFactory::FinalizeWithStatementTrampoline, &FRAME_PLAN_WithStatement},
+    {"WithStatement", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
+     &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
+    {"WithMacroStatement", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeWithMacroStatementTrampoline, &FRAME_PLAN_WithMacroStatement},
+    {"WithMacroOverload", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeWithMacroOverloadTrampoline, &FRAME_PLAN_WithMacroOverload},
+    {"WithCTEStatement", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeWithCTEStatementTrampoline, &FRAME_PLAN_WithCTEStatement},
     {"CTEBody", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
     {"CTESelectBody", &PEGTransformerFactory::InitializePlannedTrampoline,
@@ -9299,7 +9428,7 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
     {"SchemaReservedTable", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeSchemaReservedTableTrampoline, &FRAME_PLAN_SchemaReservedFunctionName},
     {"CatalogReservedSchemaTable", &PEGTransformerFactory::InitializePlannedTrampoline,
-     &PEGTransformerFactory::FinalizeCatalogReservedSchemaTableTrampoline, &FRAME_PLAN_CatalogReservedSchemaIndex},
+     &PEGTransformerFactory::FinalizeCatalogReservedSchemaTableTrampoline, &FRAME_PLAN_CatalogReservedSchemaIdentifier},
     {"TableFunction", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
     {"TableFunctionLateralOpt", &PEGTransformerFactory::InitializePlannedTrampoline,
@@ -9503,6 +9632,10 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizeOrderByAllTrampoline, &FRAME_PLAN_OrderByAll},
     {"LimitClause", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeLimitClauseTrampoline, &FRAME_PLAN_LimitClause},
+    {"LimitByClause", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeLimitByClauseTrampoline, &FRAME_PLAN_LimitByClause},
+    {"LimitByTargets", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeLimitByTargetsTrampoline, &FRAME_PLAN_LimitByTargets},
     {"OffsetClause", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeOffsetClauseTrampoline, &FRAME_PLAN_OffsetClause},
     {"OffsetValue", &PEGTransformerFactory::InitializePlannedTrampoline,
@@ -9590,7 +9723,11 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
     {"SetAssignment", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeSetAssignmentTrampoline, &FRAME_PLAN_SetAssignment},
     {"VariableList", &PEGTransformerFactory::InitializePlannedTrampoline,
-     &PEGTransformerFactory::FinalizeVariableListTrampoline, &FRAME_PLAN_OverlayExpressionList},
+     &PEGTransformerFactory::FinalizeVariableListTrampoline, &FRAME_PLAN_VariableList},
+    {"VariableValue", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
+     &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
+    {"VariableOn", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeVariableOnTrampoline, &FRAME_PLAN_Leaf},
     {"TransactionStatement", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
     {"BeginTransaction", &PEGTransformerFactory::InitializePlannedTrampoline,
@@ -9599,6 +9736,8 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizeRollbackTransactionTrampoline, &FRAME_PLAN_Leaf},
     {"CommitTransaction", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeCommitTransactionTrampoline, &FRAME_PLAN_Leaf},
+    {"JoinTransaction", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeJoinTransactionTrampoline, &FRAME_PLAN_Leaf},
     {"ReadOrWrite", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeReadOrWriteTrampoline, &FRAME_PLAN_ReadOrWrite},
     {"ReadOnlyOrReadWrite", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
@@ -9673,8 +9812,9 @@ static case_insensitive_map_t<const TransformFrameOps *> BuildGeneratedTransform
 }
 
 const case_insensitive_map_t<const TransformFrameOps *> &PEGTransformerFactory::GeneratedTransformFrameOps() {
-	static const case_insensitive_map_t<const TransformFrameOps *> result = BuildGeneratedTransformFrameOps();
-	return result;
+	static const NoDestructor<case_insensitive_map_t<const TransformFrameOps *>> result(
+	    BuildGeneratedTransformFrameOps());
+	return *result;
 }
 
 void PEGTransformerFactory::InitializeStatementTrampoline(PEGTransformer &transformer,
@@ -11476,6 +11616,14 @@ PEGTransformerFactory::FinalizeGenericCopyOptionExpressionTrampoline(PEGTransfor
 	return transformer.MakeResult<GenericCopyOptionValue>(std::move(result));
 }
 
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeGenericCopyOptionKeywordTrampoline(PEGTransformer &transformer,
+                                                                  GeneratedTransformProcess &process) {
+	auto col_label = process.TakeResult<string>(0);
+	auto result = TransformGenericCopyOptionKeyword(transformer, col_label);
+	return transformer.MakeResult<GenericCopyOptionValue>(std::move(result));
+}
+
 arena_ptr<TransformResultValue> PEGTransformerFactory::FinalizeGenericCopyOptionParenthesizedExpressionListTrampoline(
     PEGTransformer &transformer, GeneratedTransformProcess &process) {
 	auto order_by_expression_list = process.TakeResult<vector<OrderByNode>>(0);
@@ -11973,9 +12121,18 @@ PEGTransformerFactory::FinalizeSeqStartWithTrampoline(PEGTransformer &transforme
 
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeSeqOwnedByTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process) {
-	auto qualified_name = process.TakeResult<QualifiedName>(0);
-	auto result = TransformSeqOwnedBy(transformer, qualified_name);
+	auto qualified_owner_name = process.TakeResult<QualifiedName>(0);
+	auto result = TransformSeqOwnedBy(transformer, qualified_owner_name);
 	return transformer.MakeResult<pair<string, unique_ptr<SequenceOption>>>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeUnqualifiedOwnerNameTrampoline(PEGTransformer &transformer,
+                                                              GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
+	auto identifier = list_pr.GetChild(0).Cast<IdentifierParseResult>().identifier;
+	auto result = TransformUnqualifiedOwnerName(transformer, identifier);
+	return transformer.MakeResult<QualifiedName>(result);
 }
 
 arena_ptr<TransformResultValue>
@@ -12020,12 +12177,13 @@ PEGTransformerFactory::FinalizeCreateStatementTrampoline(PEGTransformer &transfo
 	if (process.child_results[0]) {
 		or_replace = process.TakeResult<bool>(0);
 	}
-	optional<SecretPersistType> temporary {};
+	optional<SecretPersistType> create_persistence {};
 	if (process.child_results[1]) {
-		temporary = process.TakeResult<SecretPersistType>(1);
+		create_persistence = process.TakeResult<SecretPersistType>(1);
 	}
 	auto create_statement_variation = process.TakeResult<unique_ptr<CreateStatement>>(2);
-	auto result = TransformCreateStatement(transformer, or_replace, temporary, std::move(create_statement_variation));
+	auto result =
+	    TransformCreateStatement(transformer, or_replace, create_persistence, std::move(create_statement_variation));
 	return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(result));
 }
 
@@ -12205,12 +12363,12 @@ PEGTransformerFactory::FinalizeIfNotExistsTrampoline(PEGTransformer &transformer
 }
 
 arena_ptr<TransformResultValue>
-PEGTransformerFactory::FinalizeSchemaReservedIdentifierOrStringLiteralTrampoline(PEGTransformer &transformer,
-                                                                                 GeneratedTransformProcess &process) {
+PEGTransformerFactory::FinalizeSchemaReservedIdentifierTrampoline(PEGTransformer &transformer,
+                                                                  GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
 	auto schema_qualification = process.TakeResult<Identifier>(0);
-	auto reserved_identifier_or_string_literal = process.TakeResult<Identifier>(1);
-	auto result = TransformSchemaReservedIdentifierOrStringLiteral(transformer, schema_qualification,
-	                                                               reserved_identifier_or_string_literal);
+	auto reserved_identifier = list_pr.GetChild(1).Cast<IdentifierParseResult>().identifier;
+	auto result = TransformSchemaReservedIdentifier(transformer, schema_qualification, reserved_identifier);
 	return transformer.MakeResult<QualifiedName>(result);
 }
 
@@ -12227,9 +12385,9 @@ PEGTransformerFactory::FinalizeCatalogReservedSchemaIdentifierTrampoline(PEGTran
 	for (idx_t i = 1; i < 1 + dynamic_child_count; i++) {
 		reserved_schema_qualification.push_back(process.TakeResult<Identifier>(i));
 	}
-	auto reserved_identifier_or_string_literal = process.TakeResult<Identifier>(2 + dynamic_child_count - 1);
-	auto result = TransformCatalogReservedSchemaIdentifier(
-	    transformer, catalog_qualification, reserved_schema_qualification, reserved_identifier_or_string_literal);
+	auto reserved_identifier = list_pr.GetChild(2).Cast<IdentifierParseResult>().identifier;
+	auto result = TransformCatalogReservedSchemaIdentifier(transformer, catalog_qualification,
+	                                                       reserved_schema_qualification, reserved_identifier);
 	return transformer.MakeResult<QualifiedName>(result);
 }
 
@@ -12256,28 +12414,6 @@ PEGTransformerFactory::FinalizeIdentifierOrStringLiteralTrampoline(PEGTransforme
 	}
 	auto result = TransformIdentifierOrStringLiteral(transformer, child);
 	return transformer.MakeResult<QualifiedName>(result);
-}
-
-arena_ptr<TransformResultValue>
-PEGTransformerFactory::FinalizeReservedIdentifierOrStringLiteralTrampoline(PEGTransformer &transformer,
-                                                                           GeneratedTransformProcess &process) {
-	Identifier result;
-	if (process.child_results[0]) {
-		result = process.TakeResult<Identifier>(0);
-	} else {
-		auto &list_pr = process.parse_result.Cast<ListParseResult>();
-		auto &choice_result = list_pr.Child<ChoiceParseResult>(0).GetResult();
-		if (choice_result.type == ParseResultType::IDENTIFIER) {
-			result = choice_result.Cast<IdentifierParseResult>().identifier;
-		} else if (choice_result.type == ParseResultType::KEYWORD) {
-			result = Identifier(choice_result.Cast<KeywordParseResult>().keyword);
-		} else if (choice_result.type == ParseResultType::STRING) {
-			result = Identifier(choice_result.Cast<StringLiteralParseResult>().result);
-		} else {
-			result = Identifier(TransformIdentifierOrKeyword(transformer, choice_result));
-		}
-	}
-	return transformer.MakeResult<Identifier>(result);
 }
 
 arena_ptr<TransformResultValue>
@@ -14188,7 +14324,11 @@ PEGTransformerFactory::FinalizeParenthesisExpressionTrampoline(PEGTransformer &t
 		}
 		expression = std::move(expression_value);
 	}
-	auto result = TransformParenthesisExpression(transformer, std::move(expression));
+	optional<vector<unique_ptr<ParsedExpression>>> overlaps_tail {};
+	if (process.child_results[1 + dynamic_child_count - 1]) {
+		overlaps_tail = process.TakeResult<vector<unique_ptr<ParsedExpression>>>(1 + dynamic_child_count - 1);
+	}
+	auto result = TransformParenthesisExpression(transformer, std::move(expression), std::move(overlaps_tail));
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
 }
 
@@ -16153,11 +16293,34 @@ PEGTransformerFactory::FinalizeAtTimeZoneExpressionTailTrampoline(PEGTransformer
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeCustomPrefixExpressionTrampoline(PEGTransformer &transformer,
                                                                 GeneratedTransformProcess &process) {
-	auto &list_pr = process.parse_result.Cast<ListParseResult>();
-	auto operator_literal = list_pr.GetChild(0).Cast<OperatorParseResult>().operator_token;
-	auto tilde_expression = process.TakeResult<unique_ptr<ParsedExpression>>(0);
-	auto result = TransformCustomPrefixExpression(transformer, operator_literal, std::move(tilde_expression));
+	auto custom_prefix_operator = process.TakeResult<string>(0);
+	auto tilde_expression = process.TakeResult<unique_ptr<ParsedExpression>>(1);
+	auto result = TransformCustomPrefixExpression(transformer, custom_prefix_operator, std::move(tilde_expression));
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeCustomPrefixOperatorTrampoline(PEGTransformer &transformer,
+                                                              GeneratedTransformProcess &process) {
+	string result;
+	if (process.child_results[0]) {
+		result = process.TakeResult<string>(0);
+	} else {
+		auto &list_pr = process.parse_result.Cast<ListParseResult>();
+		auto &choice_result = list_pr.Child<ChoiceParseResult>(0).GetResult();
+		if (choice_result.type == ParseResultType::IDENTIFIER) {
+			result = choice_result.Cast<IdentifierParseResult>().identifier.GetIdentifierName();
+		} else if (choice_result.type == ParseResultType::KEYWORD) {
+			result = choice_result.Cast<KeywordParseResult>().keyword;
+		} else if (choice_result.type == ParseResultType::STRING) {
+			result = choice_result.Cast<StringLiteralParseResult>().result;
+		} else if (choice_result.type == ParseResultType::OPERATOR) {
+			result = choice_result.Cast<OperatorParseResult>().operator_token;
+		} else {
+			result = transformer.Transform<string>(choice_result);
+		}
+	}
+	return transformer.MakeResult<string>(result);
 }
 
 arena_ptr<TransformResultValue>
@@ -16510,8 +16673,37 @@ PEGTransformerFactory::FinalizeRowExpressionTrampoline(PEGTransformer &transform
 		}
 		expression = std::move(expression_value);
 	}
-	auto result = TransformRowExpression(transformer, std::move(expression));
+	optional<vector<unique_ptr<ParsedExpression>>> overlaps_tail {};
+	if (process.child_results[1 + dynamic_child_count - 1]) {
+		overlaps_tail = process.TakeResult<vector<unique_ptr<ParsedExpression>>>(1 + dynamic_child_count - 1);
+	}
+	auto result = TransformRowExpression(transformer, std::move(expression), std::move(overlaps_tail));
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeOverlapsRowTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
+	idx_t dynamic_child_count = 0;
+	auto &dynamic_list_opt = ExtractResultFromParens(list_pr.GetChild(1)).Cast<OptionalParseResult>();
+	if (dynamic_list_opt.HasResult()) {
+		dynamic_child_count = CountParseResultsFromList(dynamic_list_opt.GetResult());
+	}
+	bool has_result {};
+	auto &has_result_opt = list_pr.GetChild(0).Cast<OptionalParseResult>();
+	has_result = has_result_opt.HasResult();
+	optional<vector<unique_ptr<ParsedExpression>>> expression {};
+	auto &expression_opt = ExtractResultFromParens(list_pr.GetChild(1)).Cast<OptionalParseResult>();
+	if (expression_opt.HasResult()) {
+		vector<unique_ptr<ParsedExpression>> expression_value;
+		expression_value.reserve(dynamic_child_count);
+		for (idx_t i = 0; i < 0 + dynamic_child_count; i++) {
+			expression_value.push_back(process.TakeResult<unique_ptr<ParsedExpression>>(i));
+		}
+		expression = std::move(expression_value);
+	}
+	auto result = TransformOverlapsRow(transformer, has_result, std::move(expression));
+	return transformer.MakeResult<vector<unique_ptr<ParsedExpression>>>(std::move(result));
 }
 
 arena_ptr<TransformResultValue>
@@ -18219,11 +18411,16 @@ PEGTransformerFactory::FinalizeResultModifiersTrampoline(PEGTransformer &transfo
 	if (process.child_results[0]) {
 		order_by_clause = process.TakeResult<vector<OrderByNode>>(0);
 	}
-	optional<unique_ptr<ResultModifier>> limit_offset {};
+	optional<unique_ptr<ResultModifier>> limit_by_clause {};
 	if (process.child_results[1]) {
-		limit_offset = process.TakeResult<unique_ptr<ResultModifier>>(1);
+		limit_by_clause = process.TakeResult<unique_ptr<ResultModifier>>(1);
 	}
-	auto result = TransformResultModifiers(transformer, std::move(order_by_clause), std::move(limit_offset));
+	optional<unique_ptr<ResultModifier>> limit_offset {};
+	if (process.child_results[2]) {
+		limit_offset = process.TakeResult<unique_ptr<ResultModifier>>(2);
+	}
+	auto result = TransformResultModifiers(transformer, std::move(order_by_clause), std::move(limit_by_clause),
+	                                       std::move(limit_offset));
 	return transformer.MakeResult<vector<unique_ptr<ResultModifier>>>(std::move(result));
 }
 
@@ -18318,8 +18515,44 @@ PEGTransformerFactory::FinalizeFromSelectClauseTrampoline(PEGTransformer &transf
 }
 
 arena_ptr<TransformResultValue>
-PEGTransformerFactory::FinalizeWithStatementTrampoline(PEGTransformer &transformer,
-                                                       GeneratedTransformProcess &process) {
+PEGTransformerFactory::FinalizeWithMacroStatementTrampoline(PEGTransformer &transformer,
+                                                            GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
+	idx_t dynamic_child_count = 0;
+	auto &dynamic_repeat_opt = list_pr.GetChild(3).Cast<OptionalParseResult>();
+	if (dynamic_repeat_opt.HasResult()) {
+		auto &dynamic_repeat_pr = dynamic_repeat_opt.GetResult().Cast<RepeatParseResult>();
+		auto dynamic_repeat_children = dynamic_repeat_pr.GetChildren();
+		dynamic_child_count = dynamic_repeat_children.size();
+	}
+	auto macro_or_function = process.TakeResult<bool>(0);
+	auto col_id_or_string = process.TakeResult<Identifier>(1);
+	auto macro_definition = process.TakeResult<unique_ptr<MacroFunction>>(2);
+	optional<vector<unique_ptr<MacroFunction>>> with_macro_overload {};
+	if (dynamic_child_count > 0) {
+		vector<unique_ptr<MacroFunction>> with_macro_overload_value;
+		with_macro_overload_value.reserve(dynamic_child_count);
+		for (idx_t i = 3; i < 3 + dynamic_child_count; i++) {
+			with_macro_overload_value.push_back(process.TakeResult<unique_ptr<MacroFunction>>(i));
+		}
+		with_macro_overload = std::move(with_macro_overload_value);
+	}
+	auto result = TransformWithMacroStatement(transformer, macro_or_function, col_id_or_string,
+	                                          std::move(macro_definition), std::move(with_macro_overload));
+	return transformer.MakeResult<WithEntry>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeWithMacroOverloadTrampoline(PEGTransformer &transformer,
+                                                           GeneratedTransformProcess &process) {
+	auto macro_definition = process.TakeResult<unique_ptr<MacroFunction>>(0);
+	auto result = TransformWithMacroOverload(transformer, std::move(macro_definition));
+	return transformer.MakeResult<unique_ptr<MacroFunction>>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeWithCTEStatementTrampoline(PEGTransformer &transformer,
+                                                          GeneratedTransformProcess &process) {
 	auto col_id_or_string = process.TakeResult<Identifier>(0);
 	optional<vector<string>> column_aliases {};
 	if (process.child_results[1]) {
@@ -18334,9 +18567,9 @@ PEGTransformerFactory::FinalizeWithStatementTrampoline(PEGTransformer &transform
 		materialized = process.TakeResult<bool>(3);
 	}
 	auto cte_body = process.TakeResult<unique_ptr<TableRef>>(4);
-	auto result = TransformWithStatement(transformer, col_id_or_string, column_aliases, std::move(using_key),
-	                                     materialized, std::move(cte_body));
-	return transformer.MakeResult<pair<Identifier, unique_ptr<CommonTableExpressionInfo>>>(std::move(result));
+	auto result = TransformWithCTEStatement(transformer, col_id_or_string, column_aliases, std::move(using_key),
+	                                        materialized, std::move(cte_body));
+	return transformer.MakeResult<WithEntry>(std::move(result));
 }
 
 arena_ptr<TransformResultValue>
@@ -19007,8 +19240,12 @@ PEGTransformerFactory::FinalizeNearestJoinBareTrampoline(PEGTransformer &transfo
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeNearestValuesRefTrampoline(PEGTransformer &transformer,
                                                           GeneratedTransformProcess &process) {
-	auto values_clause = process.TakeResult<unique_ptr<SelectStatement>>(0);
-	auto result = TransformNearestValuesRef(transformer, std::move(values_clause));
+	optional<Identifier> table_alias_colon {};
+	if (process.child_results[0]) {
+		table_alias_colon = process.TakeResult<Identifier>(0);
+	}
+	auto values_clause = process.TakeResult<unique_ptr<SelectStatement>>(1);
+	auto result = TransformNearestValuesRef(transformer, table_alias_colon, std::move(values_clause));
 	return transformer.MakeResult<unique_ptr<TableRef>>(std::move(result));
 }
 
@@ -19033,41 +19270,54 @@ PEGTransformerFactory::FinalizeNearestTableFunctionTrampoline(PEGTransformer &tr
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeNearestTableSubqueryTrampoline(PEGTransformer &transformer,
                                                               GeneratedTransformProcess &process) {
-	optional<bool> lateral {};
+	optional<Identifier> table_alias_colon {};
 	if (process.child_results[0]) {
-		lateral = process.TakeResult<bool>(0);
+		table_alias_colon = process.TakeResult<Identifier>(0);
 	}
-	auto subquery_reference = process.TakeResult<unique_ptr<TableRef>>(1);
-	auto result = TransformNearestTableSubquery(transformer, lateral, std::move(subquery_reference));
+	optional<bool> lateral {};
+	if (process.child_results[1]) {
+		lateral = process.TakeResult<bool>(1);
+	}
+	auto subquery_reference = process.TakeResult<unique_ptr<TableRef>>(2);
+	auto result = TransformNearestTableSubquery(transformer, table_alias_colon, lateral, std::move(subquery_reference));
 	return transformer.MakeResult<unique_ptr<TableRef>>(std::move(result));
 }
 
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeNearestBaseTableRefTrampoline(PEGTransformer &transformer,
                                                              GeneratedTransformProcess &process) {
-	auto base_table_name = process.TakeResult<unique_ptr<BaseTableRef>>(0);
+	optional<Identifier> table_alias_colon {};
+	if (process.child_results[0]) {
+		table_alias_colon = process.TakeResult<Identifier>(0);
+	}
+	auto base_table_name = process.TakeResult<unique_ptr<BaseTableRef>>(1);
 	optional<unique_ptr<AtClause>> at_clause {};
-	if (process.child_results[1]) {
-		at_clause = process.TakeResult<unique_ptr<AtClause>>(1);
+	if (process.child_results[2]) {
+		at_clause = process.TakeResult<unique_ptr<AtClause>>(2);
 	}
 	optional<unique_ptr<SampleOptions>> sample_clause {};
-	if (process.child_results[2]) {
-		sample_clause = process.TakeResult<unique_ptr<SampleOptions>>(2);
+	if (process.child_results[3]) {
+		sample_clause = process.TakeResult<unique_ptr<SampleOptions>>(3);
 	}
-	auto result = TransformNearestBaseTableRef(transformer, std::move(base_table_name), std::move(at_clause),
-	                                           std::move(sample_clause));
+	auto result = TransformNearestBaseTableRef(transformer, table_alias_colon, std::move(base_table_name),
+	                                           std::move(at_clause), std::move(sample_clause));
 	return transformer.MakeResult<unique_ptr<TableRef>>(std::move(result));
 }
 
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeNearestParensTableRefTrampoline(PEGTransformer &transformer,
                                                                GeneratedTransformProcess &process) {
-	auto joined_table_ref = process.TakeResult<unique_ptr<TableRef>>(0);
-	optional<unique_ptr<SampleOptions>> sample_clause {};
-	if (process.child_results[1]) {
-		sample_clause = process.TakeResult<unique_ptr<SampleOptions>>(1);
+	optional<Identifier> table_alias_colon {};
+	if (process.child_results[0]) {
+		table_alias_colon = process.TakeResult<Identifier>(0);
 	}
-	auto result = TransformNearestParensTableRef(transformer, std::move(joined_table_ref), std::move(sample_clause));
+	auto joined_table_ref = process.TakeResult<unique_ptr<TableRef>>(1);
+	optional<unique_ptr<SampleOptions>> sample_clause {};
+	if (process.child_results[2]) {
+		sample_clause = process.TakeResult<unique_ptr<SampleOptions>>(2);
+	}
+	auto result = TransformNearestParensTableRef(transformer, table_alias_colon, std::move(joined_table_ref),
+	                                             std::move(sample_clause));
 	return transformer.MakeResult<unique_ptr<TableRef>>(std::move(result));
 }
 
@@ -19617,6 +19867,34 @@ PEGTransformerFactory::FinalizeLimitClauseTrampoline(PEGTransformer &transformer
 }
 
 arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeLimitByClauseTrampoline(PEGTransformer &transformer,
+                                                       GeneratedTransformProcess &process) {
+	auto expression = process.TakeResult<unique_ptr<ParsedExpression>>(0);
+	optional<LimitPercentResult> offset_clause {};
+	if (process.child_results[1]) {
+		offset_clause = process.TakeResult<LimitPercentResult>(1);
+	}
+	auto limit_by_targets = process.TakeResult<vector<unique_ptr<ParsedExpression>>>(2);
+	auto result = TransformLimitByClause(transformer, std::move(expression), std::move(offset_clause),
+	                                     std::move(limit_by_targets));
+	return transformer.MakeResult<unique_ptr<ResultModifier>>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeLimitByTargetsTrampoline(PEGTransformer &transformer,
+                                                        GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
+	auto dynamic_child_count = CountParseResultsFromList(list_pr.GetChild(0));
+	vector<unique_ptr<ParsedExpression>> expression;
+	expression.reserve(dynamic_child_count);
+	for (idx_t i = 0; i < 0 + dynamic_child_count; i++) {
+		expression.push_back(process.TakeResult<unique_ptr<ParsedExpression>>(i));
+	}
+	auto result = TransformLimitByTargets(transformer, std::move(expression));
+	return transformer.MakeResult<vector<unique_ptr<ParsedExpression>>>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeOffsetClauseTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process) {
 	auto offset_value = process.TakeResult<LimitPercentResult>(0);
 	auto result = TransformOffsetClause(transformer, std::move(offset_value));
@@ -19922,13 +20200,19 @@ arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeVariableListTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process) {
 	auto &list_pr = process.parse_result.Cast<ListParseResult>();
 	auto dynamic_child_count = CountParseResultsFromList(list_pr.GetChild(0));
-	vector<unique_ptr<ParsedExpression>> expression;
-	expression.reserve(dynamic_child_count);
+	vector<unique_ptr<ParsedExpression>> variable_value;
+	variable_value.reserve(dynamic_child_count);
 	for (idx_t i = 0; i < 0 + dynamic_child_count; i++) {
-		expression.push_back(process.TakeResult<unique_ptr<ParsedExpression>>(i));
+		variable_value.push_back(process.TakeResult<unique_ptr<ParsedExpression>>(i));
 	}
-	auto result = TransformVariableList(transformer, std::move(expression));
+	auto result = TransformVariableList(transformer, std::move(variable_value));
 	return transformer.MakeResult<vector<unique_ptr<ParsedExpression>>>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeVariableOnTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process) {
+	auto result = TransformVariableOn(transformer);
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
 }
 
 arena_ptr<TransformResultValue>
@@ -19965,6 +20249,15 @@ PEGTransformerFactory::FinalizeCommitTransactionTrampoline(PEGTransformer &trans
 	auto &has_result_opt = list_pr.GetChild(1).Cast<OptionalParseResult>();
 	has_result = has_result_opt.HasResult();
 	auto result = TransformCommitTransaction(transformer, has_result);
+	return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeJoinTransactionTrampoline(PEGTransformer &transformer,
+                                                         GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
+	auto string_literal = TransformStringLiteral(transformer, list_pr.GetChild(2));
+	auto result = TransformJoinTransaction(transformer, string_literal);
 	return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(result));
 }
 

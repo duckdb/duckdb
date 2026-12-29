@@ -84,7 +84,7 @@ SELECT id from t_all_types where g = 'MULTIPOINT Z (1 2 3, 3 4 5, 5 6 7)';
 statement error
 INSERT INTO t_all_types VALUES (29, 'POINT (1 2)');
 ----
-TransactionContext Error: Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "POINT (1 2)"
+Constraint Error: Duplicate key "g: POINT (1 2)" violates unique constraint.
 
 # But we can do other inserts
 statement ok
@@ -125,7 +125,7 @@ select stats(g) from t_all_types limit 1
 statement error
 INSERT INTO t_all_types VALUES (29, 'POINT (1 2)');
 ----
-TransactionContext Error: Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "POINT (1 2)"
+Constraint Error: Duplicate key "g: POINT (1 2)" violates unique constraint.
 
 # Now that we have a new storage version, once we checkpoint we will get a new geometry format written,
 # and stats should be properly populated!

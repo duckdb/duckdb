@@ -1,0 +1,198 @@
+# name: test/sql/copy/csv/test_csv_value_parser.test
+# description: A value read with its type equals the cast of its text, in the usual spelling and in every other one
+# group: [csv]
+
+statement ok
+COPY (SELECT unnest([
+	'-9223372036854775808|-0.0|-999999.999|0001-01-01|0001-01-01T00:00:00Z|',
+	'9223372036854775807|9007199254740993|999999.999|2024-02-29|2024-02-29 23:59:59.999999|twelve bytes',
+	'-0007|.5|.5|1970-01-01|1970-01-01 00:00:00.1|a',
+	'123456789|-73.987654|-12|1969-12-31|1969-12-31T23:59:59.123Z|thirteen byte',
+	'1.0|1e3|1.2345| 2024-1-2|2024-1-2 3:04|ééé'
+])) TO '{TEST_DIR}/value_parser_literals.csv' (HEADER false, QUOTE '', ESCAPE '');
+
+query IIIIII
+SELECT * FROM read_csv('{TEST_DIR}/value_parser_literals.csv', delim='|', header=false, auto_detect=false, columns={'i': 'BIGINT', 'f': 'DOUBLE', 'd': 'DECIMAL(9,3)', 'a': 'DATE', 't': 'TIMESTAMP', 's': 'VARCHAR'})
+----
+-9223372036854775808	-0.0	-999999.999	0001-01-01	0001-01-01 00:00:00	NULL
+9223372036854775807	9007199254740992.0	999999.999	2024-02-29	2024-02-29 23:59:59.999999	twelve bytes
+-7	0.5	0.500	1970-01-01	1970-01-01 00:00:00.1	a
+123456789	-73.987654	-12.000	1969-12-31	1969-12-31 23:59:59.123	thirteen byte
+1	1000.0	1.235	2024-01-02	2024-01-02 03:04:00	ééé
+
+# the files below have the text of a value twice, plain and in quotes
+statement ok
+COPY (
+	SELECT row_number() OVER () AS id, v, v AS q FROM (
+		SELECT prefix || left(digits, size) || suffix AS v
+		FROM unnest(['', '-', '+', ' ', '0', '-0', '--', '- ']) p(prefix),
+		     unnest(['12345678901234567890', '99999999999999999999', '00000000000000000000']) d(digits), range(21) s(size),
+		     unnest(['', ' ', '.', '.0', '.5', 'e1', '_', '_1', 'x', '/', ':', '-']) e(suffix)
+		UNION ALL
+		-- the limits of the types and the values around them
+		SELECT (sign * (max + delta))::VARCHAR
+		FROM unnest([127, 255, 32767, 65535, 2147483647, 4294967295, 9223372036854775807, 18446744073709551615]) m(max),
+		     range(-2, 3) d(delta), unnest([1, -1]) s(sign)
+	)
+) TO '{TEST_DIR}/value_parser_integers.csv' (DELIMITER '|', HEADER false, QUOTE '"', FORCE_QUOTE (q));
+
+statement ok
+COPY (
+	SELECT row_number() OVER () AS id, v, v AS q FROM (
+		-- a separator in every place of zero to twenty digits
+		SELECT prefix || left(digits, whole) || '.' || substr(digits, whole + 1, fraction) AS v
+		FROM unnest(['', '-', '+', ' ', '-0', '0000']) p(prefix),
+		     unnest(['12345678901234567890', '99999999999999999999', '00000000100000000000']) d(digits),
+		     range(21) w(whole), range(21) f(fraction)
+		WHERE whole + fraction <= 20
+		UNION ALL
+		SELECT unnest(['0', '-0', '7', '-7', '.', '-.', '-', '1..2', '1.2.3', '1.2.', '1,2', '1.5e3', '1e-5', '1.e2', '1.5x', '1 .5', '1. 5',
+		               '1_000.5', '1000.5_0', 'nan', 'inf', '-inf', '0.1', '0.3', '1.1', '8.5', '1.005', '1.015', '99.995',
+		               -- around the largest numbers of a FLOAT and a DOUBLE that are all exact
+		               '16777215', '16777216', '16777217', '1677721.7', '-16777.217', '9007199254740991', '9007199254740992',
+		               '9007199254740993', '900719925474099.3', '-90071992547.40993', '9.007199254740993', '0.0000000001', '0.00000000001'])
+	)
+) TO '{TEST_DIR}/value_parser_numbers.csv' (DELIMITER '|', HEADER false, QUOTE '"', FORCE_QUOTE (q));
+
+statement ok
+COPY (
+	SELECT row_number() OVER () AS id, v, v AS q FROM (
+		SELECT format('{:04d}-{:02d}-{:02d}', year, month, day) AS v
+		FROM unnest([0, 1, 1600, 1900, 1969, 1970, 2000, 2023, 2024, 2369, 2370, 9999]) y(year), range(14) m(month), range(33) d(day)
+		UNION ALL
+		SELECT unnest(['2024-1-2', '2024-01-2', '2024-1-02', '24-01-02', '12024-01-02', '-2024-01-02', '-044-03-15', '2024/01/02', '2024-01/02',
+		               '2024 01 02', ' 2024-01-02', '2024-01-02 ', '2024-01-0a', '2O24-01-02', '2024-0:-02', '2024-01-/2',
+		               '20240102', '2024-01-02 (BC)', '0044-03-15 (BC)', '2024-01-02 03:04:05',
+		               'infinity', '-infinity', 'epoch'])
+	)
+) TO '{TEST_DIR}/value_parser_dates.csv' (DELIMITER '|', HEADER false, QUOTE '"', FORCE_QUOTE (q));
+
+statement ok
+COPY (
+	SELECT row_number() OVER () AS id, v, v AS q FROM (
+		SELECT date || separator || time || suffix AS v
+		FROM unnest(['2024-02-29', '2023-02-29', '1969-12-31', '0000-01-01', '9999-12-31', '2024/02/29']) d(date),
+		     unnest([' ', 'T', 't', '  ', '-', '']) s(separator),
+		     unnest(['00:00:00', '12:34:56', '23:59:59', '24:00:00', '24:00:01', '25:00:00', '12:60:00', '12:00:60', '1:02:03', '12:3:04',
+		             '12:34', '12:34:5', '12-34-56', '12:34:5a', '']) t(time),
+		     unnest(['', 'Z', 'z', '.', '.Z', '.1', '.12', '.123', '.1234', '.12345', '.123456', '.1234565', '.1234575', '.9999999', '.12a',
+		             '.5Z', '.5ZZ', '.5+01', ' ', ' Z', '+02', '-03:30', ',5']) e(suffix)
+		UNION ALL
+		SELECT unnest(['infinity', '-infinity', 'epoch', '290000-01-01 00:00:00'])
+	)
+) TO '{TEST_DIR}/value_parser_timestamps.csv' (DELIMITER '|', HEADER false, QUOTE '"', FORCE_QUOTE (q));
+
+# strings of up to twelve bytes are stored inline, with zeros behind them
+statement ok
+CREATE TABLE strings AS
+SELECT row_number() OVER () AS id, v FROM (
+	SELECT substr(text, start, size) AS v
+	FROM unnest(['abcdefghijklmnopqrstuvwxyz', '0é1€2🦆3é4€5🦆6é7€8🦆9', '            ', '😀😀😀😀😀😀']) t(text), range(1, 6) s(start), range(1, 26) n(size)
+	WHERE start + size <= length(text) + 1
+);
+
+statement ok
+COPY (SELECT id, v, v AS q FROM strings) TO '{TEST_DIR}/value_parser_strings.csv' (DELIMITER '|', HEADER false, QUOTE '"', FORCE_QUOTE (q));
+
+statement ok
+CREATE MACRO value_text(name) AS TABLE
+SELECT * FROM read_csv('{TEST_DIR}/value_parser_' || name || '.csv', delim='|', header=false, auto_detect=false,
+                       columns={'id': 'INTEGER', 'v': 'VARCHAR', 'q': 'VARCHAR'});
+
+# rows with a value that cannot be cast are left out
+statement ok
+CREATE MACRO value_typed(name, type, size, separator := '.') AS TABLE
+SELECT * FROM read_csv('{TEST_DIR}/value_parser_' || name || '.csv', delim='|', header=false, auto_detect=false,
+                       columns={'id': 'INTEGER', 'v': type, 'q': type}, ignore_errors=true, buffer_size=size,
+                       decimal_separator=separator);
+
+# the numbers again, with the comma as the separator
+statement ok
+COPY (SELECT id, translate(v, '.,', ',.') AS v, translate(q, '.,', ',.') AS q FROM value_text('numbers'))
+TO '{TEST_DIR}/value_parser_commas.csv' (DELIMITER '|', HEADER false, QUOTE '"', FORCE_QUOTE (q));
+
+# the small buffers end inside of values, which are then put together from two of them
+foreach buffer_size 1000 1000000
+
+foreach type TINYINT SMALLINT INTEGER BIGINT UTINYINT USMALLINT UINTEGER UBIGINT DOUBLE DECIMAL(18,2)
+
+query IIII
+SELECT id, text.v, typed.v, typed.q
+FROM value_text('integers') text LEFT JOIN value_typed('integers', '{type}', {buffer_size}) typed USING (id)
+WHERE typed.v::VARCHAR IS DISTINCT FROM TRY_CAST(text.v AS {type})::VARCHAR
+   OR typed.q::VARCHAR IS DISTINCT FROM TRY_CAST(text.q AS {type})::VARCHAR
+----
+
+query I
+SELECT count(v) > 200 FROM value_typed('integers', '{type}', {buffer_size})
+----
+true
+
+endloop
+
+foreach type DOUBLE FLOAT BIGINT DECIMAL(4,1) DECIMAL(4,4) DECIMAL(9,3) DECIMAL(15,2) DECIMAL(18,0) DECIMAL(18,6) DECIMAL(18,18) DECIMAL(38,10)
+
+query IIII
+SELECT id, text.v, typed.v, typed.q
+FROM value_text('numbers') text LEFT JOIN value_typed('numbers', '{type}', {buffer_size}) typed USING (id)
+WHERE typed.v::VARCHAR IS DISTINCT FROM TRY_CAST(text.v AS {type})::VARCHAR
+   OR typed.q::VARCHAR IS DISTINCT FROM TRY_CAST(text.q AS {type})::VARCHAR
+----
+
+query I
+SELECT count(v) > 200 FROM value_typed('numbers', '{type}', {buffer_size})
+----
+true
+
+endloop
+
+foreach type DOUBLE FLOAT DECIMAL(9,3) DECIMAL(18,6)
+
+query IIII
+SELECT id, point.v, comma.v, comma.q
+FROM value_typed('numbers', '{type}', {buffer_size}) point
+FULL JOIN value_typed('commas', '{type}', {buffer_size}, separator := ',') comma USING (id)
+WHERE comma.v::VARCHAR IS DISTINCT FROM point.v::VARCHAR OR comma.q::VARCHAR IS DISTINCT FROM point.v::VARCHAR
+----
+
+endloop
+
+foreach type DATE TIMESTAMP
+
+query IIII
+SELECT id, text.v, typed.v, typed.q
+FROM value_text('dates') text LEFT JOIN value_typed('dates', '{type}', {buffer_size}) typed USING (id)
+WHERE typed.v::VARCHAR IS DISTINCT FROM TRY_CAST(text.v AS {type})::VARCHAR
+   OR typed.q::VARCHAR IS DISTINCT FROM TRY_CAST(text.q AS {type})::VARCHAR
+----
+
+query I
+SELECT count(v) > 4000 FROM value_typed('dates', '{type}', {buffer_size})
+----
+true
+
+endloop
+
+foreach type TIMESTAMP TIMESTAMPTZ
+
+query IIII
+SELECT id, text.v, typed.v, typed.q
+FROM value_text('timestamps') text LEFT JOIN value_typed('timestamps', '{type}', {buffer_size}) typed USING (id)
+WHERE typed.v::VARCHAR IS DISTINCT FROM TRY_CAST(text.v AS {type})::VARCHAR
+   OR typed.q::VARCHAR IS DISTINCT FROM TRY_CAST(text.q AS {type})::VARCHAR
+----
+
+query I
+SELECT count(v) > 1000 FROM value_typed('timestamps', '{type}', {buffer_size})
+----
+true
+
+endloop
+
+query IIII
+SELECT id, strings.v, csv.v, csv.q
+FROM strings LEFT JOIN value_typed('strings', 'VARCHAR', {buffer_size}) csv USING (id)
+WHERE csv.v IS DISTINCT FROM strings.v OR csv.q IS DISTINCT FROM strings.v
+----
+
+endloop

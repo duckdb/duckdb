@@ -43,6 +43,13 @@
         "struct": "CurrentTransactionId"
     },
     {
+        "name": "share_transaction",
+        "description": "Share the current transaction so that other connections can join it using JOIN TRANSACTION",
+        "example": "share_transaction()",
+        "type": "scalar_function",
+        "struct": "ShareTransaction"
+    },
+    {
         "name": "current_query_id",
         "description": "Get the current query_id",
         "example": "current_query_id()",
@@ -61,7 +68,7 @@
         "name": "parse_duckdb_log_message",
         "parameters": "type,message",
         "description": "Parse the message into the expected logical type",
-        "example": "parse_duckdb_log_message('FileSystem', log_message)",
+        "example": "parse_duckdb_log_message('FileSystem', '{\"fs\":\"LocalFileSystem\",\"path\":\"data.csv\",\"op\":\"OPEN\"}')",
         "type": "scalar_function",
         "struct": "ParseLogMessage"
     }

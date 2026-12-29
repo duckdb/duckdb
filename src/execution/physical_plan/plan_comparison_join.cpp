@@ -14,7 +14,7 @@
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/planner/joinside.hpp"
 
@@ -179,8 +179,8 @@ PhysicalOperator &PhysicalPlanGenerator::PlanComparisonJoin(LogicalComparisonJoi
 	D_ASSERT(op.children.size() == 2);
 	idx_t lhs_cardinality = op.children[0]->EstimateCardinality(context);
 	idx_t rhs_cardinality = op.children[1]->EstimateCardinality(context);
-	auto &left = CreatePlan(*op.children[0]);
-	auto &right = CreatePlan(*op.children[1]);
+	auto &left = CreatePlanRecursive(*op.children[0]);
+	auto &right = CreatePlanRecursive(*op.children[1]);
 	left.estimated_cardinality = lhs_cardinality;
 	right.estimated_cardinality = rhs_cardinality;
 	auto left_state = FindDirectRecursiveStateScan(left, recursive_cte_planning);
@@ -220,7 +220,8 @@ PhysicalOperator &PhysicalPlanGenerator::PlanComparisonJoin(LogicalComparisonJoi
 	idx_t has_range = 0;
 	bool has_equality = op.HasEquality(has_range);
 	bool can_merge = has_range > 0;
-	bool can_iejoin = has_range >= 2 && recursive_cte_tables.empty();
+	// the recursive member of a recursive CTE is executed repeatedly, which the IE join does not support
+	bool can_iejoin = has_range >= 2 && planning_recursive_cte_depth == 0;
 	switch (op.join_type) {
 	case JoinType::SEMI:
 	case JoinType::ANTI:

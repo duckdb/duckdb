@@ -8,6 +8,7 @@
 
 #pragma once
 #include "core_functions/aggregate/algebraic/stddev.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "core_functions/aggregate/algebraic/covar.hpp"
 
 namespace duckdb {

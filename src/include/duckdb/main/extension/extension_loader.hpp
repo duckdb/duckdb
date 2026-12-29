@@ -10,7 +10,11 @@
 
 #include "duckdb/common/constants.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
+#include "duckdb/function/aggregate_function_set.hpp"
+#include "duckdb/function/table_function_set.hpp"
+#include "duckdb/function/pragma_function_set.hpp"
+#include "duckdb/function/window_function_set.hpp"
 #include "duckdb/main/profiler/metric_info.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
@@ -21,7 +25,13 @@ namespace duckdb {
 struct CreateCoordinateSystemInfo;
 class TableFunctionCatalogEntry;
 
+class BaseFileSystem;
 class DatabaseInstance;
+class IndexType;
+class LogSink;
+class LogType;
+class StorageExtension;
+struct ReplacementScan;
 struct CreateMacroInfo;
 struct CreateAggregateFunctionInfo;
 struct CreateScalarFunctionInfo;
@@ -125,9 +135,29 @@ public:
 	//! Registers a new secret type
 	DUCKDB_API void RegisterSecretType(SecretType secret_type);
 
+	//! Registers a log sink (SET logging_sink = name), attributed to this extension
+	DUCKDB_API void RegisterLogSink(const string &name, shared_ptr<LogSink> sink);
+
+	//! Registers a log type (CALL enable_logging(name)), attributed to this extension
+	DUCKDB_API void RegisterLogType(unique_ptr<LogType> type);
+
+	//! Registers an index type (CREATE INDEX ... USING name), attributed to this extension
+	DUCKDB_API void RegisterIndexType(const IndexType &index_type);
+
+	//! Registers a file system (FROM 'prefix://...'), attributed to this extension
+	DUCKDB_API void RegisterFileSystem(unique_ptr<BaseFileSystem> fs);
+	//! Registers a storage extension (ATTACH ... (TYPE name)), attributed to this extension
+	DUCKDB_API void RegisterStorageExtension(const string &name, shared_ptr<StorageExtension> storage_extension);
+
+	//! Registers a replacement scan (FROM 'anything.ext'), attributed to this extension
+	DUCKDB_API void RegisterReplacementScan(ReplacementScan scan);
+
 	//! Registers a cast between two types
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
 	                                     bind_cast_function_t function, int64_t implicit_cast_cost = -1);
+	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target,
+	                                     bind_cast_function_t function, shared_ptr<BindCastInfo> bind_info,
+	                                     int64_t implicit_cast_cost = -1);
 	DUCKDB_API void RegisterCastFunction(const LogicalType &source, const LogicalType &target, BoundCastInfo function,
 	                                     int64_t implicit_cast_cost = -1);
 

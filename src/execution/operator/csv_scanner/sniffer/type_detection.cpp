@@ -1,4 +1,6 @@
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/types/date.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
@@ -156,7 +158,7 @@ static bool TryParseDecimal(const char *value_ptr, idx_t value_size, uint32_t wi
 
 bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, const LogicalType &type,
                               const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
-                              const char thousands_separator) {
+                              const char thousands_separator, const bool strict_boolean) {
 	if (is_null) {
 		return true;
 	}
@@ -172,7 +174,7 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN: {
 		bool dummy_value;
-		return TryCastStringBool(value_ptr, value_size, dummy_value, true);
+		return TryCastStringBool(value_ptr, value_size, dummy_value, strict_boolean);
 	}
 	case LogicalTypeId::TINYINT: {
 		int8_t dummy_value;

@@ -1,0 +1,8 @@
+# name: benchmark/micro/compression/bitpacking/bitpacking_select_clustered_bigint.benchmark
+# description: Select the first and last 32 rows per vector from 20-bit BIGINTs
+# group: [bitpacking]
+
+template benchmark/micro/compression/bitpacking/bitpacking_select.benchmark.in
+COLUMN=v20
+SELECTION=clustered
+EXPECTED=267262885888

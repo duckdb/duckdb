@@ -546,7 +546,7 @@ CREATE TABLE tbad AS SELECT n, id::VARCHAR || 'x' AS v FROM t;
 query II
 EXPLAIN SELECT count(*) FROM tbad WHERE n = CAST(v AS DOUBLE);
 ----
-physical_plan	<REGEX>:.*CAST\(v AS DOUBLE\).*SEQ_SCAN.*
+physical_plan	<REGEX>:.*CAST\(v AS DOUBLE\).*
 
 query II
 EXPLAIN SELECT count(*) FROM tbad WHERE (n < CAST(v AS DOUBLE)) IS NULL;

@@ -25,18 +25,22 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalRecursiveCTE &op) {
 	// Create the working_table that the PhysicalRecursiveCTE will use for evaluation.
 	const auto &working_types = !op.key_targets.empty() && !op.union_all ? op.types : op.internal_types;
 	auto working_table = make_shared_ptr<ColumnDataCollection>(context, working_types);
+	if (op.key_targets.empty()) {
+		// rows carried or grown across iterations reference their large list children instead of copying them
+		working_table->EnableSharedListChildren();
+	}
 
 	// Add the ColumnDataCollection to the context of this PhysicalPlanGenerator
 	recursive_cte_tables[op.table_index] = working_table;
 
-	auto &left = CreatePlan(*op.children[0]);
+	auto &left = CreatePlanRecursive(*op.children[0]);
 
 	// If the logical operator has no key targets, then we create a normal recursive CTE operator.
 	if (op.key_targets.empty()) {
 		auto recurring_table = make_shared_ptr<ColumnDataCollection>(context, op.types);
 		recurring_cte_tables[op.table_index] = recurring_table;
 		planning_recursive_cte_depth++;
-		auto &right = CreatePlan(*op.children[1]);
+		auto &right = CreatePlanRecursive(*op.children[1]);
 		planning_recursive_cte_depth--;
 		auto &cte = Make<PhysicalRecursiveCTE>(op.ctename, op.table_index, op.types,
 		                                       op.union_all ? RecursiveCTEMode::UNION_ALL : RecursiveCTEMode::UNION,
@@ -156,7 +160,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalRecursiveCTE &op) {
 	}
 
 	planning_recursive_cte_depth++;
-	auto &right = CreatePlan(*op.children[1]);
+	auto &right = CreatePlanRecursive(*op.children[1]);
 	planning_recursive_cte_depth--;
 	auto &cte = Make<PhysicalRecursiveCTE>(op.ctename, op.table_index, op.types,
 	                                       op.union_all ? RecursiveCTEMode::KEY_UNION_ALL : RecursiveCTEMode::KEY_UNION,

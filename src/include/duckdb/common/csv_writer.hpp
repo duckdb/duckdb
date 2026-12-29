@@ -11,7 +11,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
-#include "duckdb/common/query_context.hpp"
+#include "duckdb/main/context.hpp"
 
 namespace duckdb {
 class AsyncFileWriter;
@@ -49,11 +49,14 @@ struct CSVWriterState {
 	void Reset() {
 		stream->Rewind();
 		written_anything = false;
+		rows_buffered = 0;
 	}
 
 	idx_t flush_size;
 	unique_ptr<MemoryStream> stream;
 	bool written_anything = false;
+	//! Rows in the stream that have not been flushed yet
+	idx_t rows_buffered = 0;
 
 	bool require_manual_flush = false;
 };
@@ -64,10 +67,13 @@ public:
 	CSVWriter(WriteStream &stream, vector<Identifier> name_list, bool shared = true);
 	//! Create a CSVWriter with the full set of options that writes to a (non-owned) AsyncFileWriter
 	CSVWriter(const CSVReaderOptions &options, AsyncFileWriter &file_writer, bool shared = true);
+	//! Create a CSVWriter that writes to a stream (e.g. a compressed stream) over a (non-owned) AsyncFileWriter
+	CSVWriter(const CSVReaderOptions &options, AsyncFileWriter &file_writer, WriteStream &stream, bool shared = true);
 
 	//! Create a CSVWriter that writes to a file
 	CSVWriter(const CSVReaderOptions &options, FileSystem &fs, const string &file_path, FileCompressionType compression,
-	          QueryContext context = QueryContext(), bool shared = true);
+	          Context &context, bool shared = true);
+
 	~CSVWriter();
 
 	//! Writes header and prefix if necessary
@@ -98,6 +104,8 @@ public:
 	vector<unique_ptr<Expression>> string_casts;
 
 	idx_t BytesWritten();
+	//! The number of data rows flushed to the output (excludes the header)
+	idx_t RowsWritten();
 
 	//! BytesWritten + OriginalSize;
 	idx_t FileSize();
@@ -133,6 +141,7 @@ protected:
 	WriteStream &write_stream;
 
 	idx_t bytes_written = 0;
+	idx_t rows_written = 0;
 
 	bool should_initialize;
 

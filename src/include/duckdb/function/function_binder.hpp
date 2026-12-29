@@ -8,15 +8,21 @@
 
 #pragma once
 
+#include "duckdb/parser/group_by_node.hpp"
 #include "duckdb/function/function.hpp"
-#include "duckdb/function/scalar_function.hpp"
-#include "duckdb/function/aggregate_function.hpp"
-#include "duckdb/function/window_function.hpp"
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
+#include "duckdb/function/aggregate_function_decl.hpp"
+#include "duckdb/function/window_function_decl.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
+#include "duckdb/function/aggregate_function_set.hpp"
+#include "duckdb/function/table_function_set.hpp"
+#include "duckdb/function/pragma_function_set.hpp"
+#include "duckdb/function/window_function_set.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/enums/order_type.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/query_location.hpp"
+#include "duckdb/planner/expression.hpp"
 
 #include <variant>
 
@@ -399,7 +405,9 @@ public:
 	ClientContext &context;
 	//! The fixed limit of the DECIMAL widths a bind outside of a query constructs, if any
 	optional_ptr<const DecimalWidthLimit> decimal_width_limit;
-	//! Set when the arguments were bound before, so their collations are not pushed again
+	//! Set when the arguments were bound before. A scalar function keeps the collations of that bind: its arguments
+	//! hold their collation keys already, so no collation is derived from the argument types again. The bind
+	//! callback of an aggregate applies the collations its argument types state, but not the default collation
 	bool arguments_collated = false;
 
 public:

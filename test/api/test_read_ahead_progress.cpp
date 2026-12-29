@@ -1,9 +1,11 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/parallel/scan_read_ahead.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 using namespace std;
@@ -37,7 +39,7 @@ TEST_CASE("Parquet read-ahead supports a schema supplied without binding a file"
 		REQUIRE_FALSE(data.options.schema_bind_data);
 		REQUIRE(bind_data.union_readers.empty());
 	}
-	REQUIRE(bind_data.interface->SupportsReadAhead(bind_data));
+	REQUIRE(bind_data.interface->GetReadAheadType(bind_data) != MultiFileReadAhead::NONE);
 	auto result = con.Query(query);
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 10000);
@@ -125,7 +127,7 @@ TEST_CASE("Automatic read-ahead grows its backlog within the memory budget", "[a
 	struct JobState {};
 	const idx_t job_count = 32;
 	idx_t produced = 0;
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		if (produced == job_count) {
 			return nullptr;
 		}
@@ -177,7 +179,7 @@ TEST_CASE("An exhausted read-ahead scan returns its memory reservation", "[api]"
 	struct JobState {};
 	const idx_t job_count = 8;
 	idx_t produced = 0;
-	auto produce = [&](duckdb::vector<duckdb::unique_ptr<AsyncTask>> &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		if (produced == job_count) {
 			return nullptr;
 		}

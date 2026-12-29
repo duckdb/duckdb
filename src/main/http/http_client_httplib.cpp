@@ -1,9 +1,13 @@
 #include "duckdb/main/http/http_util.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb_static_extension.h"
 
+// vendored code with statics we do not control
+DUCKDB_ALLOW_STATIC_LIFETIME_BEGIN
 #include "httplib.hpp"
+DUCKDB_ALLOW_STATIC_LIFETIME_END
 
 #if defined(DUCKDB_DISABLE_BUILTIN_HTTPLIB) || defined(DISABLE_DUCKDB_REMOTE_INSTALL) ||                               \
     defined(DUCKDB_DISABLE_EXTENSION_LOAD)
@@ -26,6 +30,7 @@ public:
 		client = make_uniq<duckdb_httplib::Client>(proto_host_port);
 		Initialize(http_params);
 	}
+
 	void Initialize(HTTPParams &http_params) override {
 		auto sec = static_cast<time_t>(http_params.timeout);
 		auto usec = static_cast<time_t>(http_params.timeout_usec);
@@ -45,22 +50,31 @@ public:
 			}
 		}
 	}
+
 	unique_ptr<HTTPResponse> Get(GetRequestInfo &info) override {
 		duckdb_httplib::Headers headers(info.headers.begin(), info.headers.end());
-		if (!info.response_handler && !info.content_handler) {
-			return TransformResult(client->Get(info.path, headers));
-		} else {
-			return TransformResult(client->Get(
-			    info.path, headers,
-			    [&](const duckdb_httplib::Response &response) {
-				    auto http_response = TransformResponse(response);
-				    return info.response_handler(*http_response);
-			    },
-			    [&](const char *data, size_t data_length) {
-				    return info.content_handler(const_data_ptr_cast(data), data_length);
-			    }));
+		bool delivery_stopped = false;
+		auto result = client->Get(
+		    info.path, headers,
+		    [&](const duckdb_httplib::Response &response) {
+			    delivery_stopped = !info.OnResponseHeaders(TransformResponse(response));
+			    return !delivery_stopped;
+		    },
+		    [&](const char *data, size_t data_length) {
+			    delivery_stopped = !info.OnResponseContent(const_data_ptr_cast(data), data_length);
+			    return !delivery_stopped;
+		    });
+		auto error = result.error();
+		if (delivery_stopped && error == duckdb_httplib::Error::Canceled) {
+			// Only cancellation caused by our delivery stop is not a transport failure.
+			error = duckdb_httplib::Error::Success;
 		}
+		if (error == duckdb_httplib::Error::Success) {
+			return info.FinalizeResponse();
+		}
+		return info.FinalizeResponse({ClassifyRequestError(error), to_string(error)});
 	}
+
 	unique_ptr<HTTPResponse> Put(PutRequestInfo &info) override {
 		throw NotImplementedException("PUT request not implemented");
 	}
@@ -87,7 +101,6 @@ private:
 	unique_ptr<HTTPResponse> TransformResponse(const duckdb_httplib::Response &response) {
 		auto status_code = HTTPUtil::ToStatusCode(response.status);
 		auto result = make_uniq<HTTPResponse>(status_code);
-		result->body = response.body;
 		result->reason = response.reason;
 		for (auto &entry : response.headers) {
 			result->headers.Append(entry.first, entry.second);
@@ -95,14 +108,24 @@ private:
 		return result;
 	}
 
-	unique_ptr<HTTPResponse> TransformResult(const duckdb_httplib::Result &res) {
-		if (res.error() == duckdb_httplib::Error::Success) {
-			auto &response = res.value();
-			return TransformResponse(response);
-		} else {
-			auto result = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			result->request_error = to_string(res.error());
-			return result;
+	static HTTPRequestErrorType ClassifyRequestError(duckdb_httplib::Error error) {
+		switch (error) {
+		case duckdb_httplib::Error::Success:
+			return HTTPRequestErrorType::NONE;
+		case duckdb_httplib::Error::ConnectionTimeout:
+		case duckdb_httplib::Error::Timeout:
+			return HTTPRequestErrorType::TIMEOUT;
+		case duckdb_httplib::Error::Connection:
+		case duckdb_httplib::Error::ProxyConnection:
+			return HTTPRequestErrorType::CONNECT;
+		case duckdb_httplib::Error::SSLConnection:
+		case duckdb_httplib::Error::SSLServerVerification:
+		case duckdb_httplib::Error::SSLServerHostnameVerification:
+			return HTTPRequestErrorType::TLS;
+		case duckdb_httplib::Error::ConnectionClosed:
+			return HTTPRequestErrorType::TRANSPORT;
+		default:
+			return HTTPRequestErrorType::UNKNOWN;
 		}
 	}
 };

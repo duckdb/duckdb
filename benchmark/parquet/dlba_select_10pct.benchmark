@@ -1,0 +1,11 @@
+# name: benchmark/parquet/dlba_select_10pct.benchmark
+# description: Full-read fallback for delta-length strings at 10% selectivity
+# group: [parquet]
+
+include benchmark/parquet/delta_scan_load.benchmark.in
+
+run
+SELECT count(*), sum(strlen(s)) FROM '${BENCHMARK_DIR}/parquet_delta_scan_10m.parquet' WHERE k < 100;
+
+result II
+1000000	70888790

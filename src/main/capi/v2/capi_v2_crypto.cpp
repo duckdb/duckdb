@@ -2,6 +2,7 @@
 
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/main/config.hpp"
 
 namespace duckdb::capiv2 {
@@ -208,8 +209,8 @@ public:
 		if (!callbacks.random) {
 			throw InvalidInputException("The random callback must be set for the crypto provider.");
 		}
-		static mutex registration_lock;
-		lock_guard<mutex> guard(registration_lock);
+		static NoDestructor<mutex> registration_lock;
+		lock_guard<mutex> guard(*registration_lock);
 		auto &config = DBConfig::GetConfig(target);
 		if (config.encryption_util) {
 			throw InvalidInputException("A crypto provider is already registered on this database.");

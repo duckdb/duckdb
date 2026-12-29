@@ -1,0 +1,32 @@
+# name: benchmark/micro/optimizer/cte_join_filter_targets_planning.benchmark
+# description: Plan 128 recursive CTE domains restricted by one shared key source
+# group: [optimizer]
+
+name CTE Join Filter Targets Planning
+group micro
+subgroup optimizer
+
+load
+CREATE TABLE person AS SELECT i AS id, i IN (3, 17, 51) AS selected FROM range(1000) t(i);
+CREATE MACRO walk(steps) AS TABLE
+    SELECT i.id, r.x
+    FROM person i, LATERAL (
+        WITH RECURSIVE walk(x) USING KEY(x) AS (
+            SELECT i.id
+            UNION
+            SELECT x + 1 FROM walk WHERE x < i.id + steps
+        )
+        SELECT max(x) AS x FROM walk
+    ) r;
+SET VARIABLE cte_join_filter_sql = (
+    SELECT 'WITH chosen AS MATERIALIZED (SELECT id FROM person WHERE selected) '
+        || 'SELECT sum(n), sum(x) FROM ('
+        || string_agg(format(
+            'SELECT count(*) n, sum(q.x) x FROM chosen o JOIN walk({}) q ON o.id = q.id',
+            i + 2), ' UNION ALL ' ORDER BY i)
+        || ') branches'
+    FROM range(128) t(i)
+);
+
+run
+PREPARE cte_join_filter_targets AS FROM query(getvariable('cte_join_filter_sql'));

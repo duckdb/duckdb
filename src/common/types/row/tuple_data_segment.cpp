@@ -80,6 +80,8 @@ void TupleDataChunk::MergeLastChunkPart(TupleDataSegment &segment) {
 		if (segment.chunk_parts.size() == part_ids.End()) {
 			// Can only remove if the part we're merging was the last added chunk part
 			// If not, we just leave it there (no chunk will reference it anyway)
+			D_ASSERT(!segment.spare_chunk_part);
+			segment.spare_chunk_part = std::move(segment.chunk_parts.back());
 			segment.chunk_parts.pop_back();
 		}
 		part_ids.DecrementMax();
@@ -87,11 +89,13 @@ void TupleDataChunk::MergeLastChunkPart(TupleDataSegment &segment) {
 	}
 
 	if (last.heap_block_index == second_to_last.heap_block_index &&
-	    last.heap_block_offset == second_to_last.heap_block_index + second_to_last.total_heap_size &&
+	    last.heap_block_offset == second_to_last.heap_block_offset + second_to_last.total_heap_size &&
 	    last.base_heap_ptr == second_to_last.base_heap_ptr) { // There is a heap and it aligns - merge
 		second_to_last.total_heap_size += last.total_heap_size;
 		second_to_last.count += last.count;
 		if (segment.chunk_parts.size() == part_ids.End()) {
+			D_ASSERT(!segment.spare_chunk_part);
+			segment.spare_chunk_part = std::move(segment.chunk_parts.back());
 			segment.chunk_parts.pop_back(); // Same as above
 		}
 		part_ids.DecrementMax();
@@ -124,6 +128,7 @@ void TupleDataSegment::Reset() {
 	// (actual BufferHandles are in the TupleDataPinState, not here).  Unpin() safely clears them.
 	Unpin();
 	// chunk/chunk_part destructors are trivial (only POD fields), so clear is cheap.
+	spare_chunk_part.reset();
 	chunks.clear();
 	chunk_parts.clear();
 }

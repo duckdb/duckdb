@@ -1,0 +1,19 @@
+# name: test/parquet/parquet_empty_column_name.test
+# description: An empty column name survives a Parquet round trip
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (SELECT 1 AS "", 'v' AS b) TO '{TEST_DIR}/empty_column_name.parquet';
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM '{TEST_DIR}/empty_column_name.parquet');
+----
+(empty)
+b
+
+query IT
+SELECT "", b FROM '{TEST_DIR}/empty_column_name.parquet';
+----
+1	v

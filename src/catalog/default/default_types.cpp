@@ -10,7 +10,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/types/geometry_crs.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/function/type_constructor.hpp"
 
@@ -246,9 +246,8 @@ LogicalType BindStructType(BindLogicalTypeInput &input) {
 	children.reserve(arguments.size());
 
 	for (auto &arg : arguments) {
-		children.emplace_back(Identifier(arg.GetName()), TypeValue::GetType(arg.GetValue()));
+		children.emplace_back(arg.GetName().AsSet(), TypeValue::GetType(arg.GetValue()));
 	}
-
 	return LogicalType::STRUCT(std::move(children));
 }
 
@@ -308,7 +307,7 @@ LogicalType BindUnionType(BindLogicalTypeInput &input) {
 
 	child_list_t<LogicalType> children;
 	for (auto &arg : arguments) {
-		children.emplace_back(arg.GetName(), TypeValue::GetType(arg.GetValue()));
+		children.emplace_back(arg.GetName().AsSet(), TypeValue::GetType(arg.GetValue()));
 	}
 
 	return LogicalType::UNION(std::move(children));
@@ -354,8 +353,8 @@ static LogicalType BindGeoType(BindLogicalTypeInput &input, bool geography) {
 	auto &crs = StringValue::Get(input.modifiers[0].GetValue());
 
 	if (!input.context) {
-		throw BinderException(input.query_location, "Cannot create %s type with coordinate system without a connection",
-		                      type_name);
+		// identifying the coordinate system needs the catalog, so TryDefaultBind keeps the type unbound
+		return LogicalType::INVALID;
 	}
 
 	const auto crs_result = CoordinateReferenceSystem::TryIdentify(*input.context, crs);
@@ -540,15 +539,10 @@ LogicalTypeId DefaultTypeGenerator::GetDefaultType(const Identifier &name) {
 	return LogicalType::INVALID;
 }
 
-LogicalType DefaultTypeGenerator::TryDefaultBind(const string &name, const vector<pair<string, Value>> &params) {
+LogicalType DefaultTypeGenerator::TryDefaultBind(const string &name, const vector<TypeArgument> &args) {
 	auto entry = TryGetDefaultTypeEntry(Identifier(name));
 	if (!entry) {
 		return LogicalTypeId::INVALID;
-	}
-
-	vector<TypeArgument> args;
-	for (auto &param : params) {
-		args.emplace_back(param.first, param.second);
 	}
 
 	// no context is available here, so only the built-in types are reachable

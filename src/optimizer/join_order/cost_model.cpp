@@ -3,7 +3,7 @@
 #include "duckdb/optimizer/join_order/join_order_operator.hpp"
 #include "duckdb/optimizer/join_order/relation_manager.hpp"
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
 namespace duckdb {
@@ -87,7 +87,7 @@ void CostModel::UpdateBuildMemory(DPJoinNode &result, const DPJoinNode &left, co
 	    left_properties.build.correlation_sensitive || right_properties.build.correlation_sensitive;
 	properties.build.repeatable = left_properties.build.repeatable && right_properties.build.repeatable;
 	for (auto &predicate : result.predicates) {
-		properties.build.repeatable &= !predicate.get().GetFilter().filter->IsVolatile();
+		properties.build.repeatable &= !predicate.get().IsVolatile();
 	}
 	if (!recursive_relations) {
 		return;

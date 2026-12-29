@@ -34,6 +34,8 @@ public:
 	                        idx_t end_row) override;
 	void InitializeScan(ColumnScanState &state) override;
 	void InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx) override;
+	FilterPropagateResult CheckZonemap(ColumnScanState &state, const ScanFilter &filter,
+	                                   optional_idx &checked_end) override;
 
 	idx_t Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
 	           idx_t scan_count) override;
@@ -66,7 +68,7 @@ public:
 	PersistentColumnData Serialize() override;
 	void InitializeColumn(PersistentColumnData &column_data, BaseStatistics &target_stats) override;
 
-	void GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<idx_t> col_path,
+	void GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<idx_t> col_path,
 	                          vector<ColumnSegmentInfo> &result, const ColumnSegmentInfoScanOptions &options) override;
 
 	void Verify(RowGroup &parent) override;

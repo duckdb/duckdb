@@ -1,0 +1,121 @@
+# name: test/sql/parser/recovery_rules/behaviour.test
+# description: How recovery rules are chosen, what they may print, and where they must stay silent
+# group: [recovery_rules]
+
+statement ok
+CREATE TABLE t(a INTEGER, b INTEGER);
+
+statement ok
+CREATE TABLE t2(a INTEGER, b INTEGER);
+
+# the words of a recovery rule are not keywords: they stay usable as names
+statement ok
+CREATE TABLE top(minus INTEGER, dsc INTEGER, tran INTEGER);
+
+statement ok
+SELECT top.minus, dsc, tran FROM top
+
+# a recovery rule never makes a statement valid
+statement error
+SELECT TOP 10 * FROM t
+----
+<REGEX>:(?s).*syntax error at or near "TOP"\nTOP is not supported: LIMIT at the end of the query limits the number of rows; .*\n\nLINE \d+:.*
+
+# {name} in a replacement is the text that the element of that name matched
+statement error
+SELECT * FROM t LIMIT 5, 10
+----
+LIMIT offset, count is not supported: the offset follows the count, after OFFSET, write LIMIT 10 OFFSET 5
+
+# a rule without a replacement describes the mistake: no text of the statement is repeated in the message
+statement error
+SELECT a FROM t WHERE a BETWEEN b + 1, 2 * b
+----
+the bounds of BETWEEN are joined by AND: BETWEEN lower AND upper
+
+# of the rules that apply, the one that matched the most tokens wins
+statement error
+SELECT TOP 10 PERCENT a FROM t
+----
+TOP ... PERCENT is not supported: LIMIT n% at the end of the query limits the share of rows, and rounds a fraction of a row down where TOP ... PERCENT rounds it up
+
+statement error
+SELECT TOP 10 WITH TIES a FROM t ORDER BY a
+----
+TOP ... WITH TIES is not supported
+
+# a rule only applies when its span contains the token the parser failed on
+statement error
+SELECT a FROM t GROUP BY a HAVING count(*) > 1 ORDER BY
+----
+<REGEX>:(?s).*syntax error at end of input\nThe statement is incomplete\. Expected one of: "ALL", an expression\n\nLINE \d+:.*
+
+# a token that is written twice is reported before any recovery rule
+statement error
+CREATE TABLE IF IF NOT EXISTS t3(a INTEGER)
+----
+Unexpected "IF"
+
+statement error
+CREATE TABLE t3 AS SELECT SELECT 1
+----
+Unexpected "SELECT"
+
+# fallback rules come after the generic repairs
+statement error
+SELECT a FROM t WHERE b > 1 ODRER BY a
+----
+Did you mean "ORDER"?
+
+statement error
+SELECT 1 SELECT 2
+----
+two statements must be separated by a semicolon (;)
+
+# where the user has to choose between two meanings, the message names both and no fix is suggested
+statement error
+SELECT a, count(*) FROM t GROUP BY a WHERE b > 1
+----
+WHERE filters rows and comes before GROUP BY; a condition on the groups, such as one on an aggregate, goes in HAVING, after GROUP BY
+
+statement error
+INSERT INTO t VALUES 1, 2
+----
+VALUES (1), (2) is two rows of one column, VALUES (1, 2) is one row of two columns
+
+statement error
+SELECT * FROM t LEFT INNER JOIN t2 ON t.a = t2.a
+----
+LEFT and INNER contradict each other: use LEFT JOIN or INNER JOIN
+
+# Places where a rule looks close but must not fire are checked in test/api/test_grammar_extension.cpp, which can
+# see that an error carries no recovery rule. Here: the hints that such statements get instead.
+# IS in COMMENT ON is not a comparison
+statement error
+COMMENT ON TABLE t IS 1337
+----
+Expected "NULL"
+
+# a comma followed by ON outside of FROM is not a comma join
+statement error
+SELECT a FROM t ORDER BY a, b ON
+----
+<REGEX>:(?s).*syntax error at or near "ON"\n\nLINE \d+:.*
+
+# a misspelled keyword is named, not split into a keyword and a name
+statement error
+SELECT * FROM t WHERE a = 1 ORDR
+----
+"ORDR" is not a keyword here; "ORDER" is spelled alike
+
+# what a rule requires behind the part it replaces (`&` in its span), here the end of the statement or its semicolon,
+# is not replaced (the suggested statement is checked in test/api/test_grammar_extension.cpp)
+statement error
+SELECT a FROM t WHERE a IS NULL NOT;
+----
+<REGEX>:(?s).*in a test for NULL the negation comes before NULL, write NOT NULL\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WHERE a IS NULL NOT ; SELECT 2
+----
+<REGEX>:(?s).*in a test for NULL the negation comes before NULL, write NOT NULL\n\nLINE 1:.*

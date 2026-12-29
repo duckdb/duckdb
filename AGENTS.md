@@ -33,6 +33,25 @@ build/reldebug/test/unittest "*"
 
 It is recommended to use `make reldebug` and `build/reldebug/test/unittest` unless a good reason exists to use the debug build - the debug build is much slower than the reldebug build.
 
+### Testing Exceptions
+
+Do not rely on DuckDB exception C++ types in tests: their RTTI identities are not stable across dynamic shared object boundaries. Avoid typed `catch` clauses and `REQUIRE_THROWS_AS` / `CHECK_THROWS_AS` with DuckDB exception classes. Assert that an operation throws and match a stable substring of its message instead:
+
+```cpp
+REQUIRE_THROWS_WITH(operation(), Catch::Contains("specific error message"));
+```
+
+When the error category also matters, use `ExceptionMatches` from `test_exception_matcher.hpp` with `std::exception`. This checks the serialized error category without relying on DuckDB exception RTTI:
+
+```cpp
+REQUIRE_THROWS_MATCHES(operation(), std::exception,
+                      ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("specific error message")));
+```
+
+Keep manual catches for handling errors, cleanup, or inspecting structured error data, rather than just asserting that an operation throws.
+
+When injecting allocation failures that DuckDB catches internally, return `nullptr` from the allocation callback and let DuckDB's allocator throw the exception. This keeps the throw and its typed catch in the same shared object.
+
 ### Debugging with LLDB
 
 Before using LLDB to investigate DuckDB code or a failing sqllogictest, or modifying the LLDB helpers, read [scripts/lldb/AGENTS.md](scripts/lldb/AGENTS.md). It covers SQL-aware breakpoints, smart-pointer and array printing, and stepping past wrapper checks.
@@ -266,6 +285,13 @@ DUCKDB_EXTENSIONS='json;icu' make
 - `optional_ptr<T>` for nullable references, `reference<T>` for non-nullable references
 - Never use raw pointers
 
+### Static Lifetimes
+- Queries can still run on other threads while the process exits, so a static with a destructor can be used after it was destroyed
+- First-party code must not need an exit-time destructor or a global constructor: clang `-Wexit-time-destructors -Wglobal-constructors`, enabled with `-DSTATIC_LIFETIME_WARNINGS=1` (CI's `tidy-check` does this)
+- Prefer trivially destructible statics: constexpr data, enums, `static constexpr` arrays of `const char *`; `StaticStringSet` / `StaticStringMap` (`duckdb/common/static_string_table.hpp`) look up in them without a static set or map
+- Otherwise use a function-local `static NoDestructor<T>` (`duckdb/common/no_destructor.hpp`)
+- Only where a destructor must run (`thread_local` cleanup) or a constructor must run before `main`, wrap the declaration in `DUCKDB_ALLOW_STATIC_LIFETIME_BEGIN/END` and say why
+
 ### Type System
 - `LogicalType` - Abstract data type representation
 - Type promotion rules in `src/function/cast_rules.cpp`
@@ -398,7 +424,7 @@ random access (`writer[idx] = value`, `writer.SetInvalid(idx)`).
 - Lines should not exceed 120 columns (run formatter)
 - Use `[u]int(8|16|32|64)_t` instead of `int`, `long`, etc.
 - Use `idx_t` instead of `size_t` for offsets/indices/counts
-- Use `const` references for non-trivial objects
+- Use `const` references to borrow non-trivial objects; follow the [ownership conventions](CONTRIBUTING.md#c-guidelines) when taking ownership
 - Use C++11 range-based for loops when possible
 - Always use braces for if statements and loops
 - Never use `const_cast`

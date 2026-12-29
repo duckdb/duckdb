@@ -1,0 +1,13 @@
+diff --git a/src/planning/pruning/iceberg_table_filter.cpp b/src/planning/pruning/iceberg_table_filter.cpp
+index 4924f0ed..f7c20042 100644
+--- a/src/planning/pruning/iceberg_table_filter.cpp
++++ b/src/planning/pruning/iceberg_table_filter.cpp
+@@ -153,7 +153,7 @@ bool IcebergTableFilters::FiltersEqual(const ExpressionFilter &left, const Expre
+ 	if (left.Equals(right)) {
+ 		return true;
+ 	}
+-	if (left.column_indexes != right.column_indexes) {
++	if (left.GetColumnIndexes() != right.GetColumnIndexes()) {
+ 		return false;
+ 	}
+ 	// Loadable extensions can have their own copies of DuckDB's optional-filter callbacks.

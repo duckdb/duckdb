@@ -44,6 +44,7 @@
 #endif
 
 #include <stdlib.h>
+#include <optional>
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/main/statement_iterator.hpp"
@@ -67,15 +68,13 @@
 #include "shell_progress_bar.hpp"
 #include "shell_prompt.hpp"
 #include "highlighting.hpp"
-#ifdef SHELL_INLINE_AUTOCOMPLETE
-#include "autocomplete_extension.hpp"
-#endif
 #include "shell_extension.hpp"
 #include <ctype.h>
 #include <algorithm>
 
 #if !defined(_WIN32) && !defined(WIN32)
 #include <signal.h>
+#include <sys/wait.h>
 #if !defined(__RTP__) && !defined(_WRS_KERNEL)
 #include <pwd.h>
 #endif
@@ -200,8 +199,8 @@ struct rusage {
 #endif
 
 /* Saved resource information for the beginning of an operation */
-static struct rusage sBegin;     /* CPU time at start */
-static duckdb::TimePoint tBegin; /* Monotonic time at start */
+static struct rusage sBegin;                    /* CPU time at start */
+static std::optional<duckdb::TimePoint> tBegin; /* Monotonic time at start */
 
 /*
 ** Begin timing an operation
@@ -225,7 +224,7 @@ static void endTimer(void) {
 	if (enableTimer) {
 		struct rusage sEnd;
 		getrusage(RUSAGE_SELF, &sEnd);
-		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin.ElapsedSeconds(),
+		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin->ElapsedSeconds(),
 		       timeDiff(&sBegin.ru_utime, &sEnd.ru_utime), timeDiff(&sBegin.ru_stime, &sEnd.ru_stime));
 	}
 }
@@ -240,7 +239,7 @@ static void endTimer(void) {
 static HANDLE hProcess;
 static FILETIME ftKernelBegin;
 static FILETIME ftUserBegin;
-static duckdb::TimePoint tBegin;
+static std::optional<duckdb::TimePoint> tBegin;
 typedef BOOL(WINAPI *GETPROCTIMES)(HANDLE, LPFILETIME, LPFILETIME, LPFILETIME, LPFILETIME);
 static GETPROCTIMES getProcessTimesAddr = NULL;
 
@@ -298,7 +297,7 @@ static void endTimer(void) {
 	if (enableTimer && getProcessTimesAddr) {
 		FILETIME ftCreation, ftExit, ftKernelEnd, ftUserEnd;
 		getProcessTimesAddr(hProcess, &ftCreation, &ftExit, &ftKernelEnd, &ftUserEnd);
-		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin.ElapsedSeconds(),
+		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin->ElapsedSeconds(),
 		       timeDiff(&ftUserBegin, &ftUserEnd), timeDiff(&ftKernelBegin, &ftKernelEnd));
 	}
 }
@@ -336,15 +335,6 @@ bool ShellState::HighlightResults() const {
 	}
 	return highlight_results == OptionType::ON;
 }
-
-/* Used with ShellState::EvaluateSQL to indicate special result states */
-const string EVAL_SQL_ERROR = "#ERROR#:";
-const string EVAL_SQL_NOT_A_QUERY = "#NOT A QUERY#";
-const string EVAL_SQL_NO_RESULT = "#NO RESULT#";
-const string EVAL_SQL_TOO_MANY_ROWS = "#TOO MANY ROWS#";
-const string EVAL_SQL_TOO_MANY_COLUMNS = "#TOO MANY COLUMNS#";
-const string EVAL_SQL_NULL = "#NULL#";
-const string EVAL_SQL_EMPTY = "#EMPTY#";
 
 void ShellState::Print(PrintOutput output, const char *str, idx_t len) {
 	if (seenInterrupt) {
@@ -500,6 +490,11 @@ int ShellState::RunInitialCommand(const char *sql, bool bail) {
 		if (rc && bail) {
 			return rc == 2 ? false : rc;
 		}
+	} else if (sql[0] == '!') {
+		rc = RunSystemCommand(sql + 1);
+		if (rc && bail) {
+			return rc;
+		}
 	} else {
 		string zErrMsg;
 		BEGIN_TIMER;
@@ -509,6 +504,33 @@ int ShellState::RunInitialCommand(const char *sql, bool bail) {
 			return 1;
 		}
 	}
+	return 0;
+}
+
+int ShellState::RunSystemCommand(const string &command) {
+	if (safe_mode) {
+		Print(PrintOutput::STDERR, "!/.shell/.system cannot be used in -safe mode\n");
+		return 1;
+	}
+	string cmd = command;
+	StringUtil::Trim(cmd);
+	if (cmd.empty()) {
+		PrintDatabaseError("Invalid Command Error: Invalid usage of command '!'\n\nUsage: '!CMD ARGS...'");
+		return 1;
+	}
+	// flush pending output so it is not interleaved with the output of the command
+	fflush(out);
+	fflush(stdout);
+	int status = system(cmd.c_str());
+#if !defined(_WIN32) && !defined(WIN32)
+	if (WIFEXITED(status)) {
+		status = WEXITSTATUS(status);
+	}
+#endif
+	if (status) {
+		PrintF(PrintOutput::STDERR, "System command returns %d\n", status);
+	}
+	// a failing command is reported but, like .shell, does not count as a shell error
 	return 0;
 }
 
@@ -641,7 +663,6 @@ static int hexDigitValue(char c) {
 ** Interpret zArg as an integer value, possibly with suffixes.
 */
 int64_t ShellState::StringToInt(const string &arg) {
-	int64_t v = 0;
 	static const struct {
 		const char *zSuffix;
 		int iMult;
@@ -659,26 +680,39 @@ int64_t ShellState::StringToInt(const string &arg) {
 	} else if (zArg[0] == '+') {
 		zArg++;
 	}
+	// the magnitude, which also holds that of the minimum of int64_t
+	uint64_t magnitude = 0;
+	const uint64_t limit =
+	    isNeg ? uint64_t(duckdb::NumericLimits<int64_t>::Maximum()) + 1 : duckdb::NumericLimits<int64_t>::Maximum();
+	auto append_digit = [&](uint64_t base, uint64_t digit) {
+		if (magnitude > (limit - digit) / base) {
+			throw duckdb::InvalidInputException("The number \"%s\" is out of range", arg);
+		}
+		magnitude = magnitude * base + digit;
+	};
 	if (zArg[0] == '0' && zArg[1] == 'x') {
 		int x;
 		zArg += 2;
 		while ((x = hexDigitValue(zArg[0])) >= 0) {
-			v = (v << 4) + x;
+			append_digit(16, uint64_t(x));
 			zArg++;
 		}
 	} else {
 		while (IsDigit(zArg[0])) {
-			v = v * 10 + zArg[0] - '0';
+			append_digit(10, uint64_t(zArg[0] - '0'));
 			zArg++;
 		}
 	}
 	for (i = 0; i < ArraySize(aMult); i++) {
 		if (StringUtil::CIEquals(aMult[i].zSuffix, zArg)) {
-			v *= aMult[i].iMult;
+			append_digit(uint64_t(aMult[i].iMult), 0);
 			break;
 		}
 	}
-	return isNeg ? -v : v;
+	if (isNeg) {
+		return magnitude == limit ? duckdb::NumericLimits<int64_t>::Minimum() : -int64_t(magnitude);
+	}
+	return int64_t(magnitude);
 }
 
 string ShellState::ModeToString(RenderMode mode) {
@@ -1319,9 +1353,6 @@ void ShellState::OpenDB(ShellOpenFlags flags) {
 			// no terminal to draw a progress bar on - print periodic progress lines to stderr instead
 			client_config.display_create_func = CreateAgentProgressBar;
 		}
-#ifdef SHELL_INLINE_AUTOCOMPLETE
-		db->LoadStaticExtension<duckdb::AutocompleteExtension>();
-#endif
 		db->LoadStaticExtension<duckdb::ShellExtension>();
 		// bare expressions / table names as statements - only in the CLI, so it is opt-in grammar
 		// appended rather than SET, so grammar extensions that activated themselves on this connection stay active
@@ -1460,7 +1491,8 @@ FILE *ShellState::OpenOutputFile(const char *zFile, int bTextMode) {
 	} else if (strcmp(zFile, "off") == 0) {
 		f = 0;
 	} else {
-		const string expanded_path = duckdb::FileSystem::ExpandPath(zFile, /*opener=*/nullptr);
+		const string expanded_path =
+		    duckdb::FileSystem::ExpandPathWithHome(zFile, duckdb::FileSystem::GetDefaultHomeDirectory());
 		f = fopen(expanded_path.c_str(), bTextMode ? "w" : "wb");
 		if (f == 0) {
 			PrintF(PrintOutput::STDERR, "Error: cannot open \"%s\"\n", zFile);
@@ -2484,12 +2516,13 @@ MetadataResult ShellState::DisplayManual(const vector<string> &args) {
 
 	// each part is used directly as a case-insensitive LIKE pattern: a plain word matches exactly,
 	// while wildcards ("%abs") are honored. A pattern may resolve to several distinct functions - each
-	// is rendered as its own manual entry
+	// is rendered as its own manual entry. Copy functions (COPY ... (FORMAT x)) have no SQL signature to
+	// document and are left out
 	auto prepared = con.Prepare(R"(
 SELECT function_name, function_type, return_type, parameters, parameter_types, varargs, description, examples,
        database_name, schema_name
 FROM duckdb_functions()
-WHERE database_name ILIKE ? AND schema_name ILIKE ? AND function_name ILIKE ?
+WHERE database_name ILIKE ? AND schema_name ILIKE ? AND function_name ILIKE ? AND function_type <> 'copy'
 ORDER BY function_name, function_type, database_name, schema_name, length(parameter_types), parameter_types)");
 	if (prepared->HasError()) {
 		PrintDatabaseError(prepared->GetError());
@@ -2525,7 +2558,7 @@ ORDER BY function_name, function_type, database_name, schema_name, length(parame
 SELECT name FROM (
   SELECT min(function_name) AS name, max(jaro_winkler_similarity(lower(function_name), lower(?))) AS score
   FROM duckdb_functions()
-  WHERE database_name ILIKE ? AND schema_name ILIKE ?
+  WHERE database_name ILIKE ? AND schema_name ILIKE ? AND function_type <> 'copy'
   GROUP BY lower(function_name)
 )
 WHERE score >= 0.7
@@ -2770,6 +2803,7 @@ MetadataResult ShellState::ToggleTimer(ShellState &state, const vector<string> &
 	if (args.size() < 2 || args.size() > 3) {
 		return MetadataResult::PRINT_USAGE;
 	}
+	auto enable_timer = state.StringToBool(args[1]);
 	if (args.size() == 3) {
 		auto digits = ShellState::StringToInt(args[2]);
 		if (digits < 0 || digits > 9) {
@@ -2778,7 +2812,7 @@ MetadataResult ShellState::ToggleTimer(ShellState &state, const vector<string> &
 		}
 		timerDigits = static_cast<int>(digits);
 	}
-	enableTimer = state.StringToBool(args[1]);
+	enableTimer = enable_timer;
 	if (enableTimer && !HAS_TIMER) {
 		state.PrintF(PrintOutput::STDERR, "Error: timer not available on this system.\n");
 		enableTimer = false;
@@ -3124,6 +3158,19 @@ int ShellState::ProcessInput(InputMode mode) {
 			}
 			continue;
 		}
+		if (zLine[0] == '!' && nSql == 0) {
+			// "!CMD ARGS..." runs CMD in the system shell
+			if (ShellHasFlag(ShellFlags::SHFLG_Echo)) {
+				printf("%s\n", zLine);
+			}
+			if (mode == InputMode::STANDARD) {
+				ShellAddHistory(zLine);
+			}
+			if (RunSystemCommand(zLine + 1)) {
+				errCnt++;
+			}
+			continue;
+		}
 		nLine = StringLength(zLine);
 		if (nSql + nLine + 2 >= nAlloc) {
 			nAlloc = nSql + nLine + 100;
@@ -3277,7 +3324,7 @@ static char *linenoise_format(const char *zLine) {
 	if (!state.conn) {
 		return nullptr;
 	}
-	if (zLine[0] == '.' || zLine[0] == '#' || zLine[0] == '\3') {
+	if (zLine[0] == '.' || zLine[0] == '#' || zLine[0] == '!' || zLine[0] == '\3') {
 		return nullptr;
 	}
 	try {
@@ -3312,7 +3359,7 @@ static void linenoise_completion(const char *zLine, linenoiseCompletions *lc) {
 			}
 			return;
 		}
-		if (zLine[0] == '#') {
+		if (zLine[0] == '#' || zLine[0] == '!') {
 			return;
 		}
 		auto zSql = StringUtil::Format("CALL sql_auto_complete(%s)", SQLString(zLine));
@@ -3676,7 +3723,9 @@ void ShellState::DetectDarkLightMode() {
 		return;
 	}
 	if (!stdout_is_console) {
-		// not printing to console - don't auto-detect
+		// not printing to console - don't auto-detect, messages on the console use the mixed palette
+		highlight_mode = HighlightMode::MIXED_MODE;
+		highlight.ToggleMode(HighlightMode::MIXED_MODE);
 		return;
 	}
 	// detect terminal colors
@@ -3691,6 +3740,7 @@ void ShellState::DetectDarkLightMode() {
 		highlight.ToggleMode(HighlightMode::LIGHT_MODE);
 	} else {
 		highlight_mode = HighlightMode::MIXED_MODE;
+		highlight.ToggleMode(HighlightMode::MIXED_MODE);
 	}
 #endif
 }
@@ -3906,6 +3956,11 @@ int RunShell(int argc, const char **argv) {
 				rc = data.DoMetaCommand(cmd);
 				if (rc) {
 					return rc == 2 ? 0 : rc;
+				}
+			} else if (cmd[0] == '!') {
+				rc = data.RunSystemCommand(cmd.substr(1));
+				if (rc) {
+					return rc;
 				}
 			} else {
 				auto success = data.ExecuteSQL(cmd.c_str());

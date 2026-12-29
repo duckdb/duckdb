@@ -787,7 +787,7 @@ void PipelineBroadcastExchange::Reset() {
 
 void PipelineBroadcastExchange::ResetExchangeStateLocked() {
 	buffer->Reset();
-	produced_rows.store(0, std::memory_order_relaxed);
+	produced_rows.Reset();
 	producer_state = ProducerState::ACTIVE;
 	watermark_state = WatermarkState::BELOW_HIGH_WATERMARK;
 	append_reservation_state = AppendReservationState::IDLE;
@@ -1407,7 +1407,7 @@ PipelineBroadcastExchange::BufferedPushState PipelineBroadcastExchange::Append(D
 }
 
 void PipelineBroadcastExchange::RecordProducedRows(idx_t count) {
-	produced_rows.fetch_add(count, std::memory_order_relaxed);
+	produced_rows.Add(count);
 }
 
 void PipelineBroadcastExchange::Finish() {
@@ -1787,7 +1787,7 @@ ProgressData PipelineBroadcastExchange::ScanProgress(idx_t consumer_idx, idx_t e
 		progress.SetInvalid();
 		return progress;
 	}
-	auto total = produced_rows.load(std::memory_order_relaxed);
+	auto total = produced_rows.GetTotal();
 	if (producer_state == ProducerState::ACTIVE) {
 		static constexpr const idx_t MAX_PROGRESS_CARDINALITY = 1ULL << 48ULL;
 		if (estimated_cardinality > 0 && estimated_cardinality < MAX_PROGRESS_CARDINALITY) {
@@ -1815,7 +1815,7 @@ ProgressData PipelineBroadcastExchange::SinkProgress(const ProgressData &source_
 		// the producing pipeline is done once its source is exhausted
 		return source_progress;
 	}
-	auto produced_count = produced_rows.load(std::memory_order_relaxed);
+	auto produced_count = produced_rows.GetTotal();
 	auto produced = double(produced_count);
 	progress.done = produced;
 	static constexpr const idx_t MAX_PROGRESS_CARDINALITY = 1ULL << 48ULL;

@@ -31,7 +31,7 @@
 #include "duckdb/main/table_description.hpp"
 #include "duckdb/planner/expression/bound_parameter_data.hpp"
 #include "duckdb/transaction/transaction_context.hpp"
-#include "duckdb/common/query_context.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/main/query_parameters.hpp"
 
 namespace duckdb {
@@ -43,11 +43,11 @@ class Catalog;
 class CatalogSearchPath;
 class ColumnDataCollection;
 class DatabaseInstance;
-class FileOpener;
 class Context;
 class LogicalOperator;
 class PreparedStatement;
 class PreparedStatementData;
+struct PreparedStatementReplacement;
 class StatementIterator;
 struct PreprocessedStatement;
 class BufferedFileWriter;
@@ -162,7 +162,8 @@ public:
 	DUCKDB_API void Interrupt();
 	DUCKDB_API bool IsInterrupted() const;
 	DUCKDB_API void ClearInterrupt();
-	//! Suppress all further interrupts for the current query (called after irreversible operations like COMMIT)
+	//! Suppress all further interrupts for the current query, including its max_execution_time deadline (called after
+	//! irreversible operations like COMMIT)
 	DUCKDB_API void SuppressInterrupts();
 	DUCKDB_API void CancelTransaction();
 
@@ -213,6 +214,8 @@ public:
 
 	//! Destroy the client context
 	DUCKDB_API void Destroy();
+	//! Ends the active query and leaves a shared transaction with a rollback vote, if the context participates in one
+	DUCKDB_API void LeaveSharedTransaction();
 
 	//! Get the table info of a specific table, or nullptr if it cannot be found.
 	DUCKDB_API unique_ptr<TableDescription> TableInfo(const Identifier &database_name, const Identifier &schema_name,
@@ -281,6 +284,8 @@ public:
 
 	//! Returns the current executor
 	Executor &GetExecutor();
+	//! Counts a write of the statement that is running, which stays in the transaction when the statement fails
+	DUCKDB_API void CountWrite();
 
 	//! Return the current logger
 	Logger &GetLogger() const;
@@ -291,6 +296,10 @@ public:
 	//! The Context (client configuration, logging, metrics, file system) owned by this client context
 	Context &GetContext() const {
 		return *context;
+	}
+	//! A ClientContext can be passed where the Context of the client is expected
+	operator Context &() const { // NOLINT: allow implicit conversion
+		return GetContext();
 	}
 
 	//! Returns the current query string (if any)
@@ -455,9 +464,15 @@ private:
 	template <class T>
 	unique_ptr<T> ErrorResult(ErrorData error, const string &query = string());
 
-	shared_ptr<PreparedStatementData> CreatePreparedStatementInternal(ClientContextLock &lock,
-	                                                                  unique_ptr<SQLStatement> statement,
-	                                                                  const QueryParameters &parameters);
+	//! One planning attempt, with the prepared statement it replaces for an EXECUTE once the attempt is accepted
+	struct PlannedStatement {
+		shared_ptr<PreparedStatementData> prepared;
+		unique_ptr<PreparedStatementReplacement> replacement;
+	};
+	PlannedStatement CreatePreparedStatementInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
+	                                                 const QueryParameters &parameters);
+	//! Register the replacement of an accepted planning attempt and return its prepared statement
+	shared_ptr<PreparedStatementData> AcceptPlannedStatement(PlannedStatement &planned);
 
 	bool ErrorInvalidatesTransaction(ExceptionType type);
 	//! Whether an error ends the active query by invalidating the transaction it runs in

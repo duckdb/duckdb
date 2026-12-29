@@ -23,28 +23,30 @@ static bool CanRewrite(const Expression &expr, const expression_map_t<Projection
 	return can_rewrite;
 }
 
-static unique_ptr<Expression> RewritePredicate(unique_ptr<Expression> expr, LogicalProjection &proj,
-                                               expression_map_t<ProjectionIndex> &projections, bool match_computed) {
+static unique_ptr<BoundColumnRefExpression> LookupOutput(const Expression &expr, const LogicalProjection &proj,
+                                                         const expression_map_t<ProjectionIndex> &projections) {
+	auto entry = projections.find(expr);
+	if (entry == projections.end()) {
+		return nullptr;
+	}
+	const auto binding = ColumnBinding(proj.table_index, entry->second);
+	if (expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
+		return unique_ptr_cast<Expression, BoundColumnRefExpression>(
+		    expr.Cast<BoundColumnRefExpression>().WithBinding(binding));
+	}
+	return make_uniq<BoundColumnRefExpression>(expr.GetAlias(), expr.GetReturnType(), binding);
+}
+
+static unique_ptr<Expression> RewritePredicate(unique_ptr<Expression> expr, const LogicalProjection &proj,
+                                               const expression_map_t<ProjectionIndex> &projections,
+                                               bool match_computed) {
 	return ExpressionIterator::PreorderReplace(std::move(expr), [&](const Expression &child) -> unique_ptr<Expression> {
 		if (!match_computed && child.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
 			return nullptr;
 		}
-		auto entry = projections.find(child);
-		if (entry != projections.end()) {
-			if (child.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
-				return child.Cast<BoundColumnRefExpression>().WithBinding(
-				    ColumnBinding(proj.table_index, entry->second));
-			}
-			return make_uniq<BoundColumnRefExpression>(child.GetAlias(), child.GetReturnType(),
-			                                           ColumnBinding(proj.table_index, entry->second));
-		}
-		if (child.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
-			return nullptr;
-		}
-		D_ASSERT(!match_computed);
-		auto column_index = ColumnBinding::PushExpression(proj.expressions, child.Copy());
-		projections.emplace(*proj.expressions.back(), column_index);
-		return child.Cast<BoundColumnRefExpression>().WithBinding(ColumnBinding(proj.table_index, column_index));
+		auto output = LookupOutput(child, proj, projections);
+		D_ASSERT(output || child.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF);
+		return std::move(output);
 	});
 }
 
@@ -77,12 +79,9 @@ unique_ptr<LogicalOperator> FilterPullup::PullupProjection(unique_ptr<LogicalOpe
 			projections.emplace(*proj.expressions[i], ProjectionIndex(i));
 		}
 	}
-	bool can_move = can_add_column;
-	if (!can_move) {
-		can_move = true;
-		for (auto &expr : filters_expr_pullup) {
-			can_move = can_move && CanRewrite(*expr, projections, false);
-		}
+	bool can_move = true;
+	for (auto &expr : filters_expr_pullup) {
+		can_move = can_move && CanRewrite(*expr, projections, false);
 	}
 	if (can_move) {
 		// Preserve the original predicate shape and its visibility at enclosing projections.
@@ -125,8 +124,8 @@ unique_ptr<LogicalOperator> FilterPullup::PullupProjection(unique_ptr<LogicalOpe
 	}
 	if (context) {
 		FilterCombiner::GenerateProjectionFilters(
-		    *context, filters_expr_pullup, [&](const Expression &key) { return CanRewrite(key, projections, true); },
-		    [&](unique_ptr<Expression> derived) { export_filter(*derived); });
+		    *context, filters_expr_pullup,
+		    [&](const Expression &expr) { return LookupOutput(expr, proj, projections); }, exported);
 	}
 	// Retain the full batch: its predicates can guard fallible operators above this projection.
 	proj.children[0] = GeneratePullupFilter(std::move(proj.children[0]), filters_expr_pullup);

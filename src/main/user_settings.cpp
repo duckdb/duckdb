@@ -1,5 +1,6 @@
 #include "duckdb/main/user_settings.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/common/no_destructor.hpp"
+#include "duckdb/main/generated_setting_info.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/string.hpp"
 #include "duckdb/common/types/interval.hpp"
@@ -83,7 +84,7 @@ bool UserSettingsMap::SetUserSetting(idx_t setting_index, Value target_value) {
 		settings.resize(setting_index + 1);
 	}
 	auto &generic_setting = settings[setting_index];
-	// Extension type equality can ignore missing modifiers and properties.
+	// Extension type equality can ignore missing modifiers.
 	if (generic_setting.is_set && !HasUserSettingExtensionType(generic_setting.value.type()) &&
 	    !HasUserSettingExtensionType(target_value.type()) &&
 	    UserSettingValuesEqual(generic_setting.value, target_value)) {
@@ -270,8 +271,10 @@ static CachedGlobalSettings &GetThreadSettingsCache() {
 	if (worker_settings_cache) {
 		return *worker_settings_cache;
 	}
-	// the first use on a thread registers the destructor, which allocates
+	// the first use on a thread registers the destructor, which allocates and releases the cache at thread exit
+	DUCKDB_ALLOW_STATIC_LIFETIME_BEGIN
 	thread_local CachedGlobalSettings current_cache;
+	DUCKDB_ALLOW_STATIC_LIFETIME_END
 	return current_cache;
 #endif
 }

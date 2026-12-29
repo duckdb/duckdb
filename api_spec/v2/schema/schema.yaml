@@ -10,14 +10,14 @@ module: schema
 handles:
   schema:
     description: |
-      An owned, ordered list of (name, type) fields. Read with schema_get_count
-      and schema_get_field. Destroy via schema_destroy.
+      An owned, ordered list of (name, type) fields. Read with schema_get_count and schema_get_field. Destroy via
+      schema_destroy.
     cleanup_with: schema_destroy
 
 functions:
   schema_get_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: "Returns the number of fields in a schema."
     role: getter
     belongs_to: schema
@@ -38,13 +38,12 @@ functions:
     return_type: ERROR
   schema_get_field:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Borrows the name and type of the field at the given index.
 
-      out_name and out_type are valid only until the schema is destroyed, and
-      out_type must not be destroyed. An out-of-range index is rejected with
-      ERROR_INPUT_INVALID.
+      out_name and out_type are valid only until the schema is destroyed, and out_type must not be destroyed. An
+      out-of-range index is rejected with ERROR_INPUT_INVALID.
     role: getter
     belongs_to: schema
     parameters:
@@ -78,12 +77,12 @@ functions:
     return_type: ERROR
   schema_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Destroys a schema handle.
 
-      Frees the handle along with the names and types it owns. On success the
-      slot is set to null. Safe to call on an already-null slot.
+      Frees the handle along with the names and types it owns. On success the slot is set to null. Safe to call on an
+      already-null slot.
     role: destructor
     belongs_to: schema
     parameters:

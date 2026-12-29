@@ -1,3 +1,5 @@
+#include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "core_functions/aggregate/histogram_helpers.hpp"
 #include "core_functions/aggregate/nested_functions.hpp"
 #include "core_functions/scalar/generic_functions.hpp"
@@ -11,6 +13,7 @@
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/scalar/nested_functions.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 
 namespace duckdb {
@@ -333,7 +336,11 @@ void HistogramBinFinalizeFunction(Vector &state_vector, AggregateFinalizeInputDa
 	}
 	D_ASSERT(current_offset == old_len + new_entries);
 	ListVector::SetListSize(result, current_offset);
-	result.Verify();
+	if (DBConfigOptions::global_verification_mode == DebugVerificationMode::VERIFY_VECTORS) {
+		// Sorted aggregates finalize one group at a time into a partially written vector.
+		SelectionVector sel(offset, count);
+		result.Verify(sel, count);
+	}
 }
 
 template <class OP, class T, class HIST>
@@ -357,9 +364,12 @@ AggregateFunction GetHistogramBinFunction(const LogicalType &type) {
 
 template <class HIST>
 AggregateFunction GetHistogramBinFunction(const LogicalType &type) {
-	if (type.id() == LogicalTypeId::DECIMAL) {
-		return GetHistogramBinFunction<HIST>(LogicalType::DOUBLE);
+	if (type.id() == LogicalTypeId::DECIMAL && type.InternalType() == PhysicalType::VARCHAR) {
+		// a DECIMAL wider than 38 digits stores its unscaled value as a BIGNUM blob: bin it by its sort key, as text it
+		// would be compared as a string
+		return GetHistogramBinFunction<HistogramGenericFunctor, string_t, HIST>(type);
 	}
+	// the bins of a DECIMAL are DECIMALs of the same type, a value is compared with them exactly
 	switch (type.InternalType()) {
 #if !DUCKDB_SMALLER_BINARY(binned_histogram_types)
 	case PhysicalType::BOOL:

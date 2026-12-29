@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/window_fusion.hpp"
 
+#include "duckdb/function/window_function.hpp"
 #include "duckdb/optimizer/topn_window_elimination.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
@@ -76,7 +77,68 @@ WindowFusion::WindowFusion(ClientContext &client, optional_ptr<column_binding_ma
 	D_ASSERT(stats);
 }
 
-optional_idx WindowFusion::CanOptimize(LogicalOperator &op) {
+bool WindowFusion::IsCompatible(const BoundWindowExpression &wexpr0, const Expression &expr,
+                                const BoundWindowExpression &longest) const {
+	const auto &wexpr = expr.Cast<BoundWindowExpression>();
+
+	//	The functions must be mutually compatible: every ordering has to be a prefix of the longest one
+	if (longest.GetSharedOrders(wexpr) != wexpr.OrderBy().size()) {
+		return false;
+	}
+
+	if (&wexpr == &wexpr0) {
+		return true;
+	}
+	//	Identical volatile expressions are Equal, even though they will be computed separately.
+	if (wexpr.IsVolatile()) {
+		return false;
+	}
+	if (wexpr0.Equals(wexpr)) {
+		return true;
+	}
+
+	//	Secondary orderings can't be used in any of the functions.
+	if (!wexpr.ArgOrders().empty()) {
+		return false;
+	}
+
+	//	We can also handle window functions that only require values up to the partition limit.
+
+	//	Do they have the same partitioning?
+	if (!wexpr0.PartitionsAreEquivalent(wexpr)) {
+		return false;
+	}
+
+	//	An unordered, unpartitioned limit function can be streamed below the sort, so nothing else can be ordered
+	if (wexpr0.Partitions().empty() && wexpr0.OrderBy().empty() && !wexpr.OrderBy().empty()) {
+		return false;
+	}
+
+	// 	Aggregates are compatible if they are "running totals"
+	//	TODO: Extend the limit forward for fixed frames
+	if (wexpr.GetExpressionType() == ExpressionType::WINDOW_AGGREGATE) {
+		return wexpr.WindowStart() == WindowBoundary::UNBOUNDED_PRECEDING &&
+		       wexpr.WindowEnd() == WindowBoundary::CURRENT_ROW_ROWS;
+	}
+
+	//	Other window functions need to implement a limiting callback
+	const auto &wfunc = wexpr.WindowFunction();
+	if (!wfunc->HasCanLimitCallback()) {
+		return false;
+	}
+
+	//	We can use ranges if the limited function is ranking (UCC) and this ordering covers the unique ordering
+	const auto type0 = wexpr0.GetExpressionType();
+	const auto ucc = (type0 == ExpressionType::WINDOW_RANK || type0 == ExpressionType::WINDOW_RANK_DENSE) &&
+	                 wexpr.OrderBy().size() >= wexpr0.OrderBy().size();
+
+	//	If the function is explicitly limitable, check for lookahead (negative values!)
+	//	TODO: Extend the limit forward for e.g., forward LEAD/LAG
+	int64_t delta = 0;
+	return wexpr.WindowFunction()->CanLimit(client, wexpr, ucc, delta) && delta >= 0;
+}
+
+optional_idx WindowFusion::CanOptimize(LogicalOperator &op) const {
 	const optional_idx cant_optimize;
 	if (op.type != LogicalOperatorType::LOGICAL_FILTER) {
 		return cant_optimize;
@@ -184,21 +246,30 @@ optional_idx WindowFusion::CanOptimize(LogicalOperator &op) {
 	if (window.window_index != filter_ref.table_index) {
 		return cant_optimize;
 	}
-	auto &window_expr = window.expressions[0]->Cast<BoundWindowExpression>();
+	auto &window_expr = window.expressions[filter_ref.column_index]->Cast<BoundWindowExpression>();
 	if (!CanRank(window_expr, *window.children[0])) {
 		return cant_optimize;
 	}
 
-	if (window.expressions.size() != 1) {
-		for (idx_t i = 1; i < window.expressions.size(); ++i) {
-			if (!window.expressions[i]->Equals(window_expr)) {
-				return cant_optimize;
-			}
+	if (!window_expr.ArgOrders().empty()) {
+		return cant_optimize;
+	}
+
+	//	Track the longest ordering so that all the functions can share a single sort
+	reference<const BoundWindowExpression> longest = window_expr;
+	for (const auto &expr : window.expressions) {
+		const auto best = longest.get().OrderBy().size();
+		const auto &wexpr = expr->Cast<BoundWindowExpression>();
+		const auto next = wexpr.OrderBy().size();
+		if (best < next) {
+			longest = wexpr;
 		}
 	}
 
-	if (!window_expr.ArgOrders().empty()) {
-		return cant_optimize;
+	for (const auto &wexpr : window.expressions) {
+		if (!IsCompatible(window_expr, *wexpr, longest)) {
+			return cant_optimize;
+		}
 	}
 
 	return can_optimize;

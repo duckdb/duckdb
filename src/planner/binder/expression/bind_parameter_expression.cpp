@@ -9,9 +9,9 @@
 
 namespace duckdb {
 
-BindResult ExpressionBinder::BindExpression(ParameterExpression &expr, idx_t depth) {
+BindResult ExpressionBinder::BindExpression(const ParameterExpression &expr, idx_t depth) {
 	auto parameters = binder.GetParameters();
-	auto parameter_id = expr.Identifier();
+	auto &parameter_id = expr.Identifier();
 
 	if (parameters) {
 		// Check if a parameter value has already been supplied (named params take precedence)
@@ -36,7 +36,7 @@ BindResult ExpressionBinder::BindExpression(ParameterExpression &expr, idx_t dep
 	    PreparedStatement::AllowsUserVariableFallback(parameter_id)) {
 		Value variable_value;
 		if (ClientConfig::GetConfig(context).GetUserVariable(parameter_id, variable_value)) {
-			auto constant = make_uniq<BoundConstantExpression>(variable_value, expr.GetAlias());
+			auto constant = make_uniq<BoundConstantExpression>(std::move(variable_value), expr.GetAlias());
 			return BindResult(std::move(constant));
 		}
 	}

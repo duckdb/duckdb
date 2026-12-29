@@ -1,9 +1,10 @@
 #include "duckdb/main/capi_v2/capi_v2_function_internal.hpp"
+#include "duckdb/common/no_destructor.hpp"
 
 namespace duckdb::capiv2 {
 
 const Identifier &CV2FunctionBindInfo::GetArgName(idx_t index) const {
-	static const Identifier variadic_name;
+	static const NoDestructor<Identifier> variadic_name;
 	const auto positional_count = function.GetPositionalArgumentCount();
 	if (index >= positional_count) {
 		return function.GetNamedArguments()[index - positional_count];
@@ -11,7 +12,7 @@ const Identifier &CV2FunctionBindInfo::GetArgName(idx_t index) const {
 	if (index < signature.GetPositionalParameterCount()) {
 		return signature.GetParameter(index).GetName();
 	}
-	return variadic_name;
+	return *variadic_name;
 }
 
 optional_idx CV2FunctionBindInfo::FindArg(const Identifier &name) const {
@@ -36,14 +37,21 @@ CV2ConstantBindInfo::CV2ConstantBindInfo(const BoundSimpleFunction &function, co
                                          void *user_data, const vector<Value> &positional,
                                          const named_argument_map_t &named)
     : CV2FunctionBindInfo(function, signature, user_data), positional(positional), named(named) {
-	D_ASSERT(function.GetPositionalArgumentCount() == positional.size());
+	// a table in-out function that takes its input from its arguments receives them as input rows, not here
+	D_ASSERT(positional.empty() || function.GetPositionalArgumentCount() == positional.size());
 }
 
 const Value &CV2ConstantBindInfo::GetArg(idx_t index) const {
-	if (index < positional.size()) {
+	const auto positional_count = function.GetPositionalArgumentCount();
+	if (index < positional_count) {
+		if (index >= positional.size()) {
+			throw InvalidInputException(
+			    "Argument %llu of %s is an input row of the function, it has no value when the function is bound",
+			    index, function.GetName().GetIdentifierName());
+		}
 		return positional[index];
 	}
-	const auto &name = function.GetNamedArguments()[index - positional.size()];
+	const auto &name = function.GetNamedArguments()[index - positional_count];
 	auto entry = named.find(name);
 	if (entry == named.end()) {
 		throw InternalException("Named argument %s of a function call has no value", name);

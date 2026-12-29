@@ -56,7 +56,7 @@ public:
 private:
 	//! Returns a pointer to the buffer in memory, and calls Deserialize, if the buffer is not in memory.
 	//! DEPRECATED. Use segment handles.
-	data_ptr_t GetDeprecated(const bool dirty_p = true) {
+	data_ptr_t GetDeprecated(const bool dirty_p) {
 		lock_guard<mutex> l(lock);
 		if (!InMemory()) {
 			LoadFromDisk();

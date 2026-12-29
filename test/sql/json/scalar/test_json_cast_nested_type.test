@@ -1,0 +1,42 @@
+# name: test/sql/json/scalar/test_json_cast_nested_type.test
+# description: Casting a nested value that contains a TYPE to JSON
+# group: [scalar]
+
+require json
+
+statement error
+SELECT get_type(1)::JSON;
+----
+<REGEX>:Conversion Error.*Unimplemented type for cast \(TYPE -> JSON\).*
+
+# a TYPE inside a nested type gives the same error
+statement error
+SELECT [get_type(1)]::JSON;
+----
+<REGEX>:Conversion Error.*Unimplemented type for cast \(TYPE -> JSON\).*
+
+statement error
+SELECT {'a': get_type('x')}::JSON;
+----
+<REGEX>:Conversion Error.*Unimplemented type for cast \(TYPE -> JSON\).*
+
+statement error
+SELECT MAP {'k': get_type(1)}::JSON;
+----
+<REGEX>:Conversion Error.*Unimplemented type for cast \(TYPE -> JSON\).*
+
+statement error
+SELECT row(row(1, [get_type(1)]), 2)::JSON;
+----
+<REGEX>:Conversion Error.*Unimplemented type for cast \(TYPE -> JSON\).*
+
+statement error
+SELECT TRY_CAST({'a': get_type('x')} AS JSON) FROM range(3);
+----
+<REGEX>:Conversion Error.*Unimplemented type for cast \(TYPE -> JSON\).*
+
+# to_json converts the TYPE to a string
+query II
+SELECT to_json(get_type(1)), to_json([get_type(1)]);
+----
+"INTEGER"	["INTEGER"]

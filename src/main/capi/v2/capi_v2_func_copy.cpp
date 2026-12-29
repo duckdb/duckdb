@@ -1,7 +1,8 @@
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
-#include "duckdb/main/capi_v2/capi_v2_data_source_internal.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+#include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/function/copy_function.hpp"
@@ -22,33 +23,20 @@ public:
 	duckdb_v2_copy_to_flush_callback_fn to_flush_cb = nullptr;
 	duckdb_v2_copy_to_finalize_callback_fn to_finalize_cb = nullptr;
 	duckdb_v2_copy_to_statistics_callback_fn to_statistics_cb = nullptr;
+	duckdb_v2_copy_to_file_size_callback_fn to_file_size_cb = nullptr;
 	// COPY ... FROM
-	duckdb_v2_copy_from_bind_callback_fn from_bind_cb = nullptr;
-	//! The data source the COPY FROM side scans with. The bind data of a statement refers to it, which the function
-	//! outlives.
-	CV2DataSourceInfo from_source;
-	bool from_source_set = false;
-	//! COPY FROM pushes nothing down: the scan produces every column the bind callback receives
-	CV2ScanOptions from_scan;
+	//! The table function the COPY FROM side reads through
+	Identifier from_table_function;
 
 	shared_ptr<CV2UserData> user_data = nullptr;
 
 	bool HasCopyTo() const {
 		return to_bind_cb || to_batch_size_cb || to_init_cb || to_batch_cb || to_flush_cb || to_finalize_cb ||
-		       to_statistics_cb;
+		       to_statistics_cb || to_file_size_cb;
 	}
 	bool HasCopyFrom() const {
-		return from_bind_cb || from_source_set;
+		return !from_table_function.empty();
 	}
-};
-
-//! The reader table function behind the COPY FROM side only receives itself in its bind input, so it carries the
-//! function info along to reach the callbacks.
-class CV2CopyFromTableInfo final : public TableFunctionInfo {
-public:
-	explicit CV2CopyFromTableInfo(shared_ptr<CopyFunctionInfo> info) : info(std::move(info)) {
-	}
-	shared_ptr<CopyFunctionInfo> info;
 };
 
 //! The bind data of a bound COPY TO statement. Besides the user's own bind data it shares
@@ -72,33 +60,15 @@ public:
 	}
 };
 
-//! The bind data of a bound COPY FROM statement: what the data source it scans with needs, and the estimate its bind
-//! callback may set via copy_from_bind_set_cardinality. It shares ownership of the function info, which the later hooks
-//! only reach through the bind data.
-class CV2CopyFromData final : public CV2DataSourceBindData {
-public:
-	shared_ptr<CopyFunctionInfo> info;
-
-	idx_t cardinality = 0;
-	bool cardinality_is_exact = false;
-	bool cardinality_set = false;
-
-	auto Copy() const -> unique_ptr<FunctionData> override {
-		auto copy = make_uniq<CV2CopyFromData>();
-		CopyTo(*copy);
-		copy->info = info;
-		copy->cardinality = cardinality;
-		copy->cardinality_is_exact = cardinality_is_exact;
-		copy->cardinality_set = cardinality_set;
-		return std::move(copy);
-	}
-};
-
 class CV2CopyToGlobalState final : public GlobalFunctionData {
 public:
 	CV2UserData handle;
 	//! Where the statistics of the file are reported, when the statement asks for them
 	optional_ptr<CopyFunctionFileStatistics> written_statistics;
+	//! What the file size hook needs, as the engine calls it with the global state alone
+	duckdb_v2_copy_to_file_size_callback_fn file_size_cb = nullptr;
+	void *user_data = nullptr;
+	void *bind_data = nullptr;
 	//! Serializes the flushes of callers that sink into the file directly (see CV2CopyToSink)
 	mutex flush_lock;
 };
@@ -236,6 +206,9 @@ public:
 
 	idx_t out_row_count = 0;
 	idx_t out_file_size_bytes = 0;
+	bool out_has_footer_size = false;
+	idx_t out_footer_size_bytes = 0;
+	InsertionOrderPreservingMap<Value> out_extra_info;
 };
 
 static auto Convert(duckdb_v2_copy_to_statistics_info_handle info) -> CV2CopyToStatisticsInfo * {
@@ -243,31 +216,6 @@ static auto Convert(duckdb_v2_copy_to_statistics_info_handle info) -> CV2CopyToS
 }
 static auto Convert(CV2CopyToStatisticsInfo *info) -> duckdb_v2_copy_to_statistics_info_handle {
 	return reinterpret_cast<duckdb_v2_copy_to_statistics_info_handle>(info);
-}
-
-//----------------------------------------------------------------------------------------------------------------------
-// COPY FROM callback info
-//----------------------------------------------------------------------------------------------------------------------
-
-class CV2CopyFromBindInfo {
-public:
-	void *in_user_data = nullptr;
-	const string *in_file_path = nullptr;
-	const vector<Identifier> *in_names = nullptr;
-	const vector<LogicalType> *in_types = nullptr;
-	CV2CopyOptionList in_options;
-
-	shared_ptr<CV2UserData> out_bind_data;
-	idx_t out_cardinality = 0;
-	bool out_cardinality_is_exact = false;
-	bool out_cardinality_set = false;
-};
-
-static auto Convert(duckdb_v2_copy_from_bind_info_handle info) -> CV2CopyFromBindInfo * {
-	return reinterpret_cast<CV2CopyFromBindInfo *>(info);
-}
-static auto Convert(CV2CopyFromBindInfo *info) -> duckdb_v2_copy_from_bind_info_handle {
-	return reinterpret_cast<duckdb_v2_copy_from_bind_info_handle>(info);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -345,7 +293,11 @@ static auto CV2CopyToBatchSize(ClientContext &context, const FunctionData &bind_
 	if (err.HasError()) {
 		err.ThrowAsException();
 	}
-	if (args.out_target.IsValid() && args.out_target == 0) {
+	if (!args.out_target.IsValid()) {
+		// without a target a batch is a vector, which the batch copy only cuts when told so
+		return optional_idx(STANDARD_VECTOR_SIZE);
+	}
+	if (args.out_target == 0) {
 		throw InvalidInputException("The batch size callback must set a target greater than 0.");
 	}
 	return args.out_target;
@@ -369,6 +321,9 @@ static auto CV2CopyToInitGlobal(ClientContext &context, const FunctionData &bind
 	}
 
 	auto result = make_uniq<CV2CopyToGlobalState>();
+	result->file_size_cb = info.to_file_size_cb;
+	result->user_data = args.in_user_data;
+	result->bind_data = args.in_bind_data;
 	if (args.out_init_data.ptr) {
 		result->handle = CV2UserData(args.out_init_data.ptr, args.out_init_data.destroy, args.out_init_data.equals);
 	}
@@ -446,6 +401,12 @@ static auto CV2CopyToReportStatistics(ClientContext &context, const FunctionData
 	}
 	gstate.written_statistics->row_count = args.out_row_count;
 	gstate.written_statistics->file_size_bytes = args.out_file_size_bytes;
+	if (args.out_has_footer_size) {
+		gstate.written_statistics->footer_size_bytes = Value::UBIGINT(args.out_footer_size_bytes);
+	}
+	for (auto &entry : args.out_extra_info) {
+		gstate.written_statistics->extra_info.insert(entry.first, entry.second);
+	}
 }
 
 static auto CV2CopyToFinalize(ClientContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate_p)
@@ -473,6 +434,24 @@ static auto CV2CopyToFinalize(ClientContext &context, const FunctionData &bind_d
 	if (gstate.written_statistics) {
 		CV2CopyToReportStatistics(context, bind_data, gstate);
 	}
+}
+
+//! The engine asks for the size of the file being written to decide whether to rotate to the next one
+static auto CV2CopyToFileSize(GlobalFunctionData &gstate_p) -> idx_t {
+	auto &gstate = gstate_p.Cast<CV2CopyToGlobalState>();
+
+	CV2CopyToStatisticsInfo args = {};
+	args.in_user_data = gstate.user_data;
+	args.in_bind_data = gstate.bind_data;
+	args.in_init_data = gstate.handle.GetData();
+
+	CV2ErrorInfo err = {};
+	auto err_ptr = Convert(&err);
+	gstate.file_size_cb(Convert(&args), &err_ptr);
+	if (err.HasError()) {
+		err.ThrowAsException();
+	}
+	return args.out_file_size_bytes;
 }
 
 //! The engine asks where to report the statistics of a file right after creating it, before anything is written to it
@@ -505,59 +484,29 @@ static auto CV2CopyToSink(ExecutionContext &context, const FunctionData &bind_da
 	CV2CopyToFlushBatch(context.client, bind_data, gstate, *prepared);
 }
 
+// Batches are prepared by any thread: in order when the insertion order is kept, as they come otherwise
+static auto CV2CopyToExecutionMode(bool preserve_insertion_order, bool supports_batch_index)
+    -> CopyFunctionExecutionMode {
+	if (!preserve_insertion_order) {
+		return CopyFunctionExecutionMode::PARALLEL_COPY_TO_FILE;
+	}
+	if (supports_batch_index) {
+		return CopyFunctionExecutionMode::BATCH_COPY_TO_FILE;
+	}
+	return CopyFunctionExecutionMode::REGULAR_COPY_TO_FILE;
+}
+
+// Without a batch size the batch copy merges whole row groups into a batch, so only the other modes cut vectors
+static auto CV2CopyToUnsizedExecutionMode(bool preserve_insertion_order, bool supports_batch_index)
+    -> CopyFunctionExecutionMode {
+	if (!preserve_insertion_order) {
+		return CopyFunctionExecutionMode::PARALLEL_COPY_TO_FILE;
+	}
+	return CopyFunctionExecutionMode::REGULAR_COPY_TO_FILE;
+}
+
 static auto CV2CopyToCombine(ExecutionContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate,
                              LocalFunctionData &lstate) -> void {
-}
-
-//----------------------------------------------------------------------------------------------------------------------
-// COPY FROM hooks
-//----------------------------------------------------------------------------------------------------------------------
-
-static auto CV2CopyFromBind(ClientContext &context, CopyFromFunctionBindInput &input,
-                            vector<Identifier> &expected_names, vector<LogicalType> &expected_types)
-    -> unique_ptr<FunctionData> {
-	const auto &function_info = input.tf.function_info->Cast<CV2CopyFromTableInfo>().info;
-	const auto &info = function_info->Cast<CV2CopyFunctionInfo>();
-
-	CV2CopyFromBindInfo args = {};
-	args.in_user_data = GetUserData(info);
-	args.in_file_path = &input.info.file_path;
-	args.in_names = &expected_names;
-	args.in_types = &expected_types;
-	args.in_options = CV2CopyCollectOptions(input.info.options);
-
-	CV2ErrorInfo err = {};
-	auto err_ptr = Convert(&err);
-	CV2CallbackContext callback_context(context);
-	info.from_bind_cb(Convert(&args), Convert(&callback_context), &err_ptr);
-
-	auto result = make_uniq<CV2CopyFromData>();
-	result->info = function_info;
-	result->handle = std::move(args.out_bind_data);
-	result->source = &info.from_source;
-	result->scan = &info.from_scan;
-	result->column_types = expected_types;
-	result->cardinality = args.out_cardinality;
-	result->cardinality_is_exact = args.out_cardinality_is_exact;
-	result->cardinality_set = args.out_cardinality_set;
-	if (err.HasError()) {
-		err.ThrowAsException();
-	}
-	return std::move(result);
-}
-
-static auto CV2CopyFromCardinality(ClientContext &context, const FunctionData *bind_data)
-    -> unique_ptr<NodeStatistics> {
-	const auto &data = bind_data->Cast<CV2CopyFromData>();
-	if (!data.cardinality_set) {
-		// No estimate at all: the optimizer falls back on its own defaults.
-		return nullptr;
-	}
-	// An exact estimate also pins the maximum; otherwise only the estimate is known.
-	if (data.cardinality_is_exact) {
-		return make_uniq<NodeStatistics>(data.cardinality, data.cardinality);
-	}
-	return make_uniq<NodeStatistics>(data.cardinality);
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -570,13 +519,17 @@ public:
 	}
 
 	//! Validates the configuration and builds the copy function to register on `target`.
-	CopyFunction Build(DatabaseInstance &target) {
+	CopyFunction Build(DatabaseInstance &target, optional_ptr<const TableFunctionSet> from_overloads) {
 		CheckRegistrationTarget(db, target, "copy function");
 		if (name.empty()) {
 			throw InvalidInputException("Function name cannot be empty.");
 		}
 		const bool has_copy_to = info.HasCopyTo();
 		const bool has_copy_from = info.HasCopyFrom();
+		optional<TableFunction> from_function;
+		if (has_copy_from && from_overloads) {
+			from_function = SelectReadFunction(*from_overloads, info.from_table_function);
+		}
 		if (!has_copy_to && !has_copy_from) {
 			throw InvalidInputException(
 			    "At least one of the COPY TO and COPY FROM sides must be set for the function.");
@@ -589,23 +542,13 @@ public:
 				throw InvalidInputException("Flush callback must be set for the COPY TO side of the function.");
 			}
 		}
-		if (has_copy_from) {
-			if (!info.from_bind_cb) {
-				throw InvalidInputException("Bind callback must be set for the COPY FROM side of the function.");
-			}
-			if (!info.from_source_set) {
-				throw InvalidInputException("A data source must be set for the COPY FROM side of the function.");
-			}
-			info.from_source.Verify();
-			// Only once nothing can refuse the registration: a refused one leaves the configuration as it was.
-			// The data source gets the name for its error messages, and the user data of the function unless it has
-			// some.
-			info.from_source.name = name;
-			info.from_source.InheritUserData(info.user_data);
-			info.from_scan.user_data = info.user_data;
+		if (has_copy_from && !from_function) {
+			throw InvalidInputException("The table function %s to read with does not exist.", info.from_table_function);
 		}
 
-		auto function_info = make_shared_ptr<CV2CopyFunctionInfo>(std::move(info));
+		// the registration consumes the user data, the rest of the configuration stays on the handle for reuse
+		auto function_info = make_shared_ptr<CV2CopyFunctionInfo>(info);
+		info.user_data = nullptr;
 
 		CopyFunction function(name);
 		if (has_copy_to) {
@@ -618,26 +561,47 @@ public:
 			function.copy_to_sink = CV2CopyToSink;
 			function.copy_to_combine = CV2CopyToCombine;
 			if (function_info->to_batch_size_cb) {
+				function.execution_mode = CV2CopyToExecutionMode;
 				function.desired_batch_size = CV2CopyToBatchSize;
+			} else {
+				function.execution_mode = CV2CopyToUnsizedExecutionMode;
+			}
+			if (function_info->to_file_size_cb) {
+				function.file_size_bytes = CV2CopyToFileSize;
 			}
 			if (function_info->to_statistics_cb) {
 				function.copy_to_get_written_statistics = CV2CopyToGetWrittenStatistics;
 			}
 		}
 		if (has_copy_from) {
-			// The engine reads through a table function whose own bind is skipped in favour of copy_from_bind.
-			TableFunction reader(name, {}, CV2DataSourceExec, nullptr, CV2DataSourceInitGlobal, CV2DataSourceInitLocal);
-			function_info->from_source.ConfigureScan(reader);
-			// Always wired: it serves the static estimate a bind callback may set, which is not known at registration.
-			reader.cardinality = CV2CopyFromCardinality;
-			reader.function_info = make_shared_ptr<CV2CopyFromTableInfo>(function_info);
-			function.copy_from_bind = CV2CopyFromBind;
-			function.copy_from_function = std::move(reader);
+			function.copy_from_bind = TableFunctionMultiFileWrapper::IsMultiFileFunction(*from_function)
+			                              ? TableFunctionMultiFileWrapper::MultiFileBindCopy
+			                              : CopyFromTableFunctionBind;
+			function.copy_from_function = std::move(*from_function);
 		}
 		function.function_info = std::move(function_info);
 		function.extension = extension;
 
 		return function;
+	}
+
+private:
+	//! The overload that reads a file: a multi-file function's, or the one that takes the path, of type VARCHAR or
+	//! ANY, as its only required argument
+	static TableFunction SelectReadFunction(const TableFunctionSet &overloads, const Identifier &name) {
+		for (auto &function : overloads.functions) {
+			if (TableFunctionMultiFileWrapper::IsMultiFileFunction(*function)) {
+				return *function;
+			}
+		}
+		for (auto &function : overloads.functions) {
+			if (TakesOnlyAPath(*function)) {
+				return *function;
+			}
+		}
+		throw InvalidInputException("The table function %s to read with has no overload that takes just a path, of "
+		                            "type VARCHAR or ANY.",
+		                            name);
 	}
 
 public:
@@ -693,11 +657,7 @@ static auto GetOptionValue(INFO &args, idx_t index, const char *function) -> duc
 	if (values.size() == 1) {
 		return Convert(new Value(values[0]));
 	}
-	child_list_t<Value> elements;
-	for (auto &value : values) {
-		elements.emplace_back(string(), value);
-	}
-	return Convert(new Value(Value::STRUCT(std::move(elements))));
+	return Convert(new Value(Value::TUPLE(values)));
 }
 
 } // namespace duckdb::capiv2
@@ -1047,127 +1007,15 @@ DUCKDB_V2_ERROR duckdb_v2_copy_to_finalize_get_init_data(duckdb_v2_copy_to_final
 }
 
 //----------------------------------------------------------------------------------------------------------------------
-// COPY FROM callbacks
+// COPY FROM
 //----------------------------------------------------------------------------------------------------------------------
 
-DUCKDB_V2_ERROR duckdb_v2_copy_from_set_bind_callback(duckdb_v2_copy_function_handle function,
-                                                      duckdb_v2_copy_from_bind_callback_fn callback,
-                                                      duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_copy_from_set_table_function(duckdb_v2_copy_function_handle function, const char *name,
+                                                       idx_t name_length, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(function);
-	return WithErrorHandler(err, [&]() { Convert(function)->info.from_bind_cb = callback; });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_copy_from_set_data_source(duckdb_v2_copy_function_handle function,
-                                                    duckdb_v2_data_source_handle data_source,
-                                                    duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(function);
-	DUCKDB_CHECK_ARG(data_source);
-	return WithErrorHandler(err, [&]() {
-		auto &self = *Convert(function);
-		auto &source = *Convert(data_source);
-		CheckRegistrationTarget(source.db, self.db, "data source");
-		// The function keeps a copy: changing the data source afterwards does not change the function
-		self.info.from_source = source.info;
-		self.info.from_source_set = true;
-	});
-}
-
-//----------------------------------------------------------------------------------------------------------------------
-// COPY FROM bind
-//----------------------------------------------------------------------------------------------------------------------
-
-DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_get_user_data(duckdb_v2_copy_from_bind_info_handle info, void **data,
-                                                       duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() { *data = Convert(info)->in_user_data; });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_set_bind_data(duckdb_v2_copy_from_bind_info_handle info,
-                                                       duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(data);
-	return WithErrorHandler(err, [&]() {
-		Convert(info)->out_bind_data =
-		    data->ptr ? duckdb::make_shared_ptr<CV2UserData>(data->ptr, data->destroy, data->equals) : nullptr;
-	});
-}
-
-DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_get_file_path(duckdb_v2_copy_from_bind_info_handle info, const char **path,
-                                                       idx_t *path_length, duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(path);
-	DUCKDB_CHECK_ARG(path_length);
-	return WithErrorHandler(err, [&]() { SetStringOut(path, path_length, *Convert(info)->in_file_path); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_get_column_count(duckdb_v2_copy_from_bind_info_handle info, idx_t *count,
-                                                          duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(count);
-	return WithErrorHandler(err, [&]() { *count = Convert(info)->in_types->size(); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_get_column_type(duckdb_v2_copy_from_bind_info_handle info, idx_t index,
-                                                         duckdb_v2_logical_type_handle *type,
-                                                         duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(type);
-	*type = nullptr;
+	DUCKDB_CHECK_STR_ARG(name, name_length);
 	return WithErrorHandler(
-	    err, [&]() { *type = GetColumnType(*Convert(info), index, "duckdb_v2_copy_from_bind_get_column_type"); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_get_column_name(duckdb_v2_copy_from_bind_info_handle info, idx_t index,
-                                                         const char **name, idx_t *name_length,
-                                                         duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(name);
-	DUCKDB_CHECK_ARG(name_length);
-	return WithErrorHandler(err, [&]() {
-		SetStringOut(name, name_length,
-		             GetColumnName(*Convert(info), index, "duckdb_v2_copy_from_bind_get_column_name"));
-	});
-}
-
-DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_get_option_count(duckdb_v2_copy_from_bind_info_handle info, idx_t *count,
-                                                          duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(count);
-	return WithErrorHandler(err, [&]() { *count = Convert(info)->in_options.size(); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_get_option_name(duckdb_v2_copy_from_bind_info_handle info, idx_t index,
-                                                         const char **name, idx_t *name_length,
-                                                         duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(name);
-	DUCKDB_CHECK_ARG(name_length);
-	return WithErrorHandler(err, [&]() {
-		SetStringOut(name, name_length,
-		             *GetOption(*Convert(info), index, "duckdb_v2_copy_from_bind_get_option_name").first);
-	});
-}
-
-DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_get_option_value(duckdb_v2_copy_from_bind_info_handle info, idx_t index,
-                                                          duckdb_v2_value_handle *value,
-                                                          duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(value);
-	*value = nullptr;
-	return WithErrorHandler(
-	    err, [&]() { *value = GetOptionValue(*Convert(info), index, "duckdb_v2_copy_from_bind_get_option_value"); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_copy_from_bind_set_cardinality(duckdb_v2_copy_from_bind_info_handle info, idx_t cardinality,
-                                                         bool is_exact, duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	return WithErrorHandler(err, [&]() {
-		auto &bind_info = *Convert(info);
-		bind_info.out_cardinality = cardinality;
-		bind_info.out_cardinality_is_exact = is_exact;
-		bind_info.out_cardinality_set = true;
-	});
+	    err, [&]() { Convert(function)->info.from_table_function = duckdb::Identifier(Convert(name, name_length)); });
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -1182,9 +1030,16 @@ DUCKDB_V2_ERROR duckdb_v2_connection_register_copy_function(duckdb_v2_connection
 	return WithErrorHandler(err, [&]() {
 		auto &context = *Convert(conn)->context;
 		context.RunFunctionInTransaction([&]() {
-			auto info = duckdb::CreateCopyFunctionInfo(Convert(function)->Build(*context.db));
-			info.on_conflict = duckdb::OnCreateConflict::ALTER_ON_CONFLICT;
 			auto &catalog = duckdb::Catalog::GetSystemCatalog(context);
+			duckdb::unique_ptr<duckdb::TableFunctionSet> from_overloads;
+			if (Convert(function)->info.HasCopyFrom()) {
+				auto from_entry = catalog.GetEntry(
+				    context, duckdb::CatalogType::TABLE_FUNCTION_ENTRY, duckdb::Identifier::DefaultSchema(),
+				    Convert(function)->info.from_table_function, duckdb::OnEntryNotFound::RETURN_NULL);
+				from_overloads = CopyTableFunctions(from_entry);
+			}
+			auto info = duckdb::CreateCopyFunctionInfo(Convert(function)->Build(*context.db, from_overloads.get()));
+			info.on_conflict = duckdb::OnCreateConflict::ALTER_ON_CONFLICT;
 			catalog.CreateCopyFunction(context, info);
 		});
 	});
@@ -1197,7 +1052,12 @@ DUCKDB_V2_ERROR duckdb_v2_extension_register_copy_function(duckdb_v2_extension_h
 	DUCKDB_CHECK_ARG(function);
 	return WithErrorHandler(err, [&]() {
 		auto &loader = GetExtensionLoader(extension);
-		loader.RegisterFunction(Convert(function)->Build(loader.GetDatabaseInstance()));
+		duckdb::unique_ptr<duckdb::TableFunctionSet> from_overloads;
+		if (Convert(function)->info.HasCopyFrom()) {
+			from_overloads =
+			    CopyTableFunctions(loader.TryGetTableFunction(Convert(function)->info.from_table_function));
+		}
+		loader.RegisterFunction(Convert(function)->Build(loader.GetDatabaseInstance(), from_overloads.get()));
 	});
 }
 
@@ -1255,4 +1115,37 @@ DUCKDB_V2_ERROR duckdb_v2_copy_to_statistics_set_file_size(duckdb_v2_copy_to_sta
                                                            idx_t file_size_bytes, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	return WithErrorHandler(err, [&]() { Convert(info)->out_file_size_bytes = file_size_bytes; });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_copy_to_set_file_size_callback(duckdb_v2_copy_function_handle function,
+                                                         duckdb_v2_copy_to_file_size_callback_fn callback,
+                                                         duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(function);
+	return WithErrorHandler(err, [&]() { Convert(function)->info.to_file_size_cb = callback; });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_copy_to_statistics_set_footer_size(duckdb_v2_copy_to_statistics_info_handle info,
+                                                             idx_t footer_size_bytes,
+                                                             duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	return WithErrorHandler(err, [&]() {
+		Convert(info)->out_has_footer_size = true;
+		Convert(info)->out_footer_size_bytes = footer_size_bytes;
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_copy_to_statistics_set_extra_info(duckdb_v2_copy_to_statistics_info_handle info,
+                                                            const char *name, idx_t name_length, idx_t value,
+                                                            duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(name);
+	return WithErrorHandler(err, [&]() {
+		auto &extra_info = Convert(info)->out_extra_info;
+		duckdb::string key(name, name_length);
+		auto existing = extra_info.find(key);
+		if (existing != extra_info.end()) {
+			extra_info.erase(existing);
+		}
+		extra_info.insert(key, duckdb::Value::UBIGINT(value));
+	});
 }

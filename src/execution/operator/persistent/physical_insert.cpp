@@ -85,13 +85,9 @@ InsertGlobalState::InsertGlobalState(ClientContext &context, const vector<Logica
 	table.GetStorage().BindIndexes(context);
 }
 
-InsertLocalState::InsertLocalState(ClientContext &context, const vector<LogicalType> &types,
-                                   const vector<unique_ptr<BoundConstraint>> &bound_constraints,
+InsertLocalState::InsertLocalState(ClientContext &context, const vector<unique_ptr<BoundConstraint>> &bound_constraints,
                                    OnConflictAction action_type)
     : collection_index(DConstants::INVALID_INDEX), bound_constraints(bound_constraints) {
-	auto &allocator = Allocator::Get(context);
-	update_chunk.Initialize(allocator, types);
-	append_chunk.Initialize(allocator, types);
 	if (action_type == OnConflictAction::UPDATE) {
 		updated_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
 	}
@@ -118,7 +114,12 @@ unique_ptr<GlobalSinkState> PhysicalInsert::GetGlobalSinkState(ClientContext &co
 		// CREATE TABLE AS
 		D_ASSERT(!insert_table);
 		auto &catalog = schema->catalog;
-		table = &catalog.CreateTable(catalog.GetCatalogTransaction(context), *schema, *info)->Cast<DuckTableEntry>();
+		auto created_table = catalog.CreateTable(catalog.GetCatalogTransaction(context), *schema, *info);
+		if (!created_table) {
+			// a connection that shares the transaction created the table after the statement was bound
+			throw TransactionException("Catalog write-write conflict on create with %s", info->Base().GetTableName());
+		}
+		table = &created_table->Cast<DuckTableEntry>();
 	} else {
 		D_ASSERT(insert_table);
 		D_ASSERT(insert_table->IsDuckTable());
@@ -129,7 +130,7 @@ unique_ptr<GlobalSinkState> PhysicalInsert::GetGlobalSinkState(ClientContext &co
 }
 
 unique_ptr<LocalSinkState> PhysicalInsert::GetLocalSinkState(ExecutionContext &context) const {
-	return make_uniq<InsertLocalState>(context.client, insert_types, bound_constraints, action_type);
+	return make_uniq<InsertLocalState>(context.client, bound_constraints, action_type);
 }
 
 bool AllConflictsMeetCondition(DataChunk &result) {
@@ -258,6 +259,9 @@ static idx_t PerformOnConflictAction(InsertLocalState &lstate, InsertGlobalState
 
 	// Arrange the columns in the standard table order.
 	DataChunk &append_chunk = lstate.append_chunk;
+	if (append_chunk.ColumnCount() == 0) {
+		append_chunk.InitializeEmpty(op.insert_types);
+	}
 	for (idx_t i = 0; i < append_chunk.ColumnCount(); i++) {
 		append_chunk.data[i].Reference(chunk.data[i]);
 	}
@@ -277,7 +281,7 @@ static idx_t PerformOnConflictAction(InsertLocalState &lstate, InsertGlobalState
 			return update_chunk.size();
 		}
 		auto &local_storage = LocalStorage::Get(context.client, data_table.db);
-		local_storage.Update(data_table, table, row_ids, set_columns, update_chunk);
+		local_storage.Update(context.client.GetContext(), data_table, table, row_ids, set_columns, update_chunk);
 		return update_chunk.size();
 	}
 
@@ -292,7 +296,7 @@ static idx_t PerformOnConflictAction(InsertLocalState &lstate, InsertGlobalState
 	if (!op.parallel && op.return_chunk) {
 		gstate.return_collection.Append(append_chunk);
 	}
-	data_table.LocalAppend(table, context.client, append_chunk, op.bound_constraints, row_ids, append_chunk);
+	data_table.LocalAppend(table, context.client, append_chunk, op.bound_constraints);
 	return update_chunk.size();
 }
 
@@ -412,13 +416,11 @@ static void VerifyOnConflictCondition(ExecutionContext &context, DataChunk &comb
 
 	// Verify and throw.
 	if (GLOBAL) {
-		data_table.VerifyAppendConstraints(constraint_state, context.client, combined_chunk, nullptr, nullptr);
+		data_table.VerifyAppendConstraints(constraint_state, context.client, combined_chunk, nullptr);
 		throw InternalException("VerifyAppendConstraints was expected to throw but didn't");
 	}
 
-	auto &indexes = local_storage.GetIndexes(context.client.GetContext(), data_table);
-	auto storage = local_storage.GetStorage(data_table);
-	indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, tuples, nullptr);
+	local_storage.VerifyUniqueIndexes(context.client.GetContext(), data_table, tuples, nullptr);
 	throw InternalException("VerifyUniqueIndexes was expected to throw but didn't");
 }
 
@@ -434,13 +436,11 @@ static idx_t HandleInsertConflicts(DuckTableEntry &table, ExecutionContext &cont
 
 	ConflictInfo conflict_info(conflict_target);
 	ConflictManager conflict_manager(VerifyExistenceType::APPEND, tuples.size(), &conflict_info);
-	auto storage = local_storage.GetStorage(data_table);
 	if (GLOBAL) {
 		auto &constraint_state = lstate.GetConstraintState(data_table, table);
-		data_table.VerifyAppendConstraints(constraint_state, context.client, tuples, storage, &conflict_manager);
+		data_table.VerifyAppendConstraints(constraint_state, context.client, tuples, &conflict_manager);
 	} else {
-		auto &indexes = local_storage.GetIndexes(context.client.GetContext(), data_table);
-		indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, tuples, &conflict_manager);
+		local_storage.VerifyUniqueIndexes(context.client.GetContext(), data_table, tuples, &conflict_manager);
 	}
 
 	if (!conflict_manager.HasConflicts()) {
@@ -467,7 +467,7 @@ static idx_t HandleInsertConflicts(DuckTableEntry &table, ExecutionContext &cont
 		// We scan the existing table for the conflicting tuples, if we
 		// need them for the conditions, or SET expressions.
 		scan_chunk.Initialize(context.client, types_to_fetch);
-		fetch_state = make_uniq<ColumnFetchState>();
+		fetch_state = make_uniq<ColumnFetchState>(context.client);
 
 		if (GLOBAL) {
 			auto &transaction = DuckTransaction::Get(context.client, table.catalog);
@@ -517,8 +517,7 @@ idx_t PhysicalInsert::OnConflictHandling(DuckTableEntry &table, ExecutionContext
 
 	if (action_type == OnConflictAction::THROW) {
 		auto &constraint_state = lstate.GetConstraintState(data_table, table);
-		auto storage = local_storage.GetStorage(data_table);
-		data_table.VerifyAppendConstraints(constraint_state, context.client, insert_chunk, storage, nullptr);
+		data_table.VerifyAppendConstraints(constraint_state, context.client, insert_chunk, nullptr);
 		return 0;
 	}
 
@@ -579,6 +578,9 @@ idx_t PhysicalInsert::OnConflictHandling(DuckTableEntry &table, ExecutionContext
 				last_occurrences_count++;
 			}
 
+			if (lstate.update_chunk.ColumnCount() == 0) {
+				lstate.update_chunk.InitializeEmpty(insert_types);
+			}
 			lstate.update_chunk.Reference(insert_chunk);
 			lstate.update_chunk.Slice(last_occurrences, last_occurrences_count);
 		}
@@ -694,6 +696,9 @@ SinkCombineResultType PhysicalInsert::Combine(ExecutionContext &context, Operato
 	} else {
 		// we have written rows to disk optimistically - merge directly into the transaction-local storage
 		gstate.table.GetStorage().LocalMerge(context.client, gstate.table, optimistic_collection);
+		// the rows are part of the transaction-local storage now, so the collection is released and the table does
+		// not count as being written to after this statement has finished
+		data_table.ResetOptimisticCollection(context.client, lstate.collection_index);
 		auto &optimistic_writer = gstate.table.GetStorage().GetOptimisticWriter(context.client);
 		optimistic_writer.Merge(context.client.GetContext(), *lstate.optimistic_writer);
 	}

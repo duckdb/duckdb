@@ -55,6 +55,8 @@ private:
 	bool TryTakeAssignment(idx_t probe_index, ProbeMode mode, unique_ptr<ScanReadAheadJob> &job);
 
 private:
+	//! Exact published count lets an empty queue avoid locking every shard to verify its advisory hints.
+	PaddedAtomic<idx_t> ready_jobs {0};
 	vector<unique_ptr<Shard>> shards;
 	vector<optional_ptr<Shard>> probe_slots;
 };

@@ -9,7 +9,10 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_entries.hpp"
 #include "duckdb/main/extension_helper.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/security.hpp"
+#include "duckdb/main/settings/profiling.hpp"
 #include "sqllogic_parser.hpp"
 #include "test_helpers.hpp"
 #include "test_reporter.hpp"
@@ -135,6 +138,10 @@ void SQLLogicTestRunner::CountStatement(bool passed) {
 
 void SQLLogicTestRunner::CountSkipMode() {
 	test_stat_skip_mode++;
+}
+
+vector<string> SQLLogicTestRunner::GetPartialSkipReasons() const {
+	return vector<string>(partial_skip_reasons.begin(), partial_skip_reasons.end());
 }
 
 void SQLLogicTestRunner::EmitBegin(const string &test_name) {
@@ -573,6 +580,14 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 #endif
 	}
 
+	if (param == "notdebug") {
+#ifdef DEBUG
+		return RequireResult::MISSING;
+#else
+		return RequireResult::PRESENT;
+#endif
+	}
+
 	if (param == "strinline") {
 #ifdef DUCKDB_DEBUG_NO_INLINE
 		return RequireResult::MISSING;
@@ -667,9 +682,7 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 	}
 
 	if (param == "no_latest_storage") {
-#ifdef DUCKDB_LATEST_STORAGE
-		return RequireResult::MISSING;
-#elif defined(DUCKDB_ALTERNATIVE_VERIFY)
+#ifdef DUCKDB_ALTERNATIVE_VERIFY
 		//! ALTERNATIVE_VERIFY also forces latest storage
 		return RequireResult::MISSING;
 #else
@@ -713,6 +726,9 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 			return RequireResult::PRESENT;
 		}
 		return RequireResult::MISSING;
+	}
+	if (ExtensionHelper::IsBuiltInExtension(param)) {
+		return RequireResult::PRESENT;
 	}
 
 	bool excluded_from_autoloading = true;
@@ -847,7 +863,7 @@ void SQLLogicTestRunner::ConfigureDefaultInMemoryTemporaryDirectory(DuckDB &data
 	auto temp_directory_name = StringUtil::Replace(normalized_script, "/", "_");
 	// an absolute Windows path has a drive colon, which a directory name cannot contain
 	temp_directory_name = StringUtil::Replace(temp_directory_name, ":", "_");
-	auto temp_directory = TestJoinPath(TestDirectoryPath(), "sqllogic_temp_" + temp_directory_name);
+	auto temp_directory = TestJoinPath(environment_variables["TEMP_DIR"], "sqllogic_temp_" + temp_directory_name);
 	db_config.SetOption(database.instance.get(), *DBConfig::GetOptionByName("temp_directory"), temp_directory);
 }
 

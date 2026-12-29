@@ -5,6 +5,8 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
+#include "duckdb/parser/tableref/subqueryref.hpp"
 
 namespace duckdb {
 
@@ -287,16 +289,17 @@ static idx_t CountChainLinks(ParseResult &parse_result) {
 }
 
 idx_t PEGTransformer::ExpressionDepthWeight(optional_ptr<const CompiledGrammarRule> rule, ParseResult &parse_result) {
+	idx_t collapsed_weight = parse_result.collapsed_expression_depth ? 1 : 0;
 	if (!rule) {
-		return 0;
+		return collapsed_weight;
 	}
 	switch (rule->expression_depth) {
 	case ExpressionDepthKind::NESTING:
-		return 1;
+		return collapsed_weight + 1;
 	case ExpressionDepthKind::CHAIN:
-		return CountChainLinks(parse_result);
+		return collapsed_weight + CountChainLinks(parse_result);
 	default:
-		return 0;
+		return collapsed_weight;
 	}
 }
 
@@ -423,6 +426,22 @@ unique_ptr<SQLStatement> PEGTransformer::GenerateCreateEnumStmt(unique_ptr<Creat
 		    make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, std::move(entry->column));
 		select_node->where_clause = std::move(is_not_null);
 
+		// each enclosing WITH clause gets its own scope, so its CTEs and macros bind as they do in the statement
+		auto &cte_scopes = entry->cte_scopes;
+		if (!cte_scopes.empty()) {
+			select_node->cte_map = std::move(cte_scopes.back());
+			cte_scopes.pop_back();
+		}
+		while (!cte_scopes.empty()) {
+			auto inner = make_uniq<SelectStatement>();
+			inner->node = std::move(select_node);
+			select_node = make_uniq<SelectNode>();
+			select_node->select_list.push_back(make_uniq<StarExpression>());
+			select_node->from_table = make_uniq<SubqueryRef>(std::move(inner));
+			select_node->cte_map = std::move(cte_scopes.back());
+			cte_scopes.pop_back();
+		}
+
 		// order by the column
 		select_node->modifiers.push_back(make_uniq<DistinctModifier>());
 		auto modifier = make_uniq<OrderModifier>();
@@ -472,18 +491,14 @@ void PEGTransformer::PivotEntryCheck(const string &type) {
 	}
 }
 
-void PEGTransformer::ExtractCTEsRecursive(CommonTableExpressionMap &cte_map) {
-	// Traverse the stack from the most recent scope back to the global scope
-	// Use reverse iterator if you push new scopes to the back
-	for (auto it = stored_cte_map.rbegin(); it != stored_cte_map.rend(); ++it) {
-		auto &current_scope = it->get();
-		for (auto &entry : current_scope.map) {
-			// Check if this CTE name is already in our result map
-			if (cte_map.map.find(entry.first) == cte_map.map.end()) {
-				cte_map.map[entry.first] = entry.second->Copy();
-			}
+vector<CommonTableExpressionMap> PEGTransformer::ExtractCTEScopes() {
+	vector<CommonTableExpressionMap> result;
+	for (auto &scope : stored_cte_map) {
+		if (!scope.get().Empty()) {
+			result.push_back(scope.get().Copy());
 		}
 	}
+	return result;
 }
 
 bool PEGTransformer::IsWindowFrameDefault(WindowBoundary start, WindowBoundary end) {

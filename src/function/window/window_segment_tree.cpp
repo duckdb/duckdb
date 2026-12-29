@@ -1,4 +1,5 @@
 #include "duckdb/function/window/window_segment_tree.hpp"
+#include "duckdb/function/aggregate_function_input.hpp"
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/function/window/window_aggregate_states.hpp"
@@ -21,8 +22,8 @@ bool WindowSegmentTree::CanAggregate(const BoundWindowExpression &wexpr) {
 		return false;
 	}
 
-	//	Don't use segment trees for custom windowing or holistic aggregates
-	if (aggr.CanWindow() || aggr.IsHolistic()) {
+	//	Don't use segment trees for custom windowing or holistic aggregates (every level would copy the input)
+	if (aggr.CanWindow() || (aggr.IsHolistic() && !aggr.AllowsWindowTrees())) {
 		return false;
 	}
 

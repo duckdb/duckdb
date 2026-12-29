@@ -14,6 +14,7 @@ add_library_unity(
   duckdb_function
   OBJECT
   aggregate_function.cpp
+  aggregate_state_layout.cpp
   aggregate_state_serialization.cpp
   builtin_function_lookup.cpp
   built_in_functions.cpp
@@ -22,7 +23,9 @@ add_library_unity(
   compression_config.cpp
   copy_function.cpp
   builtin_encodings.cpp
+  builtin_file_compression.cpp
   encoding_function.cpp
+  file_compression_function.cpp
   function.cpp
   function_binder.cpp
   function_binder_result.cpp

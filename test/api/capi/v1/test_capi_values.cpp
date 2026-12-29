@@ -1,3 +1,4 @@
+#include "duckdb/common/types/hugeint.hpp"
 #include "capi_tester.hpp"
 
 using namespace duckdb;

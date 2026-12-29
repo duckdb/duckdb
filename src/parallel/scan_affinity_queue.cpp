@@ -21,19 +21,31 @@ ScanAffinityQueue::ScanAffinityQueue(idx_t shard_count) : probe_slots(NextPowerO
 ScanAffinityQueue::~ScanAffinityQueue() = default;
 
 void ScanAffinityQueue::Push(idx_t producer_shard, optional_idx affinity, unique_ptr<ScanReadAheadJob> job) {
+	if (affinity.IsValid() && affinity.GetIndex() >= shards.size()) {
+		// Reader placement is a hint; an unavailable shard must not make the assignment unclaimable.
+		affinity = optional_idx();
+	}
 	const auto destination = affinity.IsValid() ? affinity.GetIndex() : producer_shard;
 	D_ASSERT(destination < shards.size());
 	auto &shard = *shards[destination];
 	lock_guard<mutex> guard(shard.lock);
 	auto &queue = affinity.IsValid() ? shard.affinity : shard.unknown;
 	queue.assignments.push_back(std::move(job));
+	ready_jobs.fetch_add(1, std::memory_order_release);
 	queue.ready.store(queue.assignments.size(), std::memory_order_relaxed);
 }
 
 bool ScanAffinityQueue::TryPop(idx_t local_shard, unique_ptr<ScanReadAheadJob> &job) {
 	D_ASSERT(local_shard < shards.size());
+	if (ready_jobs.load(std::memory_order_acquire) == 0) {
+		return false;
+	}
 	const auto probe_index = shards[local_shard]->probe_index;
-	return TryTakeAssignment(probe_index, ProbeMode::ADVISORY, job) ||
+	if (TryTakeAssignment(probe_index, ProbeMode::ADVISORY, job)) {
+		return true;
+	}
+	// Another consumer may have drained the queue during the advisory pass.
+	return ready_jobs.load(std::memory_order_acquire) != 0 &&
 	       TryTakeAssignment(probe_index, ProbeMode::AUTHORITATIVE, job);
 }
 
@@ -57,6 +69,7 @@ bool ScanAffinityQueue::TryTakeAssignment(idx_t probe_index, ProbeMode mode, uni
 				}
 				job = std::move(queue.assignments.front());
 				queue.assignments.pop_front();
+				ready_jobs.fetch_sub(1, std::memory_order_release);
 				queue.ready.store(queue.assignments.size(), std::memory_order_relaxed);
 			}
 			return true;

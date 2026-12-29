@@ -11,15 +11,13 @@ module: extension
 callbacks:
   extension_get_api:
     description: |
-      Hands back the function-pointer table for the API version the extension
-      was built against, or NULL if this DuckDB cannot serve it.
+      Hands back the function-pointer table for the API version the extension was built against, or NULL if this DuckDB
+      cannot serve it.
 
-      The extension calls it exactly once, first, through
-      DUCKDB_EXTENSION_API_INIT; nothing else in the API may be called before
-      it succeeds. A NULL return means the load has already failed and DuckDB
-      has recorded why, so the entrypoint must return without touching the
-      error slot. Statically linked extensions resolve DuckDB's symbols at link
-      time and never call it, so for those the field is NULL.
+      The extension calls it exactly once, first, through DUCKDB_EXTENSION_API_INIT; nothing else in the API may be
+      called before it succeeds. A NULL return means the load has already failed and DuckDB has recorded why, so the
+      entrypoint must return without touching the error slot. Statically linked extensions resolve DuckDB's symbols at
+      link time and never call it, so for those the field is NULL.
     return_type: void
     return_pointer: 1
     return_const: true
@@ -32,16 +30,16 @@ callbacks:
         indirection: 1
         const: true
         kind: IN
-        description: The API version the extension was built against, e.g. "v2.0.0", `version_length` bytes long. Need not be null-terminated.
+        description: The API version the extension was built against, e.g. "v2.0.0", `version_length` bytes long. Need
+          not be null-terminated.
       version_length:
         type: idx
         description: The length of `version` in bytes.
 structs:
   extension_input:
     description: |
-      The single argument to a V2 C extension entrypoint. Borrowed for the
-      duration of the call: none of its fields outlive the entrypoint, and the
-      extension destroys none of them.
+      The single argument to a V2 C extension entrypoint. Borrowed for the duration of the call: none of its fields
+      outlive the entrypoint, and the extension destroys none of them.
     fields:
       - name: get_api
         type: extension_get_api
@@ -52,15 +50,12 @@ structs:
       - name: context
         type: context
         description: |
-          A borrowed context to read and run queries through, with a transaction
-          already active. Valid only until the extension entrypoint returns; do
-          not retain or destroy it.
+          A borrowed context to read and run queries through, with a transaction already active. Valid only until the
+          extension entrypoint returns; do not retain or destroy it.
       - name: err
         type: error_info
         pointer: 1
         description: |
-          A live error slot: never NULL, and never pointing at NULL. Populate it
-          with error_info_set_code, and optionally error_info_set_text, to fail
-          the load. Do not destroy it -- DuckDB owns it. Pass a slot of your own
-          to calls whose failure you intend to handle, so only a failure you
-          mean to abort the load with lands here.
+          A live error slot: never NULL, and never pointing at NULL. Populate it with error_info_set_code, and
+          optionally error_info_set_text, to fail the load. Do not destroy it -- DuckDB owns it. Pass a slot of your own
+          to calls whose failure you intend to handle, so only a failure you mean to abort the load with lands here.

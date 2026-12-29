@@ -3,6 +3,15 @@
 
 namespace duckdb {
 
+void CTEFilterDependency::Clear(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		op.Cast<LogicalMaterializedCTE>().filter_dependency.reset();
+	}
+	for (auto &child : op.children) {
+		Clear(*child);
+	}
+}
+
 bool CTEFilterDependency::MatchesConsumers(const vector<reference<LogicalCTERef>> &references) const {
 	if (references.size() != 2) {
 		return false;

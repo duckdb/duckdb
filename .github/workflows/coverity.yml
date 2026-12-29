@@ -41,7 +41,7 @@ jobs:
     - name: Build with cov-build
       run: cov-analysis-linux64/bin/cov-build --dir cov-int make
       env:
-        CORE_EXTENSIONS: "autocomplete;icu;tpcds;tpch;fts;httpfs;json;inet"
+        CORE_EXTENSIONS: "icu;tpcds;tpch;fts;httpfs;json;inet"
 
     - name: Upload the result
       run: |

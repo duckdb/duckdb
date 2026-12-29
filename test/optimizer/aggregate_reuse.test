@@ -57,6 +57,33 @@ GROUP BY o.k, d.label
 ----
 physical_plan	<!REGEX>:(?s).*reuse_fact.*reuse_fact.*
 
+# Reordering projected columns preserves the identity of the grouped key and payload.
+query II
+EXPLAIN SELECT o.k, sum(f.v)
+FROM reuse_owner o JOIN (SELECT w, k, v FROM reuse_fact) f USING (k)
+WHERE o.k IN (SELECT k FROM reuse_fact GROUP BY k HAVING sum(v) > 25)
+GROUP BY o.k
+----
+physical_plan	<!REGEX>:(?s).*reuse_fact.*reuse_fact.*
+
+query II rowsort
+SELECT o.k, sum(f.v)
+FROM reuse_owner o JOIN (SELECT w, k, v FROM reuse_fact) f USING (k)
+WHERE o.k IN (SELECT k FROM reuse_fact GROUP BY k HAVING sum(v) > 25)
+GROUP BY o.k
+----
+1	30
+3	90
+
+# A sampled scan cannot reuse a payload aggregated from the complete table.
+query II
+EXPLAIN SELECT o.k, sum(f.v)
+FROM reuse_owner o JOIN (SELECT k, v FROM reuse_fact USING SAMPLE 50 PERCENT (system, 42)) f USING (k)
+WHERE o.k IN (SELECT k FROM reuse_fact GROUP BY k HAVING sum(v) > 25)
+GROUP BY o.k
+----
+physical_plan	<REGEX>:(?s).*reuse_fact.*reuse_fact.*
+
 query II
 EXPLAIN SELECT o.k, d.label, sum(f.v)
 FROM reuse_owner o JOIN reuse_dim d ON o.dim_id = d.id JOIN reuse_fact f USING (k)

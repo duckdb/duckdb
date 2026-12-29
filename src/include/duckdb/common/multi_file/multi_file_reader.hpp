@@ -8,8 +8,9 @@
 
 #pragma once
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/enums/file_glob_options.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 #include "duckdb/common/table_column.hpp"
 #include "duckdb/execution/partition_info.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
@@ -149,6 +150,10 @@ public:
 	                                        MultiFileOptions &options);
 	DUCKDB_API virtual bool ParseOption(const Identifier &key, const Value &val, MultiFileOptions &options,
 	                                    ClientContext &context);
+	//! Whether the base ParseOption consumes an option of this name
+	DUCKDB_API static bool IsOption(const Identifier &key);
+	//! Throw if both "maximum_sample_files" and its deprecated alias "files_to_sniff" are given
+	DUCKDB_API static void VerifySampleFilesOptions(const named_argument_map_t &named_parameters);
 	//! Perform filter pushdown into the MultiFileList. Returns a new MultiFileList if filters were pushed down
 	DUCKDB_API virtual unique_ptr<MultiFileList> ComplexFilterPushdown(ClientContext &context, MultiFileList &files,
 	                                                                   const MultiFileOptions &options,

@@ -7,7 +7,7 @@
 
 #pragma once
 
-#include "duckdb/common/enums/order_type.hpp"
+#include "duckdb/function/aggregate_state_layout_decl.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/type_util.hpp"
@@ -210,177 +210,6 @@ LogicalType FieldToLogicalType(const StateLayoutTypeInfo &info) {
 	}
 }
 
-//! Describes the kind of a single field within an aggregate state layout.
-enum class AggregateFieldKind {
-	//! Scalar value. field_offset = byte offset of the value.
-	PRIMITIVE,
-	//! Compound struct. field_offset = byte offset of the struct base.
-	//! children = one entry per struct member (offsets relative to this field's base).
-	STRUCT,
-	//! Nullable wrapper. field_offset = byte offset of the bool is_set flag.
-	//! children has exactly one entry: the value field (PRIMITIVE, STRUCT, SORT_KEY or LIST).
-	//! The value field's field_offset is relative to the same parent base as this field.
-	OPTIONAL_VALUE,
-	//! Binary sort key (stored as string_t). field_offset = byte offset of the string_t.
-	//! sort_key_order carries the ordering. Always appears as children[0] of an OPTIONAL_VALUE field.
-	SORT_KEY,
-	//! Linked list of values (stored as a LinkedList, see list_segment.hpp). field_offset = byte offset of the
-	//! LinkedList. Exported as a LIST value; an empty linked list is exported as NULL.
-	//! The segment functions used to read/write the linked list live in AggregateStateField::list_functions.
-	LIST,
-};
-
-//! Per-field layout information within an aggregate state.
-struct AggregateStateField {
-	idx_t field_offset = 0;
-	//! Physical byte size of the data described by this field (including nested struct members).
-	//! For OPTIONAL_VALUE: includes is_set bool (field_offset + sizeof(bool)).
-	idx_t field_size = 0;
-	//! The C++ alignment (alignof) of the field's data - the offsets in the real state structs depend on it,
-	//! and it is platform-dependent (e.g. string_t is 8-byte aligned on 64-bit platforms but 4-byte aligned on
-	//! 32-bit Windows), so it must be recorded from the actual C++ types rather than derived from the field size
-	idx_t field_alignment = 0;
-	AggregateFieldKind kind = AggregateFieldKind::PRIMITIVE;
-	OrderType sort_key_order = OrderType::ASCENDING; // only meaningful when kind == SORT_KEY
-	//! For LIST: always holds a single element descriptor (children[0]). A SORT_KEY element means the linked list
-	//! physically stores binary sort keys; any other kind means the elements are stored directly.
-	vector<AggregateStateField> children;
-	//! The segment functions used to read/write the linked list - only set when kind is LIST
-	//! (populated by PopulateListFunctions, which requires the resolved logical type)
-	ListSegmentFunctions list_functions;
-	//! For LIST: whether the linked list cannot contain NULL elements - importing a NULL element is an error
-	bool reject_null_elements = false;
-	//! For LIST: whether an empty linked list is exported as a non-NULL empty list instead of NULL. Set for the
-	//! sorted aggregate buffer so that an empty group exports a valid (non-NULL) state and finalize runs the wrapped
-	//! aggregate's empty-group finalize (e.g. count -> 0) instead of short-circuiting to NULL on a NULL state.
-	bool list_empty_as_empty = false;
-
-	//! Whether the described native field consists entirely of fixed-size values.
-	bool IsFixedSize(const LogicalType &type) const;
-
-	//! The alignment of this field when placed as a struct member, mirroring the C++ struct layout rules.
-	//! For OPTIONAL_VALUE the alignment is that of the wrapped value - the trailing is_set bool does not affect it.
-	idx_t GetAlignment() const {
-		if (kind == AggregateFieldKind::OPTIONAL_VALUE) {
-			D_ASSERT(children.size() == 1);
-			return children[0].GetAlignment();
-		}
-		if (field_alignment != 0) {
-			return field_alignment;
-		}
-		return MinValue<idx_t>(field_size, 8);
-	}
-
-	//! Shift this field's offsets to place it at `offset` within its parent.
-	//! The value child of an OPTIONAL_VALUE is relative to the same parent base as the optional itself, so it shifts
-	//! along; STRUCT children are relative to the struct's own base and stay untouched.
-	void ShiftBase(idx_t offset) {
-		field_offset += offset;
-		if (kind == AggregateFieldKind::OPTIONAL_VALUE) {
-			D_ASSERT(children.size() == 1);
-			children[0].ShiftBase(offset);
-		}
-	}
-
-	//! Populate the segment functions of all LIST fields in the field tree, walking the (resolved) logical type
-	//! alongside the fields. Called once when the layout is created.
-	static void PopulateListFunctions(const LogicalType &type, AggregateStateField &field) {
-		switch (field.kind) {
-		case AggregateFieldKind::LIST: {
-			D_ASSERT(type.id() == LogicalTypeId::LIST);
-			D_ASSERT(field.children.size() == 1);
-			// sort-key elements are physically stored as BLOB, all other elements as their logical child type
-			const auto child_type = ListType::GetChildType(type);
-			const auto stored_type =
-			    field.children[0].kind == AggregateFieldKind::SORT_KEY ? LogicalType::BLOB : child_type;
-			GetSegmentDataFunctions(field.list_functions, stored_type);
-			PopulateListFunctions(child_type, field.children[0]);
-			break;
-		}
-		case AggregateFieldKind::OPTIONAL_VALUE:
-			D_ASSERT(field.children.size() == 1);
-			PopulateListFunctions(type, field.children[0]);
-			break;
-		case AggregateFieldKind::STRUCT: {
-			const auto &child_types = StructType::GetChildTypes(type);
-			D_ASSERT(child_types.size() == field.children.size());
-			for (idx_t child_idx = 0; child_idx < field.children.size(); child_idx++) {
-				PopulateListFunctions(child_types[child_idx].second, field.children[child_idx]);
-			}
-			break;
-		}
-		default:
-			break;
-		}
-	}
-
-	static idx_t GetPhysicalSize(const LogicalType &type) {
-		if (type.id() != LogicalTypeId::STRUCT) {
-			return GetTypeIdSize(type.InternalType());
-		}
-		idx_t size = 0;
-		for (const auto &child : StructType::GetChildTypes(type)) {
-			size = AlignValue(size, GetPhysicalAlignment(child.second));
-			size += GetPhysicalSize(child.second);
-		}
-		return size;
-	}
-
-	//! The C++ alignment of a state member described by a logical type, mirroring alignof of the corresponding
-	//! member in the actual state struct. The alignment is platform-dependent (e.g. string_t is 8-byte aligned on
-	//! 64-bit platforms but only 4-byte aligned on 32-bit Windows), so it must come from the actual C++ types.
-	static idx_t GetPhysicalAlignment(const LogicalType &type) {
-		if (type.id() == LogicalTypeId::STRUCT) {
-			idx_t alignment = 1;
-			for (const auto &child : StructType::GetChildTypes(type)) {
-				alignment = MaxValue<idx_t>(alignment, GetPhysicalAlignment(child.second));
-			}
-			return alignment;
-		}
-		switch (type.InternalType()) {
-		case PhysicalType::VARCHAR:
-			return alignof(string_t);
-		case PhysicalType::INT64:
-		case PhysicalType::UINT64:
-			return alignof(int64_t);
-		case PhysicalType::DOUBLE:
-			return alignof(double);
-		case PhysicalType::INT128:
-			return alignof(hugeint_t);
-		case PhysicalType::UINT128:
-			return alignof(uhugeint_t);
-		case PhysicalType::INTERVAL:
-			return alignof(interval_t);
-		case PhysicalType::LIST:
-			return alignof(list_entry_t);
-		default:
-			// the remaining primitive types are at most 4 bytes - their alignment equals their size
-			return MinValue<idx_t>(GetTypeIdSize(type.InternalType()), 8);
-		}
-	}
-
-	static void PopulateChildren(const LogicalType &type, AggregateStateField &field) {
-		if (type.id() != LogicalTypeId::STRUCT) {
-			return;
-		}
-		D_ASSERT(field.children.empty());
-		idx_t offset = 0;
-		for (auto &[name, child_type] : StructType::GetChildTypes(type)) {
-			idx_t child_size = GetPhysicalSize(child_type);
-			offset = AlignValue(offset, GetPhysicalAlignment(child_type));
-			AggregateStateField child_field;
-			child_field.field_offset = offset;
-			child_field.field_size = child_size;
-			child_field.field_alignment = GetPhysicalAlignment(child_type);
-			child_field.kind =
-			    (child_type.id() == LogicalTypeId::STRUCT) ? AggregateFieldKind::STRUCT : AggregateFieldKind::PRIMITIVE;
-			PopulateChildren(child_type, child_field);
-			field.children.push_back(std::move(child_field));
-			offset += child_size;
-		}
-	}
-};
-
 // Forward-declared so StructStateType::AppendChildren can call it before the full definition below.
 template <class T>
 AggregateStateField BuildStateField();
@@ -422,6 +251,47 @@ template <class T>
 struct IsStructStateType : std::false_type {};
 template <class... Ts>
 struct IsStructStateType<StructStateType<Ts...>> : std::true_type {};
+
+//! The C++ type of the single value a state layout holds: optionals and single-field structs are unwrapped, and a
+//! StateTypedValue yields its physical type. void when the layout holds no single value (several fields, sort keys,
+//! lists).
+template <class T, class = void>
+struct StateLayoutValue {
+	using type = T;
+};
+template <class T>
+struct StateLayoutValue<T, std::enable_if_t<HasStructStateType<T>::value>> {
+	using type = typename StateLayoutValue<typename T::STATE_TYPE>::type;
+};
+template <class T>
+struct StateLayoutValue<OptionalStateType<T>> {
+	using type = typename StateLayoutValue<T>::type;
+};
+template <class T>
+struct StateLayoutValue<StructStateType<T>> {
+	using type = typename StateLayoutValue<T>::type;
+};
+template <class... Ts>
+struct StateLayoutValue<StructStateType<Ts...>, std::enable_if_t<sizeof...(Ts) != 1>> {
+	using type = void;
+};
+template <class T, class SOURCE>
+struct StateLayoutValue<StateTypedValue<T, SOURCE>> {
+	using type = T;
+};
+template <class SOURCE, OrderType ORDER>
+struct StateLayoutValue<StateSortKey<SOURCE, ORDER>> {
+	using type = void;
+};
+template <class SOURCE>
+struct StateLayoutValue<StateListType<SOURCE>> {
+	using type = void;
+};
+
+//! Detection trait: true when the layout of STATE holds a single scalar value that a plain copy finalizes - strings,
+//! pointers, sort keys and lists are excluded, their values need more than a copy of the state bytes.
+template <class STATE>
+struct HasScalarStateLayoutValue : HasPrimitiveLogicalType<typename StateLayoutValue<STATE>::type> {};
 
 //! Build an AggregateStateField for a compile-time state type T, with field_offset=0.
 //! field_size is always set to the physical byte size of T's data (see kind docs for details).
@@ -486,55 +356,5 @@ AggregateStateField BuildStateField() {
 	}
 	return field;
 }
-
-//! Top-level description of an aggregate state for export/import purposes.
-//! Returned by the aggregate_get_state_type_t callback registered via SetStructStateExport.
-//!
-//! - Primitive state (e.g. int64_t for count): field.kind=PRIMITIVE, field.field_offset=0, field.children empty.
-//! - Optional primitive (e.g. OptionalStateType<double>): field.kind=OPTIONAL_VALUE,
-//!   field.field_offset=sizeof(double) (is_set offset), field.children=[{kind=PRIMITIVE, field_offset=0}].
-//! - Optional struct: field.kind=OPTIONAL_VALUE, field.field_offset=struct_size (is_set offset),
-//!   field.children=[{kind=STRUCT, field_offset=0, children=[struct fields]}].
-//! - Non-optional struct: field.kind=STRUCT, field.field_offset=0, field.children=[struct fields].
-//! total_state_size is the aligned stride between consecutive states in a packed buffer.
-//! Checks `count` imported states, `stride` bytes apart - throws if a state is invalid
-typedef void (*aggregate_validate_state_t)(const_data_ptr_t states, idx_t count, idx_t stride);
-
-struct AggregateStateLayout {
-	AggregateStateLayout() = default;
-	AggregateStateLayout(LogicalType type_p, idx_t total_state_size_p, bool is_optional = false)
-	    : type(std::move(type_p)), total_state_size(total_state_size_p) {
-		if (is_optional) {
-			field.kind = AggregateFieldKind::OPTIONAL_VALUE;
-			field.field_offset = AggregateStateField::GetPhysicalSize(type); // is_set after the value
-			field.field_size = field.field_offset + sizeof(bool);
-			AggregateStateField value_child;
-			value_child.field_offset = 0;
-			value_child.field_size = field.field_offset;
-			value_child.kind =
-			    (type.id() == LogicalTypeId::STRUCT) ? AggregateFieldKind::STRUCT : AggregateFieldKind::PRIMITIVE;
-			AggregateStateField::PopulateChildren(type, value_child);
-			field.children.push_back(std::move(value_child));
-		} else if (type.id() == LogicalTypeId::STRUCT) {
-			field.kind = AggregateFieldKind::STRUCT;
-			AggregateStateField::PopulateChildren(type, field);
-			field.field_size = AggregateStateField::GetPhysicalSize(type);
-		} else {
-			field.field_size = AggregateStateField::GetPhysicalSize(type);
-		}
-		// else: field.kind = PRIMITIVE (default), field.children empty
-	}
-
-	LogicalType type;
-	AggregateStateField field;
-	idx_t total_state_size = 0;
-	//! Constant values for arguments that must be re-bound with a specific constant rather than only the type
-	unordered_map<idx_t, Value> constant_parameters;
-	//! Checks the imported states for invariants the fields cannot express (e.g. between fields)
-	aggregate_validate_state_t validate_state = nullptr;
-	//! Opts a layout whose fields do not show its arena memory (e.g. a heap behind export/import callbacks) into
-	//! state spilling. Spilling exports the states of all aggregates of the hash table, not only this one
-	bool spill_opaque_arena_memory = false;
-};
 
 } // namespace duckdb

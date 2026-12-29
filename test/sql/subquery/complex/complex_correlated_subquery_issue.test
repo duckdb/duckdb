@@ -12,7 +12,7 @@ statement ok
 CREATE TABLE t2(c0 INT);
 
 statement ok
-SELECT * FROM t2, t1, ( SELECT t2.c0 AS col_1, t1.c0 AS col_2) as subQuery0 INNER JOIN t0 ON ((subQuery0.col_2)) CROSS JOIN (SELECT t0.c0 AS col_1);
+SELECT * FROM t2, t1, LATERAL ( SELECT t2.c0 AS col_1, t1.c0 AS col_2) as subQuery0 INNER JOIN t0 ON ((subQuery0.col_2)) CROSS JOIN LATERAL (SELECT t0.c0 AS col_1);
 
 statement ok
 INSERT INTO t2(c0) VALUES (2);
@@ -41,7 +41,7 @@ statement ok
 CREATE TABLE t1(c0 DATETIME, c1 DOUBLE);
 
 statement ok
-SELECT * FROM t0, t1 CROSS JOIN (SELECT t0.c0 AS col_0 WHERE t1.c1) as subQuery0;
+SELECT * FROM t0, t1 CROSS JOIN LATERAL (SELECT t0.c0 AS col_0 WHERE t1.c1) as subQuery0;
 
 
 ## issue 20332
@@ -73,4 +73,4 @@ statement ok
 INSERT INTO t0(c0) VALUES (0);
 
 statement ok
-SELECT * FROM t0, t2, t1, (SELECT DISTINCT t1.c0 AS col_0, t2.c2 AS col_1 FROM t1) as subQuery0 CROSS JOIN (SELECT t0.c0 AS col_0);
+SELECT * FROM t0, t2, t1, LATERAL (SELECT DISTINCT t1.c0 AS col_0, t2.c2 AS col_1 FROM t1) as subQuery0 CROSS JOIN LATERAL (SELECT t0.c0 AS col_0);

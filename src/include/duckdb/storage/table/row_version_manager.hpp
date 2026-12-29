@@ -59,7 +59,6 @@ public:
 
 	bool HasUnserializedChanges(VisibilityBound bound);
 	bool HasDeletes();
-	bool HasUncommittedChanges();
 	vector<MetaBlockPointer> GetStoragePointers();
 
 private:

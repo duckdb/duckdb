@@ -71,7 +71,7 @@ INSERT INTO issue4419 VALUES (2, 'sssssssssssssssssueufuheuooefesffff');
 statement ok
 INSERT INTO issue4419 VALUES (2, 'sssssssssssssssssueufuheuooefesffffsssssssieiffih');
 
-query IIII
+query IIII rowsort
 SELECT * FROM issue4419 t1 INNER JOIN issue4419 t2 ON t1.x < t2.x;
 ----
 1	sssssssssssssssssueufuheuooefef	2	sssssssssssssssssueufuheuooefesffff

@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/csv_scanner/encode/csv_encoder.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/catalog/catalog.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -100,7 +101,7 @@ void CSVEncoder::DetectByteOrder() {
 		    memcmp(encoded_buffer.Ptr(), mark.first.data(), mark.first.size()) != 0) {
 			continue;
 		}
-		auto &client_context = *context.GetClientContext();
+		auto &client_context = *context.TryGetClientContext();
 		auto entry = EncodingFunction::Find(client_context, mark.second);
 		if (!entry) {
 			throw InternalException("Encoding \"%s\" picked by a byte order mark does not exist", mark.second);

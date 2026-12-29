@@ -12,11 +12,11 @@
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/database_file_opener.hpp"
+#include "duckdb/main/database_file_system.hpp"
 #include "duckdb/main/extension.hpp"
 #include "duckdb/main/extension_install_info.hpp"
 #include "duckdb/main/extension_repository_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
 
 namespace duckdb {
 
@@ -72,7 +72,6 @@ static const DefaultExtension internal_extensions[] = {
     {"tpcds", "Adds TPC-DS data generation and query support"},
     {"httpfs", "Adds support for reading and writing files over a HTTP(S) connection"},
     {"json", "Adds support for JSON operations"},
-    {"autocomplete", "Adds support for autocomplete in the shell"},
     {"motherduck", "Enables motherduck integration with the system"},
     {"mysql_scanner", "Adds support for connecting to a MySQL database"},
     {"odbc_scanner", "Adds support for connecting to remote databases over ODBC"},
@@ -96,6 +95,7 @@ static const DefaultExtension internal_extensions[] = {
     {"unity_catalog", "Adds support for connecting to Unity Catalog"},
     {"glue", "Adds support for the AWS Glue Data Catalog"},
     {"legacy_parser", "Adds the SQL parser DuckDB used up to 1.5"},
+    {"test", "Runs SQL logic tests and compiled test bundles"},
     {nullptr, nullptr}};
 
 idx_t ExtensionHelper::DefaultExtensionCount() {
@@ -282,7 +282,8 @@ static bool PrepareExtensionUpdateInternal(ClientContext &context, DatabaseInsta
 
 	result.prev_version = parsed_metadata.AppearsValid() ? parsed_metadata.extension_version : "";
 
-	auto extension_install_info = ExtensionInstallInfo::TryReadInfoFile(fs, info_file_path, extension_name);
+	auto extension_install_info =
+	    ExtensionInstallInfo::TryReadInfoFile(db.GetContext(), fs, info_file_path, extension_name);
 
 	// Early out: no info file found
 	if (extension_install_info->mode == ExtensionInstallMode::UNKNOWN) {
@@ -372,6 +373,12 @@ void ExtensionHelper::ExecuteExtensionUpdate(ClientContext &context, const Pendi
 		result.tag = ExtensionUpdateResultTag::UPDATE_FAILED;
 		result.installed_version = result.prev_version;
 		result.error = error.Message();
+		return;
+	}
+	if (!install_result) {
+		// nothing was installed, e.g. for an extension that is now part of the core library
+		result.tag = ExtensionUpdateResultTag::STATICALLY_LOADED;
+		result.installed_version = result.prev_version;
 		return;
 	}
 
