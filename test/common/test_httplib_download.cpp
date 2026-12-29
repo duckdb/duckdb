@@ -35,6 +35,7 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	bool chunked = false;
 	bool truncated = false;
 	bool retry_truncated = false;
+	bool automatic_retries = true;
 	bool use_callbacks = false;
 	bool stream_content = false;
 	bool no_content = false;
@@ -47,6 +48,7 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	SECTION("Truncated Content-Length") {
 		response_length = 128;
 		truncated = true;
+		automatic_retries = GENERATE(false, true);
 	}
 	SECTION("Truncated Content-Length retries with a complete body") {
 		response_length = 128;
@@ -131,11 +133,12 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	const auto url = StringUtil::Format("http://127.0.0.1:%d/", port);
 	auto initialized_params = http_util.InitializeParameters(*connection.context, url);
 	auto &params = *initialized_params;
-	params.retries = retry_truncated ? 1 : 0;
+	params.retries = retry_truncated || !automatic_retries ? 1 : 0;
 	params.retry_wait_ms = 0;
 	params.keep_alive = false;
 	params.follow_location = false;
 	GetRequestInfo request(url, HTTPHeaders(), params, nullptr, nullptr);
+	request.automatic_retries = automatic_retries;
 	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 	const auto expected_status = no_content  ? HTTPStatusCode::NoContent_204
 	                             : not_found ? HTTPStatusCode::NotFound_404
@@ -201,6 +204,9 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 		CHECK(response->body.empty());
 	}
 	if (truncated) {
+		CHECK(response->retry_stop_reason ==
+		      (automatic_retries ? HTTPRetryStopReason::RETRY_LIMIT : HTTPRetryStopReason::NONE));
+		CHECK(response->retry_note.empty());
 		CHECK(response->HasRequestError());
 		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::UNKNOWN);
 		CHECK(response->GetDiagnostic() == "UNKNOWN: Failed to read connection");
