@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/common/atomic.hpp"
 
@@ -12,6 +13,7 @@
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/main/query_result.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <set>
 
@@ -331,26 +333,31 @@ void ColumnHelper::WriteColumns(idx_t start_col, idx_t end_col, DataChunk &outpu
 			numeric_precision_radix = Value::INTEGER(10);
 			break;
 		case LogicalTypeId::HUGEINT:
+		case LogicalTypeId::UHUGEINT:
 			numeric_precision = Value::BIGINT(128);
 			numeric_scale = Value::BIGINT(0);
 			numeric_precision_radix = Value::INTEGER(2);
 			break;
 		case LogicalTypeId::BIGINT:
+		case LogicalTypeId::UBIGINT:
 			numeric_precision = Value::BIGINT(64);
 			numeric_scale = Value::BIGINT(0);
 			numeric_precision_radix = Value::INTEGER(2);
 			break;
 		case LogicalTypeId::INTEGER:
+		case LogicalTypeId::UINTEGER:
 			numeric_precision = Value::BIGINT(32);
 			numeric_scale = Value::BIGINT(0);
 			numeric_precision_radix = Value::INTEGER(2);
 			break;
 		case LogicalTypeId::SMALLINT:
+		case LogicalTypeId::USMALLINT:
 			numeric_precision = Value::BIGINT(16);
 			numeric_scale = Value::BIGINT(0);
 			numeric_precision_radix = Value::INTEGER(2);
 			break;
 		case LogicalTypeId::TINYINT:
+		case LogicalTypeId::UTINYINT:
 			numeric_precision = Value::BIGINT(8);
 			numeric_scale = Value::BIGINT(0);
 			numeric_precision_radix = Value::INTEGER(2);

@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -18,6 +19,7 @@
 #include "test_environment.hpp"
 #include "test_helpers.hpp"
 #include "test_reporter.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <chrono>
 #include <cstdio>
