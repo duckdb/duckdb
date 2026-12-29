@@ -287,6 +287,8 @@ TEST_CASE("Core functions load after a full catalog scan", "[api]") {
 	CHECK(CHECK_COLUMN(result, 0, {true}));
 }
 
+// These tests deliberately trigger InternalException, which aborts in crash-on-assert builds.
+#ifndef DUCKDB_CRASH_ON_ASSERT
 TEST_CASE("Failed core function registration removes its lazy function list", "[api]") {
 	DBConfig config;
 	config.options.load_extensions = false;
@@ -352,6 +354,8 @@ TEST_CASE("Static function metadata can retry after parsing throws", "[api][core
 	REQUIRE_NO_FAIL(*result);
 	CHECK(CHECK_COLUMN(result, 0, {42}));
 }
+
+#endif
 
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("Core function metadata supports concurrent first use", "[api][core_functions]") {
