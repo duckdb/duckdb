@@ -4,6 +4,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 
 #include <chrono>
 #include <thread>
@@ -80,8 +81,6 @@ TEST_CASE("Async scheduler runs work on first use and after enabling workers", "
 	atomic<bool> second_done {false};
 	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
 	SECTION("First submission starts the configured pool") {
-		REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
-		REQUIRE(scheduler.NumberOfAsyncThreads() == 1);
 		vector<unique_ptr<BaseExecutorTask>> tasks;
 		tasks.push_back(make_uniq<ShortTask>(executor, first_done));
 		tasks.push_back(make_uniq<ShortTask>(executor, second_done));
@@ -105,11 +104,69 @@ TEST_CASE("Async scheduler runs work on first use and after enabling workers", "
 	CHECK(second_done);
 	executor.WorkOnTasks();
 }
+
+struct AsyncParallelTask : BaseExecutorTask {
+	AsyncParallelTask(TaskExecutor &executor, atomic<idx_t> &running, atomic<idx_t> &overlapped)
+	    : BaseExecutorTask(executor), running(running), overlapped(overlapped) {
+	}
+	void ExecuteTask() override {
+		running++;
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (running < 2 && std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::yield();
+		}
+		if (running == 2) {
+			overlapped++;
+		}
+	}
+	atomic<idx_t> &running;
+	atomic<idx_t> &overlapped;
+};
+
+TEST_CASE("Async query tasks expand the resident worker pool", "[scheduler]") {
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	DuckDB db(nullptr, &config);
+	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
+	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
+	atomic<idx_t> running {0};
+	atomic<idx_t> overlapped {0};
+	for (idx_t i = 0; i < 2; i++) {
+		executor.ScheduleTask(make_uniq<AsyncParallelTask>(executor, running, overlapped));
+	}
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+	while (overlapped < 2 && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	CHECK(overlapped == 2);
+	executor.WorkOnTasks();
+}
+
+TEST_CASE("The resident async worker reclaims idle memory without query work", "[scheduler][block_allocator]") {
+	Allocator fallback;
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(4));
+	config.block_allocator = make_uniq<BlockAllocator>(fallback, 256 * 1024, 0);
+	DuckDB db(nullptr, &config);
+	auto &allocator = BlockAllocator::Get(*db.instance);
+	constexpr idx_t SIZE = 512 * 1024;
+	auto pointer = allocator.AllocateData(SIZE);
+	allocator.FreeData(pointer, SIZE);
+	REQUIRE(allocator.GetCachedMemory() >= SIZE);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (allocator.GetCachedMemory() > 0 && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	CHECK(allocator.GetCachedMemory() == 0);
+}
 #endif
 
 #if defined(__linux__) && defined(__GLIBC__) && !defined(DUCKDB_NO_THREADS)
 #include <pthread.h>
 #include <sched.h>
+#include <dirent.h>
 
 namespace {
 struct CPUIdTestAffinity {
@@ -154,6 +211,117 @@ struct ObserveCPUIdTask : BaseExecutorTask {
 	optional_idx move_to;
 };
 } // namespace
+
+namespace {
+static idx_t ProcessThreadCount() {
+	auto directory = opendir("/proc/self/task");
+	if (!directory) {
+		throw IOException("Cannot read /proc/self/task");
+	}
+	idx_t count = 0;
+	while (auto entry = readdir(directory)) {
+		if (entry->d_name[0] != '.') {
+			count++;
+		}
+	}
+	closedir(directory);
+	return count;
+}
+
+struct MaintenanceTask : ShortTask {
+	using ShortTask::ShortTask;
+	bool IsMaintenanceTask() const override {
+		return true;
+	}
+};
+
+struct ObserveAsyncAffinityTask : BaseExecutorTask {
+	ObserveAsyncAffinityTask(TaskExecutor &executor, atomic<idx_t> &observed, atomic<idx_t> &restricted)
+	    : BaseExecutorTask(executor), observed(observed), restricted(restricted) {
+	}
+	void ExecuteTask() override {
+		cpu_set_t mask;
+		CPU_ZERO(&mask);
+		if (pthread_getaffinity_np(pthread_self(), sizeof(mask), &mask) != 0 || CPU_COUNT(&mask) < 2) {
+			restricted++;
+		}
+		observed++;
+	}
+	atomic<idx_t> &observed;
+	atomic<idx_t> &restricted;
+};
+} // namespace
+
+TEST_CASE("Async maintenance keeps one worker until first query work", "[scheduler]") {
+	const auto before = ProcessThreadCount();
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(4));
+	DuckDB db(nullptr, &config);
+	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
+	CHECK(ProcessThreadCount() == before + 1);
+	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
+	atomic<bool> done {false};
+	executor.ScheduleTask(make_uniq<MaintenanceTask>(executor, done));
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (!done && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	CHECK(done);
+	CHECK(ProcessThreadCount() == before + 1);
+	executor.WorkOnTasks();
+	done = false;
+	executor.ScheduleTask(make_uniq<ShortTask>(executor, done));
+	while (!done && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	CHECK(done);
+	CHECK(ProcessThreadCount() == before + 4);
+	executor.WorkOnTasks();
+}
+
+TEST_CASE("First async submission from a pinned worker preserves opening affinity", "[scheduler][scheduler_cpu]") {
+	CPUIdTestAffinity affinity;
+	if (!affinity.valid || CPU_COUNT(&affinity.original) < 2) {
+		return;
+	}
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(4));
+	Settings::Set<PinThreadsSetting>(config, SetScope::GLOBAL, Value("on"));
+	DuckDB db(nullptr, &config);
+	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
+	TaskExecutor async_executor(scheduler, TaskSchedulerType::ASYNC);
+	TaskExecutor regular_executor(scheduler);
+	atomic<idx_t> observed {0};
+	atomic<idx_t> restricted {0};
+	struct SubmitTask : BaseExecutorTask {
+		SubmitTask(TaskExecutor &regular, TaskExecutor &async, atomic<idx_t> &observed, atomic<idx_t> &restricted)
+		    : BaseExecutorTask(regular), async(async), observed(observed), restricted(restricted) {
+		}
+		void ExecuteTask() override {
+			for (idx_t i = 0; i < 16; i++) {
+				async.ScheduleTask(make_uniq<ObserveAsyncAffinityTask>(async, observed, restricted));
+			}
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+			while (observed < 16 && std::chrono::steady_clock::now() < deadline) {
+				std::this_thread::yield();
+			}
+		}
+		TaskExecutor &async;
+		atomic<idx_t> &observed;
+		atomic<idx_t> &restricted;
+	};
+	regular_executor.ScheduleTask(make_uniq<SubmitTask>(regular_executor, async_executor, observed, restricted));
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (observed < 16 && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	CHECK(observed == 16);
+	regular_executor.WorkOnTasks();
+	async_executor.WorkOnTasks();
+	CHECK(restricted == 0);
+}
 
 TEST_CASE("Scheduler CPU estimates follow pinning and unpinned worker migration", "[scheduler][scheduler_cpu]") {
 	CPUIdTestAffinity affinity;

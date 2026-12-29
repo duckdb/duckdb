@@ -103,18 +103,12 @@ void TaskScheduler::SetThreadsInternal(TaskSchedulerType pool_type, idx_t n) {
 }
 
 void TaskScheduler::ScheduleTask(ProducerToken &token, shared_ptr<Task> task, TaskSchedulerType pool_type) {
-	if (pool_type == TaskSchedulerType::ASYNC) {
-		GetPool(pool_type).StartThreads(*this);
-	}
 	GetQueue(pool_type).Enqueue(token, std::move(task));
 	SignalForTaskType(pool_type, 1);
 }
 
 void TaskScheduler::ScheduleTasks(ProducerToken &producer, vector<shared_ptr<Task>> &tasks,
                                   TaskSchedulerType pool_type) {
-	if (pool_type == TaskSchedulerType::ASYNC && !tasks.empty()) {
-		GetPool(pool_type).StartThreads(*this);
-	}
 	GetQueue(pool_type).EnqueueBulk(producer, tasks);
 	SignalForTaskType(pool_type, tasks.size());
 }
@@ -147,6 +141,9 @@ struct TaskScheduler::WorkerTask {
 bool TaskScheduler::TryDequeueTask(TaskSchedulerQueue &queue, ConsumerToken &consumer, WorkerTask &worker_task) {
 	if (queue.Dequeue(consumer, worker_task.task)) {
 		worker_task.queue = queue;
+		if (queue.GetPoolType() == TaskSchedulerType::ASYNC && !worker_task.task->IsMaintenanceTask()) {
+			GetPool(TaskSchedulerType::ASYNC).StartThreads(*this);
+		}
 		return true;
 	}
 

@@ -66,8 +66,14 @@ static idx_t RetentionTimeMillis() noexcept {
 }
 
 BlockAllocatorQueryActivity::BlockAllocatorQueryActivity(BlockAllocator &allocator_p) : allocator(allocator_p) {
-	annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
+	// Let bounded reclamation yield before this query waits for its activity lock.
 	allocator.active_queries.fetch_add(1, std::memory_order_release);
+	try {
+		annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
+	} catch (...) {
+		allocator.active_queries.fetch_sub(1, std::memory_order_release);
+		throw;
+	}
 }
 
 BlockAllocatorQueryActivity::~BlockAllocatorQueryActivity() {
@@ -1515,6 +1521,10 @@ public:
 			}
 		}
 		return TaskExecutionResult::TASK_FINISHED;
+	}
+
+	bool IsMaintenanceTask() const override {
+		return true;
 	}
 
 private:
