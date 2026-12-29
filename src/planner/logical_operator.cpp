@@ -1,5 +1,7 @@
 #include "duckdb/planner/logical_operator.hpp"
 
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/planner/cte_write_targets.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 
 #include "duckdb/original/std/sstream.hpp"
@@ -118,18 +120,31 @@ bool LogicalOperator::HasSideEffects() const {
 	return false;
 }
 
-static bool ContainsDML(const LogicalOperator &op) {
+static optional_ptr<TableCatalogEntry> GetDMLTarget(const LogicalOperator &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_INSERT:
+		return op.Cast<LogicalInsert>().table;
 	case LogicalOperatorType::LOGICAL_UPDATE:
+		return op.Cast<LogicalUpdate>().table;
 	case LogicalOperatorType::LOGICAL_DELETE:
+		return op.Cast<LogicalDelete>().table;
 	case LogicalOperatorType::LOGICAL_MERGE_INTO:
-		return true;
+		return op.Cast<LogicalMergeInto>().table;
 	default:
-		break;
+		return nullptr;
 	}
-	for (auto &child : op.children) {
-		if (ContainsDML(*child)) {
+}
+
+// The callback returns true to stop at the first relevant operator.
+template <class FUNC>
+static bool VisitCTEBodies(const LogicalOperator &op, bool in_body, const FUNC &visit) {
+	if (in_body && visit(op)) {
+		return true;
+	}
+	const bool is_cte = op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+	                    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+	for (idx_t i = 0; i < op.children.size(); i++) {
+		if (VisitCTEBodies(*op.children[i], in_body || (is_cte && i == 0), visit)) {
 			return true;
 		}
 	}
@@ -138,17 +153,31 @@ static bool ContainsDML(const LogicalOperator &op) {
 
 // A top-level DML statement is not flagged. COPY TO does not invalidate table statistics.
 bool LogicalOperator::CTEContainsDML() const {
-	if (type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE || type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-		if (!children.empty() && ContainsDML(*children[0])) {
-			return true;
+	return VisitCTEBodies(*this, false, [](const LogicalOperator &op) { return GetDMLTarget(op) != nullptr; });
+}
+
+CTEWriteTargets::CTEWriteTargets(const LogicalOperator &root) {
+	unknown_target = VisitCTEBodies(root, false, [&](const LogicalOperator &op) {
+		auto target = GetDMLTarget(op);
+		if (target) {
+			if (!target->IsDuckTable()) {
+				return true;
+			}
+			tables.insert(*target);
 		}
+		return op.type == LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR;
+	});
+}
+
+bool CTEWriteTargets::CanUseStatistics(const LogicalGet &get) const {
+	if (unknown_target) {
+		return false;
 	}
-	for (auto &child : children) {
-		if (child->CTEContainsDML()) {
-			return true;
-		}
+	if (tables.empty()) {
+		return true;
 	}
-	return false;
+	auto table = get.GetTable();
+	return table && table->IsDuckTable() && !tables.count(*table);
 }
 
 bool LogicalOperator::HasVolatileExpressions() const {
