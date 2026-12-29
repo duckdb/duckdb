@@ -1,0 +1,145 @@
+# name: test/sql/copy/parquet/parquet_deprecated_min_max_order.test
+# description: The deprecated min/max statistics are only used when they are valid bounds for the column type
+# group: [parquet]
+
+require parquet
+
+# the files below were written by parquet-mr 1.8 and only have the deprecated min/max statistics
+# these are computed using a signed comparison of the bytes, which is not the order of the values
+# the DECIMAL(25,2) column holds 1.00 .. 24.00, but the minimum in the statistics is 2.00
+query IIII
+SELECT stats_min, stats_max, stats_min_value, stats_max_value
+FROM parquet_metadata('data/parquet-testing/decimal/fixed_length_decimal.parquet');
+----
+2.00	24.00	NULL	NULL
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value = 1;
+----
+1
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value < 2;
+----
+1
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value IN (1, 2);
+----
+2
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value <> 1;
+----
+23
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value > 24;
+----
+0
+
+query II
+SELECT min(value), max(value) FROM 'data/parquet-testing/decimal/fixed_length_decimal.parquet';
+----
+1.00	24.00
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal_legacy.parquet' WHERE value = 1;
+----
+1
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/decimal/fixed_length_decimal_legacy.parquet' WHERE value <> 1;
+----
+23
+
+# the maximum of the "comments" column is below the values that start with a byte above 0x7F
+query I
+SELECT count(*) FROM parquet_metadata('data/parquet-testing/userdata1.parquet')
+WHERE path_in_schema = 'comments' AND stats_max < 'u' AND stats_max_value IS NULL;
+----
+1
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/userdata1.parquet' WHERE comments = '𠜎𠜱𠝹𠱓𠱸𠲖𠳏';
+----
+3
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/userdata1.parquet' WHERE comments > 'tf';
+----
+82
+
+# the deprecated statistics of signed integer columns are ordered and still used
+query I
+SELECT count(*) FROM 'data/parquet-testing/userdata1.parquet' WHERE id > 1000;
+----
+0
+
+# the deprecated bounds of first_name differ, so they are ignored
+query I
+SELECT count(*) FROM 'data/parquet-testing/userdata1.parquet' WHERE first_name >= 'Amanda';
+----
+955
+
+# deprecated bounds of unsigned columns use signed order, so the minimum can exceed the maximum
+# the files hold 1 and the maximum value of the type in one row group and 5 in another
+statement ok
+COPY (SELECT from_base64('UEFSMRUAFRAVECwVBBUAFQYVBgAAAQAAAP////8VABUIFQgsFQIVABUGFQYAAAUAAAAVAhksSAFtFQIAFQIlABgBdSUaABYGGSwZHCYIHBUCGRUAGRgBdRUAFgQWMhYyJgg8GAQBAAAAGAT/////FgAAAAAWMhYEABkcJjocFQIZFQAZGAF1FQAWAhYqFiomOjwYBAUAAAAYBAUAAAAWAAAAABYqFgIAKBhwYXJxdWV0LW1yIHZlcnNpb24gMS44LjEAkQAAAFBBUjE=') AS content) TO '{TEST_DIR}/legacy_u32.parquet' (FORMAT blob)
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/legacy_u32.parquet' WHERE u = 1
+----
+1
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/legacy_u32.parquet' WHERE u = 4294967295
+----
+1
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/legacy_u32.parquet' WHERE u > 5
+----
+1
+
+query I
+SELECT u FROM '{TEST_DIR}/legacy_u32.parquet' ORDER BY u
+----
+1
+5
+4294967295
+
+query II
+SELECT min(u), max(u) FROM '{TEST_DIR}/legacy_u32.parquet'
+----
+1	4294967295
+
+statement ok
+COPY (SELECT from_base64('UEFSMRUAFSAVICwVBBUAFQYVBgAAAQAAAAAAAAD//////////xUAFRAVECwVAhUAFQYVBgAABQAAAAAAAAAVAhksSAFtFQIAFQQlABgBdSUcABYGGSwZHCYIHBUEGRUAGRgBdRUAFgQWQhZCJgg8GAgBAAAAAAAAABgI//////////8WAAAAABZCFgQAGRwmShwVBBkVABkYAXUVABYCFjIWMiZKPBgIBQAAAAAAAAAYCAUAAAAAAAAAFgAAAAAWMhYCACgYcGFycXVldC1tciB2ZXJzaW9uIDEuOC4xAKEAAABQQVIx') AS content) TO '{TEST_DIR}/legacy_u64.parquet' (FORMAT blob)
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/legacy_u64.parquet' WHERE u = 1
+----
+1
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/legacy_u64.parquet' WHERE u = 18446744073709551615
+----
+1
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/legacy_u64.parquet' WHERE u > 5
+----
+1
+
+query I
+SELECT u FROM '{TEST_DIR}/legacy_u64.parquet' ORDER BY u
+----
+1
+5
+18446744073709551615
+
+query II
+SELECT min(u), max(u) FROM '{TEST_DIR}/legacy_u64.parquet'
+----
+1	18446744073709551615

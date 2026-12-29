@@ -9,3 +9,8 @@ select s.min, s.max from (select stats(l_comment) s from 'data/parquet-testing/l
 ----
  Tiresias 	zle carefully sauternes. quickly
 
+# equal deprecated bounds of byte array columns are still used
+query II
+SELECT s.min, s.max FROM (SELECT stats(a) s FROM 'data/parquet-testing/arrow/datapage_v2.snappy.parquet') LIMIT 1
+----
+abc	abc
