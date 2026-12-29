@@ -228,11 +228,15 @@ static idx_t ProcessThreadCount() {
 	return count;
 }
 
-struct MaintenanceTask : ShortTask {
-	using ShortTask::ShortTask;
+struct MaintenanceTask : Task {
+	TaskExecutionResult Execute(TaskExecutionMode) override {
+		done = true;
+		return TaskExecutionResult::TASK_FINISHED;
+	}
 	bool IsMaintenanceTask() const override {
 		return true;
 	}
+	atomic<bool> done {false};
 };
 
 struct ObserveAsyncAffinityTask : BaseExecutorTask {
@@ -260,17 +264,17 @@ TEST_CASE("Async maintenance keeps one worker until first query work", "[schedul
 	DuckDB db(nullptr, &config);
 	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
 	CHECK(ProcessThreadCount() == before + 1);
-	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
-	atomic<bool> done {false};
-	executor.ScheduleTask(make_uniq<MaintenanceTask>(executor, done));
+	auto producer = scheduler.CreateProducer();
+	auto maintenance = make_shared_ptr<MaintenanceTask>();
+	scheduler.ScheduleTask(*producer, maintenance, TaskSchedulerType::ASYNC);
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-	while (!done && std::chrono::steady_clock::now() < deadline) {
+	while (!maintenance->done && std::chrono::steady_clock::now() < deadline) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
-	CHECK(done);
+	CHECK(maintenance->done);
 	CHECK(ProcessThreadCount() == before + 1);
-	executor.WorkOnTasks();
-	done = false;
+	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
+	atomic<bool> done {false};
 	executor.ScheduleTask(make_uniq<ShortTask>(executor, done));
 	while (!done && std::chrono::steady_clock::now() < deadline) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
