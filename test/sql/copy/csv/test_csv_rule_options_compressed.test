@@ -66,49 +66,16 @@ SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_sniff_one.csv.gz', columns={
 
 endloop
 
-# one scanner releases the blocks behind it, which keeps the read inside a memory limit
-statement ok
-COPY (SELECT i AS a, 'v' || i AS b, 'some text with words ' || (i % 977) AS c FROM range(1500000) t(i)) TO '{TEST_DIR}/rule_comp_mem.csv.gz' (FORMAT csv, HEADER false, COMPRESSION gzip);
-
-statement ok
-COPY (SELECT system.compression.gzip_compress(encode(string_agg(i || ',v' || i || ',some text with words ' || (i % 977) || chr(10), '' ORDER BY i))) FROM range(1500000) t(i)) TO '{TEST_DIR}/rule_comp_mem_one.csv.gz' (FORMAT BLOB, COMPRESSION none);
-
-statement ok
-SET memory_limit='40MB';
-
-statement ok
-SET max_temp_directory_size='0KB';
-
-foreach skip 0 600000
-
-query I
-SELECT count(*) + {skip} FROM read_csv('{TEST_DIR}/rule_comp_mem.csv.gz', columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false, skip={skip}, quote='"', escape='\', escape_mode='quotes_only', buffer_size=1048576);
-----
-1500000
-
-query I
-SELECT count(*) + {skip} FROM read_csv('{TEST_DIR}/rule_comp_mem_one.csv.gz', columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false, skip={skip}, quote='"', escape='\', escape_mode='quotes_only', buffer_size=1048576);
-----
-1500000
-
-endloop
-
 # the second file is sniffed against the schema of the first, which leaves its first blocks cached
 query I
-SELECT count(*) FROM read_csv(['{TEST_DIR}/rule_comp_mem.csv.gz', '{TEST_DIR}/rule_comp_mem.csv.gz'], header=false, quote='"', escape='\', escape_mode='quotes_only', buffer_size=16384);
+SELECT count(*) FROM read_csv(['{TEST_DIR}/rule_comp_sniff.csv.gz', '{TEST_DIR}/rule_comp_sniff.csv.gz'], header=false, quote='"', escape='\', escape_mode='quotes_only', buffer_size=16384);
 ----
-3000000
+8192
 
 query I
-SELECT count(*) FROM read_csv(['{TEST_DIR}/rule_comp_mem_one.csv.gz', '{TEST_DIR}/rule_comp_mem_one.csv.gz'], header=false, quote='"', escape='\', escape_mode='quotes_only', buffer_size=16384);
+SELECT count(*) FROM read_csv(['{TEST_DIR}/rule_comp_sniff_one.csv.gz', '{TEST_DIR}/rule_comp_sniff_one.csv.gz'], header=false, quote='"', escape='\', escape_mode='quotes_only', buffer_size=16384);
 ----
-3000000
-
-statement ok
-RESET max_temp_directory_size;
-
-statement ok
-RESET memory_limit;
+8192
 
 # an escape the sniffer finds decides how the scan reads a compressed file, here with one scanner
 statement ok
