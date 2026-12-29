@@ -14,7 +14,9 @@
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 
@@ -22,12 +24,22 @@ namespace duckdb {
 
 namespace {
 
-unique_ptr<Expression> MakeSpeculativeAliasExpression(Binder &binder, const Expression &bound_expr, idx_t depth) {
-	if (bound_expr.IsFoldable()) {
+unique_ptr<Expression> MakeSpeculativeAliasExpression(Binder &binder, const ColumnRefExpression &colref,
+                                                      const Expression &bound_expr, idx_t depth) {
+	// an alias that reads no column stands for itself, with its constants and parameters
+	if (bound_expr.IsScalar()) {
 		return bound_expr.Copy();
 	}
+	// a cast stays a cast, functions look below it for a macro parameter without a type
+	if (BoundCastExpression::IsCast(bound_expr)) {
+		auto &cast_expr = bound_expr.Cast<BoundFunctionExpression>();
+		auto &child = BoundCastExpression::Child(cast_expr);
+		return BoundCastExpression::AddCastToType(
+		    binder.context, MakeSpeculativeAliasExpression(binder, colref, child, depth), bound_expr.GetReturnType(),
+		    BoundCastExpression::IsTryCast(cast_expr));
+	}
 	ColumnBinding binding(binder.GenerateTableIndex(), ProjectionIndex(0));
-	return make_uniq<BoundColumnRefExpression>(bound_expr.GetReturnType(), binding, depth);
+	return make_uniq<BoundColumnRefExpression>(colref.GetColumnName(), bound_expr.GetReturnType(), binding, depth);
 }
 
 //! Speculative ExpressionBinder used during macro overload selection to determine argument types.
@@ -89,16 +101,12 @@ public:
 		if (!calling_binder->TryResolveSpeculativeAlias(colref, depth, alias_index, alias_expr, bound_expr)) {
 			return false;
 		}
-		if (bound_expr && bound_expr->GetReturnType().id() == LogicalTypeId::INVALID) {
-			result = BindResult("Failed to speculatively bind alias");
-			return true;
-		}
 		// Already-bound non-literal expressions (including aggregates, windows, and complex chains) already have
-		// their exact return type (and constant values when foldable); only re-bind constants/column refs to
+		// their exact return type (and constant/parameter structure when scalar); only re-bind constants/column refs to
 		// preserve literal/NULL typing semantics.
 		if (bound_expr && (!alias_expr || (alias_expr->GetExpressionClass() != ExpressionClass::CONSTANT &&
 		                                   alias_expr->GetExpressionClass() != ExpressionClass::COLUMN_REF))) {
-			result = BindResult(MakeSpeculativeAliasExpression(binder, *bound_expr, depth));
+			result = BindResult(MakeSpeculativeAliasExpression(binder, colref, *bound_expr, depth));
 			return true;
 		}
 		if (alias_index.IsValid()) {
@@ -113,14 +121,13 @@ public:
 			visited_select_indexes.erase(alias_index.GetIndex());
 		}
 		if ((!alias_expr || result.HasError()) && bound_expr) {
-			result = BindResult(MakeSpeculativeAliasExpression(binder, *bound_expr, depth));
+			result = BindResult(MakeSpeculativeAliasExpression(binder, colref, *bound_expr, depth));
 		} else if (!bound_expr && (!lambda_bindings || lambda_bindings->empty()) && alias_index.IsValid()) {
 			if (!result.HasError() && result.expression) {
-				auto cached = MakeSpeculativeAliasExpression(binder, *result.expression, 0);
+				auto cached = MakeSpeculativeAliasExpression(binder, colref, *result.expression, 0);
 				calling_binder->CacheSpeculativeAlias(alias_index.GetIndex(), std::move(cached));
 			} else if (result.HasError()) {
-				ColumnBinding empty_binding(TableIndex(0), ProjectionIndex(0));
-				auto failed = make_uniq<BoundColumnRefExpression>(LogicalType::INVALID, empty_binding);
+				auto failed = make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL));
 				calling_binder->CacheSpeculativeAlias(alias_index.GetIndex(), std::move(failed));
 			}
 		}
