@@ -1,0 +1,81 @@
+# name: test/sql/transactions/revert_commit_multiple_undo_blocks.test
+# description: A failed commit reverts only the applied entries across undo blocks before rolling back the whole transaction
+# group: [transactions]
+
+require skip_reload
+
+statement ok
+CREATE TABLE payloads AS SELECT range AS id, 0::BIGINT AS value FROM range(131072)
+
+statement ok
+CREATE TABLE keys_before(id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE keys_after(id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE dropped(id INTEGER PRIMARY KEY)
+
+statement ok
+INSERT INTO keys_before VALUES (1)
+
+statement ok
+INSERT INTO keys_after VALUES (2)
+
+statement ok
+INSERT INTO dropped VALUES (3)
+
+statement ok writer
+BEGIN
+
+# The commit removes this key before reaching the conflicting delete.
+statement ok writer
+DELETE FROM keys_before WHERE id = 1
+
+# Each 65,536-row update stores enough row offsets in the undo buffer to span multiple blocks.
+statement ok writer
+UPDATE payloads SET value = 1 WHERE id < 65536
+
+statement ok writer
+DELETE FROM dropped WHERE id = 3
+
+# These undo entries come after the failing delete.
+statement ok writer
+DELETE FROM keys_after WHERE id = 2
+
+statement ok writer
+UPDATE payloads SET value = 2 WHERE id >= 65536
+
+statement ok
+DROP TABLE dropped
+
+statement error writer
+COMMIT
+----
+another transaction has dropped this table
+
+# RevertCommit must restore the index entry removed by the commit pass.
+statement error
+INSERT INTO keys_before VALUES (1)
+----
+Duplicate key
+
+# Rollback must restore the rows and release the uncommitted changes on both sides of the failure.
+query II
+SELECT count(*), count(*) FILTER (WHERE value = 0) FROM payloads
+----
+131072	131072
+
+# A later write must be able to delete and update the same rows.
+query I
+DELETE FROM keys_after WHERE id = 2 RETURNING id
+----
+2
+
+statement ok
+UPDATE payloads SET value = 3
+
+query I
+SELECT count(*) FROM payloads WHERE value = 3
+----
+131072

@@ -29,6 +29,7 @@ set(TEST_COMMON_FILES
     test_file_system.cpp
     test_external_file_cache.cpp
     test_csv_error_handler.cpp
+    test_csv_value_parser.cpp
     test_parse_memory_limit_slurm.cpp
     test_storage_fuzz.cpp)
 set_source_files_properties(${TEST_COMMON_FILES} PROPERTIES UNITY_GROUP files)
@@ -96,6 +97,7 @@ set_source_files_properties(${TEST_COMMON_VECTORS} PROPERTIES UNITY_GROUP
 
 set(TEST_COMMON_STRINGS
     test_encode_truncated_utf8.cpp
+    test_glob_invalid_utf8.cpp
     test_string_comparison.cpp
     test_utf.cpp
     test_strftime.cpp

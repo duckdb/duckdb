@@ -339,3 +339,101 @@ select d, n from (select d, count(*) over (partition by date_part('year', d)) as
 where d >= DATE '2020-01-01';
 ----
 logical_opt	<REGEX>:.*SEQ_SCAN.*Filters:.*year.*IS NULL.*
+
+# Issue #30948: duplicate partition functions within one window must not count toward other windows
+statement ok
+CREATE TABLE dup_part_t(x DOUBLE, y INT);
+
+statement ok
+INSERT INTO dup_part_t VALUES (1.5, 1), (6.0, 1);
+
+query II
+EXPLAIN
+SELECT x, w1, w2
+FROM (
+	SELECT x,
+	       count(*) OVER (PARTITION BY floor(x), floor(x)) AS w1,
+	       count(*) OVER (PARTITION BY y) AS w2
+	FROM dup_part_t
+) s
+WHERE x < 5.0;
+----
+logical_opt	<!REGEX>:.*SEQ_SCAN.*Filters:.*
+
+query RII
+SELECT x, w1, w2
+FROM (
+	SELECT x,
+	       count(*) OVER (PARTITION BY floor(x), floor(x)) AS w1,
+	       count(*) OVER (PARTITION BY y) AS w2
+	FROM dup_part_t
+) s
+WHERE x < 5.0;
+----
+1.5	1	2
+
+query RII
+SELECT x,
+       count(*) OVER (PARTITION BY floor(x), floor(x)) AS w1,
+       count(*) OVER (PARTITION BY y) AS w2
+FROM dup_part_t
+QUALIFY x < 5.0;
+----
+1.5	1	2
+
+query RIII
+SELECT x, w1, w2, w3
+FROM (
+	SELECT x,
+	       count(*) OVER (PARTITION BY floor(x), floor(x)) AS w1,
+	       count(*) OVER (PARTITION BY floor(x)) AS w2,
+	       count(*) OVER (PARTITION BY y) AS w3
+	FROM dup_part_t
+) s
+WHERE x < 5.0;
+----
+1.5	1	1	2
+
+# when every window actually partitions by floor(x), duplicates still allow pushdown
+query II
+EXPLAIN
+SELECT x, w1, w2
+FROM (
+	SELECT x,
+	       count(*) OVER (PARTITION BY floor(x), floor(x)) AS w1,
+	       count(*) OVER (PARTITION BY floor(x)) AS w2
+	FROM dup_part_t
+) s
+WHERE x < 5.0;
+----
+logical_opt	<REGEX>:.*SEQ_SCAN.*Filters:.*floor.*
+
+query RII
+SELECT x, w1, w2
+FROM (
+	SELECT x,
+	       count(*) OVER (PARTITION BY floor(x), floor(x)) AS w1,
+	       count(*) OVER (PARTITION BY floor(x)) AS w2
+	FROM dup_part_t
+) s
+WHERE x < 5.0;
+----
+1.5	1	1
+
+statement ok
+CREATE TABLE dup_part_dates(d DATE, y INT);
+
+statement ok
+INSERT INTO dup_part_dates VALUES ('2020-01-01', 1), ('2025-01-01', 1);
+
+query III
+SELECT d, w1, w2
+FROM (
+	SELECT d,
+	       count(*) OVER (PARTITION BY year(d), year(d)) AS w1,
+	       count(*) OVER (PARTITION BY y) AS w2
+	FROM dup_part_dates
+) s
+WHERE d < DATE '2022-01-01';
+----
+2020-01-01	1	2

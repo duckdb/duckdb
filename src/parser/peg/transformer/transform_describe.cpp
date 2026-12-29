@@ -51,6 +51,7 @@ PEGTransformerFactory::TransformShowDeprecatedSelect(PEGTransformer &transformer
 unique_ptr<QueryNode> PEGTransformerFactory::TransformShowTables(PEGTransformer &transformer,
                                                                  const ShowType &show_or_describe,
                                                                  const QualifiedName &qualified_name) {
+	VerifyNonEmptyName(qualified_name.Name(), "schema");
 	auto showref = make_uniq<ShowRef>();
 	showref->show_type = ShowType::SHOW_FROM;
 	showref->qualified_name = QualifiedName(qualified_name.Path(), Identifier());

@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -13,6 +14,7 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <chrono>
 #include <thread>
@@ -287,6 +289,10 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 	// Blocking: poll status(handle) until `state` is terminal ('ready' / 'failed'). A synchronous type's
 	// status simply returns 'ready' on the first poll.
 	Value status_result;
+	// Ready-state fields, read from the status result of the poll that observed 'ready'.
+	string uri, attached_db_type;
+	bool has_uri = false;
+	bool has_type = false;
 	bool has_deadline = bind_data.timeout_seconds > 0;
 	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(bind_data.timeout_seconds);
 	while (true) {
@@ -319,6 +325,22 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 			if (status_state == "ready") {
 				status_result = RequireResourceMap(context.GetContext(), status_rows.GetValue(1, 0),
 				                                   type->status_function, "result");
+				has_uri = MapTryGet(status_result, "uri", uri);
+				has_type = MapTryGet(status_result, "attached_db_type", attached_db_type);
+				// Baseline enforcement: a catalog resource must expose 'uri' + 'attached_db_type' in its result.
+				// Part of validating this poll's result, so a violation is the poll's outcome.
+				if (type->kind == "catalog") {
+					if (!has_uri || uri.empty()) {
+						throw InvalidInputException(
+						    "create_external_resource: catalog resource \"%s\" is missing 'uri' in its status result",
+						    bind_data.type_name);
+					}
+					if (!has_type || attached_db_type.empty()) {
+						throw InvalidInputException("create_external_resource: catalog resource \"%s\" is missing "
+						                            "'attached_db_type' in its status result",
+						                            bind_data.type_name);
+					}
+				}
 				ready = true;
 			} else if (has_deadline && std::chrono::steady_clock::now() >= deadline) {
 				throw IOException("create_external_resource: timed out awaiting readiness for \"%s\" (last state '%s')",
@@ -341,23 +363,6 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 		while (std::chrono::steady_clock::now() < poll_until) {
 			context.InterruptCheck();
 			std::this_thread::sleep_for(std::chrono::milliseconds(5));
-		}
-	}
-
-	// Baseline enforcement: an catalog resource must expose 'uri' + 'attached_db_type' in its result.
-	string uri, attached_db_type;
-	bool has_uri = MapTryGet(status_result, "uri", uri);
-	bool has_type = MapTryGet(status_result, "attached_db_type", attached_db_type);
-	if (type->kind == "catalog") {
-		if (!has_uri || uri.empty()) {
-			throw InvalidInputException(
-			    "create_external_resource: catalog resource \"%s\" is missing 'uri' in its status result",
-			    bind_data.type_name);
-		}
-		if (!has_type || attached_db_type.empty()) {
-			throw InvalidInputException("create_external_resource: catalog resource \"%s\" is missing "
-			                            "'attached_db_type' in its status result",
-			                            bind_data.type_name);
 		}
 	}
 

@@ -40,25 +40,7 @@ std::string QueryText(duckdb_v2_connection_handle conn, std::string_view sql) {
 
 // Whether a query fails, either at bind time or while its (lazily executed) stream is stepped.
 bool TypeQueryFails(duckdb_v2_connection_handle conn, std::string_view sql) {
-	duckdb_v2_result_handle result = nullptr;
-	auto rc = Query(conn, sql, &result);
-	auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
-	while (rc == DUCKDB_V2_ERROR_NONE) {
-		duckdb_v2_data_chunk_handle chunk = nullptr;
-		rc = duckdb_v2_result_step(result, &chunk, &status, nullptr);
-		if (chunk) {
-			duckdb_v2_data_chunk_destroy(&chunk);
-		}
-		if (rc != DUCKDB_V2_ERROR_NONE || status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED ||
-		    status == DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED) {
-			break;
-		}
-		if (status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
-			rc = duckdb_v2_result_wait(result, nullptr);
-		}
-	}
-	duckdb_v2_result_destroy(&result);
-	return rc != DUCKDB_V2_ERROR_NONE;
+	return RunSql(conn, sql) != DUCKDB_V2_ERROR_NONE;
 }
 
 } // namespace

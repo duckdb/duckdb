@@ -113,6 +113,11 @@ CREATE TABLE capture_t(l INTEGER[], c INTEGER);
 statement ok
 INSERT INTO capture_t VALUES ([10, 9, 8, 7, 6], 8);
 
+query II
+EXPLAIN SELECT [x + c FOR x IN l IF x > c] FROM capture_t;
+----
+logical_opt	<!REGEX>:.*list_apply.*list_filter.*list_apply.*
+
 query I
 SELECT [x + c FOR x IN l IF x > c] FROM capture_t;
 ----
@@ -122,3 +127,21 @@ query II
 EXPLAIN SELECT [x * random() FOR x, i IN l IF x > 2] FROM t;
 ----
 logical_opt	<REGEX>:.*list_apply.*list_filter.*list_apply.*
+
+# An unused struct field can still have side effects on every input element.
+statement ok
+CREATE SEQUENCE list_seq;
+
+query I
+SELECT list_transform(
+	list_filter(list_transform(l, lambda x: struct_pack(filter := x > 1, result := x, extra := nextval('list_seq'))),
+	            lambda s: s.filter),
+	lambda s: s.result
+) FROM (VALUES ([1, 2, 3])) v(l);
+----
+[2, 3]
+
+query I
+SELECT nextval('list_seq');
+----
+4
