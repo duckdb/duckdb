@@ -5,7 +5,7 @@
 # to integer/decimal casts
 foreach source_type FLOAT DOUBLE
 
-foreach target_type TINYINT BIGINT UHUGEINT DECIMAL(4,1) DECIMAL(9,1) DECIMAL(18,1) DECIMAL(38,1)
+foreach target_type <integral> DECIMAL(4,1) DECIMAL(9,1) DECIMAL(18,1) DECIMAL(38,1)
 
 foreach val nan inf -inf
 
