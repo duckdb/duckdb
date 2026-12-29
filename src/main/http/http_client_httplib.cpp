@@ -1,6 +1,7 @@
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/time_point.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb_static_extension.h"
 
@@ -52,15 +53,21 @@ public:
 	}
 
 	unique_ptr<HTTPResponse> Get(GetRequestInfo &info) override {
+		const auto start = TimePoint::Tick();
 		duckdb_httplib::Headers headers(info.headers.begin(), info.headers.end());
 		bool delivery_stopped = false;
 		auto result = client->Get(
 		    info.path, headers,
 		    [&](const duckdb_httplib::Response &response) {
+			    // Approximate time to first byte with complete headers, before consumer callbacks.
+			    info.metrics.time_to_first_byte_seconds = start.ElapsedSeconds();
+			    info.metrics.response_body_bytes = 0;
 			    delivery_stopped = !info.OnResponseHeaders(TransformResponse(response));
 			    return !delivery_stopped;
 		    },
 		    [&](const char *data, size_t data_length) {
+			    // Count the whole transport chunk before the consumer can stop, throw or discard it.
+			    *info.metrics.response_body_bytes += data_length;
 			    delivery_stopped = !info.OnResponseContent(const_data_ptr_cast(data), data_length);
 			    return !delivery_stopped;
 		    });

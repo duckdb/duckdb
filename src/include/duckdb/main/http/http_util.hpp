@@ -13,8 +13,8 @@
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/common/enums/http_status_code.hpp"
 #include "duckdb/common/types/timestamp.hpp"
-#include "duckdb/common/time_point.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/main/http/http_retry_budget.hpp"
 #include <exception>
@@ -274,6 +274,18 @@ enum class HTTPResponseAction : uint8_t {
 	BUFFER_BOUNDED
 };
 
+//! Measurements for one attempt, not totals across retries. Absent means unknown.
+struct HTTPRequestMetrics {
+	//! Wall-clock dispatch start.
+	optional<timestamp_t> start_time;
+	//! Monotonic dispatch duration including callbacks, excluding client acquisition and retry backoff.
+	optional<int64_t> duration_us;
+	//! Seconds from the provider's transfer start to the first response byte.
+	optional<double> time_to_first_byte_seconds;
+	//! Selected response body bytes observed by the transport, including bytes discarded during delivery.
+	optional<idx_t> response_body_bytes;
+};
+
 struct BaseRequest {
 	BaseRequest(
 	    RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params,
@@ -303,20 +315,9 @@ struct BaseRequest {
 	//! Optional body callback. The bytes are borrowed until the callback returns.
 	std::function<HTTPResponseAction(const_data_ptr_t data, idx_t data_length)> response_content_handler;
 
-	//! Requests will optionally contain their timings
-	bool have_request_timing = false;
-	// System clock start timestamp
-	timestamp_t request_system_start;
-	// Monotonic clock start and end timestamp
-	TimePoint request_monotonic_start;
-	TimePoint request_monotonic_end;
+	HTTPRequestMetrics metrics;
 	//! Request body size in bytes (the Content-Length we send). Only set for PUT/POST/PATCH.
 	idx_t request_body_length = 0;
-
-	//! Optional per-request network measurements, populated by clients that measure them.
-	bool have_time_to_fst_byte = false;
-	double time_to_fst_byte_sec = 0;
-	idx_t bytes_received = 0;
 
 	template <class TARGET>
 	TARGET &Cast() {
@@ -345,6 +346,8 @@ struct BaseRequest {
 private:
 	friend class HTTPUtil;
 	friend class HTTPClient;
+
+	void ResetAttemptState();
 
 	struct ResponseDelivery {
 		bool
@@ -483,7 +486,7 @@ public:
 	//! Throw if cleanup cannot make the client reusable; the manager will destroy it.
 	virtual void Cleanup() {};
 
-	//! Reset response delivery and dispatch one attempt to the provider.
+	//! Reset response delivery and metrics, then time one dispatch to the provider, including exceptions.
 	unique_ptr<HTTPResponse> Request(BaseRequest &request);
 
 	const string &GetBaseUrl() const {

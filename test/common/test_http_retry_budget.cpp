@@ -768,23 +768,24 @@ TEST_CASE("Reused POST requests own response bodies and preserve input without r
 	PostRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params, input, sizeof(input));
 	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
 	                                HTTPErrorPolicy::RETURN_ERRORS);
-	request.have_time_to_fst_byte = true;
-	request.time_to_fst_byte_sec = 1;
-	request.bytes_received = 1;
+	request.metrics.start_time = timestamp_t(1);
+	request.metrics.duration_us = 1;
+	request.metrics.time_to_first_byte_seconds = 1;
+	request.metrics.response_body_bytes = 1;
 	idx_t attempts = 0;
 	http_util.on_request = [&]() {
-		CHECK_FALSE(request.have_time_to_fst_byte);
-		CHECK(request.time_to_fst_byte_sec == 0);
-		CHECK(request.bytes_received == 0);
+		CHECK_FALSE(request.metrics.start_time);
+		CHECK_FALSE(request.metrics.duration_us);
+		CHECK_FALSE(request.metrics.time_to_first_byte_seconds);
+		CHECK_FALSE(request.metrics.response_body_bytes);
 		CHECK(request.buffer_in == input);
 		CHECK(request.buffer_in_len == sizeof(input));
 		CHECK(request.request_body_length == sizeof(input));
 		attempts++;
 		auto response = MakeResponse(attempts == 1 ? HTTPStatusCode::InternalServerError_500 : HTTPStatusCode::OK_200,
 		                             attempts == 1 ? "retry" : "complete");
-		request.have_time_to_fst_byte = true;
-		request.time_to_fst_byte_sec = 0.25;
-		request.bytes_received = response->body.size();
+		request.metrics.time_to_first_byte_seconds = 0.25;
+		request.metrics.response_body_bytes = response->body.size();
 		return response;
 	};
 	unique_ptr<HTTPResponse> failed_response;
@@ -798,7 +799,9 @@ TEST_CASE("Reused POST requests own response bodies and preserve input without r
 		CHECK(failed_response->retry_stop_reason == HTTPRetryStopReason::NONE);
 	}
 	CHECK(attempts == 1);
-	CHECK(request.bytes_received == 5);
+	CHECK(request.metrics.response_body_bytes == 5);
+	CHECK_FALSE(request.metrics.start_time);
+	CHECK_FALSE(request.metrics.duration_us);
 
 	auto response = http_util.Request(request);
 	CHECK(response->Success());
@@ -806,7 +809,9 @@ TEST_CASE("Reused POST requests own response bodies and preserve input without r
 	CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
 	CHECK(attempts == 2);
 	CHECK(response->body == "complete");
-	CHECK(request.bytes_received == response->body.size());
+	CHECK(request.metrics.response_body_bytes == response->body.size());
+	CHECK_FALSE(request.metrics.start_time);
+	CHECK_FALSE(request.metrics.duration_us);
 	if (failed_response) {
 		CHECK(failed_response->body == "retry");
 	}
@@ -828,13 +833,13 @@ TEST_CASE("Default PUT retries preserve input and reset attempt measurements", "
 		CHECK(request.buffer_in_len == sizeof(input));
 		CHECK(request.request_body_length == sizeof(input));
 		CHECK(request.content_type == content_type);
-		CHECK_FALSE(request.have_time_to_fst_byte);
-		CHECK(request.time_to_fst_byte_sec == 0);
-		CHECK(request.bytes_received == 0);
+		CHECK_FALSE(request.metrics.start_time);
+		CHECK_FALSE(request.metrics.duration_us);
+		CHECK_FALSE(request.metrics.time_to_first_byte_seconds);
+		CHECK_FALSE(request.metrics.response_body_bytes);
 		attempts++;
-		request.have_time_to_fst_byte = true;
-		request.time_to_fst_byte_sec = 0.25;
-		request.bytes_received = 1;
+		request.metrics.time_to_first_byte_seconds = 0.25;
+		request.metrics.response_body_bytes = attempts;
 		return MakeResponse(attempts == 1 ? HTTPStatusCode::InternalServerError_500 : HTTPStatusCode::OK_200,
 		                    attempts == 1 ? "retry" : "complete");
 	};
@@ -844,6 +849,67 @@ TEST_CASE("Default PUT retries preserve input and reset attempt measurements", "
 	CHECK(response->url == request.url);
 	CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
 	CHECK(attempts == 2);
+	CHECK(request.metrics.response_body_bytes == 2);
+	CHECK_FALSE(request.metrics.start_time);
+	CHECK_FALSE(request.metrics.duration_us);
+}
+
+TEST_CASE("HTTP preparation failures clear previous attempt metrics", "[http]") {
+	class PreparationFailureUtil : public HTTPFailureTestUtil {
+	public:
+		void PrepareAttempt(BaseRequest &, idx_t, idx_t) override {
+			throw IOException("preparation failed");
+		}
+	};
+	PreparationFailureUtil http_util;
+	HTTPParams params(http_util);
+	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params);
+	request.metrics.start_time = timestamp_t(1);
+	request.metrics.duration_us = 1;
+	request.metrics.time_to_first_byte_seconds = 1;
+	request.metrics.response_body_bytes = 1;
+	idx_t sends = 0;
+	http_util.on_request = [&]() {
+		sends++;
+		return MakeResponse(HTTPStatusCode::OK_200);
+	};
+	REQUIRE_THROWS_WITH(http_util.Request(request), Catch::Contains("preparation failed"));
+	CHECK(sends == 0);
+	CHECK_FALSE(request.metrics.start_time);
+	CHECK_FALSE(request.metrics.duration_us);
+	CHECK_FALSE(request.metrics.time_to_first_byte_seconds);
+	CHECK_FALSE(request.metrics.response_body_bytes);
+}
+
+TEST_CASE("HTTP retry refusal retains the dispatched attempt metrics", "[http]") {
+	HTTPFailureTestUtil http_util;
+	HTTPParams params(http_util);
+	params.retries = 0;
+	SECTION("Retry limit") {
+	}
+	SECTION("Host quota") {
+		params.retries = 1;
+		REQUIRE(http_util.GetRetryQuota("http://retry.example.com")->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
+	}
+	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params);
+	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+	idx_t attempts = 0;
+	http_util.on_request = [&]() {
+		attempts++;
+		request.metrics.start_time = timestamp_t(123);
+		request.metrics.duration_us = 456;
+		request.metrics.time_to_first_byte_seconds = 0;
+		request.metrics.response_body_bytes = 7;
+		return MakeResponse(HTTPStatusCode::InternalServerError_500);
+	};
+	auto response = http_util.Request(request);
+	CHECK(attempts == 1);
+	CHECK(response->retry_stop_reason ==
+	      (params.retries ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT));
+	CHECK(request.metrics.start_time == timestamp_t(123));
+	CHECK(request.metrics.duration_us == 456);
+	CHECK(request.metrics.time_to_first_byte_seconds == 0);
+	CHECK(request.metrics.response_body_bytes == 7);
 }
 
 TEST_CASE("HTTP retry classification controls quota admission", "[http]") {
