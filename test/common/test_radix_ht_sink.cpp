@@ -198,6 +198,33 @@ TEST_CASE("Sequential scheduling preserves aggregates without a state type", "[r
 	REQUIRE(global.sink_worker_count == initial_workers);
 }
 
+TEST_CASE("Sequential sinks split ordered fixed-width groups for the source", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("512MB", true, LogicalType::BIGINT, 4, "count(i::VARCHAR)");
+	auto &global = fixture.Global();
+	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
+	REQUIRE(global.sink_worker_count == 1);
+	fixture.SetPayload(Value("value"));
+
+	constexpr idx_t ROWS = 2048000;
+	constexpr idx_t ROWS_PER_GROUP = 32;
+	for (idx_t row = 0; row < ROWS; row += STANDARD_VECTOR_SIZE) {
+		fixture.chunk.Reset();
+		{
+			auto writer = FlatVector::Writer<int64_t>(fixture.chunk.data[0], STANDARD_VECTOR_SIZE);
+			for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+				writer.WriteValue(UnsafeNumericCast<int64_t>((row + i) / ROWS_PER_GROUP));
+			}
+		}
+		fixture.chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+	}
+	fixture.Combine(0);
+	const auto expected = Value::BIGINT(ROWS_PER_GROUP);
+	REQUIRE(fixture.ScanGroupCount(expected) == ROWS / ROWS_PER_GROUP);
+	// One thread reads each partition, so a single partition keeps the pipeline above on one thread.
+	REQUIRE(global.partitions.size() > 1);
+}
+
 static idx_t PublishedNativeCount(RadixHTGlobalSinkState &global) {
 	idx_t count = 0;
 	for (auto &input : global.contributions) {

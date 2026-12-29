@@ -206,7 +206,7 @@ void RadixPartitionedHashTable::AdjustScheduledWorkers(ClientContext &context, G
 	gstate.sink_worker_count = scheduled_workers;
 	gstate.config.ConfigureInitialWorkers();
 
-	const auto target_bits = MaxValue(gstate.config.GetRadixBits(), gstate.config.GetMaximumSinkRadixBits());
+	const auto target_bits = gstate.config.GetRadixBits();
 	D_ASSERT(gstate.CalculateMinimumReservation(target_bits) <= gstate.minimum_reservation);
 	gstate.SetReservationFloor(context, target_bits);
 }
@@ -511,13 +511,22 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 	const auto single_ht =
 	    !gstate.external && gstate.contributions.size() == 1 && gstate.contributions.front()->CanScanDirectly();
 	if (single_ht) {
-		// Scan the original collections directly when every group is unique.
-		for (auto &partitions : gstate.contributions.front()->native) {
-			for (auto &partition : partitions) {
-				for (auto &data : partition) {
-					auto output = make_uniq<AggregatePartition>();
-					output->output = std::move(data);
-					gstate.partitions.push_back(std::move(output));
+		// One thread scans each collection, so first split a large one that one worker wrote without partitioning.
+		const auto &unpartitioned = gstate.contributions.front()->native[0];
+		const auto unpartitioned_size = unpartitioned.empty() ? 0 : unpartitioned[0].front()->Rows().SizeInBytes();
+		if (gstate.sink_worker_count < gstate.number_of_threads &&
+		    unpartitioned_size >= 2 * RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD) {
+			gstate.Repartition(bits);
+		}
+		// Scan the collections directly when every group is unique.
+		for (auto &input : gstate.contributions) {
+			for (auto &partitions : input->native) {
+				for (auto &partition : partitions) {
+					for (auto &data : partition) {
+						auto output = make_uniq<AggregatePartition>();
+						output->output = std::move(data);
+						gstate.partitions.push_back(std::move(output));
+					}
 				}
 			}
 		}
