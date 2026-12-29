@@ -1,0 +1,39 @@
+# name: test/sql/optimizer/compressed_materialization_corrupt_string_length.test
+# description: Compressing strings that are longer than their statistics claim throws a data corruption error
+# group: [optimizer]
+
+# The database is written with a vector size of 2048.
+require vector_size 2048
+
+# tbl (s VARCHAR) holds 50 rows of ~200-byte strings.
+# The stored max_string_length statistic of s claims 15, so compressed materialization packs s into
+# a 16-byte UHUGEINT. The actual strings do not fit, so decompression would read past the packed value.
+unzip data/storage/corrupt/compressed_materialization_corrupt_string_length.db.gz {TEST_DIR}/compressed_materialization_corrupt_string_length.db
+
+load {TEST_DIR}/compressed_materialization_corrupt_string_length.db readonly
+
+statement ok
+SET threads=1;
+
+query III
+SELECT count(*), min(length(s)), max(length(s)) FROM tbl
+----
+50	201	202
+
+# group by compresses the key using the statistics of s
+statement error
+SELECT s, count(*) FROM tbl GROUP BY s
+----
+does not fit the compressed string type
+
+# distinct does too
+statement error
+SELECT count(*) FROM (SELECT DISTINCT s FROM tbl)
+----
+does not fit the compressed string type
+
+# scans that do not compress s are unaffected
+query I
+SELECT count(*) FROM (SELECT s FROM tbl)
+----
+50

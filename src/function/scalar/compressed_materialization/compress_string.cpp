@@ -1,6 +1,8 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/common/bswap.hpp"
+#include "duckdb/common/exception.hpp"
+#include "duckdb/common/likely.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/function/scalar/compressed_materialization_functions.hpp"
@@ -57,9 +59,17 @@ inline RESULT_TYPE StringCompressInternal(const string_t &input) {
 	return BSwapIfBE(result);
 }
 
+[[noreturn]] void ThrowStringExceedsCompressedSize(const idx_t string_size, const idx_t compressed_size) {
+	throw DataCorruptionException("String of %llu bytes does not fit the compressed string type of %llu bytes that was "
+	                              "selected using the statistics of the column - the statistics do not match the data",
+	                              string_size, compressed_size);
+}
+
 template <class RESULT_TYPE>
 inline RESULT_TYPE StringCompress(const string_t &input) {
-	D_ASSERT(input.GetSize() < sizeof(RESULT_TYPE));
+	if (DUCKDB_UNLIKELY(input.GetSize() >= sizeof(RESULT_TYPE))) {
+		ThrowStringExceedsCompressedSize(input.GetSize(), sizeof(RESULT_TYPE));
+	}
 	return StringCompressInternal<RESULT_TYPE>(input);
 }
 
@@ -78,7 +88,9 @@ inline RESULT_TYPE MiniStringCompress(const string_t &input) {
 
 template <>
 inline uint8_t StringCompress(const string_t &input) {
-	D_ASSERT(input.GetSize() <= sizeof(uint8_t));
+	if (DUCKDB_UNLIKELY(input.GetSize() > sizeof(uint8_t))) {
+		ThrowStringExceedsCompressedSize(input.GetSize(), sizeof(uint8_t));
+	}
 	return MiniStringCompress<uint8_t>(input);
 }
 
@@ -86,11 +98,7 @@ template <class RESULT_TYPE>
 void StringCompressFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	UnaryExecutor::Execute<string_t, RESULT_TYPE>(
 	    args.data[0], result, [](const string_t &input) { return StringCompress<RESULT_TYPE>(input); },
-#if defined(D_ASSERT_IS_ENABLED)
-	    FunctionErrors::CAN_THROW_RUNTIME_ERROR); // Can only throw a runtime error when assertions are enabled
-#else
-	    FunctionErrors::CANNOT_ERROR);
-#endif
+	    FunctionErrors::CAN_THROW_RUNTIME_ERROR);
 }
 
 template <class RESULT_TYPE>
@@ -261,11 +269,8 @@ ScalarFunction CMStringCompressFun::GetFunction(const LogicalType &result_type) 
 	result.GetSignature().GetParameter(0).SetName("value");
 	result.SetSerializeCallback(CMStringCompressSerialize);
 	result.SetDeserializeCallback(CMStringCompressDeserialize);
-#if defined(D_ASSERT_IS_ENABLED)
-	result.SetFallible(); // Can only throw runtime error when assertions are enabled
-#else
-	result.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-#endif
+	// throws if the input does not fit the compressed type that the column statistics selected
+	result.SetFallible();
 	return result;
 }
 
