@@ -9,6 +9,7 @@
 #include "duckdb/parser/parsed_data/create_window_function_info.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/standard_entry.hpp"
 #include "duckdb/common/once_flag.hpp"
 
 namespace duckdb {
