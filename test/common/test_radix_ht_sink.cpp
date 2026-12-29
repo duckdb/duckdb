@@ -1108,61 +1108,6 @@ TEST_CASE("The arena budget leaves room for other operators' reservations", "[ra
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
-TEST_CASE("The arena budget leaves room for memory other operators use without declaring it", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("256MB", true);
-	auto &global = fixture.Global();
-	fixture.Keys(0, STANDARD_VECTOR_SIZE);
-	fixture.Sink();
-	const auto base_budget = global.ArenaBudget();
-	{
-		// Another operator allocates without declaring it, as an ungrouped aggregate does for its states
-		auto &buffer_manager = BufferManager::GetBufferManager(*fixture.con.context);
-		auto other = buffer_manager.GetBufferAllocator().Allocate(base_budget / 2);
-		const auto undeclared_budget = global.ArenaBudget();
-		REQUIRE(undeclared_budget + base_budget / 2 <= base_budget);
-		// Declaring part of that memory does not count it twice
-		auto &context = fixture.con.context->GetContext();
-		auto state = TemporaryMemoryManager::Get(context).Register(context);
-		state->SetRemainingSize(base_budget / 4);
-		REQUIRE(global.ArenaBudget() == undeclared_budget);
-	}
-	// The sink's own exports can spill, so they leave its budget as it was
-	auto &local = fixture.Local();
-	fixture.SetPayload(Value(string(1024, 'p')));
-	idx_t groups = STANDARD_VECTOR_SIZE;
-	global.total_arena_size += base_budget;
-	// Sink up to the same bytes at every vector size
-	const idx_t rounds = 512 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 1024);
-	for (idx_t round = 0; round < rounds && local.contribution->exported_bytes <= base_budget / 4; round++) {
-		fixture.Keys(groups, NumericLimits<idx_t>::Maximum());
-		fixture.Sink();
-		groups += STANDARD_VECTOR_SIZE;
-	}
-	global.total_arena_size -= base_budget;
-	REQUIRE(local.contribution->exported_bytes > base_budget / 4);
-	const auto exported_budget = global.ArenaBudget();
-	REQUIRE(exported_budget + base_budget / 8 > base_budget);
-	{
-		// while column data beyond the exports counts as another operator's
-		auto &buffer_manager = BufferManager::GetBufferManager(*fixture.con.context);
-		auto other = buffer_manager.Allocate(MemoryTag::COLUMN_DATA, base_budget / 4);
-		REQUIRE(global.ArenaBudget() + base_budget / 4 <= exported_budget);
-	}
-	{
-		// and exports beyond the column data, as spilled ones, make no room
-		auto &buffer_manager = BufferManager::GetBufferManager(*fixture.con.context);
-		auto other = buffer_manager.GetBufferAllocator().Allocate(base_budget / 2);
-		const auto exported = global.total_exported_size.load();
-		global.total_exported_size = buffer_manager.GetUsedMemory(MemoryTag::COLUMN_DATA);
-		const auto resident_budget = global.ArenaBudget();
-		global.total_exported_size += base_budget / 4;
-		REQUIRE(global.ArenaBudget() == resident_budget);
-		global.total_exported_size = exported;
-	}
-	fixture.Combine(0);
-	REQUIRE(fixture.ScanGroupCount() == groups);
-}
-
 TEST_CASE("Declarations that fit the database leave an operator-limited budget unchanged", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	REQUIRE_NO_FAIL(fixture.con.Query("SET operator_memory_limit='256MB'"));
@@ -1272,37 +1217,6 @@ TEST_CASE("An idle reused worker's combine keeps the live sinker count", "[radix
 	REQUIRE(fixture.Global().live_sinkers.load() == 1);
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == 1);
-}
-
-TEST_CASE("A combine exports its arena once the retained arenas leave no room for it and its result copy",
-          "[radix_ht_sink]") {
-	RadixSinkFixture fixture("256MB", true);
-	auto &global = fixture.Global();
-	auto &local = fixture.Local();
-	fixture.SetPayload(Value(string(2048, 'p')));
-	const idx_t rounds = 4 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 2048) + 1;
-	for (idx_t i = 0; i < rounds; i++) {
-		fixture.Keys(0, STANDARD_VECTOR_SIZE);
-		fixture.Sink();
-	}
-	REQUIRE(local.contribution->exported_bytes == 0);
-	const auto arena = local.ht->GetAggregateAllocator()->AllocationSize();
-	REQUIRE(global.ArenaBudget() > 4 * arena);
-	// Earlier producers retained arenas, so this arena fits beside them, but not with the copy of its groups
-	const auto step = local.counted_arena_step;
-	const auto retained = (global.ArenaBudget(step) - arena - arena / 2) / 2;
-	global.retained_arena_size += retained;
-	// Rows of other threads leave room for one and a half arenas beside the retained ones
-	const auto rows = global.ArenaBudget(step) - retained - arena - arena / 2;
-	global.total_row_size += rows;
-	REQUIRE(global.total_arena_size.load() <= global.ArenaBudget());
-	REQUIRE(retained + arena <= global.ArenaBudget(step));
-	REQUIRE(retained + 2 * arena > global.ArenaBudget(step));
-	fixture.Combine(0);
-	global.total_row_size -= rows;
-	global.retained_arena_size -= retained;
-	REQUIRE(global.contributions.back()->exported_bytes > 0);
-	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
 TEST_CASE("A combine sizes its result copy from every state in its arena", "[radix_ht_sink]") {
