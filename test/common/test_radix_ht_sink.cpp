@@ -1264,16 +1264,23 @@ TEST_CASE("A foreign declaration cannot starve the budget below the granted shar
 }
 
 TEST_CASE("Concurrent finalizes charge their retained-arena share against the grant", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("256MB", true);
+	RadixSinkFixture fixture("1GB", true);
 	auto &global = fixture.Global();
 	fixture.SetPayload(Value(string(2048, 'p')));
-	for (idx_t i = 0; i < 4; i++) {
-		fixture.Keys(0, STANDARD_VECTOR_SIZE);
-		fixture.Sink();
+	// Two producers that keep their arenas leave each partition a combine that copies its share of them
+	for (idx_t worker = 0; worker < 2; worker++) {
+		for (idx_t i = 0; i < 4; i++) {
+			fixture.Keys(0, STANDARD_VECTOR_SIZE);
+			fixture.Sink(worker);
+		}
+		fixture.Combine(worker);
 	}
-	fixture.Combine(0);
 	REQUIRE(global.retained_arena_size.load() > 0);
+	REQUIRE(global.total_exported_size.load() == 0);
 	fixture.radix->Finalize(*fixture.con.context, *fixture.global);
+	REQUIRE(global.finalize_done.load() < global.partitions.size());
+	const auto share = global.RetainedArenaShare();
+	REQUIRE(global.max_partition_size >= share + MinValue<idx_t>(share, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY));
 	const auto threads = fixture.radix->MaxThreads(*fixture.global);
 	const auto retained = global.retained_arena_size.load();
 	const auto reservation = global.temporary_memory_state->GetReservation();
