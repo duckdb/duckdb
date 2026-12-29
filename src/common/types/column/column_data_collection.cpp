@@ -5,6 +5,7 @@
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/shared_child_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 
 #include "duckdb/common/printer.hpp"
@@ -553,6 +554,15 @@ static void ColumnDataCopy(ColumnDataMetaData &meta_data, const UnifiedVectorFor
 	TemplatedColumnDataCopy<StandardValueCopy<T>>(meta_data, source_data, source, offset, copy_count);
 }
 
+static bool DictionaryNeedsStringHeap(const Vector &dictionary) {
+	for (auto entry : dictionary.ValidValues<string_t>()) {
+		if (!entry.GetValue().IsInlined()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! Shares the string bytes of constant and small-dictionary appends that did not become a compact entry,
 //! e.g. in managed result collections or entries that already hold flat rows
 bool ColumnDataCopyCompressedStrings(ColumnDataMetaData &meta_data, const VectorDataIndex &current_index,
@@ -578,6 +588,9 @@ bool ColumnDataCopyCompressedStrings(ColumnDataMetaData &meta_data, const Vector
 		}
 
 		const auto &dictionary_vector = DictionaryVector::Child(source);
+		if (!DictionaryNeedsStringHeap(dictionary_vector)) {
+			return false;
+		}
 		const auto dictionary_strings = FlatVector::GetData<string_t>(dictionary_vector);
 		const auto &dictionary_validity = FlatVector::Validity(dictionary_vector);
 
