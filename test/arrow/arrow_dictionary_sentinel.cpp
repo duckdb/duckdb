@@ -536,3 +536,21 @@ TEST_CASE("Arrow scan of 3-value dict-encoded STRUCT column with NULL sentinel",
 	NullIndexColumn col(value_schema, value_array);
 	REQUIRE(ScanColumnMatches(col.schema, col.array, "SELECT * FROM (VALUES ({'i': 10}), (NULL), ({'i': 20})) t(d)"));
 }
+
+TEST_CASE("Arrow scan of an empty dictionary with an unaligned values buffer", "[arrow]") {
+	alignas(4) uint8_t bytes[8] = {};
+	const void *value_buffers[2] = {nullptr, bytes + 1};
+	ArrowSchema value_schema {};
+	value_schema.format = "i";
+	value_schema.flags = 2;
+	value_schema.release = NoopReleaseSchema;
+	ArrowArray value_array {}; // no entries
+	value_array.n_buffers = 2;
+	value_array.buffers = value_buffers;
+	value_array.release = NoopReleaseArray;
+
+	NullIndexColumn col(value_schema, value_array);
+	col.validity[0] = 0; // every index is NULL
+	col.array.null_count = 3;
+	REQUIRE(ScanColumnMatches(col.schema, col.array, "SELECT * FROM (VALUES (NULL::INTEGER), (NULL), (NULL)) t(d)"));
+}
