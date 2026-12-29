@@ -1452,8 +1452,9 @@ static string PushCollations(ClientContext &context, BoundSimpleFunction &bound_
 			// if this is a varchar type - propagate the collation
 			arg->SetReturnType(collated_type);
 		}
-		// now push the actual collation handling
-		if (ExpressionBinder::PushCollation(context, arg, collated_type, type)) {
+		// now push the actual collation handling. An index key is decided per argument: an explicit collation on one
+		// argument does not mean that a MAP or UNION argument beside it can carry its comparison key.
+		if (ExpressionBinder::PushCollation(context, arg, collated_type, type, is_index_key)) {
 			// Normalization can change field types, so do not cast back to the original argument type.
 			arg_type = arg->GetReturnType();
 		}

@@ -44,9 +44,10 @@ BindResult ExpressionBinder::BindExpression(const BetweenExpression &expr, idx_t
 	lower = BoundCastExpression::AddCastToType(context, std::move(lower), input_type);
 	upper = BoundCastExpression::AddCastToType(context, std::move(upper), input_type);
 	// handle collation
-	PushCollation(context, input, input_type);
-	PushCollation(context, lower, input_type);
-	PushCollation(context, upper, input_type);
+	const bool is_index_key = GetBinder().IsBindingIndexKey();
+	PushCollation(context, input, input_type, CollationType::ALL_COLLATIONS, is_index_key);
+	PushCollation(context, lower, input_type, CollationType::ALL_COLLATIONS, is_index_key);
+	PushCollation(context, upper, input_type, CollationType::ALL_COLLATIONS, is_index_key);
 
 	if (input->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
 		// the input is a column reference and can be copied cheaply: create two comparisons

@@ -182,8 +182,10 @@ public:
 	unique_ptr<Expression> CreateBoundComparison(ExpressionType comparison_type, unique_ptr<Expression> left,
 	                                             unique_ptr<Expression> right, ErrorData &error);
 
+	//! is_index_key leaves MAP and UNION values as they are: their comparison keys are built with a lambda, which an
+	//! index key cannot hold
 	static bool PushCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
-	                          CollationType type = CollationType::ALL_COLLATIONS);
+	                          CollationType type = CollationType::ALL_COLLATIONS, bool is_index_key = false);
 	static void TestCollation(ClientContext &context, const string &collation);
 
 	//! The query scopes an expression can be resolved against, innermost first: this binder followed by

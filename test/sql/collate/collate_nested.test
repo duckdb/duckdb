@@ -482,3 +482,24 @@ RESET default_collation
 
 statement ok
 DROP TABLE union_accent_names
+
+# aggregate states written before MAP and UNION values took part in key collation hold their keys as they were, so
+# rebinding them must keep the recorded key type: a comparison key would describe the state with a type it does not
+# hold. to_aggregate_state spells such a state without needing a file from an older version.
+query IIII
+SELECT finalize(to_aggregate_state({'arg': 42, 'by': MAP {'k': INTERVAL '1 day'}},
+                                   'arg_max', ['INTEGER', 'MAP(VARCHAR, INTERVAL)'])),
+       finalize(to_aggregate_state({'arg': 42, 'by': union_value(k := INTERVAL '1 day')},
+                                   'arg_max', ['INTEGER', 'UNION(k INTERVAL)'])),
+       finalize(to_aggregate_state(MAP {'k': INTERVAL '1 day'}, 'min', ['MAP(VARCHAR, INTERVAL)']))::VARCHAR,
+       finalize(to_aggregate_state({'arg': 42, 'by': 'abc'}, 'arg_max', ['INTEGER', 'VARCHAR']))
+----
+42	42	{k=1 day}	42
+
+# a state written by this version still finalizes to the row its collated key selects: 48 hours is longer than
+# 25 hours, which only holds when the key compares the intervals as equal values
+query I
+SELECT finalize(arg_max(id, map(['k'], [i])) EXPORT_STATE)
+FROM (VALUES (1, INTERVAL '48 hours'), (2, INTERVAL '25 hours')) v(id, i)
+----
+1

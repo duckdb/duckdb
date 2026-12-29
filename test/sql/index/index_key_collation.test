@@ -127,3 +127,52 @@ query I
 SELECT count(*) FROM sl
 ----
 1
+
+# index keys built from comparisons, IN and BETWEEN, and from a function with an explicitly collated argument beside
+# a MAP or UNION one, reach the collation pushdown by other paths than a plain function call. None of them can hold
+# the lambda a MAP or UNION comparison key is built with, so those values are left as they are.
+statement ok
+CREATE TABLE cmp(id INTEGER, s VARCHAR, v MAP(VARCHAR, INTERVAL), w MAP(VARCHAR, INTERVAL), u UNION(a INTERVAL))
+
+statement ok
+CREATE INDEX cmp_eq ON cmp ((v = w))
+
+statement ok
+CREATE INDEX cmp_in ON cmp ((v IN (w)))
+
+statement ok
+CREATE INDEX cmp_between ON cmp ((v BETWEEN w AND w))
+
+statement ok
+CREATE INDEX cmp_collated_arg ON cmp (hash(v, s COLLATE NOCASE))
+
+statement ok
+CREATE INDEX cmp_union_eq ON cmp ((u = u))
+
+statement ok
+INSERT INTO cmp SELECT r, 'x', MAP {'k': INTERVAL '48 hours'}, MAP {'k': INTERVAL '2 days'},
+                       union_value(a := INTERVAL '1 day') FROM range(3) q(r)
+
+statement ok
+SET default_collation = 'nocase'
+
+statement ok
+DELETE FROM cmp WHERE id = 0
+
+statement ok
+UPDATE cmp SET v = MAP {'k': INTERVAL '1 day'} WHERE id = 1
+
+query I
+SELECT count(*) FROM cmp
+----
+2
+
+# the index key leaves the values alone, but a query over them still compares them as equal values: 48 hours and
+# 2 days are the same interval, so the row that was not updated still matches
+query I
+SELECT count(*) FROM cmp WHERE v = w
+----
+1
+
+statement ok
+RESET default_collation
