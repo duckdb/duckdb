@@ -1,0 +1,26 @@
+# name: test/sql/transactions/test_append_cleanup_releases_insert_ids.test
+# description: Commits that complete a vector run cleanup and release its per-row insert ids
+# group: [transactions]
+
+require block_size 262144
+
+# a checkpoint would release the memory as well
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+CREATE TABLE t AS SELECT 42::BIGINT AS i
+
+# every commit fills the vector that the previous commit started
+loop i 0 32
+
+statement ok
+INSERT INTO t SELECT range FROM range(2048)
+
+endloop
+
+# at most one buffer of per-row insert ids remains
+query I
+SELECT memory_usage_bytes <= 262144 FROM duckdb_memory() WHERE tag='BASE_TABLE'
+----
+true
