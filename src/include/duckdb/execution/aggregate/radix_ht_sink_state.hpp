@@ -46,8 +46,8 @@ public:
 		return (reservation - MinValue(reservation, retained)) / number_of_threads / 10 * 8;
 	}
 
-	//! Memory all arenas may use together before states are exported
-	idx_t ArenaBudget() const;
+	//! Memory all arenas may use together before states are exported, leaving out a step the caller's demand holds
+	idx_t ArenaBudget(idx_t own_step = 0) const;
 	//! Whether the arenas no longer fit the arena budget
 	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
 	//! HT size without the arena, which only an export can spill

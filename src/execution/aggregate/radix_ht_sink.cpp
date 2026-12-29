@@ -329,7 +329,7 @@ static void UpdateTotalArenaSize(RadixHTGlobalSinkState &gstate, RadixHTLocalSin
 	lstate.counted_arena_step = arena_step;
 }
 
-idx_t RadixHTGlobalSinkState::ArenaBudget() const {
+idx_t RadixHTGlobalSinkState::ArenaBudget(idx_t own_step) const {
 	// Keep headroom for the sinks' rows, the next arena blocks, the export batches and one in-flight block per thread,
 	// which sibling operators keep pinning while the rows grow
 	const auto row_size = total_row_size.load();
@@ -357,7 +357,8 @@ idx_t RadixHTGlobalSinkState::ArenaBudget() const {
 	const auto own_used = total_arena_size.load() + retained + row_size + own_exports;
 	const auto pool_available = db_limit - MinValue(db_limit, used - MinValue(used, own_used) + retained);
 	const auto base = MinValue(MinValue(own_limit, MaxValue(db_available, granted)), pool_available);
-	const auto headroom = inflight + total_arena_step.load() + staging;
+	const auto arena_step = total_arena_step.load();
+	const auto headroom = inflight + arena_step - MinValue(arena_step, own_step) + staging;
 	return base - MinValue(base, headroom);
 }
 
@@ -368,7 +369,7 @@ bool RadixHTGlobalSinkState::StatePressureExceeded(const RadixHTLocalSinkState &
 	}
 	// Export once all arenas plus this thread's next chunk no longer fit the budget
 	const auto total = total_arena_size.load();
-	return total + ArenaDemand(lstate) - lstate.counted_arena_size > ArenaBudget();
+	return total + ArenaDemand(lstate) - lstate.counted_arena_size > ArenaBudget(lstate.counted_arena_step);
 }
 
 idx_t RadixHTGlobalSinkState::SpillableSize(const RadixHTLocalSinkState &lstate) const {
@@ -574,10 +575,12 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	    combine_arena / groups * MinValue<idx_t>(groups, gstate.number_of_threads * STANDARD_VECTOR_SIZE);
 	// Without temporary storage an export cannot leave memory
 	const auto can_export = BufferManager::GetBufferManager(context.client).HasTemporaryDirectory();
+	// No chunk follows a combine, so the budget leaves out this thread's step
+	const auto budget = gstate.ArenaBudget(lstate.counted_arena_step);
 	// A thread that exported ran short of memory, so it exports the rest of its states too
 	const auto retention_fits =
 	    !can_export || (lstate.contribution->exported_bytes == 0 &&
-	                    gstate.retained_arena_size.load() + combine_arena + result_size <= gstate.ArenaBudget());
+	                    gstate.retained_arena_size.load() + combine_arena + result_size <= budget);
 	if (gstate.spill_plan && combine_arena != 0 && (!retention_fits || ShouldExportStates(gstate, lstate, ht))) {
 		gstate.config.SetRadixBitsToExternal();
 		ExportLocalData(context.client, gstate, lstate);

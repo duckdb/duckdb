@@ -770,7 +770,7 @@ TEST_CASE("Detached aggregate states survive later producer export", "[radix_ht_
 	auto &global = fixture.Global();
 	global.config.SetRadixBitsToExternal();
 	// Fill the budget so the next payload exports
-	const auto bump = global.ArenaBudget();
+	const auto bump = global.ArenaBudget(fixture.Local().counted_arena_step);
 	global.total_arena_size += bump;
 	fixture.SetPayload(second);
 	fixture.Sink();
@@ -1390,14 +1390,15 @@ TEST_CASE("A combine exports its arena once the retained arenas leave no room fo
 	const auto arena = local.ht->GetAggregateAllocator()->AllocationSize();
 	REQUIRE(global.ArenaBudget() > 4 * arena);
 	// Earlier producers retained arenas, so this arena fits beside them, but not with the copy of its groups
-	const auto retained = (global.ArenaBudget() - arena - arena / 2) / 2;
+	const auto step = local.counted_arena_step;
+	const auto retained = (global.ArenaBudget(step) - arena - arena / 2) / 2;
 	global.retained_arena_size += retained;
 	// Rows of other threads leave room for one and a half arenas beside the retained ones
-	const auto rows = global.ArenaBudget() - retained - arena - arena / 2;
+	const auto rows = global.ArenaBudget(step) - retained - arena - arena / 2;
 	global.total_row_size += rows;
 	REQUIRE(global.total_arena_size.load() <= global.ArenaBudget());
-	REQUIRE(retained + arena <= global.ArenaBudget());
-	REQUIRE(retained + 2 * arena > global.ArenaBudget());
+	REQUIRE(retained + arena <= global.ArenaBudget(step));
+	REQUIRE(retained + 2 * arena > global.ArenaBudget(step));
 	fixture.Combine(0);
 	global.total_row_size -= rows;
 	global.retained_arena_size -= retained;
@@ -1422,13 +1423,14 @@ TEST_CASE("A combine sizes its result copy from every state in its arena", "[rad
 	REQUIRE(local.ht->Count() == STANDARD_VECTOR_SIZE);
 	REQUIRE(local.contribution->exported_bytes == 0);
 	const auto arena = local.ht->GetAggregateAllocator()->AllocationSize();
-	const auto retained = (global.ArenaBudget() - arena - arena / 2) / 2;
+	const auto step = local.counted_arena_step;
+	const auto retained = (global.ArenaBudget(step) - arena - arena / 2) / 2;
 	global.retained_arena_size += retained;
-	const auto rows = global.ArenaBudget() - retained - arena - arena / 2;
+	const auto rows = global.ArenaBudget(step) - retained - arena - arena / 2;
 	global.total_row_size += rows;
 	// The copy of one vector of groups per thread fits beside the retained arenas, a copy of the whole arena does not
-	REQUIRE(retained + arena + arena / 4 <= global.ArenaBudget());
-	REQUIRE(retained + 2 * arena > global.ArenaBudget());
+	REQUIRE(retained + arena + arena / 4 <= global.ArenaBudget(step));
+	REQUIRE(retained + 2 * arena > global.ArenaBudget(step));
 	fixture.Combine(0);
 	global.total_row_size -= rows;
 	global.retained_arena_size -= retained;
@@ -1517,7 +1519,7 @@ TEST_CASE("Arena demand anticipates another chunk of wide per-chunk growth", "[r
 	REQUIRE_FALSE(global.StatePressureExceeded(local));
 	// A chunk that grew the arena by the whole budget projects the same growth for the next one
 	const auto saved_delta = local.last_arena_delta;
-	local.last_arena_delta = global.ArenaBudget();
+	local.last_arena_delta = global.ArenaBudget(local.counted_arena_step);
 	REQUIRE(global.StatePressureExceeded(local));
 	local.last_arena_delta = saved_delta;
 	fixture.Combine(0);
@@ -1541,13 +1543,25 @@ TEST_CASE("Arena demand leaves room for every state of the next chunk to double"
 	const auto room = arena / 4 * 3;
 	REQUIRE(room > ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
 	// One block or half a doubling of every state fits beside the other arenas, a full doubling does not
-	const auto others = global.ArenaBudget() - arena - room;
+	const auto step = local.counted_arena_step;
+	const auto others = global.ArenaBudget(step) - arena - room;
 	global.total_arena_size += others;
 	REQUIRE(global.StatePressureExceeded(local));
 	global.total_arena_size -= others;
-	// The other threads leave room for that doubling too
+	// The other threads leave room for that doubling too, while this thread's demand holds its own
 	REQUIRE(global.total_arena_step >= arena);
+	const auto fitting = global.ArenaBudget(step) - arena - step - arena / 8;
+	global.total_arena_size += fitting;
+	REQUIRE_FALSE(global.StatePressureExceeded(local));
+	global.total_arena_size -= fitting;
+	// No chunk follows a combine, so the arena and its copy fit beside other rows once its step leaves the headroom
+	const auto rows = global.ArenaBudget(step) - 2 * arena - step / 2;
+	global.total_row_size += rows;
+	REQUIRE(2 * arena <= global.ArenaBudget(step));
+	REQUIRE(2 * arena > global.ArenaBudget());
 	fixture.Combine(0);
+	global.total_row_size -= rows;
+	REQUIRE(global.contributions.back()->exported_bytes == 0);
 	REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
 }
 
@@ -1593,9 +1607,10 @@ TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "
 	REQUIRE_FALSE(global.external);
 	REQUIRE((local.contribution->exported_bytes == 0));
 	// The demand includes the next arena block
-	global.total_arena_size += global.ArenaBudget() - local.counted_arena_size;
+	const auto others = global.ArenaBudget(local.counted_arena_step) - local.counted_arena_size;
+	global.total_arena_size += others;
 	REQUIRE(global.StatePressureExceeded(local));
-	global.total_arena_size -= global.ArenaBudget() - local.counted_arena_size;
+	global.total_arena_size -= others;
 	// Spilling does not export while the arenas fit
 	local.PrepareForSpill(global);
 	REQUIRE_FALSE(global.external);
