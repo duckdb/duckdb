@@ -19,7 +19,9 @@ bool ConstantPropagation::RewriteExpression(unique_ptr<Expression> &expr, const 
 	if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 		auto &colref = expr->Cast<BoundColumnRefExpression>();
 		auto entry = constants.find(colref.Binding());
-		if (colref.Depth() != 0 || entry == constants.end()) {
+		// a COLLATE retypes the reference, and the constant carries the producer's type
+		if (colref.Depth() != 0 || entry == constants.end() ||
+		    !entry->second.type().EqualsIncludingCollation(colref.GetReturnType())) {
 			return false;
 		}
 		auto replacement = make_uniq<BoundConstantExpression>(entry->second);
