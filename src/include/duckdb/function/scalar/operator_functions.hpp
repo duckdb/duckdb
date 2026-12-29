@@ -11,16 +11,17 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
 
 namespace duckdb {
 
 struct OperatorAddFun {
 	static constexpr const char *Name = "+";
-	static constexpr const char *Parameters = "left,right";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "left::ANY,right::ANY\001\001x::ANY";
+	static constexpr const char *Description = "Adds `left` and `right`.\001Concatenates the lists.\001Returns `x` with its value and sign, for a numeric `x`.";
+	static constexpr const char *Example = "2 + 3\002add(2, 3)\001[1, 2] + [3]\002add([1, 2], [3])\001+(-5)\002add(-5)";
+	static constexpr const char *Categories = "\001\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -33,10 +34,10 @@ struct AddFun {
 
 struct OperatorSubtractFun {
 	static constexpr const char *Name = "-";
-	static constexpr const char *Parameters = "left,right";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "left::ANY,right::ANY\001x::ANY";
+	static constexpr const char *Description = "Subtracts `right` from `left`. Subtracting two dates returns the number of days between them.\001Negates `x`.";
+	static constexpr const char *Example = "5 - 3\002subtract(5, 3)\001-(5)\002subtract(5)";
+	static constexpr const char *Categories = "\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -50,8 +51,8 @@ struct SubtractFun {
 struct OperatorMultiplyFun {
 	static constexpr const char *Name = "*";
 	static constexpr const char *Parameters = "left,right";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Multiplies `left` by `right`.";
+	static constexpr const char *Example = "2 * 3\002multiply(2, 3)";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunctionSet GetFunctions();
@@ -66,8 +67,8 @@ struct MultiplyFun {
 struct OperatorFloatDivideFun {
 	static constexpr const char *Name = "/";
 	static constexpr const char *Parameters = "left,right";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Divides `left` by `right`. For integer operands, the result has a floating-point type (`DOUBLE`).";
+	static constexpr const char *Example = "5 / 2";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunctionSet GetFunctions();
@@ -76,8 +77,8 @@ struct OperatorFloatDivideFun {
 struct OperatorIntegerDivideFun {
 	static constexpr const char *Name = "//";
 	static constexpr const char *Parameters = "left,right";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Divides `left` by `right`. For integer operands, the result has an integer type and is rounded toward zero.";
+	static constexpr const char *Example = "5 // 2\002divide(5, 2)";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunctionSet GetFunctions();
@@ -92,8 +93,8 @@ struct DivideFun {
 struct OperatorModuloFun {
 	static constexpr const char *Name = "%";
 	static constexpr const char *Parameters = "left,right";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Returns the remainder of dividing `left` by `right`. The remainder has the sign of `left`.";
+	static constexpr const char *Example = "5 % 2\002mod(5, 2)";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunctionSet GetFunctions();

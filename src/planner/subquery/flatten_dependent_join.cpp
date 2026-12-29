@@ -8,7 +8,7 @@
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_binder.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -1701,6 +1701,8 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 	}
 	case LogicalOperatorType::LOGICAL_PIVOT:
 		throw BinderException("PIVOT is not supported in correlated subqueries yet");
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+		throw NotImplementedException("MERGE INTO is not supported in correlated subqueries or FOR EACH ROW triggers");
 	case LogicalOperatorType::LOGICAL_ORDER_BY: {
 		return PushDownChild(plan, propagate_null_values, std::move(state));
 	}

@@ -215,9 +215,15 @@ PEGTransformerFactory::TransformSeqStartWith(PEGTransformer &transformer, const 
 }
 
 pair<string, unique_ptr<SequenceOption>>
-PEGTransformerFactory::TransformSeqOwnedBy(PEGTransformer &transformer, const QualifiedName &qualified_name) {
+PEGTransformerFactory::TransformSeqOwnedBy(PEGTransformer &transformer, const QualifiedName &qualified_owner_name) {
 	// Unused by old transformer
-	return make_pair("owned", make_uniq<QualifiedSequenceOption>(SequenceInfo::SEQ_OWN, qualified_name));
+	return make_pair("owned", make_uniq<QualifiedSequenceOption>(SequenceInfo::SEQ_OWN, qualified_owner_name));
+}
+
+// UnqualifiedOwnerName <- Identifier
+QualifiedName PEGTransformerFactory::TransformUnqualifiedOwnerName(PEGTransformer &transformer,
+                                                                   const Identifier &identifier) {
+	return QualifiedName(identifier);
 }
 
 string PEGTransformerFactory::TransformMinValue(PEGTransformer &transformer) {

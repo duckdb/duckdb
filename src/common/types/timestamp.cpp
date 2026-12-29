@@ -256,6 +256,9 @@ bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &h
 		// expected HH
 		return false;
 	}
+	if (hh >= Interval::HOURS_PER_DAY) {
+		return false;
+	}
 	if (sign_char == '-') {
 		hh = -hh;
 	}
@@ -287,6 +290,9 @@ bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &h
 		// expected MM
 		return false;
 	}
+	if (mm >= Interval::MINS_PER_HOUR) {
+		return false;
+	}
 	if (sign_char == '-') {
 		mm = -mm;
 	}
@@ -309,6 +315,9 @@ bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &h
 		ss = ss * 10 + +(str[curpos++] - '0');
 	} else if (strict) {
 		// expected SS
+		return false;
+	}
+	if (ss >= Interval::SECS_PER_MINUTE) {
 		return false;
 	}
 	if (sign_char == '-') {

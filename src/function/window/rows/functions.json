@@ -3,7 +3,7 @@
         "name": "row_number",
         "parameters": "",
         "description": "The row number in a window partition",
-        "example": "ROW_NUMBER() OVER (PARTITION BY client ORDER BY date)",
+        "example": "row_number() OVER (PARTITION BY o_custkey ORDER BY o_orderdate)",
         "categories": "",
 
         "type": "window_function"
@@ -12,7 +12,7 @@
         "name": "ntile",
         "parameters": "num_buckets",
         "description": "The row bucket in a window partition for a given bucket count",
-        "example": "NTILE(12) OVER (PARTITION BY client ORDER BY month)",
+        "example": "ntile(4) OVER (ORDER BY c_acctbal)",
         "categories": "",
 
         "type": "window_function"

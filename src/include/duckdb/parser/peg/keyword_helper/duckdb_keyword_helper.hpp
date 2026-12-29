@@ -14,10 +14,11 @@ private:
 
 public:
 	static const DuckDBKeywordHelper &Instance();
+	//! Only needs the keyword lists, so it does not build the grammar's literal table
+	static KeywordCategory GetKeywordCategory(const string &text);
 
 public:
 	keyword_categories_t GetIdentifierMask(SuggestionState type) const override;
-	KeywordCategory GetKeywordCategory(const string &text) const;
 	vector<ParserKeyword> KeywordList() const override;
 	const GrammarLiteralTable &GetLiteralTable() const override {
 		return literal_table;
@@ -25,9 +26,9 @@ public:
 
 private:
 	static DefaultKeywordMaps InitializeKeywordMaps();
+	static const DefaultKeywordMaps &KeywordMaps();
 
 private:
-	DefaultKeywordMaps keyword_maps;
 	GrammarLiteralTable literal_table;
 };
 

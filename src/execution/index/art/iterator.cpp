@@ -189,10 +189,11 @@ void Iterator::FindMinimum(NodePtr current_ptr) {
 		// Traverse the prefix.
 		if (current_ptr.GetType() == NType::PREFIX) {
 			NodePtr child_ptr;
+			uint8_t count;
 			{
 				ConstNodeHandle handle(art, current_ptr);
 				auto data = handle.GetPtr();
-				auto count = data[art.PrefixCount()];
+				count = data[art.PrefixCount()];
 
 				for (idx_t i = 0; i < count; i++) {
 					current_key.Push(data[i]);
@@ -205,7 +206,7 @@ void Iterator::FindMinimum(NodePtr current_ptr) {
 				// Copy the child locator before releasing the prefix handle.
 				child_ptr = ConstPrefixHandle::ChildRef(art, handle);
 			}
-			nodes.emplace(current_ptr, 0);
+			nodes.emplace(current_ptr, 0, count);
 			current_ptr = child_ptr;
 			continue;
 		}
@@ -288,7 +289,7 @@ bool Iterator::LowerBound(NodePtr current_ptr, const ARTKey &key, const bool equ
 			for (idx_t i = 0; i < prefix_count; i++) {
 				current_key.Push(data[i]);
 			}
-			nodes.emplace(current_ptr, 0);
+			nodes.emplace(current_ptr, 0, prefix_count);
 		}
 
 		// Compare the copied prefix bytes with the key bytes.
@@ -356,32 +357,20 @@ bool Iterator::Next() {
 }
 
 void Iterator::PopNode() {
-	auto gate_status = nodes.top().node_ptr.GetGateStatus();
-
-	// Pop the byte and the node.
-	if (nodes.top().node_ptr.GetType() != NType::PREFIX) {
-		current_key.Pop(1);
-		if (status == GateStatus::GATE_SET) {
-			nested_depth--;
-			D_ASSERT(nested_depth < PrefixHandle::ROW_ID_SIZE);
-		}
-
-	} else {
-		// Pop all prefix bytes and the node.
-		ConstNodeHandle handle(art, nodes.top().node_ptr);
-		auto data = handle.GetPtr();
-		auto prefix_byte_count = data[art.PrefixCount()];
-		current_key.Pop(prefix_byte_count);
-
-		if (status == GateStatus::GATE_SET) {
-			nested_depth -= prefix_byte_count;
-			D_ASSERT(nested_depth < PrefixHandle::ROW_ID_SIZE);
-		}
-	}
+	const auto top = nodes.top();
 	nodes.pop();
+	D_ASSERT(top.node_ptr.GetType() == NType::PREFIX || top.byte_count == 1);
+
+	// Pop the key bytes contributed by this node.
+	current_key.Pop(top.byte_count);
+	if (status == GateStatus::GATE_SET) {
+		D_ASSERT(nested_depth >= top.byte_count);
+		nested_depth -= top.byte_count;
+		D_ASSERT(nested_depth < PrefixHandle::ROW_ID_SIZE);
+	}
 
 	// We are popping a gate node.
-	if (gate_status == GateStatus::GATE_SET) {
+	if (top.node_ptr.GetGateStatus() == GateStatus::GATE_SET) {
 		D_ASSERT(status == GateStatus::GATE_SET);
 		status = GateStatus::GATE_NOT_SET;
 	}

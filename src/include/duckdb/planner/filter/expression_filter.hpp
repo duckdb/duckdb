@@ -101,6 +101,10 @@ public:
 	//! Derive statistics for an expression over one or more input columns
 	static unique_ptr<BaseStatistics> TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
 	                                                             array_ptr<const BaseStatistics> input_stats);
+	//! Derive statistics for an expression over inputs of which some can have unknown (null) statistics
+	static unique_ptr<BaseStatistics>
+	TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
+	                           const vector<optional_ptr<const BaseStatistics>> &input_stats);
 	//! Check if an expression tree contains an internal function with the given name
 	static bool ContainsInternalFunction(const Expression &expr, const string &func_name);
 	//! Check the full expression tree, including optional bind data, for any internal table-filter function
@@ -142,6 +146,9 @@ public:
 	unique_ptr<Expression> ToExpression(const Expression &column) const override;
 	//! Convert visible scan-input references to logical bindings using the declared scan projections.
 	unique_ptr<Expression> ToExpression(const LogicalGet &get, array_ptr<const ProjectionIndex> columns) const;
+	//! Check whether a logical expression matches this scan filter without copying or rebinding when possible.
+	bool MatchesExpression(const Expression &logical, const LogicalGet &get,
+	                       array_ptr<const ProjectionIndex> columns) const;
 	//! Normalize a unary filter and its optional predicates to the scan column.
 	//! Typed callers must first validate and convert visible logical inputs to scan references.
 	static void BindToColumn(unique_ptr<Expression> &expression, optional_ptr<const LogicalType> column_type);
