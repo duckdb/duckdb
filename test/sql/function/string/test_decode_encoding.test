@@ -334,7 +334,7 @@ endloop
 query II
 SELECT DISTINCT function_name, alias_of
 FROM duckdb_functions()
-WHERE schema_name = 'encodings' AND internal
+WHERE schema_name = 'encodings' AND extension_name IS NULL
 ORDER BY function_name
 ----
 latin-1	NULL

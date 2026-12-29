@@ -58,7 +58,7 @@ struct EncodingFunction {
 	//! Finds the functions of an encoding, autoloading the encodings extension if needed. Returns null if not found.
 	DUCKDB_API static optional_ptr<ScalarFunctionCatalogEntry> Find(ClientContext &context,
 	                                                                const string &encoding_name);
-	//! The sorted names of all encodings, including utf-8
+	//! The sorted names of all encodings, including utf-8 and excluding aliases
 	DUCKDB_API static vector<string> GetEncodings(ClientContext &context);
 	//! Binds encode(string, encoding) and decode(blob, encoding) to the function of the encoding. Returns null if the
 	//! encoding is not a constant that names an encoding (e.g. an error option of decode).
