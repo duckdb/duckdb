@@ -380,7 +380,7 @@ true
 true
 true
 
-foreach type <numeric>
+foreach type tinyint ubigint hugeint uhugeint double
 
 # Constant single integer column distinct
 query T
