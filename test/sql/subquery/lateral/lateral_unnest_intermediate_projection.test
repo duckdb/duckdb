@@ -211,3 +211,59 @@ ORDER BY i;
 ----
 1	6
 2	5
+
+# issue 30848: correlated lateral UNNEST with both cte_inlining and projection_pullup disabled
+statement ok
+CREATE TABLE t_30848(a INTEGER, arr INTEGER[]);
+
+statement ok
+INSERT INTO t_30848 VALUES (1, [10, 20]), (2, [30]), (3, []), (4, NULL);
+
+statement ok
+SET disabled_optimizers='cte_inlining,projection_pullup';
+
+query II
+EXPLAIN SELECT t_30848.a, s.x FROM t_30848, LATERAL (SELECT UNNEST(t_30848.arr)) s(x);
+----
+physical_plan	<!REGEX>:.*(Delim|Join|CTE).*
+
+query II
+SELECT t_30848.a, s.x FROM t_30848, LATERAL (SELECT UNNEST(t_30848.arr)) s(x) ORDER BY t_30848.a, s.x;
+----
+1	10
+1	20
+2	30
+
+query II
+SELECT t_30848.a, s.x FROM t_30848, LATERAL (SELECT elem + 1 AS x FROM (SELECT UNNEST(t_30848.arr) AS elem)) s ORDER BY t_30848.a, s.x;
+----
+1	11
+1	21
+2	31
+
+query II
+EXPLAIN SELECT t_30848.a, s.x, s.b FROM t_30848, LATERAL (SELECT UNNEST(t_30848.arr) AS x, t_30848.a AS b) s;
+----
+physical_plan	<!REGEX>:.*(Delim|Join|CTE).*
+
+query III
+SELECT t_30848.a, s.x, s.b FROM t_30848, LATERAL (SELECT UNNEST(t_30848.arr) AS x, t_30848.a AS b) s ORDER BY ALL;
+----
+1	10	1
+1	20	1
+2	30	2
+
+query II
+EXPLAIN SELECT t_30848.a, s.x FROM t_30848, UNNEST(t_30848.arr) s(x);
+----
+physical_plan	<!REGEX>:.*(Delim|Join|CTE).*
+
+query II
+SELECT t_30848.a, s.x FROM t_30848, UNNEST(t_30848.arr) s(x) ORDER BY ALL;
+----
+1	10
+1	20
+2	30
+
+statement ok
+SET disabled_optimizers='';

@@ -469,9 +469,7 @@ bool UnnestRewriter::RewriteInlineCTEDedupCandidate(unique_ptr<LogicalOperator> 
 		domain_ref_replacer.replacement_bindings.emplace_back(
 		    domain_ref_bindings[binding_idx], lhs_bindings[binding_idx].binding, lhs_bindings[binding_idx].type);
 	}
-	for (idx_t binding_idx = 0; binding_idx < dedup_bindings.size(); binding_idx++) {
-		domain_ref_replacer.replacement_bindings.emplace_back(dedup_bindings[binding_idx], delim_columns[binding_idx]);
-	}
+	domain_ref_replacer.AddReplacements(dedup_bindings, delim_columns);
 	domain_ref_replacer.VisitOperator(*domain_cte.children[1]);
 	overwritten_tbl_idx = dedup_bindings[0].table_index;
 	// Inline CTE dedup inputs can contain repeated source columns, e.g. table-in-out UNNEST can project an input
@@ -584,6 +582,7 @@ bool UnnestRewriter::RewriteCTECandidate(unique_ptr<LogicalOperator> &root, uniq
 		return false;
 	}
 	idx_t other_side = 1 - domain_side.GetIndex();
+	auto domain_ref_bindings = join.children[domain_side.GetIndex()]->GetColumnBindings();
 
 	if (join.children[other_side]->type == LogicalOperatorType::LOGICAL_GET &&
 	    !ConvertCTETableInOutUnnest(context, root, join.children[other_side], dedup_cte.table_index)) {
@@ -607,27 +606,33 @@ bool UnnestRewriter::RewriteCTECandidate(unique_ptr<LogicalOperator> &root, uniq
 		return false;
 	}
 	auto &dedup_ref = unnest.children[0]->Cast<LogicalCTERef>();
-	if (dedup_ref.chunk_types.size() != candidate_delim_columns.size()) {
+	if (domain_ref_bindings.size() != source_bindings.size() ||
+	    dedup_ref.chunk_types.size() != candidate_delim_columns.size()) {
 		return false;
 	}
 
 	delim_columns = std::move(candidate_delim_columns);
 	GetLHSExpressions(*domain_cte.children[0]);
+
+	ColumnBindingReplacer domain_ref_replacer;
+	domain_ref_replacer.AddReplacements(domain_ref_bindings, source_bindings);
+	domain_ref_replacer.AddReplacements(dedup_ref.GetColumnBindings(), delim_columns);
+	domain_ref_replacer.VisitOperator(*domain_cte.children[1]);
 	overwritten_tbl_idx = dedup_ref.table_index;
 	distinct_unnest_count = dedup_ref.chunk_types.size();
 
 	unnest.children[0] = std::move(domain_cte.children[0]);
 	topmost_op.children[0] = std::move(path_to_unnest.front().get());
 
-	updater.overwritten_tbl_idx = overwritten_tbl_idx;
-	UpdateBoundUnnestBindings(updater, dedup_cte.children[1]);
-	UpdateRHSBindings(root, dedup_cte.children[1], updater);
-
 	auto replacement = std::move(domain_cte.children[1]);
 	auto &replacement_projection = replacement->Cast<LogicalProjection>();
 	auto &replacement_dedup_cte = replacement_projection.children[0]->Cast<LogicalMaterializedCTE>();
 	replacement_projection.children[0] = std::move(replacement_dedup_cte.children[1]);
 	candidate = std::move(replacement);
+
+	updater.overwritten_tbl_idx = overwritten_tbl_idx;
+	UpdateBoundUnnestBindings(updater, candidate->children[0]);
+	UpdateRHSBindings(root, candidate->children[0], updater);
 
 	delim_columns.clear();
 	lhs_bindings.clear();
