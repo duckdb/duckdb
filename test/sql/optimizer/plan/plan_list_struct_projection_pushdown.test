@@ -1,0 +1,192 @@
+# name: test/sql/optimizer/plan/plan_list_struct_projection_pushdown.test
+# description: Test struct field pruning inside LIST columns
+# group: [plan]
+
+require parquet
+
+statement ok
+CREATE TABLE items_tbl(
+	id INT,
+	items STRUCT(a INT, b VARCHAR, c INT, nested STRUCT(x INT, y VARCHAR))[]
+);
+
+statement ok
+INSERT INTO items_tbl VALUES
+	(1, [{'a': 10, 'b': 'hello', 'c': 100, 'nested': {'x': 1, 'y': 'p'}}]);
+
+statement ok
+COPY items_tbl TO '{TEST_DIR}/items_tbl.parquet';
+
+statement ok
+SET explain_output = 'PHYSICAL_ONLY';
+
+foreach source items_tbl read_parquet('{TEST_DIR}/items_tbl.parquet')
+
+# Single field in list_transform
+query II
+EXPLAIN SELECT list_transform(items, lambda x: x.a) FROM {source};
+----
+physical_plan	<REGEX>:.*items\[\*\]\.a.*
+
+query II
+EXPLAIN SELECT list_transform(items, lambda x: x.a) FROM {source};
+----
+physical_plan	<!REGEX>:.*items\[\*\]\.b.*
+
+# Multiple fields + index parameter
+query II
+EXPLAIN SELECT list_transform(items, lambda x, i: x.a + x.c + i) FROM {source};
+----
+physical_plan	<REGEX>:.*items\[\*\]\.a.*items\[\*\]\.c.*
+
+query II
+EXPLAIN SELECT list_transform(items, lambda x, i: x.a + x.c + i) FROM {source};
+----
+physical_plan	<!REGEX>:.*items\[\*\]\.b.*
+
+# Nested struct inside list element
+query II
+EXPLAIN SELECT list_transform(items, lambda x: x.nested.x) FROM {source};
+----
+physical_plan	<REGEX>:.*items\[\*\]\.nested\.x.*
+
+query II
+EXPLAIN SELECT list_transform(items, lambda x: x.nested.x) FROM {source};
+----
+physical_plan	<!REGEX>:.*items\[\*\]\.nested\.y.*
+
+# List comprehension with filter (list_transform over list_filter)
+query II
+EXPLAIN SELECT [x.a FOR x IN items IF x.c > 0] FROM {source};
+----
+physical_plan	<REGEX>:.*items\[\*\]\.a.*items\[\*\]\.c.*
+
+query II
+EXPLAIN SELECT [x.a FOR x IN items IF x.c > 0] FROM {source};
+----
+physical_plan	<!REGEX>:.*items\[\*\]\.b.*
+
+# list_reduce with initial value
+query II
+EXPLAIN SELECT list_reduce(items, lambda acc, x: acc + x.a, 0) FROM {source};
+----
+physical_plan	<REGEX>:.*items\[\*\]\.a.*
+
+query II
+EXPLAIN SELECT list_reduce(items, lambda acc, x: acc + x.a, 0) FROM {source};
+----
+physical_plan	<!REGEX>:.*items\[\*\]\.b.*
+
+# list_extract / subscript followed by struct_extract
+query II
+EXPLAIN SELECT items[1].a FROM {source};
+----
+physical_plan	<REGEX>:.*items\[\*\]\.a.*
+
+query II
+EXPLAIN SELECT items[1].a FROM {source};
+----
+physical_plan	<!REGEX>:.*items\[\*\]\.b.*
+
+# UNNEST followed by struct_extract
+query II
+EXPLAIN SELECT u.a FROM (SELECT unnest(items) AS u FROM {source});
+----
+physical_plan	<REGEX>:.*items\[\*\]\.a.*
+
+query II
+EXPLAIN SELECT u.a FROM (SELECT unnest(items) AS u FROM {source});
+----
+physical_plan	<!REGEX>:.*items\[\*\]\.b.*
+
+# Pass-through projection / subquery
+query II
+EXPLAIN SELECT list_transform(sub.items, lambda x: x.a) FROM (SELECT id, items FROM {source}) sub;
+----
+physical_plan	<REGEX>:.*items\[\*\]\.a.*
+
+query II
+EXPLAIN SELECT list_transform(sub.items, lambda x: x.a) FROM (SELECT id, items FROM {source}) sub;
+----
+physical_plan	<!REGEX>:.*items\[\*\]\.b.*
+
+# Pass-through list_extract in subquery
+query II
+EXPLAIN SELECT sub.elem.a FROM (SELECT items[1] AS elem FROM {source}) sub;
+----
+physical_plan	<REGEX>:.*items\[\*\]\.a.*
+
+query II
+EXPLAIN SELECT sub.elem.a FROM (SELECT items[1] AS elem FROM {source}) sub;
+----
+physical_plan	<!REGEX>:.*items\[\*\]\.b.*
+
+# Whole element or whole list referenced: must NOT prune
+query II
+EXPLAIN SELECT list_transform(items, lambda x: x.a), items FROM {source};
+----
+physical_plan	<!REGEX>:.*items\[\*\].*
+
+query II
+EXPLAIN SELECT list_transform(items, lambda x: x IS NULL) FROM {source};
+----
+physical_plan	<!REGEX>:.*items\[\*\].*
+
+query II
+EXPLAIN SELECT list_transform(items, lambda x: 1) FROM {source};
+----
+physical_plan	<!REGEX>:.*items\[\*\].*
+
+endloop
+
+# Deeply nested combinations: STRUCT<LIST<STRUCT>>, LIST<LIST<STRUCT>>, LIST<STRUCT<LIST<STRUCT>>>
+statement ok
+CREATE TABLE nested_list_tbl(
+	s STRUCT(x INT, items STRUCT(a INT, b VARCHAR)[]),
+	ll STRUCT(a INT, b VARCHAR)[][],
+	orders STRUCT(oid INT, lines STRUCT(sku VARCHAR, qty INT, note VARCHAR)[], meta VARCHAR)[]
+);
+
+statement ok
+INSERT INTO nested_list_tbl VALUES (
+	{'x': 1, 'items': [{'a': 10, 'b': 'drop'}]},
+	[[{'a': 1, 'b': 'drop'}]],
+	[{'oid': 1, 'lines': [{'sku': 'k', 'qty': 2, 'note': 'drop'}], 'meta': 'drop'}]
+);
+
+statement ok
+COPY nested_list_tbl TO '{TEST_DIR}/nested_list_tbl.parquet';
+
+foreach source nested_list_tbl read_parquet('{TEST_DIR}/nested_list_tbl.parquet')
+
+query II
+EXPLAIN SELECT s.x, list_transform(s.items, lambda e: e.a) FROM {source};
+----
+physical_plan	<REGEX>:.*s\.x.*s\.items\[\*\]\.a.*
+
+query II
+EXPLAIN SELECT s.x, list_transform(s.items, lambda e: e.a) FROM {source};
+----
+physical_plan	<!REGEX>:.*s\.items\[\*\]\.b.*
+
+query II
+EXPLAIN SELECT list_transform(ll, lambda inner_list: list_transform(inner_list, lambda e: e.a)) FROM {source};
+----
+physical_plan	<REGEX>:.*ll\[\*\]\[\*\]\.a.*
+
+query II
+EXPLAIN SELECT list_transform(ll, lambda inner_list: list_transform(inner_list, lambda e: e.a)) FROM {source};
+----
+physical_plan	<!REGEX>:.*ll\[\*\]\[\*\]\.b.*
+
+query II
+EXPLAIN SELECT list_transform(orders, lambda o: list_transform(o.lines, lambda l: l.qty)) FROM {source};
+----
+physical_plan	<REGEX>:.*orders\[\*\]\.lines\[\*\]\.qty.*
+
+query II
+EXPLAIN SELECT list_transform(orders, lambda o: list_transform(o.lines, lambda l: l.qty)) FROM {source};
+----
+physical_plan	<!REGEX>:.*orders\[\*\]\.meta.*
+
+endloop

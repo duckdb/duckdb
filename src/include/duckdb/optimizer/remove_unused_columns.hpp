@@ -103,6 +103,8 @@ protected:
 	//! Add a reference to a sub-section of the column used in a struct extract, with the parent expression
 	void AddBinding(unique_ptr<Expression> &col, ColumnIndex child_column,
 	                const vector<ReferencedExtractComponent> &parent);
+	//! Add non-pushdown-extract child column references (e.g. struct fields accessed through a LIST)
+	void AddChildColumnBindings(unique_ptr<Expression> &col, vector<ColumnIndex> child_columns);
 	//! Perform a replacement of the ColumnBinding, iterating over all the currently found column references and
 	//! replacing the bindings
 	//! ret: The amount of bindings created
@@ -110,6 +112,8 @@ protected:
 
 	bool HandleExtractExpression(unique_ptr<Expression> *expression,
 	                             optional_ptr<unique_ptr<Expression>> cast_expression = nullptr);
+	//! Propagate required child columns down through struct_extract, list_extract, list_filter, and list lambdas
+	bool VisitWithChildColumns(unique_ptr<Expression> &expr, vector<ColumnIndex> needed_columns);
 
 	bool HandleStructExtract(unique_ptr<Expression> &expr, optional_ptr<unique_ptr<Expression>> &colref,
 	                         reference<ColumnIndex> &path_ref, vector<ReferencedExtractComponent> &expressions);
@@ -177,7 +181,8 @@ private:
 	//! Marks the expressions of the UNNEST that cannot be removed without changing its row count as referenced
 	void MarkRequiredUnnestExpressions(LogicalUnnest &unnest);
 	void CheckPushdownExtract(LogicalOperator &op);
-	void RewriteExpressions(LogicalProjection &proj, idx_t expression_count);
+	void RewriteExpressions(LogicalProjection &proj, idx_t expression_count,
+	                        vector<vector<ColumnIndex>> &projected_child_columns);
 	void GatherRecursiveDependencies(unique_ptr<LogicalOperator> &bottom, TableIndex cte_index,
 	                                 const unordered_set<ProjectionIndex> &required_columns,
 	                                 unordered_set<ProjectionIndex> &recursive_dependencies);

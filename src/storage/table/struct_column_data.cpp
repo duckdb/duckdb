@@ -203,6 +203,19 @@ idx_t StructColumnData::Scan(TransactionData transaction, idx_t vector_index, Co
 	return scan_count;
 }
 
+static void SetUnprojectedNull(Vector &target_vector, idx_t result_offset, idx_t count) {
+	if (result_offset == 0) {
+		ConstantVector::SetNull(target_vector, count_t(count));
+	} else if (target_vector.GetVectorType() == VectorType::CONSTANT_VECTOR && ConstantVector::IsNull(target_vector)) {
+		FlatVector::SetSize(target_vector, count_t(result_offset + count));
+	} else {
+		Value null_val(target_vector.GetType());
+		for (idx_t row = 0; row < count; row++) {
+			target_vector.SetValue(result_offset + row, null_val);
+		}
+	}
+}
+
 idx_t StructColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t count, idx_t result_offset) {
 	idx_t scan_count;
 	if (!state.storage_index.IsPushdownExtract()) {
@@ -213,10 +226,7 @@ idx_t StructColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t 
 	for (auto &child : struct_children) {
 		auto &target_vector = GetFieldVectorForScan(result, child.vector_index);
 		if (!child.should_scan) {
-			// if we are not scanning this vector - set it to NULL
-			target_vector.SetVectorType(VectorType::CONSTANT_VECTOR);
-			FlatVector::SetSize(target_vector, count_t(count));
-			ConstantVector::SetNull(target_vector, true);
+			SetUnprojectedNull(target_vector, result_offset, scan_count);
 			continue;
 		}
 		ScanChild(state, target_vector, [&](Vector &child_result) {
@@ -369,9 +379,24 @@ void StructColumnData::FetchRows(TransactionData transaction, ColumnFetchState &
 	}
 
 	auto &child_entries = StructVector::GetEntries(result);
+	if (storage_index.HasChildren()) {
+		vector<optional_ptr<const StorageIndex>> child_storage_indexes(child_entries.size(), nullptr);
+		for (auto &child_idx : storage_index.GetChildIndexes()) {
+			child_storage_indexes[child_idx.GetPrimaryIndex()] = &child_idx;
+		}
+		for (idx_t i = 0; i < child_entries.size(); i++) {
+			if (child_storage_indexes[i]) {
+				sub_columns[i]->FetchRows(transaction, state, *child_storage_indexes[i], offsets, sel, fetch_count,
+				                          child_entries[i], result_offset);
+			} else {
+				SetUnprojectedNull(child_entries[i], result_offset, fetch_count);
+			}
+		}
+		return;
+	}
 	// fetch the sub-column states
 	for (idx_t i = 0; i < child_entries.size(); i++) {
-		sub_columns[i]->FetchRows(transaction, state, storage_index, offsets, sel, fetch_count, child_entries[i],
+		sub_columns[i]->FetchRows(transaction, state, StorageIndex(i), offsets, sel, fetch_count, child_entries[i],
 		                          result_offset);
 	}
 }
