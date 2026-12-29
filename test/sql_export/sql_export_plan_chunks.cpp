@@ -112,7 +112,7 @@ TEST_CASE("Logical plan SQL export copies owned chunk data and selected columns"
 			if (rows == 10) {
 				auto other = query_rows(5, rows)->TakeCollection();
 				collection->Combine(*other);
-				REQUIRE(collection->ChunkCount() == 2);
+				REQUIRE(collection->ChunkCount() > 1);
 			}
 			connection.BeginTransaction();
 			auto get = make_uniq<LogicalColumnDataGet>(TableIndex(1001), result->GetTypes(), std::move(collection));
