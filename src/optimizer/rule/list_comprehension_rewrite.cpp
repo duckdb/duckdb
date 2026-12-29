@@ -33,10 +33,7 @@ bool IsTargetListFunction(ClientContext &context, const BoundFunctionExpression 
 	if (!entry) {
 		return false;
 	}
-	if (!entry->alias_of.empty()) {
-		return entry->alias_of == target_name;
-	}
-	return entry->name == target_name;
+	return entry->IsFunctionOrAlias(target_name);
 }
 
 bool IsStructPack(const BoundFunctionExpression &expr) {

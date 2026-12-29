@@ -22,3 +22,15 @@ query I
 SELECT quantile(0.5 ORDER BY x) = quantile_disc(0.5 ORDER BY x) FROM range(10) t(x);
 ----
 true
+
+# the input and the fraction with ORDER BY in the call: quantile follows the direction and rejects a negative fraction,
+# as quantile_disc does
+query II
+SELECT quantile(x, 0.25 ORDER BY x DESC), quantile_disc(x, 0.25 ORDER BY x DESC) FROM range(10) t(x);
+----
+7	7
+
+statement error
+SELECT quantile(x, -0.25 ORDER BY x) FROM range(10) t(x);
+----
+PERCENTILEs can only take parameters in the range [0, 1]
