@@ -131,13 +131,6 @@ shared_ptr<BlockHandle> BlockManager::ConvertToPersistent(Context &context, bloc
 	return ConvertToPersistent(context, block_id, std::move(old_block), std::move(handle), mode, tag);
 }
 
-void BlockManager::UnregisterBlock(block_id_t id) {
-	D_ASSERT(id < MAXIMUM_BLOCK);
-	lock_guard<mutex> lock(blocks_lock);
-	// on-disk block: erase from list of blocks in manager
-	blocks.erase(id);
-}
-
 bool BlockManager::UnregisterExpiredBlock(block_id_t id) {
 	D_ASSERT(id < MAXIMUM_BLOCK);
 	lock_guard<mutex> lock(blocks_lock);

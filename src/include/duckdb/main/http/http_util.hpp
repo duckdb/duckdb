@@ -232,6 +232,9 @@ struct HTTPResponse {
 	HTTPRequestError request_error;
 	//! Set by core when the request's retry loop returns. Outer loops have their own stop reason.
 	HTTPRetryStopReason retry_stop_reason = HTTPRetryStopReason::NONE;
+	//! Formatted diagnostic suffix supplied by the retry-loop owner during finalization.
+	string retry_note;
+	//! Server reason phrase or a provider-supplied HTTP status description.
 	string reason;
 	HTTPHeaders headers;
 
@@ -245,7 +248,8 @@ public:
 
 	bool HasRequestError() const;
 	const HTTPRequestError &GetRequestError() const;
-	string GetError() const;
+	//! Format the request error or status message, falling back to the HTTP status description.
+	string GetDiagnostic() const;
 
 	bool ShouldRetry() const;
 };
@@ -288,6 +292,8 @@ struct BaseRequest {
 	HTTPParams &params;
 	//! Final failure reporting after retries. Exceptions from execution always propagate.
 	HTTPErrorPolicy error_policy = HTTPErrorPolicy::THROW_ALL_ERRORS;
+	//! Allow automatic retries under core's default policy.
+	bool automatic_retries = true;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
 	//! Callback support depends on the provider and request method.
@@ -540,15 +546,13 @@ public:
 	//! Close a client — implementations may cache it for reuse
 	virtual void CloseClient(unique_ptr<HTTPClient> &&client);
 
-	//! Perform a checked request with retries for idempotent methods and retryable responses.
+	//! Perform a checked request. When automatic_retries is enabled, retry eligible methods and responses.
 	//! Exceptions and null provider responses are terminal.
 	unique_ptr<HTTPResponse> Request(BaseRequest &request);
 	unique_ptr<HTTPResponse> Request(BaseRequest &request, unique_ptr<HTTPClient> &client);
 
-	//! Perform one attempt, retries belong to the checked Request wrappers.
-	virtual unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
 	virtual void LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response);
-	//! Runs before every attempt with the 1-based attempt number and the configured maximum, e.g. to tag headers.
+	//! Runs before every attempt with its 1-based number and maximum attempts, e.g. to tag headers.
 	DUCKDB_API virtual void PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts);
 	//! Retry quota shared by all requests of this provider against one host.
 	DUCKDB_API shared_ptr<HTTPRetryQuota> GetRetryQuota(const string &proto_host_port);
@@ -568,13 +572,17 @@ public:
 	static void BumpToSecureProtocol(string &url);
 	static string CreateSignatureV4(EncryptionUtil &encryption_util, const SignatureV4Params &sig_params);
 
+protected:
+	//! Perform one unchecked attempt. Request handles access checks, retries and final error reporting.
+	virtual unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
+
 private:
 	//! Execute without final error reporting so the manager can decide whether to retain the client.
 	unique_ptr<HTTPResponse> ExecuteRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
 	static unique_ptr<HTTPResponse> ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
 	                                                        BaseRequest &request,
 	                                                        const std::function<void()> &retry_cb);
-	static void ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &response);
+	static void ApplyErrorPolicy(const BaseRequest &request, const HTTPResponse &response);
 
 	unique_ptr<HTTPClient> InitializeClientWithPolicy(BaseRequest &request, HTTPClientCachePolicy cache_policy);
 	unique_ptr<HTTPResponse> SendRequestOnce(BaseRequest &request, HTTPClient &client);

@@ -5,6 +5,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/enums/optimizer_type.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

@@ -1,5 +1,6 @@
 #include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/function/aggregate_function_helpers.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "core_functions/aggregate/distributive_functions.hpp"
 #include "core_functions/aggregate/sum_helpers.hpp"
 #include "duckdb/common/exception.hpp"

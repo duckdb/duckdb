@@ -1,18 +1,51 @@
 [
     {
         "name": "+",
-        "parameters": "left,right",
-        "description": "",
-        "example": "",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "left", "type": "ANY"},
+                    {"name": "right", "type": "ANY"}
+                ],
+                "description": "Adds `left` and `right`.",
+                "examples": ["2 + 3", "add(2, 3)"]
+            },
+            {
+                "parameters": [],
+                "description": "Concatenates the lists.",
+                "examples": ["[1, 2] + [3]", "add([1, 2], [3])"]
+            },
+            {
+                "parameters": [
+                    {"name": "x", "type": "ANY"}
+                ],
+                "description": "Returns `x` with its value and sign, for a numeric `x`.",
+                "examples": ["+(-5)", "add(-5)"]
+            }
+        ],
         "type": "scalar_function_set",
         "aliases": ["add"],
         "struct": "OperatorAddFun"
     },
     {
         "name": "-",
-        "parameters": "left,right",
-        "description": "",
-        "example": "",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "left", "type": "ANY"},
+                    {"name": "right", "type": "ANY"}
+                ],
+                "description": "Subtracts `right` from `left`. Subtracting two dates returns the number of days between them.",
+                "examples": ["5 - 3", "subtract(5, 3)"]
+            },
+            {
+                "parameters": [
+                    {"name": "x", "type": "ANY"}
+                ],
+                "description": "Negates `x`.",
+                "examples": ["-(5)", "subtract(5)"]
+            }
+        ],
         "type": "scalar_function_set",
         "aliases": ["subtract"],
         "struct": "OperatorSubtractFun"
@@ -20,8 +53,8 @@
     {
         "name": "*",
         "parameters": "left,right",
-        "description": "",
-        "example": "",
+        "description": "Multiplies `left` by `right`.",
+        "examples": ["2 * 3", "multiply(2, 3)"],
         "type": "scalar_function_set",
         "aliases": ["multiply"],
         "struct": "OperatorMultiplyFun"
@@ -29,16 +62,16 @@
     {
         "name": "/",
         "parameters": "left,right",
-        "description": "",
-        "example": "",
+        "description": "Divides `left` by `right`. For integer operands, the result has a floating-point type (`DOUBLE`).",
+        "example": "5 / 2",
         "type": "scalar_function_set",
         "struct": "OperatorFloatDivideFun"
     },
     {
         "name": "//",
         "parameters": "left,right",
-        "description": "",
-        "example": "",
+        "description": "Divides `left` by `right`. For integer operands, the result has an integer type and is rounded toward zero.",
+        "examples": ["5 // 2", "divide(5, 2)"],
         "type": "scalar_function_set",
         "aliases": ["divide"],
         "struct": "OperatorIntegerDivideFun"
@@ -46,8 +79,8 @@
     {
         "name": "%",
         "parameters": "left,right",
-        "description": "",
-        "example": "",
+        "description": "Returns the remainder of dividing `left` by `right`. The remainder has the sign of `left`.",
+        "examples": ["5 % 2", "mod(5, 2)"],
         "type": "scalar_function_set",
         "aliases": ["mod"],
         "struct": "OperatorModuloFun"

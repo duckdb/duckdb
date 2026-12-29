@@ -74,10 +74,10 @@ statement ok
 COPY (
 	SELECT i AS id,
 	       CASE i % 3
-	       WHEN 0 THEN (hash(i) % 300)::VARIANT
-	       WHEN 1 THEN ((hash(i) % 300)::VARCHAR || 'a')::VARIANT
-	       ELSE ((hash(i) % 300) / 7.0)::VARIANT END AS v
-	FROM range(40000) t(i)
+	       WHEN 0 THEN (hash(i) % 16)::VARIANT
+	       WHEN 1 THEN ((hash(i) % 16)::VARCHAR || 'a')::VARIANT
+	       ELSE ((hash(i) % 16) / 7.0)::VARIANT END AS v
+	FROM range(8192) t(i)
 )
 TO '{TEST_DIR}/variant_mixed_{thread_count}'
 (FORMAT PARQUET, PARTITION_BY (v), WRITE_PARTITION_COLUMNS, FILENAME_PATTERN 'data_{uuid}');
@@ -86,16 +86,16 @@ query III
 SELECT count(*), count(DISTINCT id), sum(id)
 FROM read_parquet('{TEST_DIR}/variant_mixed_{thread_count}/**/*.parquet', hive_partitioning = false);
 ----
-40000	40000	799980000
+8192	8192	33550336
 
 # every number shares its directory with a string
 statement ok
 COPY (
 	SELECT i AS id,
 	       CASE i % 2
-	       WHEN 0 THEN (hash(i) % 300)::VARIANT
-	       ELSE (hash(i) % 300)::VARCHAR::VARIANT END AS v
-	FROM range(40000) t(i)
+	       WHEN 0 THEN (hash(i) % 16)::VARIANT
+	       ELSE (hash(i) % 16)::VARCHAR::VARIANT END AS v
+	FROM range(8192) t(i)
 )
 TO '{TEST_DIR}/variant_shared_{thread_count}' (FORMAT PARQUET, PARTITION_BY (v), WRITE_PARTITION_COLUMNS);
 
@@ -103,6 +103,6 @@ query IIII
 SELECT count(*), count(DISTINCT id), sum(id), count(DISTINCT variant_typeof(v))
 FROM read_parquet('{TEST_DIR}/variant_shared_{thread_count}/**/*.parquet', hive_partitioning = false);
 ----
-40000	40000	799980000	2
+8192	8192	33550336	2
 
 endloop

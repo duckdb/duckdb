@@ -12,6 +12,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_prepare.hpp"
+#include "duckdb/storage/statistics/node_statistics.hpp"
 
 #include <cmath>
 

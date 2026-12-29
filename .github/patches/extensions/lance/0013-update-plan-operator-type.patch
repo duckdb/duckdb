@@ -1,0 +1,49 @@
+diff --git a/src/lance_update.cpp b/src/lance_update.cpp
+--- a/src/lance_update.cpp
++++ b/src/lance_update.cpp
+@@ -2,6 +2,7 @@
+
+ #include "duckdb/common/exception.hpp"
+ #include "duckdb/common/exception_format_value.hpp"
++#include "duckdb/common/optional_ptr.hpp"
+ #include "duckdb/common/string_util.hpp"
+ #include "duckdb/execution/expression_executor.hpp"
+ #include "duckdb/execution/physical_plan_generator.hpp"
+@@ -29,7 +30,7 @@
+ namespace duckdb {
+
+ struct LanceUpdatePlanParts {
+-  LogicalProjection *projection = nullptr;
+-  LogicalGet *get = nullptr;
++  optional_ptr<LogicalProjection> projection;
++  optional_ptr<LogicalGet> get;
+   vector<LogicalFilter *> filters;
+ };
+@@ -40,11 +41,11 @@ static LanceUpdatePlanParts ExtractUpdatePlanParts(LogicalUpdate &op) {
+     throw InternalException("Lance UPDATE expects a child plan");
+   }
+
+-  parts.projection = dynamic_cast<LogicalProjection *>(op.children[0].get());
+-  if (!parts.projection) {
++  if (op.children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+     throw NotImplementedException(
+         "Lance UPDATE only supports the standard UPDATE planning path");
+   }
++  parts.projection = op.children[0]->Cast<LogicalProjection>();
+
+   LogicalOperator *node = parts.projection->children.empty()
+                               ? nullptr
+@@ -77,11 +78,11 @@ static LanceUpdatePlanParts ExtractUpdatePlanParts(LogicalUpdate &op) {
+     break;
+   }
+
+-  parts.get = dynamic_cast<LogicalGet *>(node);
+-  if (!parts.get) {
++  if (node->type != LogicalOperatorType::LOGICAL_GET) {
+     throw NotImplementedException(
+         "Lance UPDATE does not support UPDATE with joins or FROM");
+   }
++  parts.get = node->Cast<LogicalGet>();
+
+   return parts;
+ }

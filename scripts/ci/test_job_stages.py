@@ -240,6 +240,16 @@ class JobStagesTest(unittest.TestCase):
             },
         )
 
+    def test_core_group_requires_only_parser_tools(self):
+        for expanded_groups in ([], list(job_stages.MAIN_EXTENSION_GROUPS)):
+            with self.subTest(expanded_groups=expanded_groups):
+                groups = job_stages.configure_extension_groups(
+                    list(job_stages.MAIN_EXTENSION_GROUPS), expanded_groups, "windows_arm64;osx_amd64"
+                )
+                self.assertEqual(groups["core"]["extra_toolchains"], "parser_tools")
+                for group in ("cloud", "search", "scanner"):
+                    self.assertEqual(groups[group]["extra_toolchains"], "unixodbc;parser_tools")
+
     def test_shared_unknown_or_missing_extension_files_select_all_groups(self):
         for files in [
             [".github/config/in_tree_extensions.cmake"],

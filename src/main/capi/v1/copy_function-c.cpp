@@ -8,6 +8,7 @@
 #include "duckdb/main/capi/capi_internal_table.hpp"
 #include "duckdb/parser/parsed_data/create_copy_function_info.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/execution/execution_context.hpp"
 
 //----------------------------------------------------------------------------------------------------------------------
 // Common Copy Function Info

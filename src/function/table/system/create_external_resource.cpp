@@ -14,6 +14,7 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <chrono>
 #include <thread>

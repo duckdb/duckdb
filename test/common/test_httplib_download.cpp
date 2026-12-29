@@ -1,5 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/exception/http_exception.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/http/http_util.hpp"
@@ -33,6 +35,7 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	bool chunked = false;
 	bool truncated = false;
 	bool retry_truncated = false;
+	bool automatic_retries = true;
 	bool use_callbacks = false;
 	bool stream_content = false;
 	bool no_content = false;
@@ -45,6 +48,7 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	SECTION("Truncated Content-Length") {
 		response_length = 128;
 		truncated = true;
+		automatic_retries = GENERATE(false, true);
 	}
 	SECTION("Truncated Content-Length retries with a complete body") {
 		response_length = 128;
@@ -129,11 +133,12 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	const auto url = StringUtil::Format("http://127.0.0.1:%d/", port);
 	auto initialized_params = http_util.InitializeParameters(*connection.context, url);
 	auto &params = *initialized_params;
-	params.retries = retry_truncated ? 1 : 0;
+	params.retries = retry_truncated || !automatic_retries ? 1 : 0;
 	params.retry_wait_ms = 0;
 	params.keep_alive = false;
 	params.follow_location = false;
 	GetRequestInfo request(url, HTTPHeaders(), params, nullptr, nullptr);
+	request.automatic_retries = automatic_retries;
 	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 	const auto expected_status = no_content  ? HTTPStatusCode::NoContent_204
 	                             : not_found ? HTTPStatusCode::NotFound_404
@@ -180,6 +185,7 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	if (retry_truncated) {
 		CHECK(CHECK_COLUMN(logs, 0, {"OK_200", "OK_200"}));
 		CHECK(CHECK_COLUMN(logs, 1, {"UNKNOWN: Failed to read connection", "OK"}));
+		CHECK(response->GetDiagnostic() == "OK");
 	} else {
 		CHECK(CHECK_COLUMN(logs, 0, {no_content ? "NoContent_204" : not_found ? "NotFound_404" : "OK_200"}));
 		CHECK(CHECK_COLUMN(logs, 1,
@@ -198,9 +204,14 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 		CHECK(response->body.empty());
 	}
 	if (truncated) {
+		CHECK(response->retry_stop_reason ==
+		      (automatic_retries ? HTTPRetryStopReason::RETRY_LIMIT : HTTPRetryStopReason::NONE));
+		CHECK(response->retry_note.empty());
 		CHECK(response->HasRequestError());
 		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::UNKNOWN);
-		CHECK(response->GetError() == "UNKNOWN: Failed to read connection");
+		CHECK(response->GetDiagnostic() == "UNKNOWN: Failed to read connection");
+		ErrorData error(HTTPException(*response, "download failed"));
+		CHECK(error.ExtraInfo().at("reason") == response->GetDiagnostic());
 		CHECK(response->status == HTTPStatusCode::OK_200);
 		CHECK(response->GetHeaderValue("Content-Length") == to_string(response_length));
 		CHECK(response->body == string(16, 'x'));
@@ -215,6 +226,75 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 			CHECK(content_calls == 0);
 		}
 	}
+}
+
+TEST_CASE("Built-in HTTP logging redacts sensitive parts of URLs", "[httplib][logging]") {
+	DBConfig config;
+	config.options.load_extensions = false;
+	config.SetOptionByName("extension_directories", Value::LIST({Value(TestCreatePath("http_url_log_redaction"))}));
+	config.SetOptionByName("autoload_known_extensions", false);
+	config.SetOptionByName("autoinstall_known_extensions", false);
+	DuckDB db(nullptr, &config);
+	if (HTTPUtil::Get(*db.instance).GetName() != "Built-In") {
+		return;
+	}
+
+	duckdb_httplib::Server server;
+	server.Get(R"(/.*)",
+	           [](const duckdb_httplib::Request &, duckdb_httplib::Response &response) { response.status = 404; });
+	const auto port = server.bind_to_any_port("127.0.0.1");
+	REQUIRE(port > 0);
+	std::thread listener([&]() { server.listen_after_bind(); });
+	duckdb_httplib::detail::scope_exit cleanup([&]() {
+		server.stop();
+		listener.join();
+	});
+	server.wait_until_ready();
+
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('HTTP', storage = 'memory')"));
+	const auto base_url = StringUtil::Format("http://127.0.0.1:%d/duckdb/duckdb", port);
+	const struct {
+		string suffix;
+		string redacted_suffix;
+	} cases[] = {
+	    {"", ""},
+	    {"?custom_token=dummy-token&email=dummy@example.com", "?redacted"},
+	    {"#dummy-token", "#redacted"},
+	    {"?token=dummy-token#dummy-fragment", "?redacted"},
+	    {"#dummy-fragment?token=dummy-token", "#redacted"},
+	    {"@dummy", "@dummy"},
+	    {"%3Fdummy%23dummy%40dummy", "%3Fdummy%23dummy%40dummy"},
+	    {"?", "?redacted"},
+	};
+	for (const auto redact : {true, false}) {
+		REQUIRE_NO_FAIL(connection.Query(redact ? "SET redact_http_logs=true" : "SET redact_http_logs=false"));
+		for (const auto &entry : cases) {
+			const auto url = base_url + entry.suffix;
+			const auto expected = base_url + (redact ? entry.redacted_suffix : entry.suffix);
+			CAPTURE(redact, url);
+			REQUIRE_NO_FAIL(connection.Query("CALL truncate_duckdb_logs()"));
+			auto install = connection.Query("INSTALL '" + url + "'");
+			REQUIRE(install->HasError());
+			auto logs = connection.Query("SELECT request.url, response.status FROM duckdb_logs_parsed('HTTP')");
+			REQUIRE_NO_FAIL(*logs);
+			CHECK(CHECK_COLUMN(logs, 0, {expected}));
+			CHECK(CHECK_COLUMN(logs, 1, {"NotFound_404"}));
+		}
+	}
+}
+
+TEST_CASE("HTTP exceptions retain native httplib response metadata", "[httplib]") {
+	duckdb_httplib::Response response;
+	response.status = 404;
+	response.reason = "Custom missing object";
+	response.body = "missing object";
+	response.headers.emplace("ETag", "missing-etag");
+	ErrorData error(HTTPException(response, "download failed"));
+	CHECK(error.ExtraInfo().at("status_code") == "404");
+	CHECK(error.ExtraInfo().at("reason") == response.reason);
+	CHECK(error.ExtraInfo().at("response_body") == response.body);
+	CHECK(error.ExtraInfo().at("header_ETag") == "missing-etag");
 }
 
 TEST_CASE("Built-in HTTP delivery stops and exceptions do not retry and requests can be reused", "[httplib]") {

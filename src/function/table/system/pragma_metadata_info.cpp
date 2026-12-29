@@ -7,6 +7,7 @@
 #include "duckdb/storage/database_size.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/function/function_set.hpp"
+#include "duckdb/function/table_function_input.hpp"
 namespace duckdb {
 
 struct PragmaMetadataFunctionData : public TableFunctionData {

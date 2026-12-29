@@ -6,6 +6,7 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -19,6 +20,7 @@
 #include "test_environment.hpp"
 #include "test_helpers.hpp"
 #include "test_reporter.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -1132,7 +1134,12 @@ static void InitializeStateDatabase(ClientContext &context, TestRunState &state,
 		throw InvalidInputException("Test state database already exists: %s", state.state_database);
 	}
 
-	state.state_db = make_uniq<DuckDB>(state.state_database);
+	DBConfig config;
+	config.options.load_extensions = false;
+	config.options.register_extension_overloads = false;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	config.SetOptionByName("async_threads", Value::BIGINT(0));
+	state.state_db = make_uniq<DuckDB>(state.state_database, &config);
 	state.state_connection = make_uniq<Connection>(Connection::CreateInternal(*state.state_db->instance));
 	auto &connection = *state.state_connection;
 	connection.BeginTransaction();
@@ -1151,11 +1158,15 @@ static void InitializeStateDatabase(ClientContext &context, TestRunState &state,
 		                     "partial_skip_reasons VARCHAR[], "
 		                     "PRIMARY KEY(test_id, attempt))");
 		ThrowQueryError(std::move(create_result), "create test state table");
+		vector<Value> test_ids;
+		test_ids.reserve(data.tests.size());
 		for (auto &test : data.tests) {
-			auto insert_result = connection.Query(
-			    "INSERT INTO test_results (test_id, attempt, status) VALUES ($1, 0, 'pending')", Value(test.test_id));
-			ThrowQueryError(std::move(insert_result), "initialize test state");
+			test_ids.emplace_back(test.test_id);
 		}
+		auto insert_result = connection.Query(
+		    "INSERT INTO test_results (test_id, attempt, status) SELECT unnest($1::VARCHAR[]), 0, 'pending'",
+		    Value::LIST(LogicalType::VARCHAR, std::move(test_ids)));
+		ThrowQueryError(std::move(insert_result), "initialize test state");
 		connection.Commit();
 	} catch (...) {
 		if (connection.HasActiveTransaction()) {

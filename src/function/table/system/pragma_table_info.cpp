@@ -12,6 +12,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <algorithm>
 

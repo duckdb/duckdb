@@ -95,7 +95,6 @@
         "test/sql/extensions/allowed_directories_install.test",
         "test/sql/extensions/extension_repository_not_autoloaded.test",
         "test/sql/logging/http_response_log_redaction.test",
-        "test/sql/logging/http_url_log_redaction.test",
         "test/sql/peg_parser/transformer/load_statement.test"
       ]
     },

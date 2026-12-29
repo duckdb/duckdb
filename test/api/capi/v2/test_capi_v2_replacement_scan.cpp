@@ -251,33 +251,6 @@ std::vector<int64_t> ReplQueryI64(duckdb_v2_connection_handle conn, std::string_
 	return out;
 }
 
-// Runs a query to exhaustion, returning the code the failure surfaced with.
-DUCKDB_V2_ERROR ReplQueryError(duckdb_v2_connection_handle conn, std::string_view sql) {
-	duckdb_v2_result_handle result = nullptr;
-	auto rc = Query(conn, sql, &result);
-	if (rc != DUCKDB_V2_ERROR_NONE) {
-		duckdb_v2_result_destroy(&result);
-		return rc;
-	}
-	auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
-	while (rc == DUCKDB_V2_ERROR_NONE) {
-		duckdb_v2_data_chunk_handle chunk = nullptr;
-		rc = duckdb_v2_result_step(result, &chunk, &status, nullptr);
-		if (chunk) {
-			duckdb_v2_data_chunk_destroy(&chunk);
-		}
-		if (rc != DUCKDB_V2_ERROR_NONE || status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED ||
-		    status == DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED) {
-			break;
-		}
-		if (status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
-			rc = duckdb_v2_result_wait(result, nullptr);
-		}
-	}
-	duckdb_v2_result_destroy(&result);
-	return rc;
-}
-
 // ---------------------------------------------------------------------------
 // The collection claim. This is how a caller makes its own buffered data
 // queryable: the scan's user data holds a name -> collection registry, and the
@@ -403,14 +376,14 @@ TEST_CASE("V2 replacement scan: reports the unresolved name and can decline", "[
 	ReplRegisterOnConnection(fx.conn, ReplDecline);
 
 	// Declining leaves the reference unresolved, so the normal catalog error surfaces.
-	REQUIRE(ReplQueryError(fx.conn, "SELECT * FROM missing_table") != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(fx.conn, "SELECT * FROM missing_table") != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(repl_observed.calls == 1);
 	// An unqualified reference is a single part: absence is a shorter path, never an empty placeholder.
 	REQUIRE(repl_observed.parts == std::vector<std::string> {"missing_table"});
 	REQUIRE(repl_observed.rendered == "missing_table");
 
 	ReplReset();
-	REQUIRE(ReplQueryError(fx.conn, "SELECT * FROM memory.main.missing_table") != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(fx.conn, "SELECT * FROM memory.main.missing_table") != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(repl_observed.calls == 1);
 	REQUIRE(repl_observed.parts == std::vector<std::string> {"memory", "main", "missing_table"});
 	REQUIRE(repl_observed.rendered == "memory.main.missing_table");
@@ -437,7 +410,7 @@ TEST_CASE("V2 replacement scan: connection scope and precedence", "[capi_v2][rep
 
 	// Visible on the registering connection only.
 	REQUIRE(ReplQueryI64(fx.conn, "SELECT * FROM anything") == std::vector<int64_t> {0, 1});
-	REQUIRE(ReplQueryError(other, "SELECT * FROM anything") != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(other, "SELECT * FROM anything") != DUCKDB_V2_ERROR_NONE);
 
 	// An instance-scoped scan reaches every connection, including ones opened afterwards.
 	duckdb_v2_replacement_scan_handle instance_scan = nullptr;
@@ -464,11 +437,11 @@ TEST_CASE("V2 replacement scan: outranks the built-in file scans", "[capi_v2][re
 	ReplRegisterOnConnection(fx.conn, ReplClaimCsv);
 
 	// Without the scan the CSV replacement takes the name and fails on the missing file.
-	REQUIRE(ReplQueryError(other, "SELECT * FROM 'no_such_file.csv'") != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(other, "SELECT * FROM 'no_such_file.csv'") != DUCKDB_V2_ERROR_NONE);
 	// With it, the connection-scoped scan claims the name first.
 	REQUIRE(ReplQueryI64(fx.conn, "SELECT * FROM 'no_such_file.csv'") == std::vector<int64_t> {0, 1});
 	// Names it declines still reach the built-ins.
-	REQUIRE(ReplQueryError(fx.conn, "SELECT * FROM 'no_such_file.parquet'") != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(fx.conn, "SELECT * FROM 'no_such_file.parquet'") != DUCKDB_V2_ERROR_NONE);
 
 	duckdb_v2_connection_destroy(&other);
 }
@@ -487,12 +460,12 @@ TEST_CASE("V2 replacement scan: callback errors and unknown functions", "[capi_v
 	SECTION("an error reported by the callback surfaces with its code") {
 		EnvFixture fx;
 		ReplRegisterOnConnection(fx.conn, ReplFail);
-		REQUIRE(ReplQueryError(fx.conn, "SELECT * FROM anything") == DUCKDB_V2_ERROR_IO_GENERAL);
+		REQUIRE(RunSql(fx.conn, "SELECT * FROM anything") == DUCKDB_V2_ERROR_IO_GENERAL);
 	}
 	SECTION("claiming a function that does not exist surfaces a catalog error") {
 		EnvFixture fx;
 		ReplRegisterOnConnection(fx.conn, ReplClaimUnknown);
-		REQUIRE(ReplQueryError(fx.conn, "SELECT * FROM anything") == DUCKDB_V2_ERROR_DATABASE_CATALOG);
+		REQUIRE(RunSql(fx.conn, "SELECT * FROM anything") == DUCKDB_V2_ERROR_DATABASE_CATALOG);
 	}
 }
 
@@ -634,7 +607,7 @@ TEST_CASE("V2 replacement scan: claims a column data collection", "[capi_v2][rep
 	        std::vector<int64_t> {10, 20});
 
 	// Names it does not recognise are declined, so the normal catalog error surfaces.
-	REQUIRE(ReplQueryError(fx.conn, "SELECT * FROM some_other_name") != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(fx.conn, "SELECT * FROM some_other_name") != DUCKDB_V2_ERROR_NONE);
 
 	duckdb_v2_column_data_collection_destroy(&cdc);
 }

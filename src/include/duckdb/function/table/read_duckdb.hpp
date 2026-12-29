@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 
 namespace duckdb {
 struct ReplacementScanInput;

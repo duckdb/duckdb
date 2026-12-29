@@ -7,6 +7,7 @@
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
