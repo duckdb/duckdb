@@ -465,3 +465,237 @@ query II
 SELECT product(x::DOUBLE), typeof(product(x::DOUBLE)) FROM (VALUES (9007199254740993::BIGINT), (1::BIGINT)) t(x)
 ----
 9007199254740992.0	DOUBLE
+
+# DECIMAL with scale 0 is exact and returns DECIMAL(38,0)
+query II
+SELECT product(x), typeof(product(x)) FROM (VALUES (90071992547409930000000000001::DECIMAL(38,0)), (1::DECIMAL(38,0))) t(x)
+----
+90071992547409930000000000001	DECIMAL(38,0)
+
+query II
+SELECT product((90071992547409930000000000001::DECIMAL(38,0) * 1)::DECIMAL(38,0)), typeof(product((90071992547409930000000000001::DECIMAL(38,0) * 1)::DECIMAL(38,0)))
+----
+90071992547409930000000000001	DECIMAL(38,0)
+
+# DECIMAL(38,0) * 1 is a wider DECIMAL(48,0), which does not fit a DECIMAL(38,0) result and keeps the DOUBLE product
+query II
+SELECT product(90071992547409930000000000001::DECIMAL(38,0) * 1), typeof(product(90071992547409930000000000001::DECIMAL(38,0) * 1))
+----
+9.007199254740994e+28	DOUBLE
+
+query II
+SELECT product(x), typeof(product(x)) FROM (VALUES (-100::DECIMAL(4,0)), (99::DECIMAL(4,0)), (7::DECIMAL(4,0))) t(x)
+----
+-69300	DECIMAL(38,0)
+
+query II
+SELECT product(x), typeof(product(x)) FROM (VALUES (999999999::DECIMAL(9,0)), (999999999::DECIMAL(9,0)), (3::DECIMAL(9,0))) t(x)
+----
+2999999994000000003	DECIMAL(38,0)
+
+query II
+SELECT product(x), typeof(product(x)) FROM (VALUES (999999999999999999::DECIMAL(18,0)), (999999999999999999::DECIMAL(18,0))) t(x)
+----
+999999999999999998000000000000000001	DECIMAL(38,0)
+
+query II
+SELECT product(x), typeof(product(x)) FROM (VALUES (4000000000000::DECIMAL(38,0)), (4000000000000::DECIMAL(38,0)), (4000000000000::DECIMAL(38,0))) t(x)
+----
+64000000000000000000000000000000000000	DECIMAL(38,0)
+
+# the result must fit a DECIMAL(38,0): below 10^38 is fine, 10^38 and above is an error
+query I
+SELECT product(x) FROM (VALUES (10000000000000000000000000000000000000::DECIMAL(38,0)), (9::DECIMAL(38,0))) t(x)
+----
+90000000000000000000000000000000000000
+
+query I
+SELECT product(x) FROM (VALUES (10000000000000000000000000000000000000::DECIMAL(38,0)), (-9::DECIMAL(38,0))) t(x)
+----
+-90000000000000000000000000000000000000
+
+statement error
+SELECT product(x) FROM (VALUES (10000000000000000000000000000000000000::DECIMAL(38,0)), (10::DECIMAL(38,0))) t(x)
+----
+Out of Range Error: Overflow in multiplication of DECIMAL(38) in product()
+
+statement error
+SELECT product(x) FROM (VALUES (10000000000000000000::DECIMAL(38,0)), (10000000000000000000::DECIMAL(38,0))) t(x)
+----
+Out of Range Error: Overflow in multiplication of DECIMAL(38) in product()
+
+statement error
+SELECT product(x) FROM (VALUES (-10000000000000000000::DECIMAL(38,0)), (10000000000000000000::DECIMAL(38,0))) t(x)
+----
+Out of Range Error: Overflow in multiplication of DECIMAL(38) in product()
+
+# above the HUGEINT range
+statement error
+SELECT product(x) FROM (VALUES (99999999999999999999::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0))) t(x)
+----
+Out of Range Error: Overflow in multiplication of DECIMAL(38) in product()
+
+# 2^126 fits
+query I
+SELECT product(2::DECIMAL(38,0)) FROM range(126)
+----
+85070591730234615865843651857942052864
+
+statement error
+SELECT product(2::DECIMAL(38,0)) FROM range(127)
+----
+Out of Range Error: Overflow in multiplication of DECIMAL(38) in product()
+
+# NULL, empty, single row, negatives, zero
+query I
+SELECT product(x) FROM (VALUES (NULL::DECIMAL(10,0)), (NULL::DECIMAL(10,0))) t(x)
+----
+NULL
+
+query I
+SELECT product(x) FROM (VALUES (NULL::DECIMAL(10,0)), (7::DECIMAL(10,0)), (NULL::DECIMAL(10,0)), (6::DECIMAL(10,0))) t(x)
+----
+42
+
+query I
+SELECT product(x) FROM (VALUES (5::DECIMAL(10,0))) t(x)
+----
+5
+
+query I
+SELECT product(x::DECIMAL(10,0)) FROM range(10) t(x) WHERE x > 100
+----
+NULL
+
+query I
+SELECT product(x) FROM (VALUES (-3::DECIMAL(10,0)), (-5::DECIMAL(10,0)), (-7::DECIMAL(10,0))) t(x)
+----
+-105
+
+query I
+SELECT product(x) FROM (VALUES (-3::DECIMAL(10,0)), (0::DECIMAL(10,0)), (7::DECIMAL(10,0))) t(x)
+----
+0
+
+# zero before values that overflow: the running product is 0, so nothing overflows
+query I
+SELECT product(x) FROM (VALUES (0::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0))) t(x)
+----
+0
+
+# zero after values that overflow: the overflow is raised, as for the integer overloads
+statement error
+SELECT product(x) FROM (VALUES (99999999999999999999::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0)), (0::DECIMAL(38,0))) t(x)
+----
+Out of Range Error: Overflow in multiplication of DECIMAL(38) in product()
+
+# group by
+query II
+SELECT g, product(x) FROM (VALUES (1, 3::DECIMAL(10,0)), (1, 5::DECIMAL(10,0)), (2, 7::DECIMAL(10,0)), (3, NULL::DECIMAL(10,0))) t(g, x) GROUP BY g ORDER BY g
+----
+1	15
+2	7
+3	NULL
+
+# lists
+query II
+SELECT list_product([9007199254740993::DECIMAL(38,0), 3::DECIMAL(38,0)]), typeof(list_product([9007199254740993::DECIMAL(38,0), 3::DECIMAL(38,0)]))
+----
+27021597764222979	DECIMAL(38,0)
+
+query I
+SELECT list_aggregate([9007199254740993::DECIMAL(38,0), 3::DECIMAL(38,0)], 'product')
+----
+27021597764222979
+
+# windows
+query II
+SELECT i, product(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+FROM (VALUES (1, 9007199254740993::DECIMAL(38,0)), (2, 3::DECIMAL(38,0)), (3, 5::DECIMAL(38,0))) t(i, x) ORDER BY i
+----
+1	9007199254740993
+2	27021597764222979
+3	135107988821114895
+
+query I
+SELECT max(p) FROM (SELECT product(v) OVER (ORDER BY o ROWS BETWEEN 3 PRECEDING AND 1 FOLLOWING) p
+    FROM (SELECT i o, 2::DECIMAL(10,0) v FROM range(1000) t(i)))
+----
+32
+
+query I
+SELECT max(p) FROM (SELECT product(v) OVER (ORDER BY o ROWS BETWEEN 3 PRECEDING AND 1 FOLLOWING) p
+    FROM (SELECT i o, 2::DECIMAL(10,0) v FROM range(100000) t(i)))
+----
+32
+
+statement error
+SELECT max(p) FROM (SELECT product(v) OVER (ORDER BY o ROWS BETWEEN 2 PRECEDING AND 0 FOLLOWING) p
+    FROM (SELECT i o, 10000000000000::DECIMAL(18,0) v FROM range(1000) t(i)))
+----
+Out of Range Error: Overflow in multiplication of DECIMAL(38) in product()
+
+# a large table: partial states from several threads are combined
+query I
+SELECT product(CASE WHEN i % 2 = 0 THEN 1 ELSE -1 END::DECIMAL(18,0)) FROM range(1000000) t(i)
+----
+1
+
+query I
+SELECT product(CASE WHEN i % 100000 = 0 THEN 3 ELSE 1 END::DECIMAL(38,0)) FROM range(1000000) t(i)
+----
+59049
+
+# DECIMAL with scale > 0 still returns DOUBLE
+query II
+SELECT product(x), typeof(product(x)) FROM (VALUES (1.25::DECIMAL(10,2)), (1.25::DECIMAL(10,2)), (1.25::DECIMAL(10,2))) t(x)
+----
+1.953125	DOUBLE
+
+query II
+SELECT product(x), typeof(product(x)) FROM (VALUES (1.10::DECIMAL(10,2)), (1.10::DECIMAL(10,2)), (1.10::DECIMAL(10,2))) t(x)
+----
+1.3310000000000004	DOUBLE
+
+query II
+SELECT product(x), typeof(product(x)) FROM (VALUES (12345678901234567.89::DECIMAL(19,2)), (1::DECIMAL(19,2))) t(x)
+----
+1.2345678901234568e+16	DOUBLE
+
+query II
+SELECT product(x), typeof(product(x)) FROM (VALUES (1.5::DECIMAL(38,20)), (2::DECIMAL(38,20))) t(x)
+----
+3.0	DOUBLE
+
+query II
+SELECT product(x), typeof(product(x)) FROM (VALUES (1.5::DECIMAL(38,37)), (2::DECIMAL(38,37))) t(x)
+----
+3.0	DOUBLE
+
+query I
+SELECT list_product([1.5::DECIMAL(10,2), 2::DECIMAL(10,2)])
+----
+3.0
+
+# decimal literals keep their old type
+query II
+SELECT product(1.5), typeof(product(1.5))
+----
+1.5	DOUBLE
+
+query II
+SELECT product(3.0), typeof(product(3.0))
+----
+3.0	DOUBLE
+
+query II
+SELECT product(10::DECIMAL), typeof(product(10::DECIMAL))
+----
+10.0	DOUBLE
+
+# the aggregate state of DECIMAL(w,0) can be exported and combined
+query I
+SELECT finalize(combine(product(x) EXPORT_STATE, (SELECT product(y) EXPORT_STATE FROM (VALUES (5::DECIMAL(18,0)), (7::DECIMAL(18,0))) s(y))))
+FROM (VALUES (3::DECIMAL(18,0)), (2::DECIMAL(18,0))) t(x)
+----
+210

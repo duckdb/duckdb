@@ -8,6 +8,8 @@
 #include "duckdb/function/aggregate_state_layout.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/common/types/hugeint.hpp"
+#include "duckdb/common/types/decimal.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 
 namespace duckdb {
 
@@ -170,14 +172,92 @@ AggregateFunction GetProductHugeintFunction(const LogicalType &type) {
 	return fun;
 }
 
+AggregateFunction GetProductDoubleFunction() {
+	auto fun = AggregateFunction::UnaryAggregate<ProductState, double, double, ProductFunction>(
+	    LogicalType(LogicalTypeId::DOUBLE), LogicalType::DOUBLE);
+	fun.GetSignature().GetParameter(0).SetName("arg");
+	return fun;
+}
+
+// The product of a DECIMAL with scale 0 is a DECIMAL(38, 0): finalizing throws if it does not fit in it.
+// That is a smaller range than the HUGEINT accumulator holds, so the check is separate from the overflow flag.
+struct ProductDecimalFunction : public ProductHugeintFunction {
+	template <class T, class STATE>
+	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
+		if (!state.is_set) {
+			finalize_data.ReturnNull();
+			return;
+		}
+		const auto &max_value = Hugeint::POWERS_OF_TEN[Decimal::MAX_WIDTH_INT128];
+		if (state.overflow || state.val >= max_value || state.val <= -max_value) {
+			throw OutOfRangeException("Overflow in multiplication of DECIMAL(%d) in product(): the result does not "
+			                          "fit in DECIMAL(%d). Cast the input to DOUBLE to compute an approximate product.",
+			                          Decimal::MAX_WIDTH_INT128, Decimal::MAX_WIDTH_INT128);
+		}
+		target = state.val;
+	}
+};
+
+template <class INPUT_TYPE>
+AggregateFunction GetProductDecimalFunction(const LogicalType &type) {
+	auto fun = AggregateFunction::UnaryAggregate<ProductHugeintState, INPUT_TYPE, hugeint_t, ProductDecimalFunction>(
+	    type, LogicalType::HUGEINT);
+	fun.GetSignature().GetParameter(0).SetName("arg");
+	fun.SetFallible();
+	return fun;
+}
+
+// DECIMAL(w, 0) is multiplied exactly into a DECIMAL(38, 0). Every other DECIMAL keeps the DOUBLE product it had
+// before: the scale grows with every multiplication, so no fixed DECIMAL type can hold the result.
+unique_ptr<FunctionData> BindDecimalProduct(BindAggregateFunctionInput &input) {
+	auto &function = input.GetBoundFunction();
+	auto &arguments = input.GetArguments();
+	const auto &type = arguments[0]->GetReturnType();
+	bool exact = type.id() == LogicalTypeId::DECIMAL && DecimalType::GetScale(type) == 0;
+	if (exact) {
+		switch (type.InternalType()) {
+		case PhysicalType::INT16:
+			function.ReplaceImplementation(GetProductDecimalFunction<int16_t>(type));
+			break;
+		case PhysicalType::INT32:
+			function.ReplaceImplementation(GetProductDecimalFunction<int32_t>(type));
+			break;
+		case PhysicalType::INT64:
+			function.ReplaceImplementation(GetProductDecimalFunction<int64_t>(type));
+			break;
+		case PhysicalType::INT128:
+			function.ReplaceImplementation(GetProductDecimalFunction<hugeint_t>(type));
+			break;
+		default:
+			// wider DECIMALs have another physical type
+			exact = false;
+			break;
+		}
+	}
+	function.SetName("product");
+	if (exact) {
+		function.GetArguments()[0] = type;
+		function.SetReturnType(LogicalType::DECIMAL(Decimal::MAX_WIDTH_INT128, 0));
+		return nullptr;
+	}
+	function.ReplaceImplementation(GetProductDoubleFunction());
+	function.SetName("product");
+	arguments[0] =
+	    BoundCastExpression::AddCastToType(input.GetClientContext(), std::move(arguments[0]), LogicalType::DOUBLE);
+	function.GetArguments()[0] = LogicalType::DOUBLE;
+	function.SetReturnType(LogicalType::DOUBLE);
+	return nullptr;
+}
+
 } // namespace
 
 AggregateFunctionSet ProductFun::GetFunctions() {
 	AggregateFunctionSet product("product");
-	auto product_double = AggregateFunction::UnaryAggregate<ProductState, double, double, ProductFunction>(
-	    LogicalType(LogicalTypeId::DOUBLE), LogicalType::DOUBLE);
-	product_double.GetSignature().GetParameter(0).SetName("arg");
-	product.AddFunction(product_double);
+	product.AddFunction(GetProductDoubleFunction());
+	AggregateFunction product_decimal({}, LogicalTypeId::DECIMAL, nullptr, nullptr, nullptr, nullptr, nullptr,
+	                                  FunctionNullHandling::DEFAULT_NULL_HANDLING, nullptr, BindDecimalProduct);
+	product_decimal.GetSignature().AddParameter("arg", LogicalTypeId::DECIMAL);
+	product.AddFunction(product_decimal);
 	product.AddFunction(GetProductHugeintFunction<int8_t>(LogicalType::TINYINT));
 	product.AddFunction(GetProductHugeintFunction<int16_t>(LogicalType::SMALLINT));
 	product.AddFunction(GetProductHugeintFunction<int32_t>(LogicalType::INTEGER));
