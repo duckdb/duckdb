@@ -18,6 +18,7 @@
 #include "duckdb/common/types/value_map.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/execution/adaptive_filter.hpp"
+#include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/index_scan.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/function/function_set.hpp"
@@ -35,7 +36,11 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -944,8 +949,9 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
 	auto &storage = duck_table.GetStorage();
 
-	// Can't index scan without filters.
-	if (!input.filters) {
+	// A lookup never filters fallback or transaction-local rows.
+	const bool has_filters = input.filters && input.filters->HasFilters();
+	if (!has_filters && !bind_data.index_lookup) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
 
@@ -956,15 +962,6 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 
 	// The index scan does not apply the sample.
 	if (input.sample_options) {
-		return DuckTableScanInitGlobal(context, input, storage, bind_data);
-	}
-
-	auto &filter_set = *input.filters;
-
-	// Scan one index that matches the filters. The index scan applies all filters to the fetched rows.
-	// FIXME: We use the first index within the thresholds, not the most selective one. Each failed probe can scan up
-	// to the row limit of its index before falling back to a table scan.
-	if (!filter_set.HasFilters()) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
 
@@ -983,10 +980,14 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 
 	// a read does not need an index whose stored keys do not match: it is left unbound and the scan does without it
 	auto &index_types = DBConfig::GetConfig(context).GetIndexTypes();
+	// The lookup relies on ART having evaluated its key for every committed row.
+	const auto can_scan = [has_filters](const IndexType &type) {
+		return (has_filters || type.name == ART::TYPE_NAME) && IndexScan::HasScanCallbacks(type);
+	};
 	if (indexes.HasUnbound()) {
 		for (auto &registered_type : index_types.GetIndexTypes()) {
 			auto index_type = index_types.FindByName(registered_type.name);
-			if (index_type && IndexScan::HasScanCallbacks(*index_type)) {
+			if (index_type && can_scan(*index_type)) {
 				info->BindIndexes(context, registered_type.name, true);
 			}
 		}
@@ -1003,8 +1004,14 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	}
 
 	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
-	const IndexScanTableInput scan_input {context,    duck_table.GetColumns(), input.column_indexes,
-	                                      filter_set, storage.GetTotalRows(),  transaction.view.visibility_bound};
+	const IndexScanTableInput scan_input {context,
+	                                      duck_table.GetColumns(),
+	                                      input.column_indexes,
+	                                      input.filters.get(),
+	                                      bind_data.index_lookup.get(),
+	                                      storage.GetTotalRows(),
+	                                      transaction.view.visibility_bound};
+	// Use the first index within the thresholds. Each failed probe can scan up to its row limit.
 	bool index_scan = false;
 	unsafe_vector<row_t> row_ids;
 	for (auto entry : indexes.BuiltIndexEntries()) {
@@ -1015,7 +1022,7 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 			continue;
 		}
 		auto index_type = index_types.FindByName(entry->GetIndexType());
-		if (!index_type || !IndexScan::HasScanCallbacks(*index_type)) {
+		if (!index_type || !can_scan(*index_type)) {
 			continue;
 		}
 		index_scan = IndexScan::TryScan(scan_input, *index_type, *entry, row_ids);
@@ -1245,6 +1252,53 @@ static TableFunctionToSQLResult TableScanToSQL(ClientContext &, const LogicalGet
 	auto entry = get.GetTable();
 	table->SetQualifiedName(entry->schema.GetQualifiedName(entry->name));
 	return {std::move(table), {}};
+}
+
+void TableScanFunction::TryAddIndexLookup(LogicalFilter &filter) {
+	auto &child = *filter.children[0];
+	if (filter.expressions.size() != 1 || child.type != LogicalOperatorType::LOGICAL_PROJECTION ||
+	    child.children.size() != 1 || child.children[0]->type != LogicalOperatorType::LOGICAL_GET) {
+		return;
+	}
+	auto &get = child.children[0]->Cast<LogicalGet>();
+	if (get.function.function != TableScanFunc || !get.bind_data || get.table_filters.HasFilters()) {
+		return;
+	}
+	auto &predicate = *filter.expressions[0];
+	if (predicate.GetExpressionType() != ExpressionType::COMPARE_EQUAL || predicate.CanThrow() ||
+	    !BoundComparisonExpression::IsComparison(predicate)) {
+		return;
+	}
+	auto &args = predicate.Cast<BoundFunctionExpression>().GetChildren();
+	const idx_t key_arg = args[0]->GetExpressionClass() == ExpressionClass::BOUND_REF ? 0 : 1;
+	auto &constant = *args[1 - key_arg];
+	if (args[key_arg]->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+	    constant.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+	    constant.Cast<BoundConstantExpression>().GetValue().IsNull()) {
+		return;
+	}
+	const auto key_index = args[key_arg]->Cast<BoundReferenceExpression>().Index();
+	auto &projection = child.Cast<LogicalProjection>();
+	auto &key = *projection.expressions[key_index];
+	if (!key.CanThrow() || !key.IsConsistent() || key.RequiresRebind() || ExpressionBarrier::Contains(key)) {
+		return;
+	}
+	// Only the indexed expression may do work below the filter.
+	for (idx_t i = 0; i < projection.expressions.size(); i++) {
+		if (i != key_index && projection.expressions[i]->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+			return;
+		}
+	}
+	auto lookup = make_shared_ptr<IndexLookup>();
+	lookup->predicate = predicate.Copy();
+	lookup->predicate->Cast<BoundFunctionExpression>().GetChildrenMutable()[key_arg] = key.Copy();
+	lookup->columns = get.projection_ids;
+	if (lookup->columns.empty()) {
+		for (idx_t i = 0; i < get.GetColumnIds().size(); i++) {
+			lookup->columns.emplace_back(i);
+		}
+	}
+	get.bind_data.write().Cast<TableScanBindData>().index_lookup = std::move(lookup);
 }
 
 TableFunction TableScanFunction::GetFunction() {
