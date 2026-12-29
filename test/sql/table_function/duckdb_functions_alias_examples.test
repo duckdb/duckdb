@@ -36,4 +36,4 @@ len	len(42::TINYINT::BIT)
 len	len([1,2,3])
 ord	[ord('âbcd'), ord('â'), ord(''), ord(NULL)]
 pow	pow(2, 3)
-rank_dense	rank_dense() OVER (PARTITION BY event ORDER BY points)
+rank_dense	rank_dense() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)

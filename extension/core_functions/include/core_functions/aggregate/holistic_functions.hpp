@@ -20,7 +20,7 @@ struct ApproxQuantileFun {
 	static constexpr const char *Name = "approx_quantile";
 	static constexpr const char *Parameters = "x,pos";
 	static constexpr const char *Description = "Computes the approximate quantile using T-Digest.";
-	static constexpr const char *Example = "approx_quantile(x, 0.5)";
+	static constexpr const char *Example = "approx_quantile(c_acctbal, 0.5)\002approx_quantile(c_acctbal, [0.25, 0.5, 0.75])";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -30,7 +30,7 @@ struct MadFun {
 	static constexpr const char *Name = "mad";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the median absolute deviation for the values within x. NULL values are ignored. Temporal types return a positive INTERVAL.	";
-	static constexpr const char *Example = "mad(x)";
+	static constexpr const char *Example = "mad(c_acctbal)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -40,7 +40,7 @@ struct MedianFun {
 	static constexpr const char *Name = "median";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the middle value of the set. NULL values are ignored. For even value counts, interpolate-able types (numeric, date/time) return the average of the two middle values. Non-interpolate-able types (everything else) return the lower of the two middle values.";
-	static constexpr const char *Example = "median(x)";
+	static constexpr const char *Example = "median(c_acctbal)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -60,7 +60,7 @@ struct QuantileDiscFun {
 	static constexpr const char *Name = "quantile_disc";
 	static constexpr const char *Parameters = "x,quantile";
 	static constexpr const char *Description = "Returns the exact quantile number between 0 and 1 . If pos is a LIST of FLOATs, then the result is a LIST of the corresponding exact quantiles.";
-	static constexpr const char *Example = "quantile_disc(x, 0.5)";
+	static constexpr const char *Example = "quantile_disc(c_acctbal, 0.5)\002quantile_disc(c_acctbal, [0.25, 0.5, 0.75])";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -76,7 +76,7 @@ struct QuantileContFun {
 	static constexpr const char *Name = "quantile_cont";
 	static constexpr const char *Parameters = "x,quantile";
 	static constexpr const char *Description = "Returns the interpolated quantile number between 0 and 1 . If pos is a LIST of FLOATs, then the result is a LIST of the corresponding interpolated quantiles.	";
-	static constexpr const char *Example = "quantile_cont(x, 0.5)";
+	static constexpr const char *Example = "quantile_cont(c_acctbal, 0.5)\002quantile_cont(c_acctbal, [0.25, 0.5, 0.75])";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -86,7 +86,7 @@ struct ReservoirQuantileFun {
 	static constexpr const char *Name = "reservoir_quantile";
 	static constexpr const char *Parameters = "x,quantile,sample_size";
 	static constexpr const char *Description = "Gives the approximate quantile using reservoir sampling, the sample size is optional and uses 8192 as a default size.";
-	static constexpr const char *Example = "reservoir_quantile(A, 0.5, 1024)";
+	static constexpr const char *Example = "reservoir_quantile(c_acctbal, 0.5, 1024)\002reservoir_quantile(c_acctbal, [0.25, 0.5, 0.75], 1024)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -96,7 +96,7 @@ struct ApproxTopKFun {
 	static constexpr const char *Name = "approx_top_k";
 	static constexpr const char *Parameters = "val,k";
 	static constexpr const char *Description = "Finds the k approximately most occurring values in the data set";
-	static constexpr const char *Example = "approx_top_k(x, 5)";
+	static constexpr const char *Example = "approx_top_k(l_shipmode, 3)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -106,7 +106,7 @@ struct LttbFun {
 	static constexpr const char *Name = "lttb";
 	static constexpr const char *Parameters = "x,y,n";
 	static constexpr const char *Description = "Downsamples the (x, y) points to (at most) n representative points using the Largest Triangle Three Buckets algorithm. Returns a LIST of STRUCT(x, y); the points must be ordered by x (use lttb(x, y, n ORDER BY x)).";
-	static constexpr const char *Example = "lttb(x, y, 500 ORDER BY x)";
+	static constexpr const char *Example = "lttb(o_orderdate, o_totalprice, 100 ORDER BY o_orderdate)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();

@@ -1,0 +1,63 @@
+# name: test/sql/types/geo/geometry_crs_cast_old_storage.test
+# description: A cast to GEOMETRY with a coordinate system can be serialized for storage versions before v2.0.0
+# group: [geo]
+
+require json
+
+foreach storage_version v1.0.0 v1.4.4 v1.5.2
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_cast_{storage_version}.db' AS db (STORAGE_VERSION '{storage_version}');
+
+statement ok
+CREATE VIEW db.v AS SELECT 'POINT(0 1)'::GEOMETRY('OGC:CRS84') AS g;
+
+# GEOGRAPHY has no representation in storage versions before v2.1.0
+statement error
+CREATE VIEW db.v_geography AS SELECT 'POINT(1 2)'::GEOGRAPHY('OGC:CRS84') AS h;
+----
+The GEOGRAPHY type cannot be written to a storage version older than
+
+statement ok
+CREATE MACRO db.m(x) AS x::GEOMETRY('OGC:CRS84');
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_cast_{storage_version}.db' AS db;
+
+query II
+SELECT g, typeof(g) FROM db.v;
+----
+POINT (0 1)	GEOMETRY('OGC:CRS84')
+
+query I
+SELECT typeof(db.m('POINT(3 4)'));
+----
+GEOMETRY('OGC:CRS84')
+
+statement ok
+DETACH db;
+
+statement ok
+SET storage_compatibility_version='{storage_version}';
+
+query I
+SELECT json_extract(json_serialize_sql('SELECT ''POINT(0 1)''::GEOMETRY(''OGC:CRS84'')'), '$.error')::BOOLEAN;
+----
+false
+
+statement ok
+RESET storage_compatibility_version;
+
+endloop
+
+# an unknown coordinate system is still an error
+statement ok
+ATTACH '{TEST_DIR}/geometry_crs_cast_unknown.db' AS db (STORAGE_VERSION 'v1.5.2');
+
+statement error
+CREATE VIEW db.v AS SELECT 'POINT(0 1)'::GEOMETRY('NOT:A_CRS') AS g;
+----
+unrecognized coordinate system 'NOT:A_CRS'

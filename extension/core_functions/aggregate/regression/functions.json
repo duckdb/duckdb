@@ -50,7 +50,7 @@
     {
         "name": "regr_sxx",
         "parameters": "y,x",
-        "description": "Returns the sum of squared deviations from the mean of the independent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * var_pop(x)`, where x is the independent variable and y is the dependent variable.",
+        "description": "Returns the sum of squared deviations from the mean of the independent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * var_pop(x)` over those pairs, where x is the independent variable and y is the dependent variable.",
         "example": "regr_sxx(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrSXXFun"
@@ -66,7 +66,7 @@
     {
         "name": "regr_syy",
         "parameters": "y,x",
-        "description": "Returns the sum of squared deviations from the mean of the dependent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * var_pop(y)`, where x is the independent variable and y is the dependent variable.",
+        "description": "Returns the sum of squared deviations from the mean of the dependent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * var_pop(y)` over those pairs, where x is the independent variable and y is the dependent variable.",
         "example": "regr_syy(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrSYYFun"

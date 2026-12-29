@@ -43,4 +43,16 @@ struct FunctionList {
 	static void RegisterExtensionFunctions(ExtensionLoader &db, const StaticFunctionDefinition *functions);
 };
 
+//! The process-lifetime definitions of an extension that only registers functions.
+class StaticExtensionFunctionList {
+public:
+	explicit StaticExtensionFunctionList(const StaticFunctionDefinition *functions);
+	~StaticExtensionFunctionList();
+	void Register(ExtensionLoader &loader) const;
+
+private:
+	struct State;
+	unique_ptr<State> state;
+};
+
 } // namespace duckdb

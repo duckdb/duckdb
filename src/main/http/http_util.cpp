@@ -5,6 +5,7 @@
 #include "duckdb/common/hash_functions.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/time_point.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
@@ -270,6 +271,11 @@ BaseRequest::BaseRequest(
 	HTTPUtil::DecomposeURL(url, path, proto_host_port);
 }
 
+void BaseRequest::ResetAttemptState() {
+	metrics = {};
+	response_delivery.Reset();
+}
+
 bool BaseRequest::OnResponseHeaders(unique_ptr<HTTPResponse> response) noexcept {
 	return response_delivery.OnHeaders(std::move(response), url, response_headers_handler);
 }
@@ -401,22 +407,13 @@ unique_ptr<HTTPClient> HTTPUtil::InitializeClientWithPolicy(BaseRequest &request
 }
 
 unique_ptr<HTTPResponse> HTTPUtil::SendRequestOnce(BaseRequest &request, HTTPClient &client) {
-	// When logging is enabled, we collect request timings
-	if (request.params.logger) {
-		request.have_request_timing = request.params.logger->ShouldLog(HTTPLogType::NAME, HTTPLogType::LEVEL);
-	}
-
 	unique_ptr<HTTPResponse> response;
 	try {
-		request.request_system_start = Timestamp::GetCurrentTimestamp();
-		request.request_monotonic_start = TimePoint::Tick();
 		response = client.Request(request);
 	} catch (...) {
-		request.request_monotonic_end = TimePoint::Tick();
 		LogRequest(request, nullptr);
 		throw;
 	}
-	request.request_monotonic_end = TimePoint::Tick();
 	LogRequest(request, response ? response.get() : nullptr);
 	return response;
 }
@@ -550,12 +547,6 @@ void HTTPUtil::DecomposeURL(const string &input, string &path_out, string &proto
 	}
 }
 
-static void ResetAttemptState(BaseRequest &request) {
-	request.have_time_to_fst_byte = false;
-	request.time_to_fst_byte_sec = 0;
-	request.bytes_received = 0;
-}
-
 static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTPResponse &response) {
 	if (!HTTPUtil::IsIdempotent(request.type) || !response.ShouldRetry()) {
 		return HTTPRetryDecision::Finish();
@@ -606,20 +597,22 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 	const auto stop_reason = retry_budget->Run(
 	    [&]() {
 		    response.reset();
-		    ResetAttemptState(request);
-		    request.response_delivery.Reset();
+		    request.ResetAttemptState();
 		    // Attempts are numbered per operation, so a re-send after a correction counts as the attempt it is, the
 		    // bound grows with such re-sends, which do not consume retries.
 		    const auto attempt = retry_budget->BeginAttempt();
-		    params.http_util.PrepareAttempt(request, attempt, retry_budget->MaxAttempts());
+		    const bool single_attempt = !request.automatic_retries && !request.retry_budget;
+		    params.http_util.PrepareAttempt(request, attempt, single_attempt ? 1 : retry_budget->MaxAttempts());
 		    response = on_request();
 		    if (!response) {
 			    auto method = EnumUtil::ToString(request.type);
 			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
 		    }
 		    response->url = request.url;
-		    return request.response_delivery.CallbackStopped() ? HTTPRetryDecision::Finish()
-		                                                       : GetRetryDecision(request, *response);
+		    if (!request.automatic_retries || request.response_delivery.CallbackStopped()) {
+			    return HTTPRetryDecision::Finish();
+		    }
+		    return GetRetryDecision(request, *response);
 	    },
 	    retry_cb);
 
@@ -700,25 +693,38 @@ unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(Context &context, optional
 
 unique_ptr<HTTPResponse> HTTPClient::Request(BaseRequest &request) {
 	// Direct sends can reuse a request without entering the retry loop.
-	request.response_delivery.Reset();
-	switch (request.type) {
-	case RequestType::GET_REQUEST:
-		return Get(request.Cast<GetRequestInfo>());
-	case RequestType::PUT_REQUEST:
-		return Put(request.Cast<PutRequestInfo>());
-	case RequestType::HEAD_REQUEST:
-		return Head(request.Cast<HeadRequestInfo>());
-	case RequestType::DELETE_REQUEST:
-		return Delete(request.Cast<DeleteRequestInfo>());
-	case RequestType::POST_REQUEST:
-		return Post(request.Cast<PostRequestInfo>());
-	case RequestType::OPTIONS_REQUEST:
-		return Options(request.Cast<OptionsRequestInfo>());
-	case RequestType::PATCH_REQUEST:
-		return Patch(request.Cast<PatchRequestInfo>());
-	default:
-		throw InternalException("Unsupported request type");
+	request.ResetAttemptState();
+	request.metrics.start_time = Timestamp::GetCurrentTimestamp();
+	const auto start = TimePoint::Tick();
+	auto dispatch = [&]() {
+		switch (request.type) {
+		case RequestType::GET_REQUEST:
+			return Get(request.Cast<GetRequestInfo>());
+		case RequestType::PUT_REQUEST:
+			return Put(request.Cast<PutRequestInfo>());
+		case RequestType::HEAD_REQUEST:
+			return Head(request.Cast<HeadRequestInfo>());
+		case RequestType::DELETE_REQUEST:
+			return Delete(request.Cast<DeleteRequestInfo>());
+		case RequestType::POST_REQUEST:
+			return Post(request.Cast<PostRequestInfo>());
+		case RequestType::OPTIONS_REQUEST:
+			return Options(request.Cast<OptionsRequestInfo>());
+		case RequestType::PATCH_REQUEST:
+			return Patch(request.Cast<PatchRequestInfo>());
+		default:
+			throw InternalException("Unsupported request type");
+		}
+	};
+	unique_ptr<HTTPResponse> response;
+	try {
+		response = dispatch();
+	} catch (...) {
+		request.metrics.duration_us = start.ElapsedMicros();
+		throw;
 	}
+	request.metrics.duration_us = start.ElapsedMicros();
+	return response;
 }
 
 unique_ptr<HTTPResponse> HTTPClient::Patch(PatchRequestInfo &info) {

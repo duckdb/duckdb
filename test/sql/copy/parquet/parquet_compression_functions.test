@@ -70,13 +70,13 @@ LZ4 decompression failure
 foreach codec uncompressed snappy gzip zstd brotli lz4_raw lz4
 
 statement ok
-COPY (SELECT i, i::VARCHAR || repeat('x', i % 100) s FROM range(100000) t(i))
-TO '{TEMP_DIR}/compression_functions_{codec}.parquet' (COMPRESSION {codec}, ROW_GROUP_SIZE 30000)
+COPY (SELECT i, i::VARCHAR || repeat('x', i % 100) s FROM range(1000) t(i))
+TO '{TEMP_DIR}/compression_functions_{codec}.parquet' (COMPRESSION {codec})
 
 query III
 SELECT count(*), sum(i), sum(strlen(s)) FROM '{TEMP_DIR}/compression_functions_{codec}.parquet'
 ----
-100000	4999950000	5438890
+1000	499500	52390
 
 endloop
 
@@ -86,9 +86,9 @@ SELECT DISTINCT compression FROM parquet_metadata('{TEMP_DIR}/compression_functi
 LZ4_RAW
 
 statement ok
-COPY (SELECT i FROM range(10000) t(i)) TO '{TEMP_DIR}/compression_functions_level.parquet' (COMPRESSION zstd, COMPRESSION_LEVEL 22)
+COPY (SELECT i FROM range(1000) t(i)) TO '{TEMP_DIR}/compression_functions_level.parquet' (COMPRESSION zstd, COMPRESSION_LEVEL 9)
 
 query I
 SELECT sum(i) FROM '{TEMP_DIR}/compression_functions_level.parquet'
 ----
-49995000
+499500

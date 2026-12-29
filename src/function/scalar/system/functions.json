@@ -68,7 +68,7 @@
         "name": "parse_duckdb_log_message",
         "parameters": "type,message",
         "description": "Parse the message into the expected logical type",
-        "example": "parse_duckdb_log_message('FileSystem', log_message)",
+        "example": "parse_duckdb_log_message('FileSystem', '{\"fs\":\"LocalFileSystem\",\"path\":\"data.csv\",\"op\":\"OPEN\"}')",
         "type": "scalar_function",
         "struct": "ParseLogMessage"
     }

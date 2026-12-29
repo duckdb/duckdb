@@ -497,11 +497,26 @@ static void ConvertShreddedStatsItem(BaseStatistics &result, BaseStatistics &inp
 	auto &untyped_value_index_stats = StructStats::GetChildStats(result, VariantStats::UNTYPED_VALUE_INDEX);
 	auto &typed_value_result = StructStats::GetChildStats(result, VariantStats::TYPED_VALUE_INDEX);
 
-	// input parquet stats
-	auto &value_stats = StructStats::GetChildStats(input, 0);
-	auto &typed_value_input = StructStats::GetChildStats(input, 1);
+	// input parquet stats - 'value' and 'typed_value' are each optional and can appear at any position
+	optional_ptr<BaseStatistics> value_stats;
+	optional_ptr<BaseStatistics> typed_value_input;
+	auto &child_types = StructType::GetChildTypes(input.GetType());
+	for (idx_t i = 0; i < child_types.size(); i++) {
+		auto &name = child_types[i].first;
+		if (name == "value") {
+			value_stats = StructStats::GetChildStats(input, i);
+		} else if (name == "typed_value") {
+			typed_value_input = StructStats::GetChildStats(input, i);
+		}
+	}
 
-	ConvertUnshreddedStats(untyped_value_index_stats, value_stats);
+	if (value_stats) {
+		ConvertUnshreddedStats(untyped_value_index_stats, value_stats);
+	} else {
+		//! An absent 'value' column proves there is no overlay -> all untyped_value_index entries are NULL
+		untyped_value_index_stats.Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+		untyped_value_index_stats.Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
+	}
 	ConvertShreddedStats(typed_value_result, typed_value_input);
 }
 
@@ -566,7 +581,8 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformParquetStatistics(
 	// which is a different order, so pruning on them silently drops rows - the specification requires readers to
 	// ignore all statistics of such a column, whether it declares TYPE_ORDER or no column order at all.
 	// See test/sql/copy/parquet/int96_invalid_stats.test
-	if (schema.parquet_type == Type::INT96) {
+	// The column order of a column with an unrecognized logical type must be ignored, and so must its statistics
+	if (schema.parquet_type == Type::INT96 || schema.unrecognized_logical_type) {
 		auto unknown_stats = BaseStatistics::CreateUnknown(type);
 		return unknown_stats.ToUnique();
 	}

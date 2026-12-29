@@ -297,3 +297,14 @@ statement error
 SELECT a : : INTEGER FROM t
 ----
 ":" is written twice: once too often, or "::" written apart
+
+# single-quoted table or file names keep their tokenizer type so syntax error repairs still apply
+statement error
+SELECT a FROM 't' ORDER BY a WHERE b > 1
+----
+WHERE must come before ORDER BY
+
+statement error
+SELECT * FROM 't' WEHRE a = 1
+----
+Did you mean "WHERE"?

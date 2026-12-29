@@ -63,6 +63,30 @@ TEST_CASE("HTTP logs keep the first field line per header name", "[http_transpor
 	CHECK(CHECK_COLUMN(result, 3, {"redacted"}));
 }
 
+TEST_CASE("HTTP logs distinguish unknown timing from zero", "[http_transport_manager]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('HTTP', storage = 'memory')"));
+	HTTPUtil http;
+	const string url = "http://mock.test/log_metrics";
+	auto params = http.InitializeParameters(*connection.context, url);
+	GetRequestInfo request(url, HTTPHeaders(), *params);
+	http.LogRequest(request, nullptr);
+	request.metrics.start_time = timestamp_t(0);
+	request.metrics.duration_us = 0;
+	http.LogRequest(request, nullptr);
+	request.metrics.start_time.reset();
+	request.metrics.duration_us = 1999;
+	http.LogRequest(request, nullptr);
+	auto result = connection.Query("SELECT request.start_time IS NULL, request.duration_ms, request.duration_us, "
+	                               "request.request_body_length IS NULL FROM duckdb_logs_parsed('HTTP')");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {true, false, true}));
+	CHECK(CHECK_COLUMN(result, 1, {Value(), Value::BIGINT(0), Value::BIGINT(1)}));
+	CHECK(CHECK_COLUMN(result, 2, {Value(), Value::BIGINT(0), Value::BIGINT(1999)}));
+	CHECK(CHECK_COLUMN(result, 3, {true, true, true}));
+}
+
 enum class MockResponseMode : uint8_t {
 	SUCCESS,
 	NULL_RESPONSE,
@@ -409,6 +433,66 @@ public:
 	string name;
 	shared_ptr<MockTransportState> state;
 };
+
+TEST_CASE("HTTP dispatch metrics are reset and recorded without logging", "[http_transport_manager]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET logging_sink = 'memory'; SET enable_logging = false"));
+	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
+	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+	const string url = "http://mock.test/metrics";
+	auto params = provider->HTTPUtil::InitializeParameters(*connection.context, url);
+	session.Parameters().logger = params->logger;
+	REQUIRE(session.Parameters().logger);
+	GetRequestInfo request(url, HTTPHeaders(), session.Parameters());
+	unique_ptr<HTTPClient> client = make_uniq<MockHTTPClient>(provider->state, request.proto_host_port);
+	std::function<unique_ptr<HTTPResponse>()> send;
+	SECTION("Direct") {
+		send = [&]() {
+			return client->Request(request);
+		};
+	}
+	SECTION("Default") {
+		send = [&]() {
+			return provider->Request(request, client);
+		};
+	}
+	SECTION("Managed") {
+		send = [&]() {
+			return session.Request(request);
+		};
+	}
+	bool fail = false;
+	provider->state->get_callback = [&](GetRequestInfo &info) -> unique_ptr<HTTPResponse> {
+		CHECK(info.metrics.start_time.has_value());
+		CHECK_FALSE(info.metrics.duration_us);
+		CHECK_FALSE(info.metrics.time_to_first_byte_seconds);
+		CHECK_FALSE(info.metrics.response_body_bytes);
+		if (fail) {
+			throw IOException("dispatch failed");
+		}
+		info.metrics.time_to_first_byte_seconds = 0;
+		info.metrics.response_body_bytes = 0;
+		return make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
+	};
+	CHECK(send()->Success());
+	REQUIRE(request.metrics.start_time);
+	REQUIRE(request.metrics.duration_us);
+	CHECK(*request.metrics.duration_us >= 0);
+	CHECK(request.metrics.time_to_first_byte_seconds == 0);
+	CHECK(request.metrics.response_body_bytes == 0);
+	fail = true;
+	REQUIRE_THROWS_WITH(send(), Catch::Contains("dispatch failed"));
+	REQUIRE(request.metrics.start_time);
+	REQUIRE(request.metrics.duration_us);
+	CHECK(*request.metrics.duration_us >= 0);
+	CHECK_FALSE(request.metrics.time_to_first_byte_seconds);
+	CHECK_FALSE(request.metrics.response_body_bytes);
+	auto logs = connection.Query("SELECT count(*) FROM duckdb_logs_parsed('HTTP')");
+	REQUIRE_NO_FAIL(*logs);
+	CHECK(CHECK_COLUMN(logs, 0, {0}));
+}
 
 // The metadata reader requires httpfs to be loaded, but uses only its HTTP provider, not its file system.
 class MetadataHTTPTestExtension : public Extension {
@@ -1505,7 +1589,7 @@ TEST_CASE("UPDATE EXTENSIONS does not send an etag to a moved repository", "[htt
 	TestDeleteDirectory(repository_directory);
 }
 
-TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_manager]") {
+TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_manager][http_single_attempt]") {
 	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
 	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
@@ -1513,6 +1597,7 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 	params.retries = GENERATE(0, 1);
 	params.retry_wait_ms = 0;
 	GetRequestInfo request("http://mock.test/completed_error", HTTPHeaders(), params, nullptr, nullptr);
+	request.automatic_retries = GENERATE(false, true);
 	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
 	                                HTTPErrorPolicy::RETURN_ERRORS);
 
@@ -1523,14 +1608,18 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 	}
 	SECTION("exhausted HTTP retries") {
 		provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
-		stop_reason = HTTPRetryStopReason::RETRY_LIMIT;
-		attempts += params.retries;
+		if (request.automatic_retries) {
+			stop_reason = HTTPRetryStopReason::RETRY_LIMIT;
+			attempts += params.retries;
+		}
 	}
 	SECTION("host quota refuses an HTTP retry") {
 		provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
 		auto quota = provider->GetRetryQuota(request.proto_host_port);
 		REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
-		stop_reason = params.retries > 0 ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT;
+		if (request.automatic_retries) {
+			stop_reason = params.retries > 0 ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT;
+		}
 	}
 
 	if (request.error_policy != HTTPErrorPolicy::THROW_ALL_ERRORS) {
@@ -1559,7 +1648,7 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 	CHECK(provider->state->request_client_ids.back() == last_client);
 }
 
-TEST_CASE("Client-free requests report retry refusal", "[http_transport_manager]") {
+TEST_CASE("Client-free requests report retry refusal", "[http_transport_manager][http_single_attempt]") {
 	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::CLIENT_FREE);
 	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
 	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
@@ -1567,12 +1656,19 @@ TEST_CASE("Client-free requests report retry refusal", "[http_transport_manager]
 	params.retries = 1;
 	params.retry_wait_ms = 0;
 	GetRequestInfo request("http://mock.test/retry_refused", HTTPHeaders(), params, nullptr, nullptr);
+	request.metrics.start_time = timestamp_t(1);
+	request.metrics.duration_us = 1;
+	request.metrics.time_to_first_byte_seconds = 1;
+	request.metrics.response_body_bytes = 1;
 	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
 	                                HTTPErrorPolicy::RETURN_ERRORS);
+	request.automatic_retries = GENERATE(false, true);
+	auto quota = provider->GetRetryQuota(request.proto_host_port);
 	const bool empty_quota = GENERATE(false, true);
 	if (empty_quota) {
-		REQUIRE(provider->GetRetryQuota(request.proto_host_port)->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
+		REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
 	}
+	const auto available = quota->Available();
 	provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
 	if (request.error_policy == HTTPErrorPolicy::THROW_ALL_ERRORS) {
 		REQUIRE_THROWS_MATCHES(session.Request(request), std::exception,
@@ -1580,21 +1676,34 @@ TEST_CASE("Client-free requests report retry refusal", "[http_transport_manager]
 	} else {
 		auto response = session.Request(request);
 		CHECK_FALSE(response->Success());
-		CHECK(response->retry_stop_reason ==
-		      (empty_quota ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT));
+		CHECK(response->retry_stop_reason == (!request.automatic_retries ? HTTPRetryStopReason::NONE
+		                                      : empty_quota              ? HTTPRetryStopReason::HOST_QUOTA
+		                                                                 : HTTPRetryStopReason::RETRY_LIMIT));
+		CHECK(response->retry_note.empty() == !request.automatic_retries);
 	}
-	CHECK(provider->state->response_attempt == (empty_quota ? 1 : 2));
+	CHECK(provider->state->response_attempt == (request.automatic_retries && !empty_quota ? 2 : 1));
+	if (!request.automatic_retries) {
+		CHECK(quota->Available() == available);
+	}
+	CHECK_FALSE(request.metrics.start_time);
+	CHECK_FALSE(request.metrics.duration_us);
+	CHECK_FALSE(request.metrics.time_to_first_byte_seconds);
+	CHECK_FALSE(request.metrics.response_body_bytes);
 	CHECK(provider->state->created == 0);
 	CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(*manager) == 0);
 }
 
-TEST_CASE("Request execution failures still invalidate a pooled client", "[http_transport_manager]") {
+TEST_CASE("Request execution failures still invalidate a pooled client",
+          "[http_transport_manager][http_single_attempt]") {
 	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
 	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+	session.Parameters().retries = 1;
+	session.Parameters().retry_wait_ms = 0;
 	GetRequestInfo request("http://mock.test/execution_error", HTTPHeaders(), session.Parameters(), nullptr, nullptr);
 	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
 	                                HTTPErrorPolicy::RETURN_ERRORS);
+	request.automatic_retries = GENERATE(false, true);
 	// A previously healthy client must still be discarded on execution failure.
 	REQUIRE(session.Request(request)->Success());
 
@@ -1616,7 +1725,8 @@ TEST_CASE("Request execution failures still invalidate a pooled client", "[http_
 		auto response = session.Request(request);
 		CHECK(response->HasRequestError());
 		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::UNKNOWN);
-		CHECK(response->retry_stop_reason == HTTPRetryStopReason::RETRY_LIMIT);
+		CHECK(response->retry_stop_reason ==
+		      (request.automatic_retries ? HTTPRetryStopReason::RETRY_LIMIT : HTTPRetryStopReason::NONE));
 	} else {
 		const bool provider_exception = bool(provider->state->request_callback);
 		const auto message = provider_exception ? "provider failure"
@@ -1767,9 +1877,15 @@ TEST_CASE("HTTP retry client setup failures are terminal", "[http_transport_mana
 	const bool null_client = GENERATE(false, true);
 	http.state->return_null_after_first = null_client;
 	http.state->throw_on_create = !null_client;
+	http.state->request_callback = [&]() {
+		request.metrics.time_to_first_byte_seconds = 0;
+		request.metrics.response_body_bytes = 7;
+	};
+	HTTPRequestMetrics previous;
 	idx_t retries = 0;
 	http.state->create_callback = [&]() {
 		retries++;
+		previous = request.metrics;
 	};
 	const auto type = null_client ? ExceptionType::INVALID_CONFIGURATION : ExceptionType::IO;
 	const auto message = null_client ? "HTTP provider returned a null client during retry" : "mock create failure";
@@ -1777,6 +1893,12 @@ TEST_CASE("HTTP retry client setup failures are terminal", "[http_transport_mana
 	                       ExceptionMatches(type, Catch::Contains(message)));
 	CHECK(http.state->response_attempt == 1);
 	CHECK(retries == 1);
+	REQUIRE(previous.start_time);
+	REQUIRE(previous.duration_us);
+	CHECK(request.metrics.start_time == previous.start_time);
+	CHECK(request.metrics.duration_us == previous.duration_us);
+	CHECK(request.metrics.time_to_first_byte_seconds == 0);
+	CHECK(request.metrics.response_body_bytes == 7);
 	CHECK(http.state->live == 0);
 	CHECK(budget.RetriesUsed() == 1);
 	auto quota = http.GetRetryQuota(request.proto_host_port);

@@ -32,7 +32,7 @@
         "name": "favg",
         "parameters": "x",
         "description": "Calculates the average using a more accurate floating point summation (Kahan Sum)",
-        "example": "favg(A)",
+        "example": "favg(c_acctbal)",
         "type": "aggregate_function",
         "struct": "FAvgFun"
     },

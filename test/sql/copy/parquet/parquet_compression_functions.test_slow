@@ -1,0 +1,32 @@
+# name: test/sql/copy/parquet/parquet_compression_functions.test_slow
+# description: Parquet codec round trips across row groups and at maximum ZSTD level
+# group: [parquet]
+
+require parquet
+
+# the writer and the reader go through the functions for every codec
+foreach codec uncompressed snappy gzip zstd brotli lz4_raw lz4
+
+statement ok
+COPY (SELECT i, i::VARCHAR || repeat('x', i % 100) s FROM range(100000) t(i))
+TO '{TEMP_DIR}/compression_functions_{codec}.parquet' (COMPRESSION {codec}, ROW_GROUP_SIZE 30000)
+
+query III
+SELECT count(*), sum(i), sum(strlen(s)) FROM '{TEMP_DIR}/compression_functions_{codec}.parquet'
+----
+100000	4999950000	5438890
+
+endloop
+
+query I
+SELECT DISTINCT compression FROM parquet_metadata('{TEMP_DIR}/compression_functions_lz4.parquet')
+----
+LZ4_RAW
+
+statement ok
+COPY (SELECT i FROM range(10000) t(i)) TO '{TEMP_DIR}/compression_functions_level.parquet' (COMPRESSION zstd, COMPRESSION_LEVEL 22)
+
+query I
+SELECT sum(i) FROM '{TEMP_DIR}/compression_functions_level.parquet'
+----
+49995000
