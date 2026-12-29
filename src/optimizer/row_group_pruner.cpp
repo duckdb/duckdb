@@ -8,11 +8,38 @@
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/storage/table/row_group_reorderer.hpp"
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/storage/data_table.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 
 namespace duckdb {
+
+namespace {
+
+bool CanPruneOffset(ClientContext &context, const LogicalGet &logical_get) {
+	auto table = logical_get.GetTable();
+	if (!table || !table->IsDuckTable()) {
+		return true;
+	}
+	auto &duck_table = table->Cast<DuckTableEntry>();
+	auto &storage = duck_table.GetStorage();
+	auto local_table = LocalStorage::Get(context, duck_table.catalog).GetStorage(storage);
+	if (!local_table) {
+		return true;
+	}
+	auto flush_key = local_table->LockShared();
+	if (local_table->GetCollection().GetRowGroupCount() == 0) {
+		return true;
+	}
+	// Table scans run RowGroupReorderer independently on committed row groups and transaction-local row groups.
+	// When both have row groups, offset pruning computed over their combined partition statistics would skip
+	// row groups from each collection separately and drop rows.
+	return storage.GetRowGroupCountWithoutLoading() == 0;
+}
+
+} // namespace
 
 RowGroupPruner::RowGroupPruner(ClientContext &context_p) : context(context_p) {
 }
@@ -188,7 +215,8 @@ RowGroupPruner::CreateRowGroupReordererOptions(const optional_idx row_limit, con
 		combined_limit = row_limit.GetIndex() + row_offset.GetIndex();
 	}
 
-	if (row_offset.IsValid() && row_offset.GetIndex() > 0 && logical_get.function.get_partition_stats) {
+	if (row_offset.IsValid() && row_offset.GetIndex() > 0 && logical_get.function.get_partition_stats &&
+	    CanPruneOffset(context, logical_get)) {
 		// Try to prune with offset
 		GetPartitionStatsInput input(logical_get.function, logical_get.bind_data.get());
 		auto partition_stats = logical_get.function.get_partition_stats(context, input);
