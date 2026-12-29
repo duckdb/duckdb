@@ -1,0 +1,124 @@
+# name: test/optimizer/pushdown/volatile_filter_unnest.test
+# description: Volatile and throwing filters are not pushed below UNNEST
+# group: [pushdown]
+
+statement ok
+CREATE TABLE tu AS SELECT 1 AS id, range(100) AS arr;
+
+# Volatile filter evaluates per unnested row rather than once per input row.
+# If pushed below UNNEST, count(*) would always be 0 or 100.
+query I
+SELECT count(*) BETWEEN 1 AND 99
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() > 0.5;
+----
+true
+
+# Volatile filter referencing a non-unnest column also stays above UNNEST.
+query I
+SELECT count(*) BETWEEN 1 AND 99
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() + id * 0 > 0.5;
+----
+true
+
+# Disjunction containing a volatile expression stays above UNNEST.
+query I
+SELECT count(*) BETWEEN 1 AND 99
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() > 0.5 OR id = 999;
+----
+true
+
+# Non-volatile conjunct still pushes down while the volatile conjunct stays above UNNEST.
+statement ok
+INSERT INTO tu VALUES (2, range(100));
+
+query II
+SELECT count(*) BETWEEN 1 AND 99, min(id) = 2 AND max(id) = 2
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() > 0.5 AND id = 2;
+----
+true	true
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output = 'OPTIMIZED_ONLY';
+
+query II
+EXPLAIN SELECT id, u
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() > 0.5;
+----
+logical_opt	<REGEX>:.*FILTER.*random\(\).*UNNEST.*
+
+query II
+EXPLAIN SELECT id, u
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() + id * 0 > 0.5;
+----
+logical_opt	<REGEX>:.*FILTER.*random\(\).*UNNEST.*
+
+query II
+EXPLAIN SELECT id, u
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() > 0.5 AND id = 2;
+----
+logical_opt	<REGEX>:.*FILTER.*random\(\).*UNNEST.*SEQ_SCAN.*Filters:.*id = 2.*
+
+query II
+EXPLAIN SELECT id, u
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() > 0.5 OR id = 2;
+----
+logical_opt	<REGEX>:.*FILTER.*random\(\).*UNNEST.*
+
+# Throwing filters must stay above UNNEST because empty and NULL lists drop rows.
+statement ok
+CREATE TABLE te(id VARCHAR, arr INT[]);
+
+statement ok
+INSERT INTO te VALUES ('bad', []::INT[]), ('also_bad', NULL), ('1', [10, 20]);
+
+query TI
+SELECT id, UNNEST(arr) AS u
+FROM te
+GROUP BY id, u
+HAVING id::INT > 0
+ORDER BY 1, 2;
+----
+1	10
+1	20
+
+# A throwing filter must also stay behind a sibling unnest-column guard.
+statement ok
+CREATE TABLE te_guard(id VARCHAR, arr INT[]);
+
+statement ok
+INSERT INTO te_guard VALUES ('bad', [0]), ('1', [10]);
+
+query TI
+SELECT id, UNNEST(arr) AS u
+FROM te_guard
+GROUP BY id, u
+HAVING u > 0 AND id::INT > 0;
+----
+1	10
+
+query II
+EXPLAIN SELECT id, UNNEST(arr) AS u
+FROM te
+GROUP BY id, u
+HAVING id::INT > 0;
+----
+logical_opt	<REGEX>:.*FILTER.*CAST.*UNNEST.*
+
+query II
+EXPLAIN SELECT id, UNNEST(arr) AS u
+FROM te
+GROUP BY id, u
+HAVING id = '1';
+----
+logical_opt	<REGEX>:.*UNNEST.*SEQ_SCAN.*Filters:.*id = '1'.*
