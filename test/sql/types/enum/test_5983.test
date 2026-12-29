@@ -10,20 +10,7 @@ SELECT (i // 4) * 4 AS l_orderkey,
        'comment ' || ((i * 7919) % 4000) || repeat('x', (i % 17)::INTEGER) AS l_comment
 FROM range(12000) t(i);
 
-statement ok
-create type orderkey_enum as enum (Select (l_orderkey/4)::VARCHAR from lineitem);
-
-statement ok
-create table t2 (c1 orderkey_enum);
-
-statement ok
-insert into t2 (select (l_orderkey/4)::VARCHAR from lineitem);
-
-statement ok
-CREATE TYPE l_comment_enum as ENUM(select l_comment from lineitem);
-
-statement ok
-CREATE TABLE lineitem2 (comment l_comment_enum);
+include test/sql/types/enum/test_5983.test_template
 
 query I
 SELECT len(enum_range(NULL::orderkey_enum)) > 256 AND len(enum_range(NULL::l_comment_enum)) > 256;

@@ -1,0 +1,13 @@
+require json
+
+include test/sql/tpch/tpch_setup.test_template
+
+query IIIII
+select count(*),
+       bool_and(list_sort(json_keys(lineitem::json)) = variant_keys(lineitem::json::variant)),
+       bool_and(lineitem::json::variant = lineitem::json::variant::JSON::variant),
+       bool_and(lineitem::json::variant::JSON = lineitem::json::variant::JSON::variant::JSON),
+       bool_and(json_keys(lineitem::json::variant::JSON) = list_sort(json_keys(lineitem::json)))
+from lineitem;
+----
+{lineitem_count}	true	true	true	true
