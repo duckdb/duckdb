@@ -163,6 +163,23 @@ static idx_t PublishedNativeCount(RadixHTGlobalSinkState &global) {
 	return count;
 }
 
+// Sink unique groups under a bumped arena total until the first export, return the rows sunk
+static idx_t SinkUntilExport(RadixSinkFixture &fixture) {
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	idx_t offset = 0;
+	const auto bump = global.ArenaBudget();
+	global.total_arena_size += bump;
+	for (idx_t round = 0; round < 256 && local.contribution->exported_bytes == 0; round++) {
+		fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
+		fixture.Sink();
+		offset += STANDARD_VECTOR_SIZE;
+	}
+	global.total_arena_size -= bump;
+	REQUIRE(local.contribution->exported_bytes > 0);
+	return offset;
+}
+
 static void ExportTestData(RadixSinkFixture &fixture, idx_t worker, idx_t bits) {
 	auto &local = fixture.Local(worker);
 	auto &context = *fixture.con.context;
@@ -1023,6 +1040,25 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 	}
 }
 
+TEST_CASE("A thread that exported keeps exporting states larger than an export batch", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	const auto export_batch = global.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
+	fixture.SetPayload(Value(string(2048, 'p')));
+	auto offset = SinkUntilExport(fixture);
+	// Without pressure, one state that outgrows an export batch still leaves the arena
+	const auto exported = local.contribution->exported_bytes;
+	fixture.Keys(0, 1);
+	fixture.SetPayload(Value(string(export_batch / STANDARD_VECTOR_SIZE + 1, 'p')));
+	local.local_sink_capacity = STANDARD_VECTOR_SIZE;
+	fixture.Sink();
+	REQUIRE_FALSE(global.StatePressureExceeded(local));
+	REQUIRE(local.contribution->exported_bytes > exported);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == offset);
+}
+
 TEST_CASE("Small states batch up again after a forced export", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();
@@ -1030,16 +1066,7 @@ TEST_CASE("Small states batch up again after a forced export", "[radix_ht_sink]"
 	// 256 chunks of these states fill an export batch at any vector size
 	const auto export_batch = global.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
 	fixture.SetPayload(Value(string(MaxValue<idx_t>(24, export_batch / (256 * STANDARD_VECTOR_SIZE) + 1), 'p')));
-	idx_t offset = 0;
-	const auto bump = global.ArenaBudget();
-	global.total_arena_size += bump;
-	for (idx_t round = 0; round < 256 && local.contribution->exported_bytes == 0; round++) {
-		fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
-		fixture.Sink();
-		offset += STANDARD_VECTOR_SIZE;
-	}
-	global.total_arena_size -= bump;
-	REQUIRE(local.contribution->exported_bytes > 0);
+	auto offset = SinkUntilExport(fixture);
 	fixture.SetPayload(Value(string(24, 'p')));
 	// Abandons clear the table count, so tiny states must accumulate again instead of exporting at every chunk
 	idx_t previous = local.contribution->exported_bytes;
@@ -1239,6 +1266,38 @@ TEST_CASE("A foreign declaration cannot starve the budget below the granted shar
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
+TEST_CASE("Finalizes beside retained arenas release their own arenas", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true);
+	auto &global = fixture.Global();
+	fixture.SetPayload(Value(string(2048, 'p')));
+	for (idx_t worker = 0; worker < 2; worker++) {
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		fixture.Sink(worker);
+		fixture.Combine(worker);
+	}
+	const auto retained = global.retained_arena_size.load();
+	REQUIRE(retained > 0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+	REQUIRE(global.retained_arena_size.load() == retained);
+}
+
+TEST_CASE("A direct scan charges no share of its retained arena", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true);
+	auto &global = fixture.Global();
+	fixture.SetPayload(Value(string(2048, 'p')));
+	// Unique groups with 4MB of states at every vector size
+	const idx_t rows = 2048;
+	for (idx_t offset = 0; offset < rows; offset += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
+		fixture.Sink();
+	}
+	fixture.Combine(0);
+	const auto retained = global.retained_arena_size.load();
+	REQUIRE(retained > 0);
+	REQUIRE(fixture.ScanGroupCount() == rows);
+	REQUIRE(global.max_partition_size < retained / global.partitions.size());
+}
+
 TEST_CASE("Concurrent finalizes charge their retained-arena share against the grant", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	auto &global = fixture.Global();
@@ -1337,6 +1396,22 @@ TEST_CASE("A combine exports its arena once the retained arenas leave no room fo
 	global.retained_arena_size -= retained;
 	REQUIRE(global.contributions.back()->exported_bytes > 0);
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
+TEST_CASE("A combine exports the last arena of a thread that exported", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	fixture.SetPayload(Value(string(2048, 'p')));
+	auto offset = SinkUntilExport(fixture);
+	fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
+	fixture.Sink();
+	offset += STANDARD_VECTOR_SIZE;
+	REQUIRE(local.ht->GetAggregateAllocator()->AllocationSize() > 0);
+	// The last arena fits the budget, yet a thread that ran short once exports it too
+	fixture.Combine(0);
+	REQUIRE(global.retained_arena_size.load() == 0);
+	REQUIRE(fixture.ScanGroupCount() == offset);
 }
 
 TEST_CASE("A combine sizes its result copy from every state in its arena", "[radix_ht_sink]") {
@@ -1575,6 +1650,24 @@ TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "
 	REQUIRE_FALSE(global.StatePressureExceeded(local));
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
+}
+
+TEST_CASE("A spilling thread projects no doubling of its states", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true, LogicalType::VARCHAR, 1);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	fixture.Keys(0, 1);
+	fixture.SetPayload(Value(string(2 * ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY / STANDARD_VECTOR_SIZE, 'p')));
+	fixture.Sink();
+	REQUIRE(local.ht->GetAggregateAllocator()->AllocationSize() > ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	// Once it spills, the next chunk adds at most one arena block
+	global.external = true;
+	fixture.SetPayload(Value(LogicalType::VARCHAR));
+	fixture.Sink();
+	REQUIRE(local.spilling);
+	REQUIRE(local.counted_arena_step == ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == 1);
 }
 
 TEST_CASE("A first export routes its batch to the sink's partition width", "[radix_ht_sink]") {
