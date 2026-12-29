@@ -1457,7 +1457,12 @@ TEST_CASE("A retaining combine reserves the live arenas beside the retained ones
 	// Worker 0 still sinks, so the minimum covers its live arena, the retained one and the sink's own floor
 	REQUIRE(global.temporary_memory_state->GetMinimumReservation() >=
 	        global.total_arena_size.load() + global.retained_arena_size.load() + global.minimum_reservation.load());
+	const auto retained = global.retained_arena_size.load();
 	fixture.Combine(0);
+	// The last producer retains its arena too, and the minimum counts it once
+	REQUIRE(global.retained_arena_size.load() > retained);
+	const auto floor = (global.minimum_reservation.load() + global.number_of_threads * global.block_alloc_size) / 8 * 10;
+	REQUIRE(global.temporary_memory_state->GetMinimumReservation() <= floor + global.retained_arena_size.load());
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 

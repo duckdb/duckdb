@@ -448,7 +448,9 @@ static void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState
 	const auto retained = gstate.retained_arena_size.load();
 	const auto minimum_reservation =
 	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10 + retained;
-	const auto sinkers = MaxValue<idx_t>(gstate.live_sinkers.load(), 1);
+	// A retaining combine has left the sinkers, and its arena is in retained
+	const auto live_sinkers = gstate.live_sinkers.load();
+	const auto sinkers = cover_retained ? live_sinkers : MaxValue<idx_t>(live_sinkers, 1);
 	const auto thread_arenas = ht.GetAggregateAllocator()->AllocationSize() * sinkers;
 	// The total holds live arenas only, since combines move theirs into retained
 	const auto total_arenas = gstate.total_arena_size.load();
