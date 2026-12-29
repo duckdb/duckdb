@@ -76,7 +76,7 @@ public:
 
 	//! Thread-limit divisor for state export and exported partition sizing
 	static constexpr idx_t AGGREGATE_STATE_SPILL_DIVISOR = 8;
-	//! Arena share of the thread limit once the thread spills
+	//! Arena share of the sink's budget once the thread spills
 	static constexpr idx_t AGGREGATE_STATE_PRESSURE_DIVISOR = 2;
 	//! Estimated memory amplification when importing exported states
 	static constexpr idx_t EXPORTED_STATE_MEMORY_MULTIPLIER = 3;

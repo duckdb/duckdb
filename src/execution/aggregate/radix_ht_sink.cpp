@@ -270,7 +270,7 @@ static void ExportLocalData(ClientContext &context, RadixHTGlobalSinkState &gsta
 }
 
 // The arena at the next check. Until this thread spills, the next chunk can start one more arena block. Once it spills,
-// the arena gets a share of the thread limit, leaving the rest to the spilled data.
+// the arena gets a share of the sink's budget, leaving the rest to the spilled data.
 static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
 	auto &ht = *lstate.ht;
 	const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
