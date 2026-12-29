@@ -16,9 +16,11 @@ RadixHTConfig::RadixHTConfig(RadixHTGlobalSinkState &sink_p)
 }
 
 void RadixHTConfig::ConfigureInitialWorkers() {
-	initial_sink_radix_bits = InitialSinkRadixBits(sink.number_of_threads);
+	// One worker does not repartition unless it spills, so start with enough partitions for all threads.
+	initial_sink_radix_bits =
+	    MinValue(InitialSinkRadixBits(sink.number_of_threads) + REPARTITION_RADIX_BITS, maximum_sink_radix_bits);
 	sink_radix_bits = initial_sink_radix_bits;
-	maximum_sink_radix_bits = MaximumSinkRadixBits();
+	maximum_sink_radix_bits = initial_sink_radix_bits;
 }
 
 void RadixHTConfig::ResetForNewIteration(const idx_t scheduled_workers) {
@@ -34,7 +36,7 @@ void RadixHTConfig::ResetForNewIteration(const idx_t scheduled_workers) {
 // Budget row blocks and optional heap or exported-state blocks across workers, with headroom for repartitioning.
 idx_t RadixHTConfig::PartitioningBytesPerPartition() const {
 	const idx_t blocks_per_partition = sink.radix_ht.GetLayout().AllConstant() && !sink.spill_plan ? 2 : 4;
-	return sink.sink_worker_count * sink.block_alloc_size * blocks_per_partition;
+	return sink.number_of_threads * sink.block_alloc_size * blocks_per_partition;
 }
 
 void RadixHTConfig::SetRadixBits(const idx_t &radix_bits_p) {
@@ -122,7 +124,7 @@ idx_t RadixHTConfig::RadixBitsForWork(const double bytes, idx_t target, const id
 		const auto copy = bytes / static_cast<double>(workers);
 		const auto buffers = static_cast<double>(next - partitions) *
 		                     static_cast<double>(PartitioningBytesPerPartition()) /
-		                     static_cast<double>(2 * sink.sink_worker_count);
+		                     static_cast<double>(2 * sink.number_of_threads);
 		if (saved <= copy + buffers) {
 			break;
 		}

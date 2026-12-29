@@ -301,7 +301,7 @@ private:
 	//! Which leads to duplicate entries in the set of active batch indexes
 	multiset<idx_t> batch_indexes;
 
-	//! Whether this pipeline is the only producer of its sink.
+	//! Whether this pipeline is the only producer of its sink. Never set in queries with a recursive CTE.
 	bool single_sink_producer = false;
 
 private:

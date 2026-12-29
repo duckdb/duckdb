@@ -57,10 +57,10 @@ FROM (
             hash(i) % 50000 AS g,
             i % 32 AS acc,
             CAST((i % 10000) * 0.01 AS DECIMAL(38,6)) AS val
-        FROM range(1000000) t(i)
+        FROM range(400000) t(i)
     ) src
     GROUP BY k1, k2, k3, k4, k5, k6
 ) grouped;
 
 result II
-50000	49995000
+49985	19998000

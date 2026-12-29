@@ -296,6 +296,7 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 		root_pipeline->GetPipelines(pipelines, true);
 
 		// Only refine initial sink scheduling for non-recursive queries.
+		// A hash join always adds a second pipeline, so an aggregate directly above one is not refined.
 		if (recursive_ctes.empty()) {
 			for (auto &meta_pipeline : to_schedule) {
 				if (meta_pipeline->GetSink() && meta_pipeline->GetPipelineCount() == 1) {

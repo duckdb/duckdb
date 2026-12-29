@@ -158,6 +158,7 @@ TEST_CASE("Sequential aggregate sinks preserve initial sizing", "[radix_ht_sink]
 	const auto initial_workers = global.sink_worker_count;
 	const auto initial_capacity = global.config.sink_capacity;
 	const auto initial_bits = global.config.GetRadixBits();
+	const auto initial_maximum_bits = global.config.GetMaximumSinkRadixBits();
 	const auto initial_reservation = global.minimum_reservation.load();
 
 	REQUIRE(initial_workers == global.number_of_threads);
@@ -168,8 +169,9 @@ TEST_CASE("Sequential aggregate sinks preserve initial sizing", "[radix_ht_sink]
 	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
 	REQUIRE(global.sink_worker_count == 1);
 	REQUIRE(global.config.sink_capacity == initial_capacity);
-	REQUIRE(global.config.GetRadixBits() == initial_bits);
-	REQUIRE(global.config.GetMaximumSinkRadixBits() >= initial_bits);
+	const auto expected_bits = MinValue(initial_bits + RadixHTConfig::REPARTITION_RADIX_BITS, initial_maximum_bits);
+	REQUIRE(global.config.GetRadixBits() == expected_bits);
+	REQUIRE(global.config.GetMaximumSinkRadixBits() == expected_bits);
 	REQUIRE(global.minimum_reservation.load() <= initial_reservation);
 }
 
@@ -184,6 +186,16 @@ TEST_CASE("Sequential scheduling preserves spillable aggregate state policy", "[
 	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
 	REQUIRE(global.sink_worker_count == initial_workers);
 	REQUIRE(global.minimum_reservation.load() == initial_reservation);
+}
+
+TEST_CASE("Sequential scheduling preserves aggregates without a state type", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 4, "reservoir_quantile(i, 0.5)");
+	auto &global = fixture.Global();
+	const auto initial_workers = global.sink_worker_count;
+
+	REQUIRE(global.spill_plan == nullptr);
+	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
+	REQUIRE(global.sink_worker_count == initial_workers);
 }
 
 static idx_t PublishedNativeCount(RadixHTGlobalSinkState &global) {
