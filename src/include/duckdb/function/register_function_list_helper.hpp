@@ -105,12 +105,17 @@ static vector<string> GetExamplesForFunctionAlias(const Identifier &function_nam
 	return filtered_examples;
 }
 
+// StringUtil::Split drops a trailing empty field, so the last variant gets a delimiter too
+static vector<string> SplitVariantFields(const string &str) {
+	return str.empty() ? vector<string>() : StringUtil::Split(str + '\1', '\1');
+}
+
 template <class FunctionDefinition, class T>
 static void FillFunctionDescriptions(const FunctionDefinition &function, T &info) {
-	vector<string> variants = StringUtil::Split(function.parameters, '\1');
-	vector<string> descriptions = StringUtil::Split(function.description, '\1');
-	vector<string> examples = StringUtil::Split(function.example, '\1');
-	vector<string> categories = StringUtil::Split(function.categories, '\1');
+	vector<string> variants = SplitVariantFields(function.parameters);
+	vector<string> descriptions = SplitVariantFields(function.description);
+	vector<string> examples = SplitVariantFields(function.example);
+	vector<string> categories = SplitVariantFields(function.categories);
 
 	// add single variant for functions that take no arguments
 	if (variants.empty()) {
