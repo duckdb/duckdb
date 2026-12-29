@@ -15,7 +15,7 @@ SELECT range::BIGINT AS id,
        [{'k': 'n', 'v': (range % 500)::VARCHAR},
         {'k': 'ok', 'v': ((range % 2) = 0)::VARCHAR}] AS attrs,
        {'code': (range % 3)::INT, 'msg': 'msg-' || (range % 13)::VARCHAR} AS status
-FROM range(32768);
+FROM range(20000);
 
 statement ok
 COPY (SELECT * FROM base WHERE id % 8 = 0) TO '{TEST_DIR}/shard_0.ndjson' (FORMAT JSON);
@@ -44,17 +44,22 @@ COPY (SELECT * FROM base WHERE id % 8 = 7) TO '{TEST_DIR}/shard_7.ndjson' (FORMA
 statement ok
 CREATE TABLE out(j JSON);
 
+# Arrange partial vectors of different sizes across the reads.
+loop iteration 0 3
+
 statement ok
 INSERT INTO out
 SELECT {'id': id, 'svc': svc, 'host': host, 'attrs': attrs, 'status': status}::JSON
 FROM read_json('{TEST_DIR}/shard_*.ndjson', format='newline_delimited');
 
+endloop
+
 query I
 SELECT count(*) FROM out;
 ----
-32768
+60000
 
 query I
 SELECT count(*) FROM out WHERE json_valid(j);
 ----
-32768
+60000

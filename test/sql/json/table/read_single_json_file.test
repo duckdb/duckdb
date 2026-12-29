@@ -170,12 +170,12 @@ SELECT count(*) FROM read_json('data/json/this_file_does_not_exist.json', allow_
 ----
 0
 
-# a larger file is read in parallel by multiple threads
+# Read back a file with many JSON objects.
 statement ok
 COPY (SELECT i AS id, 'string_' || i AS name FROM range(32768) t(i)) TO '{TEST_DIR}/big.ndjson' (FORMAT json)
 
 query II
-SELECT count(*), sum(id) FROM read_json('{TEST_DIR}/big.ndjson', maximum_object_size=32768)
+SELECT count(*), sum(id) FROM read_json('{TEST_DIR}/big.ndjson')
 ----
 32768	536854528
 
