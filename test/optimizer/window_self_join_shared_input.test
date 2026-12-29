@@ -336,3 +336,15 @@ SELECT * FROM (SELECT k, n, sum(n) OVER (PARTITION BY k % 10) AS s FROM (SELECT 
 0	100	1000
 1	100	1000
 2	100	1000
+
+# the same call with and without a column alias list is one common subplan
+query II
+EXPLAIN SELECT a.k, a.n, b.n FROM (SELECT i % 100 AS k, count(*) AS n FROM range(100000) i GROUP BY k) a JOIN (SELECT i % 100 AS k, count(*) AS n FROM range(100000) t(i) GROUP BY k) b USING (k);
+----
+physical_plan	<!REGEX>:.*Function: RANGE.*Function: RANGE.*
+
+query III
+SELECT a.k, a.n, b.n FROM (SELECT i % 100 AS k, count(*) AS n FROM range(100000) i GROUP BY k) a JOIN (SELECT i % 100 AS k, count(*) AS n FROM range(100000) t(i) GROUP BY k) b USING (k) WHERE a.k < 2 ORDER BY a.k;
+----
+0	1000	1000
+1	1000	1000
