@@ -251,3 +251,18 @@ query I
 FROM query(getvariable('late_sql'));
 ----
 200
+
+# the optimizer takes the names out of a CSV scan while it looks for common subplans, the document holds them again
+statement ok
+COPY (SELECT 10 AS a, 20 AS g) TO '{TEMP_DIR}/drift_twice.csv' (HEADER);
+
+statement ok
+SET VARIABLE doc = (SELECT json_serialize_plan('SELECT x.g FROM read_csv(''{TEMP_DIR}/drift_twice.csv'') x JOIN read_csv(''{TEMP_DIR}/drift_twice.csv'') y USING (a)', optimize := true, resolve_bindings := false));
+
+statement ok
+COPY (SELECT 20 AS g, 10 AS a) TO '{TEMP_DIR}/drift_twice.csv' (HEADER);
+
+statement error
+SELECT json_deserialize_plan(getvariable('doc')).sql;
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_csv" - column
