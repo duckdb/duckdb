@@ -2620,7 +2620,8 @@ void StringValueScanner::SetStart() {
 }
 
 void StringValueScanner::ReportBytesRead() {
-	if (!sniffing && csv_file_scan) {
+	// the row that a line finder reads is counted by the scanner that starts there
+	if (!sniffing && !result.try_row && csv_file_scan) {
 		csv_file_scan->bytes_read += bytes_read;
 	}
 	bytes_read = 0;

@@ -399,4 +399,16 @@ TEST_CASE("Test progress of a CSV file read in several buffers", "[progress-bar]
 	TestDeleteFile(path);
 }
 
+TEST_CASE("Test progress of a CSV file with one row per buffer", "[progress-bar]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto path = TestCreatePath("progress_long_rows.csv");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT repeat('x', 900) FROM range(100)) TO '" + path + "' (HEADER false)"));
+	// read_single_csv_file does not cap its progress, which is invalid above 100%
+	REQUIRE_NO_FAIL(con.Query("SET debug_verify_progress='error'"));
+	REQUIRE_NO_FAIL(con.Query("SELECT count(*) FROM read_single_csv_file('" + path + "', buffer_size=1024)"));
+	TestDeleteFile(path);
+}
+
 #endif
