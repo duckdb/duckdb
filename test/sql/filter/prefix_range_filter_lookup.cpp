@@ -32,33 +32,46 @@ TEST_CASE("Perfect hash scan filters retain the numeric membership words", "[fil
 	REQUIRE(owner.expired());
 }
 
-TEST_CASE("Sparse prefix ranges respect both inclusive bounds and interior words", "[filter][prefix_range]") {
+TEST_CASE("Sparse prefix ranges respect inclusive bounds across build lanes", "[filter][prefix_range]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	Vector keys(LogicalType::INTEGER, 3);
-	{
-		auto writer = FlatVector::Writer<int32_t>(keys, 3);
-		writer.WriteValue(0);
-		writer.WriteValue(1025);
-		writer.WriteValue(2050);
-	}
+	auto &context = *con.context;
 	auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::INTEGER);
-	filter->Initialize(*con.context, keys.size(), Value::INTEGER(0), Value::INTEGER(2050), 4096);
-	auto state = filter->InitializeBuildState(*con.context);
-	filter->InsertKeys(keys, *state);
-	filter->MergeBuildState(std::move(state));
-
+	constexpr int32_t BLOCK = 4096;
+	constexpr int32_t LEFT = 64 * BLOCK - 1;
+	constexpr int32_t RIGHT = 128 * BLOCK + 1;
+	constexpr int32_t MAX_KEY = 256 * BLOCK;
+	const vector<Value> keys {Value::INTEGER(0), Value::INTEGER(LEFT), Value(LogicalType::INTEGER),
+	                          Value::INTEGER(RIGHT), Value::INTEGER(MAX_KEY)};
 	auto lookup = [&](int32_t lower, int32_t upper) {
 		return filter->LookupRange(Value::INTEGER(lower), Value::INTEGER(upper));
 	};
-	REQUIRE(lookup(1024, 1024) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
-	REQUIRE(lookup(1025, 1025) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
-	// Both boundary words have a set bit just outside the range.
-	REQUIRE(lookup(1, 1024) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
-	REQUIRE(lookup(1, 1025) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
-	REQUIRE(lookup(1025, 2049) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
-	REQUIRE(lookup(1026, 2049) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
-	REQUIRE(lookup(1, 2049) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	for (bool summary : {true, false}) {
+		CAPTURE(summary);
+		const auto budget = summary ? 2 * MAX_KEY : MAX_KEY + 1;
+		filter->Initialize(context, keys.size(), keys.front(), keys.back(), budget);
+		REQUIRE((filter->GetBuildStateSize() > PrefixRangeFilter::ExactBitmapSize(MAX_KEY)) == summary);
+		for (const auto &key : keys) {
+			Vector value(key, count_t(1));
+			auto lane = filter->InitializeBuildState(context);
+			filter->InsertKeysParallel(value, *lane);
+			filter->MergeBuildState(std::move(lane));
+		}
+
+		REQUIRE(lookup(RIGHT, RIGHT) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(RIGHT - 1, RIGHT - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+		REQUIRE(lookup(1, LEFT - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+		REQUIRE(lookup(1, LEFT) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(LEFT + 1, RIGHT - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+		// Only the last or first bit of a summary word matches.
+		REQUIRE(lookup(1, 64 * BLOCK) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(64 * BLOCK, 129 * BLOCK) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(LEFT + 1, MAX_KEY - 1) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		// The only hit is inside a partial block.
+		REQUIRE(lookup(63 * BLOCK + 1, 65 * BLOCK) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(126 * BLOCK, 128 * BLOCK + 64) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	}
 }
 
 TEST_CASE("Prefix range membership collisions follow the configured representation", "[filter][prefix_range]") {
