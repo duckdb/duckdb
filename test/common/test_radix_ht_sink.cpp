@@ -1389,7 +1389,8 @@ TEST_CASE("A retaining combine reserves the live arenas beside the retained ones
 	fixture.Combine(0);
 	// The last producer retains its arena too, and the minimum counts it once
 	REQUIRE(global.retained_arena_size.load() > retained);
-	const auto floor = (global.minimum_reservation.load() + global.number_of_threads * global.block_alloc_size) / 8 * 10;
+	const auto floor =
+	    (global.minimum_reservation.load() + global.number_of_threads * global.block_alloc_size) / 8 * 10;
 	REQUIRE(global.temporary_memory_state->GetMinimumReservation() <= floor + global.retained_arena_size.load());
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
