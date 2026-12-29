@@ -357,7 +357,7 @@
                     {"name": "timestamp"},
                     {"name": "offset", "type": "INTERVAL"}
                 ],
-                "description": "Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to the default origin shifted by `offset`. Buckets are aligned to 2000-01-03 00:00:00+00 for buckets that do not include a month or year interval, and to 2000-01-01 00:00:00+00 for month and year buckets.",
+                "description": "Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to the default origin shifted by `offset`. The default origin is 2000-01-03 00:00:00+00 for buckets that do not include a month or year interval, and 2000-01-01 00:00:00+00 for month and year buckets.",
                 "example": "time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00', INTERVAL '1 day')"
             },
             {
