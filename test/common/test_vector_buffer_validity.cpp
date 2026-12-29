@@ -1,12 +1,14 @@
 #include "catch.hpp"
 #include "vector_buffer_lifetime.hpp"
 #include "duckdb/common/allocator.hpp"
+#include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/types/vector_cache.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 
 #include <atomic>
@@ -306,3 +308,241 @@ TEST_CASE("DropAllValidMasks drops only masks that mark every row valid", "[vect
 		REQUIRE(has_mask(source));
 	}
 }
+
+TEST_CASE("Cached VARCHAR vectors reuse bounded exclusive string heaps", "[vector_buffer]") {
+	const string first_str(32, 'a');
+	const string second_str(32, 'b');
+
+	SECTION("steady-state reset reuses the string heap without leaking it to empty or inline batches") {
+		VectorCache cache(Allocator::DefaultAllocator(), LogicalType::VARCHAR, 4);
+		Vector data(cache);
+		const auto empty_data_size = data.GetDataSize(4);
+		{
+			auto writer = FlatVector::Writer<string_t>(data, 1);
+			writer.WriteValue(string_t(first_str));
+		}
+		auto *first_heap = &StringVector::GetStringHeap(data);
+		auto *first_head = StringVector::GetStringAllocator(data).GetHead();
+		REQUIRE(first_head != nullptr);
+		const auto retained_size = first_head->maximum_size;
+		const auto base_alloc_size = data.GetAllocationSize() - retained_size;
+
+		data.ResetFromCache(cache);
+		REQUIRE(data.Buffer().GetAuxiliaryData() == nullptr);
+		REQUIRE(data.GetDataSize() == 0);
+		REQUIRE(data.GetDataSize(4) == empty_data_size);
+		REQUIRE(data.GetAllocationSize() == base_alloc_size + retained_size);
+
+		// An inline-only batch does not reactivate or share the spare heap.
+		{
+			auto writer = FlatVector::Writer<string_t>(data, 1);
+			writer.WriteValue(string_t("short"));
+		}
+		REQUIRE(data.Buffer().GetAuxiliaryData() == nullptr);
+		REQUIRE(data.GetDataSize(4) == empty_data_size);
+		Vector inline_const(LogicalType::VARCHAR);
+		ConstantVector::Reference(inline_const, count_t(4), data, 0, 1);
+		Vector inline_heap_ref(LogicalType::VARCHAR, 1);
+		StringVector::AddHeapReference(inline_heap_ref, data);
+		REQUIRE(inline_const.Buffer().GetAuxiliaryData() == nullptr);
+		REQUIRE(inline_heap_ref.Buffer().GetAuxiliaryData() == nullptr);
+
+		data.ResetFromCache(cache);
+		{
+			auto writer = FlatVector::Writer<string_t>(data, 1);
+			writer.WriteValue(string_t(second_str));
+		}
+		REQUIRE(&StringVector::GetStringHeap(data) == first_heap);
+		REQUIRE(StringVector::GetStringAllocator(data).GetHead() == first_head);
+		REQUIRE(first_head->current_position == second_str.size());
+		REQUIRE(StringVector::GetStringHeap(data).AllocationSize() == retained_size);
+		REQUIRE(data.GetValue(0) == Value(second_str));
+		REQUIRE(inline_const.GetValue(0) == Value("short"));
+	}
+
+	SECTION("heap wrapper without allocated chunks is reused across resets") {
+		VectorCache cache(Allocator::DefaultAllocator(), LogicalType::VARCHAR, 4);
+		Vector data(cache);
+		auto *first_heap = &StringVector::GetStringHeap(data);
+		REQUIRE(StringVector::GetStringAllocator(data).GetHead() == nullptr);
+
+		data.ResetFromCache(cache);
+		REQUIRE(data.Buffer().GetAuxiliaryData() == nullptr);
+		REQUIRE(data.GetDataSize() == 0);
+		REQUIRE(&StringVector::GetStringHeap(data) == first_heap);
+	}
+
+	SECTION("in-place constant reference releases its hold before cache reset") {
+		VectorCache cache(Allocator::DefaultAllocator(), LogicalType::VARCHAR, 4);
+		Vector data(cache);
+		{
+			auto writer = FlatVector::Writer<string_t>(data, 1);
+			writer.WriteValue(string_t(first_str));
+		}
+		auto *first_heap = &StringVector::GetStringHeap(data);
+		auto *first_head = StringVector::GetStringAllocator(data).GetHead();
+
+		ConstantVector::Reference(data, count_t(4), data, 0, 1);
+		data.ResetFromCache(cache);
+		REQUIRE(data.Buffer().GetAuxiliaryData() == nullptr);
+		REQUIRE(&StringVector::GetStringHeap(data) == first_heap);
+		REQUIRE(StringVector::GetStringAllocator(data).GetHead() == first_head);
+	}
+
+	SECTION("retained heap is capped at MAX_RETAINED_HEAP_SIZE without thrashing") {
+		VectorCache cache(Allocator::DefaultAllocator(), LogicalType::VARCHAR, 4);
+		Vector data(cache);
+		// Grow through multiple chunks until the head chunk reaches MAX_RETAINED_HEAP_SIZE.
+		const string medium_str(VectorStringBuffer::MAX_RETAINED_HEAP_SIZE / 2 + 1, 'm');
+		{
+			auto writer = FlatVector::Writer<string_t>(data, 2);
+			writer.WriteValue(string_t(first_str));
+			writer.WriteValue(string_t(medium_str));
+		}
+		auto *retained_head = StringVector::GetStringAllocator(data).GetHead();
+		REQUIRE(retained_head != nullptr);
+		REQUIRE(retained_head->maximum_size == VectorStringBuffer::MAX_RETAINED_HEAP_SIZE);
+		REQUIRE(retained_head->next != nullptr);
+		const auto base_alloc_size = data.GetAllocationSize() - StringVector::GetStringHeap(data).AllocationSize();
+
+		data.ResetFromCache(cache);
+		REQUIRE(data.Buffer().GetAuxiliaryData() == nullptr);
+		REQUIRE(data.GetAllocationSize() == base_alloc_size + VectorStringBuffer::MAX_RETAINED_HEAP_SIZE);
+		REQUIRE(StringVector::GetStringAllocator(data).GetHead() == retained_head);
+		REQUIRE(retained_head->next == nullptr);
+		REQUIRE(StringVector::GetStringHeap(data).AllocationSize() == VectorStringBuffer::MAX_RETAINED_HEAP_SIZE);
+
+		// Oversized chunks are released rather than retained across resets.
+		auto *oversized_heap = &StringVector::GetStringHeap(data);
+		const string oversized_str(VectorStringBuffer::MAX_RETAINED_HEAP_SIZE + 1, 'x');
+		{
+			auto writer = FlatVector::Writer<string_t>(data, 1);
+			writer.WriteValue(string_t(oversized_str));
+		}
+		REQUIRE(StringVector::GetStringAllocator(data).GetHead()->maximum_size >
+		        VectorStringBuffer::MAX_RETAINED_HEAP_SIZE);
+		data.ResetFromCache(cache);
+		REQUIRE(data.Buffer().GetAuxiliaryData() == nullptr);
+		REQUIRE(data.GetAllocationSize() == base_alloc_size);
+		REQUIRE(&StringVector::GetStringHeap(data) == oversized_heap);
+		REQUIRE(StringVector::GetStringAllocator(data).GetHead() == nullptr);
+	}
+
+	SECTION("shared heaps and extra auxiliary holders are detached on reset") {
+		VectorCache cache(Allocator::DefaultAllocator(), LogicalType::VARCHAR, 4);
+		Vector data(cache);
+		{
+			auto writer = FlatVector::Writer<string_t>(data, 1);
+			writer.WriteValue(string_t(first_str));
+		}
+		auto *first_heap = &StringVector::GetStringHeap(data);
+		const auto base_alloc_size = data.GetAllocationSize() - first_heap->AllocationSize();
+
+		Vector constant_ref(LogicalType::VARCHAR);
+		ConstantVector::Reference(constant_ref, count_t(4), data, 0, 1);
+
+		Vector heap_ref(LogicalType::VARCHAR, 1);
+		FlatVector::GetDataMutable<string_t>(heap_ref)[0] = FlatVector::GetData<string_t>(data)[0];
+		FlatVector::SetSize(heap_ref, 1);
+		StringVector::AddHeapReference(heap_ref, data);
+
+		data.ResetFromCache(cache);
+		REQUIRE(data.Buffer().GetAuxiliaryData() == nullptr);
+		REQUIRE(data.GetAllocationSize() == base_alloc_size);
+		{
+			auto writer = FlatVector::Writer<string_t>(data, 1);
+			writer.WriteValue(string_t(second_str));
+		}
+		REQUIRE(&StringVector::GetStringHeap(data) != first_heap);
+		REQUIRE(constant_ref.GetValue(0) == Value(first_str));
+		REQUIRE(heap_ref.GetValue(0) == Value(first_str));
+		REQUIRE(data.GetValue(0) == Value(second_str));
+
+		// Extra auxiliary holders (e.g. pinned buffers or markers) must be released on reset.
+		auto destroyed = ObserveVectorBufferDestruction(data);
+		data.ResetFromCache(cache);
+		REQUIRE(*destroyed);
+		REQUIRE(data.Buffer().GetAuxiliaryData() == nullptr);
+		REQUIRE(data.GetAllocationSize() == base_alloc_size);
+
+		// A spare heap survives a batch that only attaches external auxiliary data.
+		{
+			auto writer = FlatVector::Writer<string_t>(data, 1);
+			writer.WriteValue(string_t(first_str));
+		}
+		auto *spare_heap = &StringVector::GetStringHeap(data);
+		auto *spare_head = StringVector::GetStringAllocator(data).GetHead();
+		data.ResetFromCache(cache);
+		auto external_only_destroyed = ObserveVectorBufferDestruction(data);
+		data.ResetFromCache(cache);
+		REQUIRE(*external_only_destroyed);
+		REQUIRE(data.Buffer().GetAuxiliaryData() == nullptr);
+
+		// A spare heap can also be reactivated when another auxiliary holder is attached first.
+		auto extra_destroyed = ObserveVectorBufferDestruction(data);
+		REQUIRE(&StringVector::GetStringHeap(data) == spare_heap);
+		REQUIRE(StringVector::GetStringAllocator(data).GetHead() == spare_head);
+		data.ResetFromCache(cache);
+		REQUIRE(*extra_destroyed);
+		REQUIRE(data.GetAllocationSize() == base_alloc_size);
+	}
+
+	SECTION("nested STRUCT, LIST, and ARRAY string children reuse their heaps") {
+		DataChunk chunk;
+		chunk.Initialize(Allocator::DefaultAllocator(),
+		                 {LogicalType::STRUCT({{"s", LogicalType::VARCHAR}}), LogicalType::LIST(LogicalType::VARCHAR),
+		                  LogicalType::ARRAY(LogicalType::VARCHAR, 2)},
+		                 4);
+		auto &struct_child = StructVector::GetEntries(chunk.data[0])[0];
+		auto &list_child = ListVector::GetChildMutable(chunk.data[1]);
+		auto &array_child = ArrayVector::GetChildMutable(chunk.data[2]);
+		FlatVector::GetDataMutable<string_t>(struct_child)[0] = StringVector::AddString(struct_child, first_str);
+		FlatVector::GetDataMutable<string_t>(list_child)[0] = StringVector::AddString(list_child, first_str);
+		FlatVector::GetDataMutable<string_t>(array_child)[0] = StringVector::AddString(array_child, first_str);
+		auto *struct_head = StringVector::GetStringAllocator(struct_child).GetHead();
+		auto *list_head = StringVector::GetStringAllocator(list_child).GetHead();
+		auto *array_head = StringVector::GetStringAllocator(array_child).GetHead();
+
+		chunk.Reset();
+		REQUIRE(StringVector::GetStringAllocator(StructVector::GetEntries(chunk.data[0])[0]).GetHead() == struct_head);
+		REQUIRE(StringVector::GetStringAllocator(ListVector::GetChildMutable(chunk.data[1])).GetHead() == list_head);
+		REQUIRE(StringVector::GetStringAllocator(ArrayVector::GetChildMutable(chunk.data[2])).GetHead() == array_head);
+	}
+}
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("Cached string heap can be reused after a shared reference is released on another thread",
+          "[vector_buffer]") {
+	const string first_str(32, 'a');
+	const string second_str(32, 'b');
+	VectorCache cache(Allocator::DefaultAllocator(), LogicalType::VARCHAR, 2);
+	Vector data(cache);
+	{
+		auto writer = FlatVector::Writer<string_t>(data, 1);
+		writer.WriteValue(string_t(first_str));
+	}
+	auto *first_head = StringVector::GetStringAllocator(data).GetHead();
+	Vector shared_ref(LogicalType::VARCHAR);
+	ConstantVector::Reference(shared_ref, count_t(2), data, 0, 1);
+
+	std::atomic<bool> released {false};
+	string observed;
+	std::thread reader([shared_ref = std::move(shared_ref), &observed, &released]() mutable {
+		observed = shared_ref.GetValue(0).GetValue<string>();
+		shared_ref.SetBuffer(nullptr);
+		released.store(true, std::memory_order_relaxed);
+	});
+	while (!released.load(std::memory_order_relaxed)) {
+		std::this_thread::yield();
+	}
+	data.ResetFromCache(cache);
+	{
+		auto writer = FlatVector::Writer<string_t>(data, 1);
+		writer.WriteValue(string_t(second_str));
+	}
+	reader.join();
+	REQUIRE(observed == first_str);
+	REQUIRE(StringVector::GetStringAllocator(data).GetHead() == first_head);
+	REQUIRE(data.GetValue(0) == Value(second_str));
+}
+#endif
