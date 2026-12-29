@@ -283,7 +283,7 @@
                 "parameters": [
                     {"name": "path"}
                 ],
-                "description": "Returns the top-level directory name from the given `path`, with both `/` and `\\` as separators.",
+                "description": "Returns the top-level directory name from the given `path`, with both forward slashes and backslashes as separators.",
                 "example": "parse_dirname('path/to/file.csv')",
                 "categories": ["string"]
             },
@@ -307,7 +307,7 @@
                 "parameters": [
                     {"name": "path"}
                 ],
-                "description": "Returns the head of the `path` (the pathname until the last slash) similarly to Python's `os.path.dirname`, with both `/` and `\\` as separators.",
+                "description": "Returns the head of the `path` (the pathname until the last slash) similarly to Python's `os.path.dirname`, with both forward slashes and backslashes as separators.",
                 "example": "parse_dirpath('path/to/file.csv')",
                 "categories": ["string"]
             },
@@ -331,7 +331,7 @@
                 "parameters": [
                     {"name": "string"}
                 ],
-                "description": "Returns the last component of the path `string` similarly to Python's `os.path.basename` function, with both `/` and `\\` as separators.",
+                "description": "Returns the last component of the path `string` similarly to Python's `os.path.basename` function, with both forward slashes and backslashes as separators.",
                 "example": "parse_filename('path/to/file.csv')",
                 "categories": ["string"]
             },
@@ -374,7 +374,7 @@
                 "parameters": [
                     {"name": "path"}
                 ],
-                "description": "Returns a list of the components (directories and filename) in the `path` similarly to Python's `pathlib.parts` function, with both `/` and `\\` as separators.",
+                "description": "Returns a list of the components (directories and filename) in the `path` similarly to Python's `pathlib.parts` function, with both forward slashes and backslashes as separators.",
                 "example": "parse_path('path/to/file.csv')",
                 "categories": ["string"]
             },

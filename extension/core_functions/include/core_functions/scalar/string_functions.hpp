@@ -277,7 +277,7 @@ struct LtrimFun {
 struct ParseDirnameFun {
 	static constexpr const char *Name = "parse_dirname";
 	static constexpr const char *Parameters = "path\001path,separator";
-	static constexpr const char *Description = "Returns the top-level directory name from the given `path`, with both `/` and `\` as separators.\001Returns the top-level directory name from the given `path`. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.";
+	static constexpr const char *Description = "Returns the top-level directory name from the given `path`, with both forward slashes and backslashes as separators.\001Returns the top-level directory name from the given `path`. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.";
 	static constexpr const char *Example = "parse_dirname('path/to/file.csv')\001parse_dirname('path/to/file.csv', 'system')";
 	static constexpr const char *Categories = "string\001string";
 
@@ -287,7 +287,7 @@ struct ParseDirnameFun {
 struct ParseDirpathFun {
 	static constexpr const char *Name = "parse_dirpath";
 	static constexpr const char *Parameters = "path\001path,separator";
-	static constexpr const char *Description = "Returns the head of the `path` (the pathname until the last slash) similarly to Python's `os.path.dirname`, with both `/` and `\` as separators.\001Returns the head of the `path` (the pathname until the last slash) similarly to Python's `os.path.dirname`. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.";
+	static constexpr const char *Description = "Returns the head of the `path` (the pathname until the last slash) similarly to Python's `os.path.dirname`, with both forward slashes and backslashes as separators.\001Returns the head of the `path` (the pathname until the last slash) similarly to Python's `os.path.dirname`. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.";
 	static constexpr const char *Example = "parse_dirpath('path/to/file.csv')\001parse_dirpath('path/to/file.csv', 'forward_slash')";
 	static constexpr const char *Categories = "string\001string";
 
@@ -297,7 +297,7 @@ struct ParseDirpathFun {
 struct ParseFilenameFun {
 	static constexpr const char *Name = "parse_filename";
 	static constexpr const char *Parameters = "string\001string,trim_extension::BOOLEAN\001string,separator::VARCHAR\001string,trim_extension,separator";
-	static constexpr const char *Description = "Returns the last component of the path `string` similarly to Python's `os.path.basename` function, with both `/` and `\` as separators.\001Returns the last component of the path `string` similarly to Python's `os.path.basename` function, without its file extension if `trim_extension` is `true`.\001Returns the last component of the path `string` similarly to Python's `os.path.basename` function. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.\001Returns the last component of the path `string` similarly to Python's `os.path.basename` function, without its file extension if `trim_extension` is `true`. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.";
+	static constexpr const char *Description = "Returns the last component of the path `string` similarly to Python's `os.path.basename` function, with both forward slashes and backslashes as separators.\001Returns the last component of the path `string` similarly to Python's `os.path.basename` function, without its file extension if `trim_extension` is `true`.\001Returns the last component of the path `string` similarly to Python's `os.path.basename` function. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.\001Returns the last component of the path `string` similarly to Python's `os.path.basename` function, without its file extension if `trim_extension` is `true`. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.";
 	static constexpr const char *Example = "parse_filename('path/to/file.csv')\001parse_filename('path/to/file.csv', true)\001parse_filename('path\\to\\file.csv', 'backslash')\001parse_filename('path/to/file.csv', true, 'forward_slash')";
 	static constexpr const char *Categories = "string\001string\001string\001string";
 
@@ -307,7 +307,7 @@ struct ParseFilenameFun {
 struct ParsePathFun {
 	static constexpr const char *Name = "parse_path";
 	static constexpr const char *Parameters = "path\001path,separator";
-	static constexpr const char *Description = "Returns a list of the components (directories and filename) in the `path` similarly to Python's `pathlib.parts` function, with both `/` and `\` as separators.\001Returns a list of the components (directories and filename) in the `path` similarly to Python's `pathlib.parts` function. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.";
+	static constexpr const char *Description = "Returns a list of the components (directories and filename) in the `path` similarly to Python's `pathlib.parts` function, with both forward slashes and backslashes as separators.\001Returns a list of the components (directories and filename) in the `path` similarly to Python's `pathlib.parts` function. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.";
 	static constexpr const char *Example = "parse_path('path/to/file.csv')\001parse_path('path/to/file.csv', 'system')";
 	static constexpr const char *Categories = "string\001string";
 
