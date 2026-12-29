@@ -1,0 +1,24 @@
+# name: test/sql/aggregate/aggregates/quantile_alias_ordered_set.test
+# description: The alias quantile accepts the ordered-set form of quantile_disc
+# group: [aggregates]
+
+query I
+SELECT quantile(0.5 ORDER BY x) FROM range(10) t(x);
+----
+4
+
+query I
+SELECT quantile(0.5 ORDER BY x DESC) FROM range(10) t(x);
+----
+5
+
+query I
+SELECT quantile([0.25, 0.5, 0.75] ORDER BY x) FROM range(10) t(x);
+----
+[2, 4, 7]
+
+# the same results as quantile_disc
+query I
+SELECT quantile(0.5 ORDER BY x) = quantile_disc(0.5 ORDER BY x) FROM range(10) t(x);
+----
+true

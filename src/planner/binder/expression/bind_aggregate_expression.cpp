@@ -167,11 +167,15 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	// and only inject the ordering expression if there are too few.
 	idx_t ordered_set_agg = 0;
 	bool negate_fractions = false;
+	// an alias (e.g. quantile for quantile_disc) is a separate catalog entry, so it is recognized by what it is an
+	// alias of
+	auto is_function = [&](const char *name) {
+		return func.name == name || func.alias_of == name;
+	};
 	if (aggr.OrderBy() && aggr.OrderBy()->orders.size() == 1) {
-		const auto &func_name = aggr.FunctionName();
-		if (func_name == "mode") {
+		if (is_function("mode")) {
 			ordered_set_agg = 1;
-		} else if (func_name == "quantile_cont" || func_name == "quantile_disc") {
+		} else if (is_function("quantile_cont") || is_function("quantile_disc")) {
 			ordered_set_agg = 2;
 
 			auto &config = DBConfig::GetConfig(context);
@@ -249,7 +253,7 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	// an order-insensitive ordered-set aggregate consumes its ORDER BY as an argument
 	bool sort_arguments = !aggr.OrderBy()->orders.empty();
 	if (ordered_set_agg) {
-		const bool order_sensitive = (aggr.FunctionName() == "mode");
+		const bool order_sensitive = is_function("mode");
 		// Inject missing ordering arguments as positional arguments
 		if (aggr.GetArguments().size() < ordered_set_agg) {
 			for (auto &bound_order : bound_orders) {
