@@ -150,6 +150,7 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 	// below, the conditions are propagated again against statistics narrowed by the earlier conditions: these hold
 	// for the join output and the later conditions, but not for the vectors the conditions are evaluated on
 	VerificationStatsGuard narrowing_guard(attach_verification_stats);
+	NarrowedStatsGuard narrowed_stats_guard(narrowed_statistics);
 	for (idx_t i = 0; i < join.conditions.size(); i++) {
 		auto &condition = join.conditions[i];
 		if (!condition.IsComparison()) {

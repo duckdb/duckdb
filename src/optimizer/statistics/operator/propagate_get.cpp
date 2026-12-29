@@ -601,6 +601,7 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet 
 	VerificationStatsGuard narrowing_guard(attach_verification_stats);
 	bool can_skip_evaluation;
 	bool impossible = PruneSafeScanFilters(get, can_skip_evaluation);
+	NarrowedStatsGuard narrowed_stats_guard(narrowed_statistics);
 	scan_filter_replacements_t bindings;
 	get.table_filters.RetainFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns) {
 		if (impossible) {

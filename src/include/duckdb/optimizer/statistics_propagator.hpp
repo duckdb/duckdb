@@ -52,6 +52,25 @@ struct VerificationStatsGuard {
 	bool previous;
 };
 
+//! Marks statistics as narrowed by sibling predicates so function callbacks do not specialize live expressions
+struct NarrowedStatsGuard {
+	explicit NarrowedStatsGuard(bool &narrowed_p, bool active = true) : narrowed(narrowed_p), previous(narrowed_p) {
+		if (active) {
+			narrowed = true;
+		}
+	}
+	~NarrowedStatsGuard() {
+		Release();
+	}
+	//! Restores narrowed state before the guard goes out of scope
+	void Release() {
+		narrowed = previous;
+	}
+
+	bool &narrowed;
+	bool previous;
+};
+
 class StatisticsPropagator {
 public:
 	StatisticsPropagator(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
@@ -260,6 +279,8 @@ private:
 	bool filter_bindings_changed = false;
 	//! Whether propagated statistics are attached to the expressions as verification statistics
 	bool attach_verification_stats = true;
+	//! Whether statistics_map has been narrowed by sibling predicates and may not hold on evaluated input vectors
+	bool narrowed_statistics = false;
 	//! The chain of operators from the root down to the operator currently being propagated
 	vector<reference<unique_ptr<LogicalOperator>>> propagation_path;
 };

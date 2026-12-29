@@ -1,0 +1,125 @@
+# name: test/optimizer/statistics/statistics_narrowed_overflow.test
+# description: Statistics narrowed by sibling predicates must not strip overflow or cast checks from live expressions
+# group: [statistics]
+
+statement ok
+PRAGMA enable_verification
+
+# Issue #30885: correlated EXISTS with INT32 addition overflow must still error
+statement ok
+CREATE TABLE t1(a INTEGER);
+
+statement ok
+INSERT INTO t1 VALUES (-1), (2147483647);
+
+statement ok
+CREATE TABLE t2(a INTEGER);
+
+statement ok
+INSERT INTO t2 VALUES (1), (-2147483647);
+
+statement error
+SELECT x.a FROM t1 x
+WHERE x.a IN (SELECT a FROM t2)
+   OR EXISTS (SELECT 1 FROM t2 y WHERE y.a = x.a AND y.a = x.a + 2);
+----
+Out of Range Error: Overflow in addition of INT32
+
+# Same query with verification stats enabled
+statement ok
+SET debug_verify_stats = true;
+
+statement error
+SELECT x.a FROM t1 x
+WHERE x.a IN (SELECT a FROM t2)
+   OR EXISTS (SELECT 1 FROM t2 y WHERE y.a = x.a AND y.a = x.a + 2);
+----
+Out of Range Error: Overflow in addition of INT32
+
+statement ok
+RESET debug_verify_stats;
+
+# Multiplication overflow variant
+statement error
+SELECT x.a FROM t1 x
+WHERE x.a IN (SELECT a FROM t2)
+   OR EXISTS (SELECT 1 FROM t2 y WHERE y.a = x.a AND y.a = x.a * 2);
+----
+Out of Range Error: Overflow in multiplication of INT32
+
+# Narrowing cast overflow variant (must not specialize to UncheckedNumericCast)
+statement error
+SELECT x.a FROM t1 x
+WHERE x.a IN (SELECT a FROM t2)
+   OR EXISTS (SELECT 1 FROM t2 y WHERE y.a = x.a AND y.a = x.a::TINYINT);
+----
+Conversion Error
+
+# Subtraction underflow and abs(INT32_MIN) overflow variants
+statement ok
+CREATE TABLE t3(a INTEGER);
+
+statement ok
+INSERT INTO t3 VALUES (1), (-2147483648);
+
+statement ok
+CREATE TABLE t4(a INTEGER);
+
+statement ok
+INSERT INTO t4 VALUES (-1), (2147483647);
+
+statement error
+SELECT x.a FROM t3 x
+WHERE x.a IN (SELECT a FROM t4)
+   OR EXISTS (SELECT 1 FROM t4 y WHERE y.a = x.a AND y.a = x.a - 2);
+----
+Out of Range Error: Overflow in subtraction of INT32
+
+statement ok
+CREATE TABLE t5(a INTEGER);
+
+statement ok
+INSERT INTO t5 VALUES (1), (10);
+
+statement error
+SELECT x.a FROM t3 x
+WHERE x.a IN (SELECT a FROM t5)
+   OR EXISTS (SELECT 1 FROM t5 y WHERE y.a = x.a AND y.a = abs(x.a));
+----
+Out of Range Error: Overflow on abs
+
+# Non-overflowing inputs still succeed and return matching rows
+statement ok
+CREATE TABLE t_safe(a INTEGER);
+
+statement ok
+INSERT INTO t_safe VALUES (-1), (1), (10);
+
+query I
+SELECT x.a FROM t_safe x
+WHERE x.a IN (SELECT a FROM t2)
+   OR EXISTS (SELECT 1 FROM t2 y WHERE y.a = x.a AND y.a = x.a + 2)
+ORDER BY x.a;
+----
+1
+
+# Contradictory and redundant sibling filters still prune cleanly
+statement ok
+CREATE TABLE t_prune(a INTEGER);
+
+statement ok
+INSERT INTO t_prune VALUES (-5), (0), (5);
+
+statement ok
+SET explain_output = 'OPTIMIZED_ONLY';
+
+query II
+EXPLAIN SELECT * FROM t_prune WHERE a <= 1 AND a > 5;
+----
+logical_opt	<REGEX>:.*Empty Result.*
+
+query I
+SELECT * FROM t_prune WHERE a <= 1 AND a < 5 ORDER BY a;
+----
+-5
+0

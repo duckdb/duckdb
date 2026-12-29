@@ -286,6 +286,14 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 		return constant_stats;
 	}
 	if (func.Function().HasStatisticsCallback()) {
+		if (narrowed_statistics) {
+			// Narrowed sibling-predicate statistics do not hold for every input row this expression may execute on;
+			// compute output statistics on a scratch copy without mutating live callbacks or error modes.
+			auto scratch = func.Copy();
+			auto &scratch_func = scratch->Cast<BoundFunctionExpression>();
+			FunctionStatisticsInput input(scratch_func, scratch_func.BindInfoMutable(), stats, &scratch);
+			return scratch_func.Function().GetStatisticsCallback()(context, input);
+		}
 		FunctionStatisticsInput input(func, func.BindInfoMutable(), stats, &expr_ptr, this);
 		return func.Function().GetStatisticsCallback()(context, input);
 	}

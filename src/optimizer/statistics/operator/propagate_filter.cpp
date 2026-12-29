@@ -376,6 +376,27 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 	// the conjuncts are propagated against statistics narrowed by the earlier conjuncts: these hold for the filter
 	// output and the pruning of the later conjuncts, but not for the vectors they are evaluated on
 	VerificationStatsGuard narrowing_guard(attach_verification_stats);
+	if (filter.expressions.size() > 1) {
+		// Specialize each conjunct against the un-narrowed input statistics first; filter conjuncts can be
+		// reordered or evaluated adaptively over the input rows.
+		for (idx_t i = 0; i < filter.expressions.size(); i++) {
+			auto &condition = filter.expressions[i];
+			unordered_set<TableIndex> original_bindings;
+			if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION) {
+				original_bindings = GetFilterBindings(*condition);
+			}
+			PropagateExpression(condition);
+			if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION) {
+				SimplifyFilter(condition);
+				filter_bindings_changed |= original_bindings != GetFilterBindings(*condition);
+			}
+			if (!IsRemovable(*condition)) {
+				// Later predicates must not erase this effect.
+				break;
+			}
+		}
+	}
+	NarrowedStatsGuard narrowed_stats_guard(narrowed_statistics, filter.expressions.size() > 1);
 	for (idx_t i = 0; i < filter.expressions.size(); i++) {
 		auto &condition = filter.expressions[i];
 		auto prune_result = HandleFilter(condition);
@@ -407,6 +428,7 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 	SimplifyConstantOrNull(filter.expressions);
 	if (verify_stats) {
 		// the remaining conjuncts are final: attach the verification statistics derived from the input statistics
+		narrowed_stats_guard.Release();
 		narrowing_guard.Release();
 		std::swap(statistics_map, input_statistics);
 		for (auto &condition : filter.expressions) {
