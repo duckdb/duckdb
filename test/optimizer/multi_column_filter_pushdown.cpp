@@ -1290,7 +1290,7 @@ static void CheckMappedFilterConsumption(Connection &con, const SQLStatement &in
 		vector<ProjectionIndex> columns {ProjectionIndex(0), ProjectionIndex(invalid == "range" ? 2 : 1)};
 		get.table_filters.PushFilter(
 		    optional ? ExpressionFilter::CreateOptionalFilter(std::move(predicate), std::move(columns))
-			         : make_uniq<ExpressionFilter>(std::move(predicate), std::move(columns)));
+		             : make_uniq<ExpressionFilter>(std::move(predicate), std::move(columns)));
 	} else {
 		if (optional) {
 			predicate = CreateOptionalFilterExpression(std::move(predicate), type);
