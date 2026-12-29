@@ -652,6 +652,7 @@ FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
 	int fd = handle.Cast<UnixFileHandle>().fd;
 	auto file_metadata = StatsInternal(fd, handle.path);
 	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
+	file_metadata.extended_file_info["etag"] = Value::BLOB_RAW(file_metadata.version_tag);
 	return file_metadata;
 }
 
@@ -1775,6 +1776,7 @@ FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
 	auto file_metadata = StatsInternal(hFile, handle.path);
 	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
+	file_metadata.extended_file_info["etag"] = Value::BLOB_RAW(file_metadata.version_tag);
 	return file_metadata;
 }
 
