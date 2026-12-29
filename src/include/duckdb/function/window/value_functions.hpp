@@ -19,7 +19,7 @@ struct FirstValueFun {
 	static constexpr const char *Name = "first_value";
 	static constexpr const char *Parameters = "expr";
 	static constexpr const char *Description = "The first value of expr in the frame. Can IGNORE or RESPECT NULLS.";
-	static constexpr const char *Example = "FIRST_VALUE(athlete) OVER (PARTITION BY event ORDER BY points) AS gold";
+	static constexpr const char *Example = "first_value(c_name) OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();
@@ -29,7 +29,7 @@ struct LastValueFun {
 	static constexpr const char *Name = "last_value";
 	static constexpr const char *Parameters = "expr";
 	static constexpr const char *Description = "The last value of expr in the frame. Can IGNORE or RESPECT NULLS.";
-	static constexpr const char *Example = "LAST_VALUE(athlete) OVER (PARTITION BY event ORDER BY points) AS bottom";
+	static constexpr const char *Example = "last_value(c_name) OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();
@@ -39,7 +39,7 @@ struct NthValueFun {
 	static constexpr const char *Name = "nth_value";
 	static constexpr const char *Parameters = "expr,n";
 	static constexpr const char *Description = "The nth value of expr in the frame. Can IGNORE or RESPECT NULLS.";
-	static constexpr const char *Example = "NTH_VALUE(athlete, 2) OVER (PARTITION BY event ORDER BY points) AS silver";
+	static constexpr const char *Example = "nth_value(c_name, 2) OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();
@@ -49,7 +49,7 @@ struct LeadFun {
 	static constexpr const char *Name = "lead";
 	static constexpr const char *Parameters = "col,offset,default";
 	static constexpr const char *Description = "The value of expr n rows after the current row, or the default. Can IGNORE or RESPECT NULLS.";
-	static constexpr const char *Example = "LEAD(athlete, 1, NULL) OVER (PARTITION BY event ORDER BY points) AS victorious_over";
+	static constexpr const char *Example = "lead(o_totalprice, 1, 0) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();
@@ -60,7 +60,7 @@ struct LagFun {
 	static constexpr const char *Name = "lag";
 	static constexpr const char *Parameters = "col,offset,default";
 	static constexpr const char *Description = "The value of expr n rows after the current row, or the default. Can IGNORE or RESPECT NULLS.";
-	static constexpr const char *Example = "LAG(athlete, 1, NULL) OVER (PARTITION BY event ORDER BY points) AS defeated_by";
+	static constexpr const char *Example = "lag(o_totalprice, 1, 0) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();
@@ -70,7 +70,7 @@ struct FillFun {
 	static constexpr const char *Name = "fill";
 	static constexpr const char *Parameters = "expr";
 	static constexpr const char *Description = "Fill in missing values using linear interpolation with ORDER BY as the X-axis.";
-	static constexpr const char *Example = "FILL(usage) OVER (PARTITION BY customer ORDER BY date)";
+	static constexpr const char *Example = "fill(CASE WHEN o_orderpriority <> '1-URGENT' THEN o_totalprice END) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();
