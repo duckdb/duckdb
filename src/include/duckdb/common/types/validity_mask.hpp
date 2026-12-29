@@ -334,6 +334,32 @@ public:
 		SetRangeInvalid(count, 0, EntryCount(count));
 	}
 
+	//! Marks rows [start_row, end_row) as invalid (null), preserving surrounding bits
+	inline void SetInvalidRange(idx_t start_row, idx_t end_row) {
+		D_ASSERT(start_row <= end_row);
+		D_ASSERT(end_row <= capacity);
+		if (start_row == end_row) {
+			return;
+		}
+		EnsureWritable();
+		const idx_t start_entry = start_row / BITS_PER_VALUE;
+		const idx_t start_bit = start_row % BITS_PER_VALUE;
+		const idx_t end_entry = (end_row - 1) / BITS_PER_VALUE;
+		const idx_t end_bit = (end_row - 1) % BITS_PER_VALUE;
+
+		const V start_mask = static_cast<V>(ValidityBuffer::MAX_ENTRY << start_bit);
+		const V end_mask = static_cast<V>(ValidityBuffer::MAX_ENTRY >> (BITS_PER_VALUE - 1 - end_bit));
+		if (start_entry == end_entry) {
+			validity_mask[start_entry] &= static_cast<V>(~(start_mask & end_mask));
+			return;
+		}
+		validity_mask[start_entry] &= static_cast<V>(~start_mask);
+		if (end_entry > start_entry + 1) {
+			memset(validity_mask + start_entry + 1, 0, (end_entry - start_entry - 1) * sizeof(V));
+		}
+		validity_mask[end_entry] &= static_cast<V>(~end_mask);
+	}
+
 	//! Marks exactly "count" bits in the validity mask as valid (not null)
 	inline void SetAllValid(idx_t count) {
 		EnsureWritable();

@@ -306,3 +306,146 @@ TEST_CASE("DropAllValidMasks drops only masks that mark every row valid", "[vect
 		REQUIRE(has_mask(source));
 	}
 }
+
+TEST_CASE("ValidityMask::SetInvalidRange clears bit ranges without modifying neighbors", "[vector_buffer]") {
+	SECTION("empty range leaves an all-valid mask unallocated") {
+		ValidityMask mask(65);
+		mask.SetInvalidRange(0, 0);
+		mask.SetInvalidRange(65, 65);
+		REQUIRE(mask.CannotHaveNull());
+	}
+	SECTION("single-word, cross-word, and multi-word ranges preserve surrounding bits") {
+		constexpr idx_t CAPACITY = 200;
+		const pair<idx_t, idx_t> ranges[] = {{0, 1},   {63, 64}, {0, 64},  {5, 10},   {63, 65},
+		                                     {0, 128}, {1, 191}, {0, 192}, {64, 199}, {0, CAPACITY}};
+		for (auto &range : ranges) {
+			const idx_t start = range.first;
+			const idx_t end = range.second;
+			INFO(start);
+			INFO(end);
+
+			ValidityMask mask(CAPACITY);
+			// Pre-mark an unrelated bit invalid to ensure SetInvalidRange preserves existing NULLs too.
+			const idx_t existing_null = (start > 0) ? 0 : (CAPACITY - 1);
+			mask.SetInvalid(existing_null);
+			mask.SetInvalidRange(start, end);
+
+			for (idx_t i = 0; i < CAPACITY; i++) {
+				const bool expected_valid = (i != existing_null) && (i < start || i >= end);
+				REQUIRE(mask.RowIsValid(i) == expected_valid);
+			}
+		}
+	}
+	SECTION("multi-word range on an unallocated all-valid mask") {
+		constexpr idx_t CAPACITY = 200;
+		ValidityMask mask(CAPACITY);
+		mask.SetInvalidRange(1, 191);
+		for (idx_t i = 0; i < CAPACITY; i++) {
+			REQUIRE(mask.RowIsValid(i) == (i < 1 || i >= 191));
+		}
+	}
+	SECTION("ragged tail bit within final word") {
+		ValidityMask mask(65);
+		mask.SetInvalidRange(64, 65);
+		REQUIRE(mask.RowIsValid(63));
+		REQUIRE_FALSE(mask.RowIsValid(64));
+	}
+}
+
+TEST_CASE("FlatVector::SetNullRange propagates NULLs and allocates cached leaf buffers", "[vector_buffer]") {
+	SECTION("empty range leaves an all-valid mask unallocated") {
+		Vector vec(LogicalType::BIGINT, 4);
+		FlatVector::SetNullRange(vec, 2, 2);
+		REQUIRE(FlatVector::Validity(vec).CannotHaveNull());
+	}
+	SECTION("nested ARRAY of STRUCT allocates lazy VectorCache leaves and preserves adjacent rows") {
+		const auto struct_type = LogicalType::STRUCT({{"x", LogicalType::BIGINT}, {"y", LogicalType::VARCHAR}});
+		const auto array_type = LogicalType::ARRAY(struct_type, 3);
+		VectorCache cache(Allocator::DefaultAllocator(), array_type, 4);
+		Vector vec(cache);
+
+		FlatVector::SetNullRange(vec, 1, 3);
+
+		auto &child_struct = ArrayVector::GetChild(vec);
+		auto &entries = StructVector::GetEntries(child_struct);
+		REQUIRE(FlatVector::GetData(entries[0]) != nullptr);
+		REQUIRE(FlatVector::GetData(entries[1]) != nullptr);
+		for (idx_t row = 0; row < 4; row++) {
+			const bool expected_valid = (row < 1 || row >= 3);
+			REQUIRE(FlatVector::Validity(vec).RowIsValid(row) == expected_valid);
+			for (idx_t elem = 0; elem < 3; elem++) {
+				const idx_t child_idx = row * 3 + elem;
+				REQUIRE(FlatVector::Validity(child_struct).RowIsValid(child_idx) == expected_valid);
+				REQUIRE(FlatVector::Validity(entries[0]).RowIsValid(child_idx) == expected_valid);
+				REQUIRE(FlatVector::Validity(entries[1]).RowIsValid(child_idx) == expected_valid);
+			}
+		}
+	}
+	SECTION("nested ARRAY of ARRAY propagates recursively across levels") {
+		const auto nested_type = LogicalType::ARRAY(LogicalType::ARRAY(LogicalType::BIGINT, 2), 3);
+		VectorCache cache(Allocator::DefaultAllocator(), nested_type, 4);
+		Vector vec(cache);
+
+		FlatVector::SetNullRange(vec, 1, 3);
+
+		auto &mid = ArrayVector::GetChild(vec);
+		auto &leaf = ArrayVector::GetChild(mid);
+		REQUIRE(FlatVector::GetData(leaf) != nullptr);
+		for (idx_t i = 0; i < 4 * 6; i++) {
+			const bool expected_valid = (i < 6 || i >= 18);
+			REQUIRE(FlatVector::Validity(leaf).RowIsValid(i) == expected_valid);
+		}
+	}
+	SECTION("ARRAY of LIST allocates cached list-entry buffer without touching list child") {
+		const auto array_type = LogicalType::ARRAY(LogicalType::LIST(LogicalType::BIGINT), 3);
+		VectorCache cache(Allocator::DefaultAllocator(), array_type, 4);
+		Vector vec(cache);
+
+		FlatVector::SetNullRange(vec, 1, 3);
+
+		auto &child_list = ArrayVector::GetChild(vec);
+		REQUIRE(FlatVector::GetData(child_list) != nullptr);
+		REQUIRE(ListVector::GetListSize(child_list) == 0);
+		for (idx_t i = 0; i < 12; i++) {
+			const bool expected_valid = (i < 3 || i >= 9);
+			REQUIRE(FlatVector::Validity(child_list).RowIsValid(i) == expected_valid);
+		}
+	}
+	SECTION("all-NULL cached nested vectors pass Verify") {
+		const vector<LogicalType> types = {
+		    LogicalType::STRUCT({{"x", LogicalType::BIGINT}, {"y", LogicalType::VARCHAR}}),
+		    LogicalType::ARRAY(LogicalType::VARCHAR, 3),
+		    LogicalType::ARRAY(LogicalType::STRUCT({{"x", LogicalType::BIGINT}, {"y", LogicalType::VARCHAR}}), 3),
+		    LogicalType::ARRAY(LogicalType::ARRAY(LogicalType::BIGINT, 2), 3),
+		    LogicalType::ARRAY(LogicalType::LIST(LogicalType::BIGINT), 3),
+		};
+		for (auto &type : types) {
+			INFO(type.ToString());
+			VectorCache cache(Allocator::DefaultAllocator(), type, 4);
+			Vector vec(cache);
+			FlatVector::SetNullRange(vec, 0, 4);
+			FlatVector::SetSize(vec, 4);
+			REQUIRE_NOTHROW(vec.Verify());
+		}
+	}
+	SECTION("FlatVector::SetNull and SetNullRange preserve existing NULLs and valid neighbors") {
+		const auto array_type = LogicalType::ARRAY(LogicalType::INTEGER, 70);
+		Vector vec(array_type, 5);
+		auto &child = ArrayVector::GetChildMutable(vec);
+
+		// Mark an element NULL in row 0, then mark row 1 via SetNull and rows [3, 5) via SetNullRange.
+		FlatVector::ValidityMutable(child).SetInvalid(5);
+		FlatVector::SetNull(vec, 1, true);
+		FlatVector::SetNullRange(vec, 3, 5);
+
+		for (idx_t row = 0; row < 5; row++) {
+			const bool parent_valid = (row == 0 || row == 2);
+			REQUIRE(FlatVector::Validity(vec).RowIsValid(row) == parent_valid);
+			for (idx_t elem = 0; elem < 70; elem++) {
+				const idx_t child_idx = row * 70 + elem;
+				const bool expected_valid = parent_valid && child_idx != 5;
+				REQUIRE(FlatVector::Validity(child).RowIsValid(child_idx) == expected_valid);
+			}
+		}
+	}
+}
