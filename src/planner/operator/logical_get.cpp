@@ -179,6 +179,11 @@ vector<ColumnIndex> &LogicalGet::GetMutableColumnIds() {
 	return column_ids;
 }
 
+ProjectionIndex LogicalGet::GetOrAddColumnId(column_t column_id) {
+	auto slot = TryGetProjectionIndex(column_id);
+	return slot.IsValid() ? slot : AddColumnId(column_id);
+}
+
 ProjectionIndex LogicalGet::TryGetProjectionIndex(idx_t col_idx) const {
 	for (idx_t c = 0; c < column_ids.size(); c++) {
 		if (column_ids[c].GetPrimaryIndex() == col_idx) {

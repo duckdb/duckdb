@@ -90,9 +90,9 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 	}
 
 	subquery_binder->BeginSubqueryBind(binder, *this);
-	// Binder::BindNode rewrites the query node it binds, so bind a copy and leave the subquery intact
+	// Bind a copy to preserve the parsed expression. Finalize any scans before the plan is stored in the expression.
 	auto subquery_node = expr.Subquery()->node->Copy();
-	auto bound_node = subquery_binder->BindNode(*subquery_node);
+	auto bound_node = subquery_binder->Bind(*subquery_node);
 	subquery_binder->FinishSubqueryBind();
 
 	// check the correlated columns of the subquery for correlated columns with depth > 1

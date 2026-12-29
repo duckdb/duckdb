@@ -197,37 +197,6 @@ vector<reference<Binding>> BindContext::GetMatchingBindings(const Identifier &co
 	return result;
 }
 
-unique_ptr<ParsedExpression> BindContext::ExpandGeneratedColumn(TableBinding &table_binding,
-                                                                const Identifier &column_name) {
-	auto result = table_binding.ExpandGeneratedColumn(column_name);
-	if (binder.HasVisibleScopedMacros()) {
-		Binder::MarkCatalogOwned(*result);
-	}
-	result->SetAlias(column_name);
-	return result;
-}
-
-static bool ColumnIsGenerated(Binding &binding, const Identifier &column_name) {
-	if (binding.GetBindingType() != BindingType::TABLE) {
-		return false;
-	}
-	auto &table_binding = binding.Cast<TableBinding>();
-	auto catalog_entry = table_binding.GetStandardEntry();
-	if (!catalog_entry) {
-		return false;
-	}
-	D_ASSERT(catalog_entry->type == CatalogType::TABLE_ENTRY);
-	auto &table_entry = catalog_entry->Cast<TableCatalogEntry>();
-	if (!table_entry.HasGeneratedColumns()) {
-		return false;
-	}
-	column_t index;
-	if (!binding.TryGetBindingIndex(column_name, index) || IsVirtualColumn(index)) {
-		return false;
-	}
-	return table_entry.GetColumn(LogicalIndex(index)).Generated();
-}
-
 unique_ptr<ParsedExpression> BindContext::CreateColumnReferenceInternal(const BindingAlias &table_alias,
                                                                         optional_ptr<Binding> binding,
                                                                         const Identifier &column_name,
@@ -236,8 +205,19 @@ unique_ptr<ParsedExpression> BindContext::CreateColumnReferenceInternal(const Bi
 	if (!binding || binding->GetBindingType() == BindingType::DUMMY) {
 		return make_uniq<ColumnRefExpression>(column_name, table_alias);
 	}
-	if (bind_type == ColumnBindType::EXPAND_GENERATED_COLUMNS && ColumnIsGenerated(*binding, column_name)) {
-		return ExpandGeneratedColumn(binding->Cast<TableBinding>(), column_name);
+	if (bind_type == ColumnBindType::EXPAND_GENERATED_COLUMNS && binding->GetBindingType() == BindingType::TABLE) {
+		auto &table = binding->Cast<TableBinding>();
+		column_t index;
+		auto column = table.TryGetBindingIndex(column_name, index) ? table.GetGeneratedColumn(index) : nullptr;
+		// Index keys require the definition even when the table supplies generated values.
+		if (column && (!table.provides_generated_columns || binder.IsBindingIndexKey())) {
+			auto expression = table.ExpandGeneratedColumn(*column);
+			if (binder.HasVisibleScopedMacros()) {
+				Binder::MarkCatalogOwned(*expression);
+			}
+			expression->SetAlias(column_name);
+			return expression;
+		}
 	}
 	auto result = make_uniq<ColumnRefExpression>(column_name, table_alias);
 	auto &registered_name = binding->GetRegisteredColumnName(column_name);
@@ -478,13 +458,17 @@ BindingAlias GetBindingAlias(const ColumnRefExpression &colref) {
 	return BindingAlias::FromPath(names[0], std::move(path));
 }
 
+optional_ptr<Binding> BindContext::GetBinding(const ColumnRefExpression &colref, ErrorData &out_error) {
+	return GetBinding(GetBindingAlias(colref), colref.GetColumnName(), out_error);
+}
+
 BindResult BindContext::BindColumn(const ColumnRefExpression &colref, idx_t depth) {
 	if (!colref.IsQualified()) {
 		throw InternalException("Could not bind alias %s!", colref.GetColumnName());
 	}
 
 	ErrorData error;
-	auto binding = GetBinding(GetBindingAlias(colref), colref.GetColumnName(), error);
+	auto binding = GetBinding(colref, error);
 	if (!binding) {
 		return BindResult(std::move(error));
 	}
@@ -759,21 +743,24 @@ void BindContext::AddBinding(unique_ptr<Binding> binding) {
 	bindings_list.push_back(std::move(binding));
 }
 
-void BindContext::AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-                               const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids,
-                               TableCatalogEntry &entry, virtual_column_map_t virtual_columns) {
-	AddBinding(
-	    make_uniq<TableBinding>(alias, types, names, bound_column_ids, &entry, index, std::move(virtual_columns)));
+TableBinding &BindContext::AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
+                                        const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids,
+                                        TableCatalogEntry &entry, virtual_column_map_t virtual_columns) {
+	auto binding =
+	    make_uniq<TableBinding>(alias, types, names, bound_column_ids, &entry, index, std::move(virtual_columns));
+	auto &result = *binding;
+	AddBinding(std::move(binding));
+	return result;
 }
 
-void BindContext::AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-                               const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids,
-                               TableCatalogEntry &entry, bool add_virtual_columns) {
+TableBinding &BindContext::AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
+                                        const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids,
+                                        TableCatalogEntry &entry, bool add_virtual_columns) {
 	virtual_column_map_t virtual_columns;
 	if (add_virtual_columns) {
 		virtual_columns = entry.GetVirtualColumns();
 	}
-	AddBaseTable(index, alias, names, types, bound_column_ids, entry, std::move(virtual_columns));
+	return AddBaseTable(index, alias, names, types, bound_column_ids, entry, std::move(virtual_columns));
 }
 
 void BindContext::AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,

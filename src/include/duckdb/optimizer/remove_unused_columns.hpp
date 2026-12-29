@@ -27,6 +27,7 @@ class LogicalRecursiveCTE;
 class LogicalSecureView;
 class LogicalUnnest;
 class Optimizer;
+struct CorrelatedColumns;
 
 struct ReferencedExtractComponent {
 public:
@@ -138,17 +139,27 @@ public:
 	explicit RemoveUnusedColumns(Optimizer &optimizer);
 	RemoveUnusedColumns(RemoveUnusedColumns &parent, bool is_root);
 
+	//! Find which columns of CTEs outside the supplied plan the plan needs. Leave its bindings intact.
+	static unordered_map<TableIndex, unordered_set<ProjectionIndex>>
+	AnalyzeCTEColumnDemand(Binder &binder, unique_ptr<LogicalOperator> &plan, const vector<TableIndex> &cte_indexes);
+
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
 
 private:
-	Optimizer &optimizer;
+	explicit RemoveUnusedColumns(Binder &binder);
+
+	unique_ptr<Expression> VisitReplace(BoundSubqueryExpression &expr, unique_ptr<Expression> *expr_ptr) override;
+	void ReferenceCorrelatedColumns(const CorrelatedColumns &columns);
+	bool NeedsOutput(ColumnBinding binding, const Expression &expr) const;
+
 	Binder &binder;
 	ClientContext &context;
 	//! Whether or not all the columns are referenced. This happens in the case of the root expression (because the
 	//! output implicitly refers all the columns below it)
 	bool everything_referenced;
-	bool allow_missing_cte_references = false;
 	RemoveUnusedColumnsMode mode = RemoveUnusedColumnsMode::APPLY;
+	//! Measure demand in the existing plan, without selecting columns merely to carry rows after pruning.
+	bool analyze_cte_demand = false;
 
 	RemoveUnusedColumns &root;
 	unique_ptr<unordered_map<TableIndex, MaterializedCTEInfo>> root_cte_map;

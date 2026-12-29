@@ -1,0 +1,74 @@
+# name: test/sql/generated_columns/virtual/shared_values_optimizer.test
+# description: Optimizer rewrites preserve generated producers and their dependent values
+# group: [virtual]
+
+statement ok
+CREATE SEQUENCE optimizer_values;
+
+statement ok
+CREATE TABLE r(i INT, v AS(nextval('optimizer_values')), twice AS(v+v), fourth AS(twice+twice));
+
+statement ok
+INSERT INTO r VALUES (1), (2), (3);
+
+# LIMIT can otherwise cause a reused CTE to be copied into independent scans.
+# Only a dependent generated column is projected, so volatility must be transitive.
+query I
+WITH c AS (SELECT i, twice FROM r)
+SELECT a.twice=b.twice FROM c a JOIN c b USING(i) LIMIT 1;
+----
+true
+
+# Disjunctive join branches must share each source occurrence.
+query III rowsort
+SELECT i, count(DISTINCT twice), count(*) FROM (
+    SELECT r.i, r.twice FROM r JOIN (VALUES(1,2),(2,1),(3,3)) l(a,b)
+    ON r.i=l.a OR r.i=l.b LIMIT 1000
+) GROUP BY i;
+----
+1	1	2
+2	1	2
+3	1	1
+
+# RETURNING adds a dependency that was not requested by the predicate.
+query III rowsort
+DELETE FROM r USING (VALUES(1),(1),(2),(3)) l(i)
+WHERE r.i=l.i AND r.twice=2*r.v
+RETURNING i, fourth=4*v, twice=2*v;
+----
+1	true	true
+2	true	true
+3	true	true
+
+# A new execution of a prepared statement must not retain prior row values.
+statement ok
+INSERT INTO r VALUES (1);
+
+statement ok
+PREPARE p AS SELECT v=currval('optimizer_values'), twice=2*v FROM r;
+
+statement ok
+CREATE TABLE previous_value AS SELECT currval('optimizer_values') AS v;
+
+query II
+EXECUTE p;
+----
+true	true
+
+query I
+SELECT currval('optimizer_values')>v FROM previous_value;
+----
+true
+
+statement ok
+UPDATE previous_value SET v=currval('optimizer_values');
+
+query II
+EXECUTE p;
+----
+true	true
+
+query I
+SELECT currval('optimizer_values')>v FROM previous_value;
+----
+true

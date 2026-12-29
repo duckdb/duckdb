@@ -16,7 +16,6 @@
 #include "duckdb/parser/tableref/bound_ref_wrapper.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/planner/expression_binder/projection_binder.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include <algorithm>
@@ -403,61 +402,28 @@ BoundStatement Binder::BindNode(MergeQueryNode &node) {
 		projection_expressions.push_back(std::move(marker_ref));
 	}
 
-	// Check if we have a DELETE action
-	bool has_delete_action = false;
-	for (auto &entry : merge_into->actions) {
-		for (auto &action : entry.second) {
-			if (action->action_type == MergeActionType::MERGE_DELETE) {
-				has_delete_action = true;
-				break;
-			}
-		}
-		if (has_delete_action) {
-			break;
-		}
-	}
-
-	// If RETURNING is present and we have a DELETE action, add all physical columns to the scan
-	// so we can pass them through instead of fetching by row ID in PhysicalDelete.
-	// Generated columns will be computed in the RETURNING projection by the binder.
-	if (has_delete_action) {
-		if (!node.returning_list.empty()) {
-			// Use the overloaded helper to add physical columns to the scan and build projection expressions
-			auto &target_binding = join_ref.get().children[inverted ? 0 : 1];
-			BindDeleteReturningColumns(table, get, merge_into->delete_return_columns, projection_expressions,
-			                           *target_binding);
-		} else if (table.IsDuckTable()) {
-			// Only optimize for DuckDB tables (not attached external tables like SQLite)
-			auto &storage = table.GetStorage();
-			if (storage.HasUniqueIndexes()) {
-				auto &target_binding = join_ref.get().children[inverted ? 0 : 1];
-				BindDeleteIndexColumns(table, get, merge_into->delete_return_columns, projection_expressions,
-				                       *target_binding);
-			}
-		}
-	}
-
-	merge_into->row_id_start = projection_expressions.size();
-	// Row ID columns must remain last: PhysicalMergeInto treats the trailing columns as one composite key.
-	BindRowIdColumns(table, get, projection_expressions);
-
-	auto proj = make_uniq<LogicalProjection>(proj_index, std::move(projection_expressions));
-	proj->AddChild(std::move(root));
-
-	merge_into->AddChild(std::move(proj));
-
-	if (!node.returning_list.empty()) {
-		auto merge_table_index = merge_into->table_index;
-		unique_ptr<LogicalOperator> index_as_logicaloperator = std::move(merge_into);
-
-		// add the merge_action virtual column
+	BoundStatement result;
+	if (merge_into->return_chunk) {
 		virtual_column_map_t virtual_columns;
 		virtual_columns.insert(make_pair(VIRTUAL_COLUMN_START, TableColumn("merge_action", LogicalType::VARCHAR)));
-		return BindReturning(std::move(node.returning_list), table, table_alias, merge_table_index,
-		                     std::move(index_as_logicaloperator), std::move(virtual_columns));
+		result = BindReturning(std::move(node.returning_list), table, table_alias, merge_into->table_index,
+		                       merge_into->returning.generated, std::move(virtual_columns));
+	}
+	if (modification.DeleteData()) {
+		BindDeleteColumns(table, get, merge_into->return_chunk, merge_into->returning.generated,
+		                  merge_into->delete_return_columns, projection_expressions);
 	}
 
-	BoundStatement result;
+	// PhysicalMergeInto treats the trailing columns as one composite row id.
+	merge_into->row_id_start = projection_expressions.size();
+	BindRowIdColumns(table, get, projection_expressions);
+	auto proj = make_uniq<LogicalProjection>(proj_index, std::move(projection_expressions));
+	proj->AddChild(std::move(root));
+	merge_into->AddChild(std::move(proj));
+	if (merge_into->return_chunk) {
+		result.plan->AddChild(std::move(merge_into));
+		return result;
+	}
 	result.plan = std::move(merge_into);
 	result.names = {"Count"};
 	result.types = {LogicalType::BIGINT};

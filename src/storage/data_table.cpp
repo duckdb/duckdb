@@ -29,7 +29,7 @@
 #include "duckdb/planner/constraints/list.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
-#include "duckdb/planner/expression_binder/check_binder.hpp"
+#include "duckdb/execution/generated_column_executor.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/storage/checkpoint/pending_publication.hpp"
@@ -804,25 +804,6 @@ static void VerifyNotNullConstraint(TableCatalogEntry &table, const Vector &vect
 	throw ConstraintException("NOT NULL constraint failed: %s.%s", SQLIdentifier(table.name), SQLIdentifier(col_name));
 }
 
-// To avoid throwing an error at SELECT, instead this moves the error detection to INSERT
-static void VerifyGeneratedExpressionSuccess(ClientContext &context, TableCatalogEntry &table, DataChunk &chunk,
-                                             Expression &expr, column_t index) {
-	auto &col = table.GetColumn(LogicalIndex(index));
-	D_ASSERT(col.Generated());
-	ExpressionExecutor executor(context, expr);
-	Vector result(col.Type());
-	try {
-		executor.ExecuteExpression(chunk, result);
-	} catch (InternalException &ex) {
-		throw;
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		throw ConstraintException("Incorrect value for generated column '%s %s AS (%s)' : %s",
-		                          SQLIdentifier(col.Name()), col.Type().ToString(),
-		                          col.GeneratedExpression().ToString(), error.RawMessage());
-	}
-}
-
 static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &table, Expression &expr, DataChunk &chunk,
                                   CheckConstraint &check) {
 	ExpressionExecutor executor(context, expr);
@@ -1047,23 +1028,19 @@ void DataTable::VerifyNewConstraint(ClientContext &context, LocalStorage &local_
 
 void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, ClientContext &context, DataChunk &chunk,
                                         optional_ptr<ConflictManager> manager) {
-	auto &table = constraint_state.table;
-	if (table.HasGeneratedColumns()) {
-		// Verify the generated columns against the inserted values.
-		auto binder = Binder::CreateBinder(context);
-		physical_index_set_t bound_columns;
-		CheckBinder generated_check_binder(*binder, context, table.name, table.GetColumns(), bound_columns);
-		for (auto &col : table.GetColumns().Logical()) {
-			if (!col.Generated()) {
-				continue;
-			}
-			D_ASSERT(col.Type().id() != LogicalTypeId::ANY);
-			generated_check_binder.target_type = col.Type();
-			auto bound_expression = generated_check_binder.Bind(col.GeneratedExpression());
-			VerifyGeneratedExpressionSuccess(context, table, chunk, *bound_expression, col.Oid());
+	if (constraint_state.table.HasGeneratedColumns()) {
+		auto &executor = constraint_state.generated_executor;
+		if (!executor) {
+			executor = make_uniq<GeneratedColumnExecutor>(context, constraint_state.table);
 		}
+		executor->Validate(chunk);
 	}
+	VerifyStoredConstraints(constraint_state, context, chunk, manager);
+}
 
+void DataTable::VerifyStoredConstraints(ConstraintState &constraint_state, ClientContext &context, DataChunk &chunk,
+                                        optional_ptr<ConflictManager> manager) {
+	auto &table = constraint_state.table;
 	auto &local_storage = LocalStorage::Get(context, db);
 	shared_ptr<LocalTableStorage> storage;
 	if (HasUniqueIndexes()) {
@@ -1107,6 +1084,12 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		}
 	}
 }
+
+ConstraintState::ConstraintState(TableCatalogEntry &table_p, const vector<unique_ptr<BoundConstraint>> &constraints)
+    : table(table_p), bound_constraints(constraints) {
+}
+
+ConstraintState::~ConstraintState() = default;
 
 unique_ptr<ConstraintState>
 DataTable::InitializeConstraintState(TableCatalogEntry &table,
@@ -1192,6 +1175,18 @@ void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, DataC
 	InitializeLocalAppend(append_state, table, context, bound_constraints);
 	LocalAppend(append_state, table, context, chunk, unsafe);
 	FinalizeLocalAppend(append_state);
+}
+
+void DataTable::LocalAppendOptimisticCollection(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
+                                                PhysicalIndex collection_index) {
+	auto &transaction = DuckTransaction::Get(context, table.catalog);
+	auto &collection = GetOptimisticCollection(context, collection_index);
+	for (auto &chunk : collection.collection->Chunks(transaction)) {
+		// Recheck stored constraints against earlier appends without re-evaluating generated expressions.
+		VerifyStoredConstraints(*state.constraint_state, context, chunk, nullptr);
+		LocalAppend(state, table, context, chunk, true);
+	}
+	ResetOptimisticCollection(context, collection_index);
 }
 
 void DataTable::FinalizeLocalAppend(LocalAppendState &state) {

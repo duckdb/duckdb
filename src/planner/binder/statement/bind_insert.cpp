@@ -825,13 +825,11 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 	insert->AddChild(std::move(root));
 	if (!node.returning_list.empty()) {
 		insert->return_chunk = true;
-		auto insert_table_index = GenerateTableIndex();
-		insert->table_index = insert_table_index;
-		unique_ptr<LogicalOperator> index_as_logicaloperator = std::move(insert);
-
-		return BindReturning(std::move(node.returning_list), table,
-		                     node.table_ref ? node.table_ref->alias : Identifier(), insert_table_index,
-		                     std::move(index_as_logicaloperator));
+		auto returning =
+		    BindReturning(std::move(node.returning_list), table, node.table_ref ? node.table_ref->alias : Identifier(),
+		                  insert->table_index, insert->returning.generated);
+		returning.plan->AddChild(std::move(insert));
+		return returning;
 	}
 
 	D_ASSERT(result.types.size() == result.names.size());

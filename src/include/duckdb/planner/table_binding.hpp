@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
@@ -21,6 +22,7 @@
 
 namespace duckdb {
 class BindContext;
+class ColumnDefinition;
 class BoundQueryNode;
 class ColumnRefExpression;
 class SubqueryRef;
@@ -135,9 +137,13 @@ public:
 	optional_ptr<StandardEntry> entry;
 	//! Virtual columns
 	virtual_column_map_t virtual_columns;
+	//! The producer supplies generated values in the requested output slots.
+	bool provides_generated_columns = false;
 
 public:
-	unique_ptr<ParsedExpression> ExpandGeneratedColumn(const Identifier &column_name);
+	optional_ptr<const ColumnDefinition> GetGeneratedColumn(column_t index) const;
+	unique_ptr<ParsedExpression> ExpandGeneratedColumn(const ColumnDefinition &column) const;
+	unique_ptr<Expression> BindColumn(column_t index, const Identifier &name, idx_t depth);
 	BindResult Bind(const ColumnRefExpression &colref, idx_t depth) override;
 	optional_ptr<StandardEntry> GetStandardEntry() override;
 	ErrorData ColumnNotFoundError(const Identifier &column_name) const override;
@@ -179,13 +185,16 @@ enum class CTEType { CAN_BE_REFERENCED, CANNOT_BE_REFERENCED, CANNOT_BE_REFERENC
 struct CTEBinding;
 
 struct CTEBindState {
-	CTEBindState(Binder &parent_binder, QueryNode &cte_def, const vector<Identifier> &aliases);
+	CTEBindState(Binder &parent_binder, QueryNode &cte_def, const vector<Identifier> &aliases,
+	             reference_set_t<TableCatalogEntry> &active_triggers);
 	~CTEBindState();
 
 	Binder &parent_binder;
 	QueryNode &cte_def;
 	const vector<Identifier> &aliases;
 	idx_t active_binder_count;
+	reference_set_t<TableCatalogEntry> &active_triggers;
+	reference_set_t<TableCatalogEntry> enclosing_triggers;
 	shared_ptr<Binder> query_binder;
 	BoundStatement query;
 	vector<Identifier> names;

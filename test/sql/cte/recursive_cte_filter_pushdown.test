@@ -325,14 +325,14 @@ EXPLAIN (FORMAT JSON) SELECT * FROM crossed WHERE k = 2;
 ----
 logical_opt	<REGEX>:.*"Filters":\s*"\(k = 2\)".*"name":\s*"CROSS_PRODUCT".*
 
-# The seed's existing predicate can still inline a computed column into its scan.
+# The seed's comparison simplifies through the widening cast into a scan filter.
 query II
 EXPLAIN (FORMAT JSON) WITH RECURSIVE r(k, n) AS (
     SELECT root, 0 FROM (SELECT root, node::BIGINT AS v FROM roots) s WHERE v = 20
     UNION ALL SELECT k, n + 1 FROM r WHERE n = 0
 ) SELECT * FROM r WHERE k <> 2;
 ----
-logical_opt	<REGEX>:.*"Filters":\s*\[\s*"\(root != 2\)",\s*"\(CAST\(node AS BIGINT\) = 20\)"\s*\].*
+logical_opt	<REGEX>:.*"Filters":\s*\[\s*"\(root != 2\)",\s*"\(node = 20\)"\s*\].*
 
 # Reuse the computed seed key when testing the transferred predicate.
 query II

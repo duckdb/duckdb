@@ -353,6 +353,23 @@ TEST_CASE("Test duckdb_result_return_type", "[capi]") {
 	REQUIRE(duckdb_result_return_type(result->InternalResult()) == DUCKDB_RESULT_TYPE_QUERY_RESULT);
 }
 
+TEST_CASE("A statement trigger preserves the result type of RETURNING", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE_FALSE(tester.Query("CREATE TABLE t(i INTEGER, g AS (i+1))")->HasError());
+	REQUIRE_FALSE(tester.Query("CREATE TABLE audit(i INTEGER)")->HasError());
+	REQUIRE_FALSE(tester
+	                  .Query("CREATE TRIGGER ti AFTER INSERT ON t FOR EACH STATEMENT "
+	                         "INSERT INTO audit VALUES (1)")
+	                  ->HasError());
+
+	auto result = tester.Query("INSERT INTO t VALUES (1)");
+	REQUIRE(duckdb_result_return_type(result->InternalResult()) == DUCKDB_RESULT_TYPE_CHANGED_ROWS);
+	result = tester.Query("INSERT INTO t VALUES (2) RETURNING g");
+	REQUIRE(duckdb_result_return_type(result->InternalResult()) == DUCKDB_RESULT_TYPE_QUERY_RESULT);
+	REQUIRE(result->Fetch<int32_t>(0, 0) == 3);
+}
+
 TEST_CASE("Test DataChunk populate ListVector in C API", "[capi]") {
 	if (duckdb_vector_size() < 3) {
 		return;

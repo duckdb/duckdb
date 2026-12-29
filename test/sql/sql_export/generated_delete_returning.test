@@ -1,0 +1,68 @@
+# name: test/sql/sql_export/generated_delete_returning.test
+# description: SQL export must preserve generated values read from the deleted row
+# group: [sql_export]
+
+statement ok
+CREATE SEQUENCE s;
+
+statement ok
+CREATE TABLE t(x INT, g AS (nextval('s')), h AS (g + 10), d AS (x + 1));
+
+statement ok
+INSERT INTO t VALUES (1);
+
+# A row-id subquery loses the value shared by the predicate and RETURNING.
+statement error
+EXPLAIN (SQL) DELETE FROM t WHERE g = 2 RETURNING g;
+----
+SQL export cannot preserve generated columns returned from deleted rows
+
+statement error
+EXPLAIN (SQL) WITH d AS (DELETE FROM t WHERE g = 2 RETURNING h) SELECT * FROM d;
+----
+SQL export cannot preserve generated columns returned from deleted rows
+
+# The same restriction applies without a predicate and to deterministic definitions.
+statement error
+EXPLAIN (SQL) DELETE FROM t RETURNING d;
+----
+SQL export cannot preserve generated columns returned from deleted rows
+
+statement error
+EXPLAIN (SQL) MERGE INTO t USING (VALUES (1)) src(i) ON x = i AND g = 2
+WHEN MATCHED THEN DELETE RETURNING g;
+----
+SQL export cannot preserve generated columns returned from deleted rows
+
+statement error
+EXPLAIN (SQL) MERGE INTO t USING (VALUES (1)) src(i) ON x = i
+WHEN MATCHED AND x = 0 THEN UPDATE SET x = 2
+WHEN MATCHED THEN DELETE RETURNING h;
+----
+SQL export cannot preserve generated columns returned from deleted rows
+
+# Stored outputs and generated values from the new row remain exportable.
+statement ok
+EXPLAIN (SQL) DELETE FROM t WHERE g = 2 RETURNING x;
+
+statement ok
+EXPLAIN (SQL) MERGE INTO t USING (VALUES (1)) src(i) ON x = i
+WHEN MATCHED THEN DELETE RETURNING x, merge_action;
+
+statement ok
+EXPLAIN (SQL) MERGE INTO t USING (VALUES (1)) src(i) ON x = i
+WHEN MATCHED THEN UPDATE SET x = 2 RETURNING g;
+
+statement ok
+EXPLAIN (SQL) UPDATE t SET x = 2 WHERE g = 2 RETURNING g;
+
+# Explaining has no effects. Native DELETE still shares the generated value.
+query II
+DELETE FROM t WHERE g = 2 RETURNING g, h;
+----
+2	12
+
+query II
+SELECT currval('s'), count(*) FROM t;
+----
+2	0

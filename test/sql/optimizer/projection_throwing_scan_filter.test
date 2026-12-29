@@ -1,0 +1,118 @@
+# name: test/sql/optimizer/projection_throwing_scan_filter.test
+# description: A local predicate on stored columns can filter rows before unrelated projections
+# group: [optimizer]
+
+require json
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE events(i INT, j JSON, amount AS (CAST(j->>'$.amount' AS INT)));
+
+statement ok
+INSERT INTO events VALUES (1, '{"kind":"refund","amount":12}'), (2, '{"kind":"order","amount":7}');
+
+query I
+SELECT sum(amount) FROM events WHERE j->>'$.kind' = 'refund';
+----
+12
+
+query II
+EXPLAIN SELECT sum(amount) FROM events WHERE j->>'$.kind' = 'refund';
+----
+physical_plan	<REGEX>:.*SEQ_SCAN.*Filters:.*refund.*
+
+statement ok
+UPDATE events SET j = '{"kind":"note","amount":"n/a"}' WHERE i = 2;
+
+# EXPLAIN ANALYZE executes the optimized plan. The rejected row must never reach the generated cast.
+query II
+EXPLAIN ANALYZE SELECT sum(amount) FROM events WHERE j->>'$.kind' = 'refund';
+----
+analyzed_plan	<REGEX>:.*TABLE_SCAN.*Filters:.*refund.*
+
+# The user-written projection retains its existing evaluation boundary.
+statement error
+SELECT sum(amount)
+FROM (SELECT j, CAST(j->>'$.amount' AS INT) AS amount FROM events) p
+WHERE j->>'$.kind' = 'refund';
+----
+Could not convert string 'n/a' to INT32
+
+statement error
+SELECT TRY(amount) FROM events;
+----
+Could not convert string 'n/a' to INT32
+
+statement error
+EXPLAIN ANALYZE SELECT sum(amount) FROM events WHERE j->>'$.kind' = 'note';
+----
+Could not convert string 'n/a' to INT32
+
+# A guard computed by the projection must still reject invalid inputs before the stored-column cast.
+statement ok
+CREATE TABLE guarded(s VARCHAR, prefix_num AS (CAST(s[1] AS INT)), size AS (length(s)));
+
+statement ok
+INSERT INTO guarded VALUES ('0bad'), ('12');
+
+query I
+SELECT sum(size) FROM guarded WHERE prefix_num = 1 AND CAST(s AS INT) = 12;
+----
+2
+
+# Keep an independent volatile projection on the same input rows.
+statement ok
+SET threads=1;
+
+statement ok
+CREATE SEQUENCE draws;
+
+statement ok
+CREATE TABLE tagged(s VARCHAR, draw AS (nextval('draws')));
+
+statement ok
+INSERT INTO tagged VALUES ('0'), ('1');
+
+query I
+SELECT draw FROM tagged WHERE CAST(s AS INT) = 1;
+----
+4
+
+query I
+SELECT currval('draws');
+----
+4
+
+# An explicit barrier in a generated expression also retains its evaluation boundary.
+statement ok
+CREATE TABLE protected(i INT, s VARCHAR,
+    v AS (__internal_barrier(CASE WHEN s = '0' THEN error('protected projection') ELSE s END)));
+
+statement ok
+INSERT INTO protected VALUES (1, '1'), (2, '1');
+
+statement ok
+UPDATE protected SET s = '0' WHERE i = 1;
+
+statement error
+SELECT v FROM protected WHERE CAST(s AS INT) = 1;
+----
+protected projection
+
+statement ok
+CREATE TABLE temporal(ts TIMESTAMP, cutoff TIMESTAMP, amount AS (year(ts)));
+
+statement ok
+INSERT INTO temporal VALUES ('2000-01-01', '2000-01-03'), ('2000-01-02', '2000-01-03');
+
+query I
+SELECT sum(amount) FROM temporal WHERE ts + INTERVAL 1 DAY < cutoff;
+----
+2000
+
+query II
+EXPLAIN SELECT sum(amount) FROM temporal WHERE ts + INTERVAL 1 DAY < cutoff;
+----
+physical_plan	<REGEX>:.*SEQ_SCAN.*Filters:.*cutoff.*

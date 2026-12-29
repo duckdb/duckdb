@@ -2,6 +2,9 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/exception.hpp"
@@ -17,6 +20,25 @@ static StatementSignature BindOne(Connection &con, const string &sql) {
 	parser.ParseQuery(sql);
 	REQUIRE(parser.statements.size() == 1);
 	return con.context->BindStatement(std::move(parser.statements[0]));
+}
+
+TEST_CASE("Binding a query node resolves generated columns before returning the plan", "[api][bind_statement]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER, g AS (i + 1))"));
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT g FROM t");
+		auto binder = Binder::CreateBinder(*con.context);
+		auto result = binder->Bind(*parser.statements[0]->Cast<SelectStatement>().node);
+		reference<LogicalOperator> op = *result.plan;
+		while (!op.get().children.empty()) {
+			op = *op.get().children[0];
+		}
+		auto &get = op.get().Cast<LogicalGet>();
+		REQUIRE(get.GetColumnIds().size() == 1);
+		REQUIRE(get.GetColumnIds()[0].GetPrimaryIndex() == 0);
+	});
 }
 
 TEST_CASE("BindStatement reports the result and parameter schema", "[api][bind_statement]") {

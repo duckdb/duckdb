@@ -53,6 +53,8 @@ public:
 public:
 	//! The chunk containing the tuples that become an update (if DO UPDATE)
 	DataChunk update_chunk;
+	//! References the current batch when RETURNING includes generated values.
+	DataChunk returning_chunk;
 	TableAppendState local_append_state;
 	//! An index to the optimistic row group collection vector of the local table storage for this transaction.
 	PhysicalIndex collection_index;
@@ -94,6 +96,7 @@ public:
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
 	//! If the returning statement is present, return the whole chunk
 	bool return_chunk;
+	vector<column_t> returning_generated_columns;
 	//! Table schema, in case of CREATE TABLE AS
 	mutable optional_ptr<SchemaCatalogEntry> schema;
 	//! Create table info, in case of CREATE TABLE AS

@@ -1,6 +1,11 @@
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression_nullability.hpp"
+#include "duckdb/planner/generated_column_plan.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -11,6 +16,8 @@
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
+
+#include <algorithm>
 
 namespace duckdb {
 
@@ -51,6 +58,9 @@ BindResult BaseSelectBinder::BindExpression(const ParsedExpression &expr, idx_t 
 		if (inside_aggregate) {
 			return ExpressionBinder::BindExpression(expr, depth, root_expression);
 		}
+		if (auto generated = TryBindGeneratedGroup(expr.Cast<ColumnRefExpression>(), depth)) {
+			return BindResult(std::move(generated));
+		}
 		return BindColumnRef(expr, depth, root_expression);
 	case ExpressionClass::DEFAULT:
 		return BindResult(BinderException::Unsupported(expr, "SELECT clause cannot contain DEFAULT clause"));
@@ -59,6 +69,110 @@ BindResult BaseSelectBinder::BindExpression(const ParsedExpression &expr, idx_t 
 	default:
 		return ExpressionBinder::BindExpression(expr, depth, root_expression);
 	}
+}
+
+struct GroupKeyMatch {
+	ProjectionIndex index;
+	bool can_bind;
+};
+
+static GroupKeyMatch FindGroupKey(const BoundSelectNode &node, const Expression &part, bool whole_definition) {
+	auto &groups = node.groups.group_expressions;
+	auto &sets = node.groups.grouping_sets;
+	GroupKeyMatch match {ProjectionIndex(), false};
+	for (idx_t i = 0; i < groups.size(); i++) {
+		auto index = ProjectionIndex(i);
+		// A collated group returns a representative value distinct from its internal comparison key.
+		if (node.bind_state.collated_groups.count(index) ||
+		    !part.GetReturnType().EqualsIncludingCollation(groups[i]->GetReturnType()) || !part.Equals(*groups[i])) {
+			continue;
+		}
+		// Different parsed keys can bind to the same expression but occur in different grouping sets.
+		if (std::all_of(sets.begin(), sets.end(), [&](const GroupingSet &set) { return set.count(index) != 0; })) {
+			return {index, true};
+		}
+		// Only a whole definition can inherit subtotal NULLs, and they must be unambiguous.
+		if (!match.index.IsValid()) {
+			match = {index, whole_definition};
+		} else if (match.can_bind) {
+			match.can_bind = std::all_of(sets.begin(), sets.end(), [&](const GroupingSet &set) {
+				return set.count(index) == set.count(match.index);
+			});
+		}
+	}
+	return match;
+}
+
+unique_ptr<Expression> BaseSelectBinder::TryBindGeneratedGroup(const ColumnRefExpression &colref, idx_t depth) {
+	if (node.groups.group_expressions.empty() || !colref.IsQualified()) {
+		return nullptr;
+	}
+	ErrorData error;
+	auto binding = binder.bind_context.GetBinding(colref, error);
+	if (!binding || binding->GetBindingType() != BindingType::TABLE) {
+		return nullptr;
+	}
+	auto &source = binding->Cast<TableBinding>();
+	if (!source.provides_generated_columns) {
+		return nullptr;
+	}
+	auto id = source.GetBindingIndex(colref.GetColumnName());
+	if (!source.GetGeneratedColumn(id)) {
+		return nullptr;
+	}
+	auto &table = source.GetStandardEntry()->Cast<TableCatalogEntry>();
+	GeneratedColumnPlan plan(context, table, {id}, binder);
+	auto bindings = plan.GetSourceBindings(source);
+	bool nullable = source.GetNullExtendedInput() != nullptr;
+	auto &sets = node.groups.grouping_sets;
+	const bool has_grand_total =
+	    std::any_of(sets.begin(), sets.end(), [](const GroupingSet &set) { return set.empty(); });
+	column_binding_set_t determined;
+	for (auto column : plan.order) {
+		// An empty grand total has no source row from which first() could carry an intermediate value.
+		if (column != id && has_grand_total) {
+			continue;
+		}
+		auto expr = plan.TakeDefinition(column, [&](column_t input) { return bindings[input]; });
+		if (expr->IsVolatile() ||
+		    (nullable && !ExpressionBecomesNull(*expr, [](const BoundColumnRefExpression &) { return true; }))) {
+			continue;
+		}
+		// Consume complete keys before their children. Unmatched inputs must be determined by earlier definitions.
+		bool covered = true;
+		bool needs_source = false;
+		auto &definition = *expr;
+		auto match_key = [&](const Expression &part) -> unique_ptr<Expression> {
+			const bool whole_definition = column == id && RefersToSameObject(part, definition);
+			auto match = FindGroupKey(node, part, whole_definition);
+			if (match.can_bind) {
+				return BindGroup(colref, depth, match.index).expression;
+			}
+			if (match.index.IsValid()) {
+				// Rebuilding an omitted key from its inputs could undo the subtotal's NULL.
+				covered = false;
+			} else if (part.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				covered &= determined.count(part.Cast<BoundColumnRefExpression>().Binding()) != 0;
+				needs_source = true;
+			}
+			return nullptr;
+		};
+		expr = ExpressionIterator::PreorderReplace(std::move(expr), match_key);
+		if (!covered) {
+			continue;
+		}
+		if (column != id) {
+			determined.insert(bindings[column]);
+			continue;
+		}
+		// Only infallible expressions of group keys can be evaluated in the caller's scope.
+		if (needs_source || expr->CanThrow()) {
+			expr = BindDependentColumn(source, id, depth, has_grand_total ? std::move(expr) : nullptr);
+		}
+		expr->SetAlias(colref.GetName());
+		return expr;
+	}
+	return nullptr;
 }
 
 bool BaseSelectBinder::ClaimsAlias(const ColumnRefExpression &colref) {

@@ -1,0 +1,116 @@
+# name: test/sql/trigger/generated_transition_column_demand.test
+# description: Statement triggers evaluate the generated transition columns needed by their actions
+# group: [trigger]
+
+statement ok
+ATTACH '{TEST_DIR}/generated_transition_column_demand.db' AS trigger_test (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+USE trigger_test;
+
+statement ok
+CREATE TABLE t(x INT, g AS (CAST(x AS TINYINT)), h AS (g + 1));
+
+statement ok
+INSERT INTO t VALUES (1);
+
+statement ok
+CREATE TABLE audit(v INT);
+
+# A derived table preserves the transition schema. Only x reaches the INSERT.
+statement ok
+CREATE TRIGGER log_new AFTER UPDATE ON t REFERENCING NEW TABLE AS n FOR EACH STATEMENT
+INSERT INTO audit SELECT x FROM (SELECT * FROM n);
+
+statement ok
+UPDATE t SET x = 500;
+
+query I
+FROM audit;
+----
+500
+
+statement ok
+DROP TRIGGER log_new ON t;
+
+# Demand flows through both readers of a materialized CTE, and through each arm of UNION ALL.
+statement ok
+CREATE TRIGGER log_both AFTER UPDATE ON t REFERENCING OLD TABLE AS o NEW TABLE AS n FOR EACH STATEMENT
+INSERT INTO audit
+WITH previous AS MATERIALIZED (SELECT * FROM o)
+SELECT x FROM (SELECT * FROM previous UNION ALL SELECT * FROM previous UNION ALL SELECT * FROM n);
+
+statement ok
+UPDATE t SET x = 501;
+
+query I
+FROM audit ORDER BY v;
+----
+500
+500
+500
+501
+
+statement ok
+DROP TRIGGER log_both ON t;
+
+# A predicate requires g even when the action only writes x.
+statement ok
+CREATE TRIGGER filter_new AFTER UPDATE ON t REFERENCING NEW TABLE AS n FOR EACH STATEMENT
+INSERT INTO audit SELECT x FROM (SELECT * FROM n) WHERE g > 5;
+
+statement ok
+UPDATE t SET x = 8;
+
+statement error
+UPDATE t SET x = 502;
+----
+out of range
+
+query I
+FROM t SELECT x;
+----
+8
+
+statement ok
+DROP TRIGGER filter_new ON t;
+
+# The unused outputs of UNION DISTINCT are still needed to determine which rows survive.
+statement ok
+CREATE TRIGGER distinct_new AFTER UPDATE ON t REFERENCING NEW TABLE AS n FOR EACH STATEMENT
+INSERT INTO audit SELECT x FROM (SELECT * FROM n UNION SELECT * FROM n);
+
+statement error
+UPDATE t SET x = 503;
+----
+out of range
+
+query I
+FROM audit ORDER BY v;
+----
+8
+500
+500
+500
+501
+
+# A generated column at position zero is unused when the action only counts rows.
+statement ok
+CREATE TABLE counted(g AS (CAST(x AS TINYINT)), x INT);
+
+statement ok
+INSERT INTO counted(x) VALUES (1);
+
+statement ok
+CREATE TRIGGER log_count AFTER UPDATE ON counted REFERENCING NEW TABLE AS n FOR EACH STATEMENT
+INSERT INTO audit
+WITH snapshot AS MATERIALIZED (SELECT * FROM n)
+SELECT count(*) FROM (SELECT * FROM snapshot UNION ALL SELECT * FROM snapshot);
+
+statement ok
+UPDATE counted SET x = 500;
+
+query I
+FROM audit WHERE v = 2;
+----
+2

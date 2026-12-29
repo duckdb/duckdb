@@ -1,0 +1,94 @@
+# name: test/sql/trigger/trigger_dml_cte_scope.test
+# description: A lazily bound DML CTE fires its own triggers on the same target
+# group: [trigger]
+
+statement ok
+ATTACH '{TEST_DIR}/trigger_dml_cte_scope.db' AS trigger_test (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+USE trigger_test;
+
+statement ok
+CREATE TABLE q(i INTEGER);
+
+statement ok
+CREATE TABLE audit(what VARCHAR, i INTEGER);
+
+statement ok
+CREATE TRIGGER qd AFTER DELETE ON q REFERENCING OLD TABLE AS o
+FOR EACH STATEMENT INSERT INTO audit SELECT 'del', i FROM o;
+
+statement ok
+CREATE TRIGGER qi AFTER INSERT ON q REFERENCING NEW TABLE AS n
+FOR EACH STATEMENT INSERT INTO audit SELECT 'ins', i FROM n;
+
+# Exercise the CTE with triggers loaded from storage.
+statement ok
+RESET search_path;
+
+statement ok
+DETACH trigger_test;
+
+statement ok
+ATTACH '{TEST_DIR}/trigger_dml_cte_scope.db' AS trigger_test;
+
+statement ok
+USE trigger_test;
+
+statement ok
+INSERT INTO q VALUES (1);
+
+statement ok
+WITH moved AS (DELETE FROM q RETURNING i) INSERT INTO q SELECT i + 100 FROM moved;
+
+query TI rowsort
+FROM audit;
+----
+del	1
+ins	1
+ins	101
+
+query I
+FROM q;
+----
+101
+
+# The nested CTE reads a generated OLD value and the outer statement produces a new one.
+statement ok
+CREATE TABLE r(i INTEGER, g AS (i + 1));
+
+statement ok
+CREATE TRIGGER rd AFTER DELETE ON r REFERENCING OLD TABLE AS o
+FOR EACH STATEMENT INSERT INTO audit SELECT 'old', g FROM o;
+
+statement ok
+CREATE TRIGGER ri AFTER INSERT ON r REFERENCING NEW TABLE AS n
+FOR EACH STATEMENT INSERT INTO audit SELECT 'new', g FROM n;
+
+statement ok
+INSERT INTO r VALUES (10);
+
+statement ok
+WITH moved AS (DELETE FROM r RETURNING g) INSERT INTO r SELECT g FROM moved;
+
+query TI rowsort
+SELECT * FROM audit WHERE what IN ('old', 'new');
+----
+new	11
+new	12
+old	11
+
+# RETURNING remains unavailable on a statement that fires row triggers.
+statement ok
+CREATE TABLE s(i INTEGER);
+
+statement ok
+CREATE TRIGGER sd AFTER DELETE ON s FOR EACH ROW INSERT INTO audit VALUES ('del', OLD.i);
+
+statement ok
+CREATE TRIGGER si AFTER INSERT ON s FOR EACH ROW INSERT INTO audit VALUES ('ins', NEW.i);
+
+statement error
+WITH moved AS (DELETE FROM s RETURNING i) INSERT INTO s SELECT i FROM moved;
+----
+RETURNING is not yet supported on tables with FOR EACH ROW triggers

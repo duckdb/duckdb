@@ -63,8 +63,6 @@ public:
 	string BindColumn(const PositionalReferenceExpression &ref, Identifier &table_name, Identifier &column_name);
 	unique_ptr<ColumnRefExpression> PositionToColumn(const PositionalReferenceExpression &ref);
 
-	unique_ptr<ParsedExpression> ExpandGeneratedColumn(TableBinding &table_binding, const Identifier &column_name);
-
 	unique_ptr<ParsedExpression>
 	CreateColumnReference(const Identifier &table_name, const Identifier &column_name,
 	                      ColumnBindType bind_type = ColumnBindType::EXPAND_GENERATED_COLUMNS);
@@ -95,15 +93,15 @@ public:
 	void GetTypesAndNames(vector<Identifier> &result_names, vector<LogicalType> &result_types);
 
 	//! Adds a base table with the given alias to the BindContext.
-	void AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-	                  const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids, TableCatalogEntry &entry,
-	                  bool add_row_id = true);
+	TableBinding &AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
+	                           const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids,
+	                           TableCatalogEntry &entry, bool add_row_id = true);
 	void AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
 	                  const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids,
 	                  const Identifier &table_name);
-	void AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-	                  const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids, TableCatalogEntry &entry,
-	                  virtual_column_map_t virtual_columns);
+	TableBinding &AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
+	                           const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids,
+	                           TableCatalogEntry &entry, virtual_column_map_t virtual_columns);
 	//! Adds a call to a table function with the given alias to the BindContext.
 	void AddTableFunction(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
 	                      const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids,
@@ -167,6 +165,7 @@ public:
 	//! Gets a binding of the specified name. Returns a nullptr and sets the out_error if the binding could not be
 	//! found.
 	optional_ptr<Binding> GetBinding(const Identifier &name, ErrorData &out_error);
+	optional_ptr<Binding> GetBinding(const ColumnRefExpression &colref, ErrorData &out_error);
 
 	optional_ptr<Binding> GetBinding(const BindingAlias &alias, ErrorData &out_error);
 

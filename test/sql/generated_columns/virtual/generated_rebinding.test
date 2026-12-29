@@ -1,0 +1,39 @@
+# name: test/sql/generated_columns/virtual/generated_rebinding.test
+# description: Rebinding a generated column must validate the current macro expansion
+# group: [virtual]
+
+statement ok
+CREATE MACRO m(v) AS v;
+
+statement ok
+CREATE TABLE t(x INT, g AS (m(x)), h AS (g + 1));
+
+statement ok
+INSERT INTO t VALUES (1);
+
+statement ok
+CREATE TEMP MACRO m(v) AS (SELECT 42);
+
+statement error
+INSERT INTO t VALUES (2);
+----
+<REGEX>:Binder Error.*Failed to bind generated column.*contains a subquery.*
+
+statement error
+SELECT h FROM t;
+----
+<REGEX>:Binder Error.*Failed to bind generated column.*contains a subquery.*
+
+# The failed insert left the table and database usable.
+query I
+SELECT x FROM t;
+----
+1
+
+statement ok
+DROP MACRO m;
+
+query II
+SELECT g, h FROM t;
+----
+1	2
