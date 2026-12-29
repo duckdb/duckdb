@@ -33,7 +33,8 @@ public:
 	bool return_chunk;
 	//! if set, the operator also emits the pre-update (OLD) row image after the NEW image
 	bool capture_old_rows = false;
-	//! input-chunk index of each captured OLD physical column, in physical table order (only when capture_old_rows)
+	//! input-chunk index of each scanned (OLD) physical column, in physical table order. Set when capture_old_rows,
+	//! and when an in-place update returns rows and reads the columns it does not assign from the scan
 	vector<idx_t> old_row_columns;
 	vector<PhysicalIndex> columns;
 	vector<unique_ptr<Expression>> bound_defaults;

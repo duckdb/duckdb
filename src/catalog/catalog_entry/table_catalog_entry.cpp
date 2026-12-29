@@ -340,13 +340,8 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 			}
 		}
 	} while (update.columns.size() != column_count);
-	if (update.return_chunk) {
-		LogicalUpdate::BindAllColumns(*this, get, proj, update);
-	}
 	// for index updates we always turn any update into an insert and a delete
 	// we thus need all the columns to be available, hence we check if the update touches any index columns
-	// If the returning keyword is used, we need access to the whole row in case the user requests it.
-	// Therefore switch the update to a delete and insert.
 	update.update_is_del_and_insert = Settings::Get<ForceUpdateToDelAndInsertSetting>(context);
 	TableStorageInfo table_storage_info = GetStorageInfo(context);
 	for (auto index : table_storage_info.index_info) {
@@ -368,8 +363,7 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 	}
 
 	if (update.update_is_del_and_insert) {
-		// the update updates a column required by an index or requires returning the updated rows,
-		// push projections for all columns
+		// the update is turned into a delete and an insert of the full row, push projections for all columns
 		LogicalUpdate::BindAllColumns(*this, get, proj, update);
 	}
 }

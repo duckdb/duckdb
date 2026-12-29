@@ -91,6 +91,10 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 		update.bound_constraints = std::move(merge_into.bound_constraints);
 		update.update_is_del_and_insert = false;
 
+		if (update.return_chunk) {
+			// the update action builds the rows it returns from the assigned columns
+			LogicalUpdate::BindAllColumns(table, get, proj, update);
+		}
 		// call BindUpdateConstraints
 		table.BindUpdateConstraints(*this, get, proj, update, context);
 

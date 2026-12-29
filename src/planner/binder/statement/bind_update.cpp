@@ -135,8 +135,9 @@ void Binder::BindOldRowCapture(TableCatalogEntry &table, LogicalGet &get, Logica
                                LogicalUpdate &update) {
 	// Append a reference to each physical column's scanned pre-update value, in table order, recording the
 	// input-chunk index of each so the operator can locate the OLD image without assuming a contiguous layout.
-	// rowid is appended afterwards, so it stays the last input column. A column that is SET to a constant is not
-	// otherwise scanned, so we add it to the scan here.
+	// The operator also builds the NEW image of an in-place update from it: a column that is not assigned keeps
+	// its scanned value. rowid is appended afterwards, so it stays the last input column. A column that is SET to
+	// a constant is not otherwise scanned, so we add it to the scan here.
 	auto &column_ids = get.GetColumnIds();
 	for (auto &column : table.GetColumns().Physical()) {
 		auto logical_index = column.Logical().index;
@@ -231,11 +232,24 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	D_ASSERT(proj_tmp->type == LogicalOperatorType::LOGICAL_PROJECTION);
 	auto proj = unique_ptr_cast<LogicalOperator, LogicalProjection>(std::move(proj_tmp));
 
+	// An update that returns rows needs the full new row. It reads the columns it does not assign from the scan,
+	// except where they have to be assigned:
+	// - a FROM clause can match a row more than once: only a delete + insert stores and returns one match per row
+	// - other catalogs plan their own update from the assigned columns
+	// - generated columns are only verified when the full row is inserted
+	const bool assign_returned_columns =
+	    update->return_chunk && (node.from_table || !table.IsDuckTable() || table.HasGeneratedColumns());
+	if (assign_returned_columns) {
+		LogicalUpdate::BindAllColumns(table, *get, *proj, *update);
+	}
+
 	// bind any extra columns necessary for CHECK constraints or indexes
 	table.BindUpdateConstraints(*this, *get, *proj, *update, context);
 
-	// capture the pre-update (OLD) row image before rowid so rowid stays the final input column
-	if (update->capture_old_rows) {
+	// project the scanned (OLD) row before rowid so rowid stays the final input column
+	const bool read_returned_columns =
+	    update->return_chunk && !assign_returned_columns && !update->update_is_del_and_insert;
+	if (update->capture_old_rows || read_returned_columns) {
 		BindOldRowCapture(table, *get, *proj, *update);
 	}
 
