@@ -142,7 +142,7 @@
                 "parameters": [
                     {"name": "arg"}
                 ],
-                "description": "Returns a bitstring with a bit for each value from the minimum to the maximum of `arg`, set for the values that occur.",
+                "description": "Returns a bitstring with a bit for each value between the bounds in the column statistics of `arg`, set for the values that occur. Raises an error if there are no such statistics.",
                 "example": "bitstring_agg(n_regionkey)"
             },
             {
