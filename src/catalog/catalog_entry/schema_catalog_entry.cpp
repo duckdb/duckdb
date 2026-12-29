@@ -9,6 +9,16 @@
 #include "duckdb/catalog/similar_catalog_entry.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/original/std/sstream.hpp"
+#include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
+#include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_window_function_info.hpp"
+#include "duckdb/planner/legacy_case.hpp"
 
 namespace duckdb {
 
@@ -20,8 +30,44 @@ SchemaCatalogEntry::SchemaCatalogEntry(Catalog &catalog, CreateSchemaInfo &info,
 	this->tags = info.tags;
 }
 
+unique_ptr<StandardEntry> SchemaCatalogEntry::CreateFunctionEntry(Catalog &catalog, SchemaCatalogEntry &schema,
+                                                                  CreateFunctionInfo &info) {
+	unique_ptr<StandardEntry> function;
+	switch (info.type) {
+	case CatalogType::SCALAR_FUNCTION_ENTRY:
+		function = make_uniq_base<StandardEntry, ScalarFunctionCatalogEntry>(catalog, schema,
+		                                                                     info.Cast<CreateScalarFunctionInfo>());
+		break;
+	case CatalogType::TABLE_FUNCTION_ENTRY:
+		function = make_uniq_base<StandardEntry, TableFunctionCatalogEntry>(catalog, schema,
+		                                                                    info.Cast<CreateTableFunctionInfo>());
+		break;
+	case CatalogType::MACRO_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY:
+		LegacyCase::Normalize(catalog, info);
+		function = MacroCatalogEntry::Create(catalog, schema, info.Cast<CreateMacroInfo>());
+		break;
+	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
+		D_ASSERT(info.type == CatalogType::AGGREGATE_FUNCTION_ENTRY);
+		// create an aggregate function
+		function = make_uniq_base<StandardEntry, AggregateFunctionCatalogEntry>(
+		    catalog, schema, info.Cast<CreateAggregateFunctionInfo>());
+		break;
+	case CatalogType::WINDOW_FUNCTION_ENTRY:
+		D_ASSERT(info.type == CatalogType::WINDOW_FUNCTION_ENTRY);
+		// create a window function
+		function = make_uniq_base<StandardEntry, WindowFunctionCatalogEntry>(catalog, schema,
+		                                                                     info.Cast<CreateWindowFunctionInfo>());
+		break;
+	default:
+		throw InternalException("Unknown function type \"%s\"", CatalogTypeToString(info.type));
+	}
+	function->internal = info.internal;
+	return function;
+}
+
 CatalogTransaction SchemaCatalogEntry::GetCatalogTransaction(ClientContext &context) {
-	return CatalogTransaction(catalog, context);
+	return catalog.GetCatalogTransaction(context);
 }
 
 optional_ptr<CatalogEntry> SchemaCatalogEntry::CreateIndex(ClientContext &context, CreateIndexInfo &info,

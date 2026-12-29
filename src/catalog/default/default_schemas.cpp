@@ -1,5 +1,5 @@
 #include "duckdb/catalog/default/default_schemas.hpp"
-#include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
+#include "duckdb/catalog/catalog_entry/system_schema_entry.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/common/string_util.hpp"
 
@@ -30,7 +30,7 @@ unique_ptr<CatalogEntry> DefaultSchemaGenerator::CreateDefaultEntry(CatalogTrans
 		info.SetQualifiedName(
 		    QualifiedName({Identifier(StringUtil::Lower(entry_name.GetIdentifierName()))}, Identifier()));
 		info.internal = true;
-		return make_uniq_base<CatalogEntry, DuckSchemaEntry>(catalog, info);
+		return make_uniq_base<CatalogEntry, SystemSchemaEntry>(catalog, info);
 	}
 	return nullptr;
 }

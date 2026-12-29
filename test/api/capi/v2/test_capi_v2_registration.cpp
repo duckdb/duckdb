@@ -31,7 +31,7 @@ duckdb_v2_custom_type_handle MakeIntegerAlias(duckdb_v2_factory_handle factory, 
 
 } // namespace
 
-TEST_CASE("V2 registration: a connection's registrations join its transaction", "[capi_v2][registration]") {
+TEST_CASE("V2 registration: a connection's registrations outlive its transaction", "[capi_v2][registration]") {
 	EnvFixture fx;
 	ExecSQL(fx.conn, "BEGIN TRANSACTION");
 	auto type = MakeIntegerAlias(fx.factory, "rolled_back_alias");
@@ -39,7 +39,8 @@ TEST_CASE("V2 registration: a connection's registrations join its transaction", 
 	duckdb_v2_custom_type_destroy(&type);
 	REQUIRE(Succeeds(fx.conn, "SELECT 1::rolled_back_alias"));
 	ExecSQL(fx.conn, "ROLLBACK");
-	REQUIRE_FALSE(Succeeds(fx.conn, "SELECT 1::rolled_back_alias"));
+	// the system catalog is not transactional
+	REQUIRE(Succeeds(fx.conn, "SELECT 1::rolled_back_alias"));
 }
 
 TEST_CASE("V2 registration: an object registers only on its factory's database", "[capi_v2][registration]") {

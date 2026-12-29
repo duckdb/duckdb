@@ -299,12 +299,12 @@ functions:
     description: |
       Registers the pragma function, making it available to the `PRAGMA` statement.
 
-      The function is registered on the connection's database, visible to every connection, in the connection's
-      transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits,
-      and a rollback undoes it. Registration requires a name and exactly one of a query callback or an exec callback,
-      and fails when a pragma of the same name already exists. The pragma function must have been created through a
-      factory of the same database. The caller still owns the handle after registration and must destroy it with
-      `[[pragma_function_destroy]]`, which does not affect the registered function.
+      The function is registered on the connection's database, visible to every connection, and registration is not
+      transactional: it takes effect at once, also inside an explicit transaction, and a rollback does not undo it.
+      Registration requires a name and exactly one of a query callback or an exec callback, and fails when a pragma of
+      the same name already exists. The pragma function must have been created through a factory of the same database.
+      The caller still owns the handle after registration and must destroy it with `[[pragma_function_destroy]]`, which
+      does not affect the registered function.
     role: method
     belongs_to: connection
     parameters:

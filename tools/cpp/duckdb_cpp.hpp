@@ -1190,9 +1190,9 @@ public:
 		return factory;
 	}
 
-	/// Registers on this connection's database, in the connection's transaction: inside an explicit transaction a
-	/// rollback undoes catalog entries, though casts and replacement scans take effect immediately. Replacement scans
-	/// stay local to this connection.
+	/// Registers on this connection's database. Registration is not transactional: it takes effect at once, also
+	/// inside an explicit transaction, and a rollback does not undo it.
+	/// Replacement scans stay local to this connection.
 	/// Registers the function. The function object remains valid and may be
 	/// adjusted and registered again; user data set via `SetUserData` is consumed by the first registration.
 	/// @throws InvalidInputException When the name, exec callback, or a usable return type is missing.

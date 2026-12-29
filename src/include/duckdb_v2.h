@@ -2873,10 +2873,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_custom_type_set_base_type(duckdb_v2_custo
 /*!
  * Registers the custom type, making it available for use in SQL queries.
  *
- * The type is registered on the connection's database, visible to every connection, in the connection's transaction:
- * inside an explicit transaction, it is invisible to other connections until the transaction commits, and a rollback
- * undoes it. Registration requires a name and a complete base type. The custom type must have been created through a
- * factory of the same database. The caller still owns the handle after registration and must destroy it with
+ * The type is registered on the connection's database, visible to every connection, and registration is not
+ * transactional: it takes effect at once, also inside an explicit transaction, and a rollback does not undo it.
+ * Registration requires a name and a complete base type. The custom type must have been created through a factory of
+ * the same database. The caller still owns the handle after registration and must destroy it with
  * `duckdb_v2_custom_type_destroy()`, which does not affect the registered type.
  *
  * history:
@@ -11418,13 +11418,13 @@ duckdb_v2_aggregate_function_stats_get_result_stats(duckdb_v2_aggregate_function
 /*!
  * Registers the aggregate function, making it available for use in SQL queries.
  *
- * The function is registered on the connection's database, visible to every connection, in the connection's
- * transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits, and
- * a rollback undoes it. Registration requires a name, the size, init, update, combine and finalize callbacks, and a
- * signature with a complete return type; an ANY return type is accepted only together with a bind callback that sets
- * the concrete type per call site. The aggregate function must have been created through a factory of the same
- * database. The caller still owns the handle after registration and must destroy it with
- * `duckdb_v2_aggregate_function_destroy()`, which does not affect the registered function.
+ * The function is registered on the connection's database, visible to every connection, and registration is not
+ * transactional: it takes effect at once, also inside an explicit transaction, and a rollback does not undo it.
+ * Registration requires a name, the size, init, update, combine and finalize callbacks, and a signature with a complete
+ * return type; an ANY return type is accepted only together with a bind callback that sets the concrete type per call
+ * site. The aggregate function must have been created through a factory of the same database. The caller still owns the
+ * handle after registration and must destroy it with `duckdb_v2_aggregate_function_destroy()`, which does not affect
+ * the registered function.
  *
  * history:
  * - unstable: v2.0.0
@@ -12677,10 +12677,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_from_set_table_function(duckdb_v2_co
 /*!
  * Registers the copy function, making it available as a `COPY` format.
  *
- * The function is registered on the connection's database, visible to every connection, in the connection's
- * transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits, and
- * a rollback undoes it. Registration requires a name and at least one configured side: a `COPY ... TO` side needs its
- * batch and flush callbacks, a `COPY ... FROM` side needs the table function it reads through, set via
+ * The function is registered on the connection's database, visible to every connection, and registration is not
+ * transactional: it takes effect at once, also inside an explicit transaction, and a rollback does not undo it.
+ * Registration requires a name and at least one configured side: a `COPY ... TO` side needs its batch and flush
+ * callbacks, a `COPY ... FROM` side needs the table function it reads through, set via
  * `duckdb_v2_copy_from_set_table_function()`. A statement in a direction the function does not implement fails with an
  * error. The copy function must have been created through a factory of the same database. The caller still owns the
  * handle after registration and must destroy it with `duckdb_v2_copy_function_destroy()`, which does not affect the
@@ -14942,12 +14942,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_pragma_function_query_set_query(duckdb_v2
 /*!
  * Registers the pragma function, making it available to the `PRAGMA` statement.
  *
- * The function is registered on the connection's database, visible to every connection, in the connection's
- * transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits, and
- * a rollback undoes it. Registration requires a name and exactly one of a query callback or an exec callback, and fails
- * when a pragma of the same name already exists. The pragma function must have been created through a factory of the
- * same database. The caller still owns the handle after registration and must destroy it with
- * `duckdb_v2_pragma_function_destroy()`, which does not affect the registered function.
+ * The function is registered on the connection's database, visible to every connection, and registration is not
+ * transactional: it takes effect at once, also inside an explicit transaction, and a rollback does not undo it.
+ * Registration requires a name and exactly one of a query callback or an exec callback, and fails when a pragma of the
+ * same name already exists. The pragma function must have been created through a factory of the same database. The
+ * caller still owns the handle after registration and must destroy it with `duckdb_v2_pragma_function_destroy()`, which
+ * does not affect the registered function.
  *
  * history:
  * - unstable: v2.0.0
@@ -16321,13 +16321,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_propagate_monotone_
 /*!
  * Registers the scalar function, making it available for use in SQL queries.
  *
- * The function is registered on the connection's database, visible to every connection, in the connection's
- * transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits, and
- * a rollback undoes it. Registration requires a name, an exec callback, and a signature with a complete return type; an
- * ANY return type is accepted only together with a resolve types callback that sets the concrete type per call site.
- * The scalar function must have been created through a factory of the same database. The caller still owns the handle
- * after registration and must destroy it with `duckdb_v2_scalar_function_destroy()`, which does not affect the
- * registered function.
+ * The function is registered on the connection's database, visible to every connection, and registration is not
+ * transactional: it takes effect at once, also inside an explicit transaction, and a rollback does not undo it.
+ * Registration requires a name, an exec callback, and a signature with a complete return type; an ANY return type is
+ * accepted only together with a resolve types callback that sets the concrete type per call site. The scalar function
+ * must have been created through a factory of the same database. The caller still owns the handle after registration
+ * and must destroy it with `duckdb_v2_scalar_function_destroy()`, which does not affect the registered function.
  *
  * history:
  * - unstable: v2.0.0
@@ -21267,9 +21266,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_stats_get_result_stats(
 /*!
  * Registers the table function, making it available for use in SQL queries.
  *
- * The function is registered on the connection's database, visible to every connection, in the connection's
- * transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits, and
- * a rollback undoes it. Registration requires a name, a bind callback and either a data source or an operator (see
+ * The function is registered on the connection's database, visible to every connection, and registration is not
+ * transactional: it takes effect at once, also inside an explicit transaction, and a rollback does not undo it.
+ * Registration requires a name, a bind callback and either a data source or an operator (see
  * `duckdb_v2_table_function_set_operator()`), and rejects a signature that declares a return type, since a table
  * function declares the columns it returns from its bind callback. The table function must have been created through a
  * factory of the same database. The caller still owns the handle after registration and must destroy it with
@@ -21714,15 +21713,15 @@ duckdb_v2_multi_file_function_set_file_extension(duckdb_v2_multi_file_function_h
 /*!
  * Registers the multi-file function, making it available for use in SQL queries.
  *
- * The function is registered on the connection's database, visible to every connection, in the connection's
- * transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits, and
- * a rollback undoes it. It can then be called with the path of a single file, a glob pattern, or a list of either, and
- * accepts the options every multi-file function accepts (e.g. `filename`, `hive_partitioning`, `union_by_name`) next to
- * the named parameters of the single-file function. Registration requires a name and a single-file function, and fails
- * when no table function by that name is registered or it does not take the path of the file to read as its only
- * positional parameter (see `duckdb_v2_multi_file_function_set_single_file_function()`). The multi-file function must
- * have been created through a factory of the same database. The caller still owns the handle after registration and
- * must destroy it with `duckdb_v2_multi_file_function_destroy()`, which does not affect the registered function.
+ * The function is registered on the connection's database, visible to every connection, and registration is not
+ * transactional: it takes effect at once, also inside an explicit transaction, and a rollback does not undo it. It can
+ * then be called with the path of a single file, a glob pattern, or a list of either, and accepts the options every
+ * multi-file function accepts (e.g. `filename`, `hive_partitioning`, `union_by_name`) next to the named parameters of
+ * the single-file function. Registration requires a name and a single-file function, and fails when no table function
+ * by that name is registered or it does not take the path of the file to read as its only positional parameter (see
+ * `duckdb_v2_multi_file_function_set_single_file_function()`). The multi-file function must have been created through a
+ * factory of the same database. The caller still owns the handle after registration and must destroy it with
+ * `duckdb_v2_multi_file_function_destroy()`, which does not affect the registered function.
  *
  * history:
  * - unstable: v2.0.0

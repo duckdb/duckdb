@@ -6,26 +6,23 @@
 #include "duckdb/parser/parsed_data/alter_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/catalog/default/default_schemas.hpp"
-#include "duckdb/function/built_in_functions.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
-#include "duckdb/function/function_list.hpp"
 #include "duckdb/common/encryption_state.hpp"
 
 namespace duckdb {
 
 DuckCatalog::DuckCatalog(AttachedDatabase &db)
-    : Catalog(db), dependency_manager(make_uniq<DependencyManager>(*this)),
-      schemas(make_uniq<CatalogSet>(*this, IsSystemCatalog() ? make_uniq<DefaultSchemaGenerator>(*this) : nullptr)) {
+    : Catalog(db), dependency_manager(make_uniq<DependencyManager>(*this)), schemas(make_uniq<CatalogSet>(*this)) {
 }
 
 DuckCatalog::~DuckCatalog() {
 }
 
 void DuckCatalog::Initialize(bool load_builtin) {
-	// first initialize the base system catalogs
-	// these are never written to the WAL
-	// we start these at 1 because deleted entries default to 0
+	// the built-in functions live in the SystemCatalog
+	D_ASSERT(!load_builtin);
+	// the default schema is never written to the WAL
 	auto data = CatalogTransaction::GetSystemTransaction(GetDatabase());
 
 	// create the default schema
@@ -34,14 +31,6 @@ void DuckCatalog::Initialize(bool load_builtin) {
 	info.internal = true;
 	info.on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
 	CreateSchema(data, info);
-
-	if (load_builtin) {
-		BuiltinFunctions builtin(data, *this);
-		builtin.Initialize();
-
-		// initialize default functions
-		FunctionList::RegisterFunctions(*this, data);
-	}
 
 	Verify();
 }
@@ -197,11 +186,11 @@ string DuckCatalog::GetDBPath() {
 }
 
 bool DuckCatalog::IsEncrypted() const {
-	return IsSystemCatalog() ? false : db.GetStorageManager().IsEncrypted();
+	return db.GetStorageManager().IsEncrypted();
 }
 
 string DuckCatalog::GetEncryptionCipher() const {
-	return IsSystemCatalog() ? string() : EncryptionTypes::CipherToString(db.GetStorageManager().GetCipher());
+	return EncryptionTypes::CipherToString(db.GetStorageManager().GetCipher());
 }
 
 void DuckCatalog::Verify() {

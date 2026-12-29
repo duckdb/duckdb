@@ -1,7 +1,7 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"
-#include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
+#include "duckdb/catalog/catalog_entry/system_schema_entry.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/catalog/default/default_generator.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -45,9 +45,9 @@ TEST_CASE("Default coordinate systems survive a default-generator replacement", 
 	auto system_transaction = CatalogTransaction::GetSystemTransaction(instance);
 	auto &catalog = Catalog::GetSystemCatalog(instance);
 	auto &schema = catalog.GetSchema(system_transaction, Identifier::DefaultSchema());
-	auto &duck_schema = schema.Cast<DuckSchemaEntry>();
-	auto &set = duck_schema.GetCatalogSet(CatalogType::COORDINATE_SYSTEM_ENTRY);
-	set.SetDefaultGenerator(make_uniq<NumericOnlyCoordinateSystemGenerator>(catalog));
+	auto &system_schema = schema.Cast<SystemSchemaEntry>();
+	system_schema.SetDefaultGenerator(CatalogType::COORDINATE_SYSTEM_ENTRY,
+	                                  make_uniq<NumericOnlyCoordinateSystemGenerator>(catalog));
 
 	// named default CRS codes must still resolve by name
 	auto result = con.Query("SELECT 'POINT(0 0)'::GEOMETRY::GEOMETRY('OGC:CRS84')");
