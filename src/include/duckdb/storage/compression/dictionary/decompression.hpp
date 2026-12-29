@@ -51,6 +51,8 @@ private:
 	//! Returns packed bytes starting at the group containing start.
 	//! decompress_count must cover whole bitpacking groups that fit within the selection buffer.
 	unsafe_array_ptr<const uint8_t> GetSelectionBytes(idx_t start, idx_t decompress_count) const;
+	//! Makes sel_vec a selection of at least decompress_count entries that no result references
+	void EnsureSelectionBuffer(idx_t decompress_count);
 
 public:
 	BufferHandle owned_handle;

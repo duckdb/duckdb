@@ -323,9 +323,10 @@ const SelectionVector &CompressedStringScanState::GetSelVec(idx_t start, idx_t s
 		    BitpackingPrimitives::GetRequiredSize(decompress_count, layout.dictionary_indices_width);
 		auto indices = layout.dictionary_indices.SubArray(source_offset, source_size);
 
-		if (!sel_vec || sel_vec_size < decompress_count) {
-			sel_vec_size = decompress_count;
-			sel_vec = make_buffer<SelectionVector>(decompress_count);
+		// A kept dictionary result may still reference the selection, so allocate a new one instead of overwriting it.
+		if (!sel_vec || sel_vec_size < decompress_count || sel_vec->sel_data().use_count() > 1) {
+			sel_vec_size = MaxValue(sel_vec_size, decompress_count);
+			sel_vec = make_buffer<SelectionVector>(sel_vec_size);
 		}
 
 		sel_t *sel_vec_ptr = sel_vec->data();

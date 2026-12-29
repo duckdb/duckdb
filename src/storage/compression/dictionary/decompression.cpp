@@ -181,11 +181,7 @@ void CompressedStringScanState::ScanToFlatVector(Vector &result, idx_t result_of
 	// We will scan in blocks of BITPACKING_ALGORITHM_GROUP_SIZE, so we may scan some extra values.
 	idx_t decompress_count = BitpackingPrimitives::RoundUpToAlgorithmGroupSize(scan_count + start_offset);
 
-	// Create a decompression buffer of sufficient size if we don't already have one.
-	if (!sel_vec || sel_vec_size < decompress_count) {
-		sel_vec_size = decompress_count;
-		sel_vec = make_buffer<SelectionVector>(decompress_count);
-	}
+	EnsureSelectionBuffer(decompress_count);
 
 	D_ASSERT(decompress_count <= sel_vec->Capacity());
 	auto src = GetSelectionBytes(start, decompress_count);
@@ -254,11 +250,7 @@ void CompressedStringScanState::ScanToDictionaryVector(ColumnSegment &segment, V
 	idx_t start_offset = start % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 	idx_t decompress_count = BitpackingPrimitives::RoundUpToAlgorithmGroupSize(scan_count + start_offset);
 
-	// Create a selection vector of sufficient size if we don't already have one.
-	if (!sel_vec || sel_vec_size < decompress_count) {
-		sel_vec_size = decompress_count;
-		sel_vec = make_buffer<SelectionVector>(decompress_count);
-	}
+	EnsureSelectionBuffer(decompress_count);
 
 	// Scanning 2048 values, emitting a dict vector
 	data_ptr_t dst = data_ptr_cast(sel_vec->data());
@@ -270,6 +262,14 @@ void CompressedStringScanState::ScanToDictionaryVector(ColumnSegment &segment, V
 	ValidateDictionaryIndices(*sel_vec, 0, scan_count);
 
 	result.Dictionary(dictionary, *sel_vec, scan_count);
+}
+
+void CompressedStringScanState::EnsureSelectionBuffer(idx_t decompress_count) {
+	// A kept dictionary result may still reference the selection, so allocate a new one instead of overwriting it.
+	if (!sel_vec || sel_vec_size < decompress_count || sel_vec->sel_data().use_count() > 1) {
+		sel_vec_size = MaxValue(sel_vec_size, decompress_count);
+		sel_vec = make_buffer<SelectionVector>(sel_vec_size);
+	}
 }
 
 unsafe_array_ptr<const uint8_t> CompressedStringScanState::GetSelectionBytes(idx_t start,
