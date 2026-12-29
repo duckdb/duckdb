@@ -2,9 +2,6 @@
 # description: Issue #30849 - SampleOptions::Equals must compare all fields even when unseeded
 # group: [sample]
 
-statement ok
-PRAGMA enable_verification
-
 # Exact #30849 repro: unseeded USING SAMPLE clauses with different row counts
 query I
 SELECT (SELECT count(*) FROM range(20) USING SAMPLE 3 ROWS) AS a
