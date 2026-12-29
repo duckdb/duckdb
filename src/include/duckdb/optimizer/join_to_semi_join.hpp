@@ -20,8 +20,9 @@ class LogicalOperator;
 
 //! The region rewrite of JoinSimplification: in a region of filters, cross products and INNER joins, turns the join
 //! against a relation that is only read by predicates comparing it with one other relation into a SEMI join on that
-//! relation, when the rows the join repeats do not matter. Collects the region and relocates its predicates.
-//! See join_to_semi_join.cpp for the conditions.
+//! relation, when the rows the join repeats do not matter. Also caps unreferenced disconnected components (including
+//! single unreferenced relations) at LIMIT 1 when repeated rows do not matter. Collects the region and relocates its
+//! predicates. See join_to_semi_join.cpp for the conditions.
 class JoinToSemiJoin {
 public:
 	explicit JoinToSemiJoin(ClientContext &context);
@@ -31,13 +32,12 @@ public:
 	void Initialize(LogicalOperator &plan);
 	//! A node of a join region: a filter, a cross product or a plain INNER join
 	static bool IsRegionNode(const LogicalOperator &op);
-	//! Applies one rewrite to the region rooted at `op` and returns whether it did. `ignores_duplicates`: the
-	//! operators above give the same result over the rows of the region with or without repeats; `read_tables`: the
-	//! tables they read through expressions
+	//! Applies one rewrite to the region rooted at `op` (or wraps an unreferenced non-region operator in LIMIT 1 when
+	//! `ignores_duplicates` is true) and returns whether it did. `ignores_duplicates`: the operators above give the
+	//! same result over the rows of the region with or without repeats; `read_tables`: the tables they read through
+	//! expressions
 	bool RewriteRegion(unique_ptr<LogicalOperator> &op, bool ignores_duplicates,
 	                   const unordered_set<TableIndex> &read_tables);
-	//! Wraps a non-region operator in LIMIT 1 when repeated rows do not matter and none of its columns are read above
-	bool TryLimitUnreferenced(unique_ptr<LogicalOperator> &op, const unordered_set<TableIndex> &read_tables);
 	//! To be called for a materialized CTE before its references are visited
 	void VisitMaterializedCTE(const LogicalOperator &op);
 

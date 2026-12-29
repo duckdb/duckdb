@@ -3,6 +3,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
 
 namespace duckdb {
 
@@ -84,6 +85,18 @@ unique_ptr<LogicalOperator> EmptyResultPullup::Optimize(unique_ptr<LogicalOperat
 				op = make_uniq<LogicalEmptyResult>(std::move(op));
 				break;
 			}
+		}
+		return op;
+	}
+	case LogicalOperatorType::LOGICAL_LIMIT: {
+		auto &limit = op->Cast<LogicalLimit>();
+		auto is_constant_or_unset = [](const BoundLimitNode &node) {
+			return node.Type() == LimitNodeType::UNSET || node.Type() == LimitNodeType::CONSTANT_VALUE ||
+			       node.Type() == LimitNodeType::CONSTANT_PERCENTAGE;
+		};
+		if (is_constant_or_unset(limit.limit_val) && is_constant_or_unset(limit.offset_val) &&
+		    op->children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+			op = make_uniq<LogicalEmptyResult>(std::move(op));
 		}
 		return op;
 	}

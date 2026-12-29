@@ -578,12 +578,10 @@ void JoinSimplification::VisitUnsupportedOperator(LogicalOperator &op) {
 
 void JoinSimplification::VisitOperator(unique_ptr<LogicalOperator> &op_ptr) {
 	if (join_to_semi_join && !parent.in_region && parent.reads_known) {
-		// the root of a region of filters, cross products and INNER joins
-		while (JoinToSemiJoin::IsRegionNode(*op_ptr) &&
+		// the root of a region of filters, cross products and INNER joins (or an unreferenced operator when repeats
+		// do not matter)
+		while ((JoinToSemiJoin::IsRegionNode(*op_ptr) || parent.ignores_duplicates) &&
 		       join_to_semi_join->RewriteRegion(op_ptr, parent.ignores_duplicates, parent.read_tables)) {
-		}
-		if (!JoinToSemiJoin::IsRegionNode(*op_ptr) && parent.ignores_duplicates) {
-			join_to_semi_join->TryLimitUnreferenced(op_ptr, parent.read_tables);
 		}
 	}
 	auto &op = *op_ptr;
@@ -657,7 +655,7 @@ void JoinSimplification::VisitOperator(unique_ptr<LogicalOperator> &op_ptr) {
 		return;
 	}
 	default:
-		// Passthrough not supported. TODO: could pass through more operators like LOGICAL_UNION
+		// Passthrough not supported.
 		break;
 	}
 
