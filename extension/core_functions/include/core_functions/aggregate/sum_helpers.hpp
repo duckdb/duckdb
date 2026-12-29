@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/bignum.hpp"
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/hugeint.hpp"
