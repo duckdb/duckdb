@@ -603,7 +603,7 @@ test/sql/storage/compression/alprd/alprd_inf_null_nan.test
 test/sql/storage/compression/alprd/alprd_nulls.test
 test/sql/storage/compression/alprd/alprd_nulls_simple.test
 test/sql/storage/compression/bitpacking/bitpacking_hugeint.test
-test/sql/storage/compression/bitpacking/bitpacking_size_calculation.test
+test/sql/storage/compression/bitpacking/bitpacking_size_calculation.test_slow
 test/sql/storage/compression/bitpacking/bitpacking_uhugeint.test
 test/sql/storage/multiple_clients_checkpoint_pending_updates.test
 test/sql/storage/shutdown_running_transaction.test
