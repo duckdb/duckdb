@@ -16,7 +16,9 @@ WITH calls AS (
 	  -- the aggregate state functions are documented together with EXPORT_STATE first (duckdb/duckdb-web#6903)
 	  AND f.function_name NOT IN ('combine', 'combine_aggr', 'finalize', 'to_aggregate_state')
 	  AND t.value->>'class' IN ('FUNCTION', 'WINDOW')
-	  AND lower(t.value->>'function_name') = lower(f.function_name)
+	  -- the parser turns count() into count_star()
+	  AND (lower(t.value->>'function_name') = lower(f.function_name)
+	       OR (f.function_name = 'count' AND t.value->>'function_name' = 'count_star'))
 )
 SELECT DISTINCT function_name, parameters, varargs, example, arguments
 FROM calls
