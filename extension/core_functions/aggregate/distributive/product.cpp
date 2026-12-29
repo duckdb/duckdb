@@ -10,6 +10,7 @@
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "core_functions/aggregate/sum_helpers.hpp"
 
 namespace duckdb {
 
@@ -69,6 +70,12 @@ struct ProductHugeintFunction : public ClusteredStateCopy {
 
 	template <class STATE>
 	static void Multiply(STATE &state, const hugeint_t &value) {
+		if (value == hugeint_t(0)) {
+			// a zero decides the product, also after an overflow
+			state.val = value;
+			state.overflow = false;
+			return;
+		}
 		if (state.overflow) {
 			return;
 		}
@@ -114,8 +121,11 @@ struct ProductHugeintFunction : public ClusteredStateCopy {
 
 	template <class INPUT_TYPE, class STATE>
 	static void UpdateClusteredLocal(STATE &local, const INPUT_TYPE &input, idx_t count) {
-		for (idx_t i = 0; i < count && !local.overflow; i++) {
+		for (idx_t i = 0; i < count; i++) {
 			UpdateClusteredLocal<INPUT_TYPE>(local, input);
+			if (local.overflow) {
+				break;
+			}
 		}
 	}
 
@@ -136,7 +146,8 @@ struct ProductHugeintFunction : public ClusteredStateCopy {
 		}
 		target.is_set = true;
 		if (source.overflow) {
-			target.overflow = true;
+			// the overflow does not matter when the target is already zero
+			target.overflow = target.val != hugeint_t(0);
 			return;
 		}
 		Multiply(target, source.val);
@@ -165,6 +176,7 @@ AggregateFunction GetProductHugeintFunction(const LogicalType &type) {
 	auto fun = AggregateFunction::UnaryAggregate<ProductHugeintState, INPUT_TYPE, hugeint_t, ProductHugeintFunction>(
 	    type, LogicalType::HUGEINT);
 	fun.GetSignature().GetParameter(0).SetName("arg");
+	fun.SetFallible(); // finalize throws when the product does not fit
 	return fun;
 }
 
@@ -206,7 +218,11 @@ AggregateFunction GetProductDecimalFunction(const LogicalType &type) {
 unique_ptr<FunctionData> BindDecimalProduct(BindAggregateFunctionInput &input) {
 	auto &function = input.GetBoundFunction();
 	auto &arguments = input.GetArguments();
-	const auto &type = arguments[0]->GetReturnType();
+	if (arguments[0]->GetReturnType().IsIntegral()) {
+		// a named integer argument reaches this bind, cast it to its DECIMAL
+		BindDecimalArgument(input.GetClientContext(), arguments[0], "product");
+	}
+	const auto type = arguments[0]->GetReturnType();
 	bool exact = type.id() == LogicalTypeId::DECIMAL && DecimalType::GetScale(type) == 0;
 	if (exact) {
 		switch (type.InternalType()) {

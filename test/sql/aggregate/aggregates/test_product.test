@@ -283,12 +283,12 @@ SELECT product(x) FROM (VALUES (0::BIGINT), (9223372036854775807::BIGINT), (9223
 ----
 0
 
-# zero after an overflow: still an error
-statement error
+# zero after an overflow: the result is 0
+query I
 SELECT product(x) FROM (VALUES (9223372036854775807::BIGINT), (9223372036854775807::BIGINT),
     (9223372036854775807::BIGINT), (9223372036854775807::BIGINT), (0::BIGINT)) t(x)
 ----
-Out of Range Error: Overflow in multiplication of INT128
+0
 
 # group by
 query II
@@ -422,7 +422,7 @@ SELECT product(CASE WHEN i % 100000 = 0 THEN 3 ELSE 1 END::BIGINT) FROM range(10
 ----
 59049
 
-# DOUBLE, FLOAT, DECIMAL and UHUGEINT still return DOUBLE
+# DOUBLE, FLOAT, DECIMAL with a scale and UHUGEINT still return DOUBLE
 query II
 SELECT product(x), typeof(product(x)) FROM (VALUES (9007199254740993::DOUBLE), (1::DOUBLE)) t(x)
 ----
@@ -581,11 +581,11 @@ SELECT product(x) FROM (VALUES (0::DECIMAL(38,0)), (99999999999999999999::DECIMA
 ----
 0
 
-# zero after an overflow: still an error
-statement error
+# zero after an overflow: the result is 0
+query I
 SELECT product(x) FROM (VALUES (99999999999999999999::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0)), (0::DECIMAL(38,0))) t(x)
 ----
-Out of Range Error: Overflow in multiplication of DECIMAL(38) in product()
+0
 
 # group by
 query II
@@ -697,3 +697,80 @@ SELECT finalize(combine(product(x) EXPORT_STATE, (SELECT product(y) EXPORT_STATE
 FROM (VALUES (3::DECIMAL(18,0)), (2::DECIMAL(18,0))) t(x)
 ----
 210
+
+# a zero gives 0 whatever the number of threads
+statement ok
+CREATE TABLE zero_threads AS
+SELECT CASE WHEN i = 0 THEN 0 WHEN i % 800 = 5 THEN 2 ELSE 1 END AS v FROM range(600000) t(i);
+
+statement ok
+SET threads = 1;
+
+query I
+SELECT product(v) FROM zero_threads
+----
+0
+
+statement ok
+SET threads = 8;
+
+query I
+SELECT product(v) FROM zero_threads
+----
+0
+
+statement ok
+RESET threads;
+
+# a zero in every frame of a window gives 0
+query I
+SELECT max(p) FROM (
+    SELECT product(CASE WHEN i = 0 THEN 0 ELSE 1000000000000000000 END) OVER (ORDER BY i) AS p
+    FROM range(33) t(i)
+)
+----
+0
+
+# a zero in a moving frame next to frames that do not overflow
+query II
+SELECT count(*) FILTER (WHERE p = 0), max(p) FROM (
+    SELECT product(CASE WHEN i = 50 THEN 0 ELSE 1000000000000000000 END::BIGINT)
+        OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS p
+    FROM range(100) t(i)
+)
+----
+2	1000000000000000000000000000000000000
+
+# constant zeros after an overflow
+statement ok
+SET threads = 1;
+
+query I
+SELECT product(x) FROM (SELECT 3::BIGINT x FROM range(100) UNION ALL SELECT 0::BIGINT FROM range(5000)) t
+----
+0
+
+statement ok
+RESET threads;
+
+# named arguments keep integers exact
+query II
+SELECT product(arg := 9007199254740993), typeof(product(arg := 9007199254740993))
+----
+9007199254740993	DECIMAL(38,0)
+
+query II
+SELECT product(arg := x), typeof(product(arg := x)) FROM (VALUES (9007199254740993::BIGINT), (1::BIGINT)) t(x)
+----
+9007199254740993	DECIMAL(38,0)
+
+# a string argument has no best overload, cast it to DOUBLE
+statement error
+SELECT product('1.5')
+----
+Could not choose a best candidate function
+
+query I
+SELECT product('1.5'::DOUBLE)
+----
+1.5
