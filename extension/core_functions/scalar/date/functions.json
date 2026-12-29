@@ -379,7 +379,7 @@
                 "parameters": [
                     {"name": "ts"}
                 ],
-                "description": "Extracts the time zone offset of `ts`, in seconds: for a TIMESTAMP WITH TIME ZONE in the current `TimeZone` setting, 0 for values without a time zone.",
+                "description": "Extracts the time zone offset of `ts`, in seconds: for a TIMESTAMP WITH TIME ZONE in the current `TimeZone` setting, for a TIME WITH TIME ZONE its own offset, 0 for a TIMESTAMP or TIME. Not implemented for DATE and INTERVAL.",
                 "examples": [
                     "timezone(TIMESTAMPTZ '2021-08-03 11:59:44.123456+02')",
                     "timezone(TIMESTAMP '2021-08-03 11:59:44.123456')"
