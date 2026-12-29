@@ -27,8 +27,11 @@ EXPLAIN UPDATE t SET v = v + 1 RETURNING *
 ----
 physical_plan	<REGEX>:.*Update Mode: In Place.*
 
+statement ok
+UPDATE t SET v = v + 1 RETURNING *
+
 query IIII
-WITH u AS (UPDATE t SET v = v + 1 RETURNING *) SELECT count(*), sum(v), count(DISTINCT payload), sum(l[1]) FROM u
+SELECT count(*), sum(v), count(DISTINCT payload), sum(l[1]) FROM t
 ----
 10000	50005000	10000	49995000
 
@@ -70,6 +73,14 @@ query II
 SELECT count(*), sum(v) FROM t
 ----
 10001	49997231
+
+# every row is where it was before the updates
+query I
+SELECT rowid FROM t WHERE id IN (7777, 9999, 10000) ORDER BY id
+----
+7777
+9999
+10000
 
 query IIII
 SELECT * FROM t WHERE id = 7777
