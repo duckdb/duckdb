@@ -2614,6 +2614,7 @@ LEGACY_VALUE_FLAGS = frozenset(
         'skip-tests',
         'skip-error-messages',
         'sort-style',
+        'executor',
         'statically-loaded-extensions',
         'storage-version',
         'select-tag',
