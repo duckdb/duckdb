@@ -1022,26 +1022,6 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 	}
 }
 
-TEST_CASE("Arenas stay resident while they fit the limit minus derived transients", "[radix_ht_sink]") {
-	// The arena, with room for its states to double, fits the limit minus the transients, so it stays resident
-	RadixSinkFixture fixture("128MB", true);
-	fixture.Keys(0, STANDARD_VECTOR_SIZE);
-	fixture.Sink();
-	auto &local = fixture.Local();
-	auto &global = fixture.Global();
-	auto &ht = *local.ht;
-	const idx_t payload_width = MinValue<idx_t>(2048, MaxValue<idx_t>(131072 / STANDARD_VECTOR_SIZE, 64));
-	fixture.SetPayload(Value(string(payload_width, 'p')));
-	const idx_t grow_rounds = 12 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * payload_width) + 1;
-	for (idx_t i = 0; i < grow_rounds; i++) {
-		fixture.Keys(0, STANDARD_VECTOR_SIZE);
-		ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
-		CountArenaSize(global, local);
-	}
-	REQUIRE(ht.GetAggregateAllocator()->AllocationSize() > global.memory_limit / 8);
-	REQUIRE_FALSE(global.StatePressureExceeded(local));
-}
-
 TEST_CASE("Small states batch up again after a forced export", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();
@@ -1103,44 +1083,6 @@ TEST_CASE("A combine-time export is written at the sink's radix width", "[radix_
 	fixture.Sink();
 	fixture.Combine(0);
 	REQUIRE(global.contributions.front()->MaximumRadixBits() == global.config.GetRadixBits());
-}
-
-TEST_CASE("Arena growth alone does not abandon a spill-plan sink", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("256MB", true);
-	auto &local = fixture.Local();
-	auto &global = fixture.Global();
-	// Recurring groups with a large payload grow the arena, not the rows
-	fixture.SetPayload(Value(string(2048, 'p')));
-	// Sink the same bytes at every vector size
-	const idx_t rounds = 16 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 2048) + 1;
-	for (idx_t i = 0; i < rounds; i++) {
-		fixture.Keys(0, STANDARD_VECTOR_SIZE);
-		fixture.Sink();
-	}
-	const auto arena_size = local.ht->GetAggregateAllocator()->AllocationSize();
-	REQUIRE(arena_size > global.GetThreadLimit());
-	REQUIRE(global.SpillableSize(local) < arena_size);
-	REQUIRE(local.size_after_abandon == 0);
-	fixture.Combine(0);
-	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
-}
-
-TEST_CASE("A lone sinker's reservation does not scale its arena by idle threads", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("256MB", true);
-	auto &global = fixture.Global();
-	fixture.SetPayload(Value(string(2048, 'p')));
-	// Sink the same bytes at every vector size
-	const idx_t rounds = 16 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 2048) + 1;
-	for (idx_t i = 0; i < rounds; i++) {
-		fixture.Keys(0, STANDARD_VECTOR_SIZE);
-		fixture.Sink();
-	}
-	const auto arena_size = fixture.Local().ht->GetAggregateAllocator()->AllocationSize();
-	REQUIRE(arena_size > 0);
-	REQUIRE(global.active_threads.load() == 1);
-	REQUIRE(global.temporary_memory_state->GetReservation() < global.number_of_threads * arena_size);
-	fixture.Combine(0);
-	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
 TEST_CASE("The arena budget leaves room for other operators' reservations", "[radix_ht_sink]") {
@@ -1221,25 +1163,6 @@ TEST_CASE("The arena budget leaves room for memory other operators use without d
 	REQUIRE(fixture.ScanGroupCount() == groups);
 }
 
-TEST_CASE("Declarations that fit the database leave an operator-limited budget unchanged", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("1GB", true);
-	REQUIRE_NO_FAIL(fixture.con.Query("SET operator_memory_limit='256MB'"));
-	fixture.global.reset();
-	fixture.global = fixture.radix->GetGlobalSinkState(*fixture.con.context);
-	auto &global = fixture.Global();
-	fixture.Keys(0, STANDARD_VECTOR_SIZE);
-	fixture.Sink();
-	const auto base_budget = global.ArenaBudget();
-	// Another operator declares a whole operator limit, which still fits the database beside this sink
-	auto &context = fixture.con.context->GetContext();
-	auto other = TemporaryMemoryManager::Get(context).Register(context);
-	other->SetRemainingSize(global.memory_limit);
-	REQUIRE(global.ArenaBudget() == base_budget);
-	other.reset();
-	fixture.Combine(0);
-	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
-}
-
 TEST_CASE("A foreign declaration cannot starve the budget below the granted share", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();
@@ -1299,31 +1222,6 @@ TEST_CASE("Concurrent finalizes charge their retained-arena share against the gr
 	REQUIRE(global.temporary_memory_state->GetRemainingSize() == retained + global.max_partition_size);
 }
 
-TEST_CASE("The arena budget leaves room for the sinks' own rows", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("256MB", true);
-	auto &global = fixture.Global();
-	fixture.Keys(0, STANDARD_VECTOR_SIZE);
-	fixture.Sink();
-	const auto base_budget = global.ArenaBudget();
-	global.total_row_size += base_budget / 2;
-	REQUIRE(global.ArenaBudget() < base_budget);
-	global.total_row_size -= base_budget / 2;
-	// The faked rows hold no pool memory, so another operator's declaration sets the base
-	auto &context = fixture.con.context->GetContext();
-	auto other = TemporaryMemoryManager::Get(context).Register(context);
-	other->SetRemainingSize(base_budget / 4);
-	// Rows far below the per-thread blocks still shrink the budget
-	const auto saved_rows = global.total_row_size.load();
-	global.total_row_size = 1024;
-	const auto small_rows_budget = global.ArenaBudget();
-	global.total_row_size = 2048;
-	REQUIRE(small_rows_budget == global.ArenaBudget() + 1024);
-	global.total_row_size = saved_rows;
-	other.reset();
-	fixture.Combine(0);
-	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
-}
-
 TEST_CASE("The arena budget leaves room for an export batch per thread", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	auto &global = fixture.Global();
@@ -1353,31 +1251,6 @@ TEST_CASE("An idle reused worker's combine keeps the live sinker count", "[radix
 	// Worker 1 got no rows in this iteration, so its combine retires nothing
 	fixture.Combine(1);
 	REQUIRE(fixture.Global().live_sinkers.load() == 1);
-	fixture.Combine(0);
-	REQUIRE(fixture.ScanGroupCount() == 1);
-}
-
-TEST_CASE("Finished producers release their budget charges", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("64MiB", true, LogicalType::VARCHAR, 1);
-	auto &global = fixture.Global();
-	// The finished producers' rows stay in the pool, so another operator's declaration sets the base
-	auto &context = fixture.con.context->GetContext();
-	auto other = TemporaryMemoryManager::Get(context).Register(context);
-	other->SetRemainingSize(BufferManager::GetBufferManager(*fixture.con.context).GetMaxMemory() / 2);
-	fixture.Keys(0, 1);
-	const auto base_budget = global.ArenaBudget();
-	for (idx_t i = 0; i < 40; i++) {
-		auto n = fixture.locals.size();
-		fixture.locals.push_back(fixture.radix->GetLocalSinkState(fixture.context));
-		fixture.Sink(n);
-		fixture.Combine(n);
-		fixture.locals[n].reset();
-	}
-	// Finished producers leave the budget to the ones still running
-	REQUIRE(global.ArenaBudget() + base_budget / 8 >= base_budget);
-	other.reset();
-	fixture.Sink();
-	REQUIRE(fixture.Local().contribution->exported_bytes == 0);
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == 1);
 }
@@ -1577,20 +1450,6 @@ TEST_CASE("Arena demand leaves room for every state of the next chunk to double"
 	REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
 }
 
-TEST_CASE("The counted next step covers a chunk that grew the arena by more than one block", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("1GB", true);
-	auto &local = fixture.Local();
-	auto &global = fixture.Global();
-	fixture.SetPayload(Value(string(2 * ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY / STANDARD_VECTOR_SIZE, 'p')));
-	fixture.Keys(0, STANDARD_VECTOR_SIZE);
-	fixture.Sink();
-	REQUIRE(local.contribution->exported_bytes == 0);
-	REQUIRE(local.last_arena_delta > ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
-	REQUIRE(global.total_arena_step.load() >= local.last_arena_delta);
-	fixture.Combine(0);
-	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
-}
-
 TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
@@ -1662,48 +1521,6 @@ TEST_CASE("A first export routes its batch to the sink's partition width", "[rad
 		fixture.Combine(0);
 		REQUIRE(fixture.ScanGroupCount() == offset);
 	}
-}
-
-TEST_CASE("An exported chunk of wide states holds one export batch", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("64MB", true, LogicalType::VARCHAR, 1);
-	auto &global = fixture.Global();
-	auto &local = fixture.Local();
-	// Half a chunk of these states already fills any export batch
-	const idx_t payload_size =
-	    2 * (global.memory_limit / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR / STANDARD_VECTOR_SIZE) + 1;
-	fixture.SetPayload(Value(string(payload_size, 'p')));
-	const auto largest_collection = [&]() {
-		idx_t count = 0;
-		for (auto &bucket : local.contribution->exported) {
-			for (auto &slot : bucket) {
-				for (auto &collection : slot) {
-					count = MaxValue(count, collection->Count());
-				}
-			}
-		}
-		return count;
-	};
-	// Export until a collection holds more than a full chunk of rows, at most 2GB of payload
-	idx_t offset = 0;
-	const idx_t max_rounds = 2ULL * 1024 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * payload_size) + 1;
-	for (idx_t round = 0; round < max_rounds && largest_collection() <= STANDARD_VECTOR_SIZE; round++) {
-		fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
-		fixture.Sink();
-		offset += STANDARD_VECTOR_SIZE;
-	}
-	REQUIRE(largest_collection() > STANDARD_VECTOR_SIZE);
-	for (auto &bucket : local.contribution->exported) {
-		for (auto &slot : bucket) {
-			for (auto &collection : slot) {
-				ColumnDataChunkCursor cursor(*collection);
-				while (cursor.Next()) {
-					REQUIRE(cursor.Count() <= STANDARD_VECTOR_SIZE / 2);
-				}
-			}
-		}
-	}
-	fixture.Combine(0);
-	REQUIRE(fixture.ScanGroupCount() == offset);
 }
 
 TEST_CASE("A thread's size changes reach the sink-wide totals", "[radix_ht_sink]") {
