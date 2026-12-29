@@ -383,6 +383,13 @@ idx_t RadixHTGlobalSinkState::SpillableSize(const RadixHTLocalSinkState &lstate)
 	return total_size - MinValue(total_size, lstate.ht->GetAggregateAllocator()->AllocationSize());
 }
 
+// An arena exports under state pressure only from one export batch on, not at every chunk of a full pool
+static bool ExportsUnderPressure(RadixHTGlobalSinkState &gstate, const RadixHTLocalSinkState &lstate,
+                                 idx_t arena_size) {
+	const auto export_batch = gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
+	return arena_size != 0 && arena_size >= export_batch && gstate.StatePressureExceeded(lstate);
+}
+
 // Whether this thread's aggregate states should be exported to spillable storage
 static bool ShouldExportStates(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate,
                                GroupedAggregateHashTable &ht) {
@@ -397,7 +404,7 @@ static bool ShouldExportStates(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkS
 	    arena_size / ArenaStates(lstate) >= gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR) {
 		return true;
 	}
-	return gstate.force_external || gstate.StatePressureExceeded(lstate);
+	return gstate.force_external || ExportsUnderPressure(gstate, lstate, arena_size);
 }
 
 static idx_t SpillableLimit(RadixHTGlobalSinkState &gstate, GroupedAggregateHashTable &ht) {
@@ -415,9 +422,9 @@ static bool MemoryPressure(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState
                            idx_t total_size) {
 	const auto thread_limit = gstate.GetThreadLimit();
 	if (gstate.spill_plan) {
-		// Only a thread with arena bytes can export, others only abandon rows
-		const auto has_arena = ht.GetAggregateAllocator()->AllocationSize() != 0;
-		return gstate.SpillableSize(lstate) > thread_limit || (has_arena && gstate.StatePressureExceeded(lstate));
+		// Only a thread that exports relieves state pressure, others only abandon rows
+		return gstate.SpillableSize(lstate) > thread_limit ||
+		       ExportsUnderPressure(gstate, lstate, ht.GetAggregateAllocator()->AllocationSize());
 	}
 	if (total_size <= thread_limit) {
 		return false;

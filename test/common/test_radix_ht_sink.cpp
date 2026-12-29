@@ -762,16 +762,17 @@ TEST_CASE("Populated aggregate tables reset across physical widths", "[radix_ht_
 TEST_CASE("Detached aggregate states survive later producer export", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("128MB", true, LogicalType::VARCHAR, 1);
 	const Value first(string(1024, 'a'));
-	const Value second(string(4096, 'b'));
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
 	fixture.SetPayload(first);
 	fixture.Sink();
 	auto detached = fixture.Local().ht->AcquireData();
 	auto &global = fixture.Global();
 	global.config.SetRadixBitsToExternal();
-	// Fill the budget so the next payload exports
+	// Fill the budget so the next payload exports, as it fills an export batch at any vector size
 	const auto bump = global.ArenaBudget(fixture.Local().counted_arena_step);
 	global.total_arena_size += bump;
+	const auto export_batch = global.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
+	const Value second(string(MaxValue<idx_t>(4096, export_batch / STANDARD_VECTOR_SIZE + 1), 'b'));
 	fixture.SetPayload(second);
 	fixture.Sink();
 	REQUIRE(fixture.Local().contribution->exported_bytes > 0);
@@ -1026,7 +1027,9 @@ TEST_CASE("Small states batch up again after a forced export", "[radix_ht_sink]"
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();
 	auto &local = fixture.Local();
-	fixture.SetPayload(Value(string(24, 'p')));
+	// 256 chunks of these states fill an export batch at any vector size
+	const auto export_batch = global.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
+	fixture.SetPayload(Value(string(MaxValue<idx_t>(24, export_batch / (256 * STANDARD_VECTOR_SIZE) + 1), 'p')));
 	idx_t offset = 0;
 	const auto bump = global.ArenaBudget();
 	global.total_arena_size += bump;
@@ -1037,6 +1040,7 @@ TEST_CASE("Small states batch up again after a forced export", "[radix_ht_sink]"
 	}
 	global.total_arena_size -= bump;
 	REQUIRE(local.contribution->exported_bytes > 0);
+	fixture.SetPayload(Value(string(24, 'p')));
 	// Abandons clear the table count, so tiny states must accumulate again instead of exporting at every chunk
 	idx_t previous = local.contribution->exported_bytes;
 	idx_t later_exports = 0;
@@ -1052,21 +1056,27 @@ TEST_CASE("Small states batch up again after a forced export", "[radix_ht_sink]"
 	REQUIRE(fixture.ScanGroupCount() > 0);
 }
 
-TEST_CASE("A worker without arena bytes keeps its table under another worker's state pressure", "[radix_ht_sink]") {
+TEST_CASE("Workers below one export batch keep their tables under another worker's state pressure", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true, LogicalType::VARCHAR, 4);
 	auto &global = fixture.Global();
 	auto &context = fixture.con.context->GetContext();
 	fixture.Keys(0, 1);
 	fixture.SetPayload(Value(string((16ULL << 20) / STANDARD_VECTOR_SIZE, 'p')));
 	fixture.Sink(0);
+	fixture.SetPayload(Value("p"));
+	fixture.Sink(2);
 	fixture.SetPayload(Value(LogicalType::VARCHAR));
 	fixture.Sink(1);
 	global.temporary_memory_state->SetRemainingSizeAndUpdateReservation(context, 32ULL << 20);
 	auto other = TemporaryMemoryManager::Get(context).Register(context);
 	other->SetRemainingSize(global.memory_limit);
-	// Worker 1 has no arena to export, so the arena pressure of worker 0 must not abandon its rows
+	// Worker 1 has no arena to export and worker 2 less than an export batch, so the arena pressure of worker 0 must
+	// not abandon their rows
 	fixture.Sink(1);
 	REQUIRE(fixture.Local(1).ht->Count() == 1);
+	fixture.SetPayload(Value("p"));
+	fixture.Sink(2);
+	REQUIRE(fixture.Local(2).ht->Count() == 1);
 	other.reset();
 }
 
