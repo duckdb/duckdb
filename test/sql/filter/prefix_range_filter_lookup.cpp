@@ -39,8 +39,9 @@ TEST_CASE("Sparse prefix ranges respect inclusive bounds across build lanes", "[
 	auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::INTEGER);
 	constexpr int32_t BLOCK = 4096;
 	constexpr int32_t LEFT = 64 * BLOCK - 1;
-	constexpr int32_t RIGHT = 128 * BLOCK + 1;
+	constexpr int32_t RIGHT = 128 * BLOCK + 65;
 	constexpr int32_t MAX_KEY = 256 * BLOCK;
+	const auto bitmap_bytes = PrefixRangeFilter::ExactBitmapSize(MAX_KEY);
 	const vector<Value> keys {Value::INTEGER(0), Value::INTEGER(LEFT), Value(LogicalType::INTEGER),
 	                          Value::INTEGER(RIGHT), Value::INTEGER(MAX_KEY)};
 	auto lookup = [&](int32_t lower, int32_t upper) {
@@ -51,7 +52,7 @@ TEST_CASE("Sparse prefix ranges respect inclusive bounds across build lanes", "[
 		CAPTURE(summary);
 		const auto budget = summary ? 2 * MAX_KEY : MAX_KEY + 1;
 		filter->Initialize(context, keys.size(), keys.front(), keys.back(), budget);
-		REQUIRE((filter->GetBuildStateSize() > PrefixRangeFilter::ExactBitmapSize(MAX_KEY)) == summary);
+		REQUIRE((filter->GetBuildStateSize() > bitmap_bytes) == summary);
 		for (const auto &key : keys) {
 			Vector value(key, count_t(1));
 			auto lane = filter->InitializeBuildState(context);
@@ -70,8 +71,18 @@ TEST_CASE("Sparse prefix ranges respect inclusive bounds across build lanes", "[
 		REQUIRE(lookup(LEFT + 1, MAX_KEY - 1) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 		// The only hit is inside a partial block.
 		REQUIRE(lookup(63 * BLOCK + 1, 65 * BLOCK) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
-		REQUIRE(lookup(126 * BLOCK, 128 * BLOCK + 64) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(126 * BLOCK, 128 * BLOCK + 128) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		// Both bounds are in the same block, with a full word between them.
+		REQUIRE(lookup(128 * BLOCK, 128 * BLOCK + 128) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(128 * BLOCK + 128, 129 * BLOCK - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 	}
+
+	// The summary is only built below four rows per block.
+	constexpr idx_t ROW_LIMIT = 4 * (MAX_KEY / BLOCK + 1);
+	filter->Initialize(context, ROW_LIMIT - 1, keys.front(), keys.back(), 2 * MAX_KEY);
+	REQUIRE(filter->GetBuildStateSize() > bitmap_bytes);
+	filter->Initialize(context, ROW_LIMIT, keys.front(), keys.back(), 2 * MAX_KEY);
+	REQUIRE(filter->GetBuildStateSize() == bitmap_bytes);
 }
 
 TEST_CASE("Prefix range membership collisions follow the configured representation", "[filter][prefix_range]") {

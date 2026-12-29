@@ -111,7 +111,9 @@ public:
 		const auto block_count = (word_count + BLOCK_WORDS - 1) / BLOCK_WORDS;
 		const auto summary_words = (block_count + WORD_MASK) >> WORD_SHIFT;
 		const auto fits = word_count + summary_words <= (max_bits >> WORD_SHIFT);
-		summary_word_count = number_of_rows < block_count && fits ? summary_words : 0;
+		const auto sparse = number_of_rows < 4 * block_count;
+		// A range needs at least three blocks to span a complete interior block.
+		summary_word_count = block_count >= 3 && sparse && fits ? summary_words : 0;
 
 		buf_.Reset();
 		owned_bitmap = nullptr;
@@ -150,6 +152,7 @@ public:
 				continue;
 			}
 			const U y = CONVERTER::Convert(entry.GetValue()) - min;
+			// All keys are in-range by construction, so the range check can be omitted here.
 			const auto bit_idx = UnsafeNumericCast<idx_t>(y >> shift);
 			SetBit<PARALLEL>(state_bitmap, bit_idx);
 			if (summary) {
@@ -387,8 +390,9 @@ public:
 		const U ub_y = upper_bound - min;
 		const auto lb_bit_idx = UnsafeNumericCast<idx_t>(lb_y >> shift);
 		const auto ub_bit_idx = UnsafeNumericCast<idx_t>(ub_y >> shift);
-		return AnyBitSet<false>(lb_bit_idx, ub_bit_idx) ? FilterPropagateResult::NO_PRUNING_POSSIBLE
-		                                                : FilterPropagateResult::FILTER_ALWAYS_FALSE;
+		// TODO: Use the number of set bits in the range to decide whether to filter individual rows.
+		return AnyKeyInRange(lb_bit_idx, ub_bit_idx) ? FilterPropagateResult::NO_PRUNING_POSSIBLE
+		                                             : FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	}
 
 	bool IsInitialized() const {
@@ -408,43 +412,44 @@ public:
 	}
 
 private:
-	template <bool IS_SUMMARY>
-	bool AnyBitSet(idx_t lb_bit_idx, idx_t ub_bit_idx) const {
+	//! Whether any bit in the inclusive range is set.
+	static bool AnyBitSet(unsafe_array_ptr<const uint64_t> words, idx_t lb_bit_idx, idx_t ub_bit_idx) {
 		D_ASSERT(lb_bit_idx <= ub_bit_idx);
-		const auto words = IS_SUMMARY ? bitmap + word_count : bitmap;
 		const auto lb_word = lb_bit_idx >> WORD_SHIFT;
 		const auto ub_word = ub_bit_idx >> WORD_SHIFT;
-		D_ASSERT(ub_word < (IS_SUMMARY ? summary_word_count : word_count));
 		const auto lb_mask = ~0ULL << (lb_bit_idx & WORD_MASK);
 		const auto ub_mask = ~0ULL >> (WORD_MASK - (ub_bit_idx & WORD_MASK));
 		if (lb_word == ub_word) {
 			return (words[lb_word] & lb_mask & ub_mask) != 0;
 		}
-		if ((words[lb_word] & lb_mask) || (words[ub_word] & ub_mask)) {
-			return true;
-		}
-		if (!IS_SUMMARY && summary_word_count) {
-			return AnyInteriorWordSet(lb_word, ub_word);
-		}
-		return std::any_of(words + lb_word + 1, words + ub_word, [](uint64_t word) { return word != 0; });
+		// Check both endpoints before scanning a potentially large gap.
+		return (words[lb_word] & lb_mask) || (words[ub_word] & ub_mask) ||
+		       std::any_of(words.data() + lb_word + 1, words.data() + ub_word, [](uint64_t word) { return word != 0; });
 	}
 
-	bool AnyInteriorWordSet(idx_t lb_word, idx_t ub_word) const {
-		D_ASSERT(summary_word_count && lb_word < ub_word);
-		// In a partial block, a clear summary bit rules out a hit. A set bit still needs a scan.
-		const auto scan_partial = [&](idx_t block, idx_t begin, idx_t end) {
-			const auto mask = 1ULL << (block & WORD_MASK);
-			return (bitmap[word_count + (block >> WORD_SHIFT)] & mask) &&
-			       std::any_of(bitmap + begin, bitmap + end, [](uint64_t word) { return word != 0; });
-		};
-		const auto first = lb_word / BLOCK_WORDS;
-		const auto last = ub_word / BLOCK_WORDS;
-		if (first == last) {
-			return scan_partial(first, lb_word + 1, ub_word);
+	bool AnyKeyInRange(idx_t first_bit, idx_t last_bit) const {
+		const unsafe_array_ptr<const uint64_t> words(bitmap, word_count);
+		if (!summary_word_count) {
+			return AnyBitSet(words, first_bit, last_bit);
 		}
-		return scan_partial(first, lb_word + 1, (first + 1) * BLOCK_WORDS) ||
-		       scan_partial(last, last * BLOCK_WORDS, ub_word) ||
-		       (first + 1 < last && AnyBitSet<true>(first + 1, last - 1));
+		const unsafe_array_ptr<const uint64_t> summary(bitmap + word_count, summary_word_count);
+		const auto first_block = first_bit / BLOCK_BITS;
+		const auto last_block = last_bit / BLOCK_BITS;
+		const auto first_block_set = AnyBitSet(summary, first_block, first_block);
+		if (first_block == last_block) {
+			return first_block_set && AnyBitSet(words, first_bit, last_bit);
+		}
+		// Check the upper word before walking the first block.
+		const auto last_word_start = last_bit & ~WORD_MASK;
+		if (AnyBitSet(words, last_word_start, last_bit)) {
+			return true;
+		}
+		// Only a fully covered block can prove a hit from its summary bit alone.
+		const auto last_block_start = last_block * BLOCK_BITS;
+		return (first_block_set && AnyBitSet(words, first_bit, (first_block + 1) * BLOCK_BITS - 1)) ||
+		       (last_word_start > last_block_start && AnyBitSet(summary, last_block, last_block) &&
+		        AnyBitSet(words, last_block_start, last_word_start - 1)) ||
+		       (first_block + 1 < last_block && AnyBitSet(summary, first_block + 1, last_block - 1));
 	}
 
 	uint64_t LastWordMask() const {
@@ -462,6 +467,7 @@ private:
 	static constexpr idx_t WORD_SHIFT = 6;
 	static constexpr idx_t WORD_MASK = 63;
 	static constexpr idx_t BLOCK_WORDS = 64;
+	static constexpr idx_t BLOCK_BITS = BLOCK_WORDS << WORD_SHIFT;
 
 	bool initialized = false;
 	//! All buckets within span are set, excluding padding bits in the final word.

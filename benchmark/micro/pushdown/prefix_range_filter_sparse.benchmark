@@ -1,0 +1,26 @@
+# name: benchmark/micro/pushdown/prefix_range_filter_sparse.benchmark
+# description: Prune row groups in the gap between two clusters of build keys
+# group: [pushdown]
+
+name Sparse Prefix Range Filter
+group join
+storage persistent
+
+load
+CREATE TABLE build AS
+SELECT range AS k FROM range(60)
+UNION ALL
+SELECT range AS k FROM range(50_000_000, 50_000_060);
+CREATE TABLE probe AS
+SELECT CASE WHEN i = 0 THEN 0
+            WHEN i = 1 THEN 50_000_059
+            WHEN i % 122_880 = 0 THEN 49_999_999
+            ELSE 1000 + i % 122_880 END AS k
+FROM range(64 * 122_880) t(i);
+CHECKPOINT;
+
+run
+SELECT count(*) FROM probe JOIN build USING (k);
+
+result I
+2
