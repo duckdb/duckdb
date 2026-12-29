@@ -11,7 +11,6 @@
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/identifier.hpp"
-#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/common/vector.hpp"
 
 namespace duckdb {
