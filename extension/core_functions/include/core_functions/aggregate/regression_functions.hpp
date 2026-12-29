@@ -78,7 +78,7 @@ struct RegrSlopeFun {
 struct RegrSXXFun {
 	static constexpr const char *Name = "regr_sxx";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the sum of squared deviations from the mean of the independent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * var_pop(x)`, where x is the independent variable and y is the dependent variable.";
+	static constexpr const char *Description = "Returns the sum of squared deviations from the mean of the independent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * var_pop(x)` over those pairs, where x is the independent variable and y is the dependent variable.";
 	static constexpr const char *Example = "regr_sxx(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -98,7 +98,7 @@ struct RegrSXYFun {
 struct RegrSYYFun {
 	static constexpr const char *Name = "regr_syy";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the sum of squared deviations from the mean of the dependent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * var_pop(y)`, where x is the independent variable and y is the dependent variable.";
+	static constexpr const char *Description = "Returns the sum of squared deviations from the mean of the dependent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * var_pop(y)` over those pairs, where x is the independent variable and y is the dependent variable.";
 	static constexpr const char *Example = "regr_syy(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 

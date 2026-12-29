@@ -20,7 +20,7 @@ struct ApproxCountDistinctFun {
 	static constexpr const char *Name = "approx_count_distinct";
 	static constexpr const char *Parameters = "any";
 	static constexpr const char *Description = "Computes the approximate count of distinct elements using HyperLogLog.";
-	static constexpr const char *Example = "approx_count_distinct(A)";
+	static constexpr const char *Example = "approx_count_distinct(o_custkey)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -30,7 +30,7 @@ struct ArgMinFun {
 	static constexpr const char *Name = "arg_min";
 	static constexpr const char *Parameters = "arg,val,N";
 	static constexpr const char *Description = "Finds the row with the minimum val. Calculates the non-NULL arg expression at that row.";
-	static constexpr const char *Example = "arg_min(A, B)";
+	static constexpr const char *Example = "arg_min(ps_suppkey, ps_supplycost)\002arg_min(ps_suppkey, ps_supplycost, 3)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -52,7 +52,7 @@ struct ArgMinNullFun {
 	static constexpr const char *Name = "arg_min_null";
 	static constexpr const char *Parameters = "arg,val";
 	static constexpr const char *Description = "Finds the row with the minimum val. Calculates the arg expression at that row.";
-	static constexpr const char *Example = "arg_min_null(A, B)";
+	static constexpr const char *Example = "arg_min_null(ps_suppkey, ps_supplycost)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -72,7 +72,7 @@ struct ArgMaxFun {
 	static constexpr const char *Name = "arg_max";
 	static constexpr const char *Parameters = "arg,val,N";
 	static constexpr const char *Description = "Finds the row with the maximum val. Calculates the non-NULL arg expression at that row.";
-	static constexpr const char *Example = "arg_max(A, B)";
+	static constexpr const char *Example = "arg_max(ps_suppkey, ps_supplycost)\002arg_max(ps_suppkey, ps_supplycost, 3)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -94,7 +94,7 @@ struct ArgMaxNullFun {
 	static constexpr const char *Name = "arg_max_null";
 	static constexpr const char *Parameters = "arg,val";
 	static constexpr const char *Description = "Finds the row with the maximum val. Calculates the arg expression at that row.";
-	static constexpr const char *Example = "arg_max_null(A, B)";
+	static constexpr const char *Example = "arg_max_null(ps_suppkey, ps_supplycost)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -114,7 +114,7 @@ struct BitAndFun {
 	static constexpr const char *Name = "bit_and";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns the bitwise AND of all bits in a given expression.";
-	static constexpr const char *Example = "bit_and(A)";
+	static constexpr const char *Example = "bit_and(1 << n_regionkey)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -124,7 +124,7 @@ struct BitOrFun {
 	static constexpr const char *Name = "bit_or";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns the bitwise OR of all bits in a given expression.";
-	static constexpr const char *Example = "bit_or(A)";
+	static constexpr const char *Example = "bit_or(1 << n_regionkey)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -134,7 +134,7 @@ struct BitXorFun {
 	static constexpr const char *Name = "bit_xor";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns the bitwise XOR of all bits in a given expression.";
-	static constexpr const char *Example = "bit_xor(A)";
+	static constexpr const char *Example = "bit_xor(o_orderkey)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -144,7 +144,7 @@ struct BitstringAggFun {
 	static constexpr const char *Name = "bitstring_agg";
 	static constexpr const char *Parameters = "arg,min,max";
 	static constexpr const char *Description = "Returns a bitstring with bits set for each distinct value.";
-	static constexpr const char *Example = "bitstring_agg(A)";
+	static constexpr const char *Example = "bitstring_agg(n_regionkey)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -154,7 +154,7 @@ struct BoolAndFun {
 	static constexpr const char *Name = "bool_and";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns TRUE if every input value is TRUE, otherwise FALSE.";
-	static constexpr const char *Example = "bool_and(A)";
+	static constexpr const char *Example = "bool_and(l_commitdate < l_receiptdate)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -164,7 +164,7 @@ struct BoolOrFun {
 	static constexpr const char *Name = "bool_or";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns TRUE if any input value is TRUE, otherwise FALSE.";
-	static constexpr const char *Example = "bool_or(A)";
+	static constexpr const char *Example = "bool_or(l_commitdate < l_receiptdate)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -174,7 +174,7 @@ struct CountIfFun {
 	static constexpr const char *Name = "count_if";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Counts the total number of TRUE values for a boolean column";
-	static constexpr const char *Example = "count_if(A)";
+	static constexpr const char *Example = "count_if(l_commitdate < l_receiptdate)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -200,7 +200,7 @@ struct KahanSumFun {
 	static constexpr const char *Name = "kahan_sum";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Calculates the sum using a more accurate floating point summation (Kahan Sum).";
-	static constexpr const char *Example = "kahan_sum(A)";
+	static constexpr const char *Example = "kahan_sum(l_quantity)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -242,7 +242,7 @@ struct ProductFun {
 	static constexpr const char *Name = "product";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Calculates the product of all tuples in arg.";
-	static constexpr const char *Example = "product(A)";
+	static constexpr const char *Example = "product(r_regionkey + 1)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -252,7 +252,7 @@ struct SkewnessFun {
 	static constexpr const char *Name = "skewness";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the skewness of all input values.";
-	static constexpr const char *Example = "skewness(A)";
+	static constexpr const char *Example = "skewness(c_acctbal)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -262,7 +262,7 @@ struct StringAggFun {
 	static constexpr const char *Name = "string_agg";
 	static constexpr const char *Parameters = "str,arg";
 	static constexpr const char *Description = "Concatenates the column string values with an optional separator.";
-	static constexpr const char *Example = "string_agg(A, '-')";
+	static constexpr const char *Example = "string_agg(n_name, ', ')";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -284,7 +284,7 @@ struct SumFun {
 	static constexpr const char *Name = "sum";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Calculates the sum value for all tuples in arg.";
-	static constexpr const char *Example = "sum(A)";
+	static constexpr const char *Example = "sum(l_quantity)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -294,7 +294,7 @@ struct SumNoOverflowFun {
 	static constexpr const char *Name = "sum_no_overflow";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Internal only. Calculates the sum value for all tuples in arg without overflow checks.";
-	static constexpr const char *Example = "sum_no_overflow(A)";
+	static constexpr const char *Example = "sum_no_overflow(l_quantity)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();

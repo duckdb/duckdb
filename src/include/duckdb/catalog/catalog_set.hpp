@@ -143,6 +143,9 @@ public:
 
 	//! Override the default generator - this should not be used after the catalog set has been used
 	void SetDefaultGenerator(unique_ptr<DefaultGenerator> defaults);
+	//! Add names to the existing generator and return the names that already have entries.
+	vector<Identifier> UpdateDefaultGenerator(const vector<Identifier> &names,
+	                                          const std::function<void(DefaultGenerator &)> &update);
 
 private:
 	bool DropDependencies(CatalogTransaction transaction, const Identifier &name, bool cascade,

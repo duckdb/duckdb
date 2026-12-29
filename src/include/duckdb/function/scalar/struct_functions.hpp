@@ -51,7 +51,7 @@ struct RowFun {
 	static constexpr const char *Name = "row";
 	static constexpr const char *Parameters = "any,...";
 	static constexpr const char *Description = "Create an unnamed STRUCT (tuple) containing the argument values.";
-	static constexpr const char *Example = "row(i, i % 4, i / 4)";
+	static constexpr const char *Example = "row(1, 'a', 2.5)";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();

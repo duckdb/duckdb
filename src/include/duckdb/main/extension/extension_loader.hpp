@@ -75,6 +75,9 @@ public:
 	DUCKDB_API const Identifier &GetRegisteredExtensionName() const {
 		return loader_info.extension_alias.empty() ? loader_info.extension_name : loader_info.extension_alias;
 	}
+	const Identifier &GetDefaultSchema() const {
+		return loader_info.extension_schema;
+	}
 
 public:
 	//! Register a new scalar function - merge overloads if the function already exists
