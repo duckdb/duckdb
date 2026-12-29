@@ -741,17 +741,27 @@ SELECT count(*) FILTER (WHERE p = 0), max(p) FROM (
 ----
 2	1000000000000000000000000000000000000
 
-# constant zeros after an overflow
-statement ok
-SET threads = 1;
-
+# constant zeros after an overflow: the cross join sends both values through one state
 query I
-SELECT product(x) FROM (SELECT 3::BIGINT x FROM range(100) UNION ALL SELECT 0::BIGINT FROM range(5000)) t
+SELECT product(x) FROM (VALUES (1000000000000000000), (0)) t(x), range(3000)
 ----
 0
 
-statement ok
-RESET threads;
+# VARIANT stays DOUBLE and is not rounded to an integer
+query II
+SELECT product(x), typeof(product(x)) FROM (VALUES (1.5::VARIANT), (2.5::VARIANT)) t(x);
+----
+3.75	DOUBLE
+
+query II
+SELECT product(v.price), typeof(product(v.price)) FROM (VALUES ({'price': 0.25}::VARIANT), ({'price': 8}::VARIANT)) t(v);
+----
+2.0	DOUBLE
+
+query II
+SELECT product(x), typeof(product(x)) FROM (VALUES (1e30::DOUBLE::VARIANT), (2::VARIANT)) t(x);
+----
+2e+30	DOUBLE
 
 # named arguments keep integers exact
 query II

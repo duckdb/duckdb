@@ -268,6 +268,11 @@ AggregateFunctionSet ProductFun::GetFunctions() {
 	                                  FunctionNullHandling::DEFAULT_NULL_HANDLING, nullptr, BindDecimalProduct);
 	product_decimal.GetSignature().AddParameter("arg", LogicalTypeId::DECIMAL);
 	product.AddFunction(product_decimal);
+	// VARIANT values can have a fraction, so they stay DOUBLE instead of matching an integer overload
+	AggregateFunction product_variant({}, LogicalType::DOUBLE, nullptr, nullptr, nullptr, nullptr, nullptr,
+	                                  FunctionNullHandling::DEFAULT_NULL_HANDLING, nullptr, BindDecimalProduct);
+	product_variant.GetSignature().AddPositionalOnly("arg", LogicalType::VARIANT());
+	product.AddFunction(product_variant);
 	product.AddFunction(GetProductHugeintFunction<int8_t>(LogicalType::TINYINT));
 	product.AddFunction(GetProductHugeintFunction<int16_t>(LogicalType::SMALLINT));
 	product.AddFunction(GetProductHugeintFunction<int32_t>(LogicalType::INTEGER));

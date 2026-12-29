@@ -61,6 +61,19 @@ ORDER BY d.k;
 0	1
 1	1
 
+# the DECIMAL overload is fallible too; the column is DECIMAL because a cast in the call can fail on its own and would hide a missing flag
+statement ok
+CREATE TABLE prod_decimal AS SELECT k, v::DECIMAL(38,0) AS v FROM prod_data;
+
+query II
+SELECT d.k, a.p
+FROM (VALUES (0), (1)) d(k)
+JOIN (SELECT k, product(v) AS p FROM prod_decimal WHERE k IN (VALUES (0), (1)) GROUP BY k) a USING (k)
+ORDER BY d.k;
+----
+0	1
+1	1
+
 query II
 SELECT k, product(v) FROM prod_data WHERE k IN (VALUES (0), (1)) GROUP BY k ORDER BY k LIMIT 1
 ----
