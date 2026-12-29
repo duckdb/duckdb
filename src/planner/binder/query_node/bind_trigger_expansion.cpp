@@ -6,6 +6,7 @@
 #include "duckdb/common/enums/trigger_type.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/uuid.hpp"
+#include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -22,9 +23,7 @@
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
-#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/trigger_transition.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -162,47 +161,20 @@ optional_ptr<TriggerTransition> TriggerTransition::PrepareCTE(GlobalBinderState 
 	return nullptr;
 }
 
-//! Translate bound column references through CTE scans to the corresponding OLD or NEW row.
-class TransitionReferences : public LogicalOperatorVisitor {
-public:
-	explicit TransitionReferences(const unordered_map<TableIndex, reference<vector<bool>>> &readers)
-	    : readers(readers) {
-	}
-
-	void VisitOperator(LogicalOperator &op) override {
-		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			auto &ref = op.Cast<LogicalCTERef>();
-			auto reader = readers.find(ref.cte_index);
-			if (reader != readers.end()) {
-				scans.emplace(ref.table_index, reader->second);
+void TriggerTransition::BindColumns(Binder &binder, unique_ptr<LogicalOperator> &consumers) {
+	if (table.HasGeneratedColumns() && !readers.empty()) {
+		vector<TableIndex> cte_indexes;
+		cte_indexes.reserve(readers.size());
+		for (auto &reader : readers) {
+			cte_indexes.push_back(reader.first);
+		}
+		const auto demand = RemoveUnusedColumns::AnalyzeCTEColumnDemand(binder, consumers, cte_indexes);
+		for (auto &reader : readers) {
+			auto &requested_columns = reader.second.get();
+			for (auto column : demand.at(reader.first)) {
+				requested_columns[column.GetIndex()] = true;
 			}
 		}
-		LogicalOperatorVisitor::VisitOperator(op);
-	}
-
-	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &ref, unique_ptr<Expression> *) override {
-		auto scan = scans.find(ref.Binding().table_index);
-		if (scan != scans.end()) {
-			scan->second.get()[ref.Binding().column_index.GetIndex()] = true;
-		}
-		return nullptr;
-	}
-
-	unique_ptr<Expression> VisitReplace(BoundSubqueryExpression &expr, unique_ptr<Expression> *) override {
-		if (expr.Subquery().plan) {
-			VisitOperator(*expr.Subquery().plan);
-		}
-		return nullptr;
-	}
-
-private:
-	const unordered_map<TableIndex, reference<vector<bool>>> &readers;
-	unordered_map<TableIndex, reference<vector<bool>>> scans;
-};
-
-void TriggerTransition::BindColumns(LogicalOperator &consumers) {
-	if (table.HasGeneratedColumns() && !readers.empty()) {
-		TransitionReferences(readers).VisitOperator(consumers);
 	}
 
 	// Keep the declared schema for the already-bound aliases without evaluating unused definitions.

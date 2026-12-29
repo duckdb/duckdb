@@ -40,10 +40,10 @@ INSERT INTO updated VALUES (1), (2);
 statement ok
 CREATE TABLE changes(old_i INT, new_i INT);
 
-# The subqueries read generated values through an OLD scan and a correlated NEW reference.
+# The subqueries read generated values through an OLD scan and a correlated reference to projected NEW rows.
 statement ok
 CREATE TRIGGER log_update AFTER UPDATE ON updated REFERENCING OLD TABLE AS o NEW TABLE AS n FOR EACH STATEMENT
-INSERT INTO changes SELECT o.i, n.i FROM n LEFT JOIN o ON n.i = o.i + 10
+INSERT INTO changes SELECT o.i, n.i FROM (SELECT * FROM n) n LEFT JOIN o ON n.i = o.i + 10
 AND n.i = (SELECT max(older.g) + 9 FROM o AS older WHERE older.i = o.i)
 AND (SELECT n.g) = n.i + 1;
 

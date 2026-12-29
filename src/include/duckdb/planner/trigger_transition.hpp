@@ -16,6 +16,7 @@
 #include "duckdb/common/unordered_map.hpp"
 
 namespace duckdb {
+class Binder;
 class QueryNode;
 struct GlobalBinderState;
 class LogicalOperator;
@@ -27,7 +28,7 @@ struct TriggerTransition {
 	static optional_ptr<TriggerTransition> Find(GlobalBinderState &state, QueryNode &node);
 	//! Register the alias index or return the base DML whose binding must be deferred.
 	static optional_ptr<TriggerTransition> PrepareCTE(GlobalBinderState &state, QueryNode &node, TableIndex index);
-	void BindColumns(LogicalOperator &consumers);
+	void BindColumns(Binder &binder, unique_ptr<LogicalOperator> &consumers);
 
 	const TableCatalogEntry &table;
 	optional_ptr<QueryNode> base;

@@ -217,7 +217,7 @@ BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpression
 
 BoundStatement Binder::FinishCTE(BoundCTEData &bound_cte, BoundStatement child) {
 	if (bound_cte.transition) {
-		bound_cte.transition->BindColumns(*child.plan);
+		bound_cte.transition->BindColumns(*this, child.plan);
 	}
 	if (!bound_cte.cte_bind_state->IsBound()) {
 		auto node_type = bound_cte.cte_bind_state->cte_def.type;

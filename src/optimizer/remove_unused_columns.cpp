@@ -16,11 +16,15 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_subquery_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_dependent_join.hpp"
+#include "duckdb/planner/operator/logical_trigger.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
@@ -58,14 +62,58 @@ static void GatherCTEScans(const TableIndex cte_index, const LogicalOperator &op
 	}
 }
 
-RemoveUnusedColumns::RemoveUnusedColumns(Optimizer &optimizer)
-    : optimizer(optimizer), binder(optimizer.binder), context(optimizer.context), everything_referenced(true),
-      root(*this) {
+RemoveUnusedColumns::RemoveUnusedColumns(Optimizer &optimizer) : RemoveUnusedColumns(optimizer.binder) {
+}
+
+RemoveUnusedColumns::RemoveUnusedColumns(Binder &binder)
+    : binder(binder), context(binder.context), everything_referenced(true), root(*this) {
 }
 
 RemoveUnusedColumns::RemoveUnusedColumns(RemoveUnusedColumns &parent, bool is_root)
-    : optimizer(parent.optimizer), binder(parent.binder), context(parent.context), everything_referenced(is_root),
-      allow_missing_cte_references(parent.allow_missing_cte_references), mode(parent.mode), root(parent.root) {
+    : binder(parent.binder), context(parent.context), everything_referenced(is_root), mode(parent.mode),
+      analyze_cte_demand(parent.analyze_cte_demand), root(parent.root) {
+}
+
+unordered_map<TableIndex, unordered_set<ProjectionIndex>>
+RemoveUnusedColumns::AnalyzeCTEColumnDemand(Binder &binder, unique_ptr<LogicalOperator> &plan,
+                                            const vector<TableIndex> &cte_indexes) {
+	RemoveUnusedColumns analysis(binder);
+	analysis.mode = RemoveUnusedColumnsMode::ANALYZE;
+	analysis.analyze_cte_demand = true;
+	auto &ctes = analysis.GetCTEMap();
+	for (auto index : cte_indexes) {
+		ctes[index].everything_referenced = false;
+	}
+	analysis.VisitOperator(plan);
+
+	unordered_map<TableIndex, unordered_set<ProjectionIndex>> result;
+	for (auto index : cte_indexes) {
+		auto &columns = result[index];
+		for (auto &entry : ctes.at(index).column_references) {
+			columns.insert(entry.first.column_index);
+		}
+	}
+	return result;
+}
+
+void RemoveUnusedColumns::ReferenceCorrelatedColumns(const CorrelatedColumns &columns) {
+	for (auto &column : columns) {
+		column_references.emplace(column.binding, ReferencedColumn());
+	}
+}
+
+unique_ptr<Expression> RemoveUnusedColumns::VisitReplace(BoundSubqueryExpression &expr, unique_ptr<Expression> *) {
+	if (mode == RemoveUnusedColumnsMode::ANALYZE && expr.Subquery().plan) {
+		ReferenceCorrelatedColumns(expr.GetBinder()->correlated_columns);
+		RemoveUnusedColumns analysis(*this, true);
+		analysis.VisitOperator(expr.SubqueryMutable().plan);
+	}
+	return nullptr;
+}
+
+bool RemoveUnusedColumns::NeedsOutput(ColumnBinding binding, const Expression &expr) const {
+	return everything_referenced || column_references.find(binding) != column_references.end() ||
+	       (analyze_cte_demand && (ExpressionBarrier::Required(expr) || ExpressionBarrier::Contains(expr)));
 }
 
 unordered_map<TableIndex, MaterializedCTEInfo> &RemoveUnusedColumns::GetCTEMap() {
@@ -84,9 +132,8 @@ void RemoveUnusedColumns::GatherRecursiveDependencies(unique_ptr<LogicalOperator
                                                       unordered_set<ProjectionIndex> &recursive_dependencies) {
 	auto bindings = bottom->GetColumnBindings();
 
-	RemoveUnusedColumns analysis(optimizer);
+	RemoveUnusedColumns analysis(binder);
 	analysis.everything_referenced = false;
-	analysis.allow_missing_cte_references = true;
 	analysis.mode = RemoveUnusedColumnsMode::ANALYZE;
 	analysis.GetCTEMap().insert({cte_index, MaterializedCTEInfo()});
 	for (auto column_idx : required_columns) {
@@ -361,6 +408,12 @@ static void RemapPrunedProjectionMap(LogicalOperator &op, idx_t child_index,
 }
 
 void RemoveUnusedColumns::VisitPrunableChildren(LogicalOperator &op) {
+	if (mode == RemoveUnusedColumnsMode::ANALYZE) {
+		for (auto &child : op.children) {
+			VisitOperator(child);
+		}
+		return;
+	}
 	for (idx_t child_index = 0; child_index < op.children.size(); child_index++) {
 		auto old_child_bindings = op.children[child_index]->GetColumnBindings();
 		VisitOperator(op.children[child_index]);
@@ -614,7 +667,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			// Windows also pass through child columns, so retain the existing references.
 			for (idx_t i = 0; i < window.expressions.size(); i++) {
 				auto binding = ColumnBinding(window.window_index, ProjectionIndex(i));
-				if (everything_referenced || column_references.find(binding) != column_references.end()) {
+				if (NeedsOutput(binding, *window.expressions[i])) {
 					VisitExpression(&window.expressions[i]);
 				}
 			}
@@ -676,7 +729,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			}
 			for (idx_t i = 0; i < aggr.expressions.size(); i++) {
 				auto binding = ColumnBinding(aggr.aggregate_index, ProjectionIndex(i));
-				if (everything_referenced || column_references.find(binding) != column_references.end()) {
+				if (NeedsOutput(binding, *aggr.expressions[i])) {
 					remove.VisitExpression(&aggr.expressions[i]);
 				}
 			}
@@ -765,7 +818,15 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		}
 		break;
 	}
-	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
+		if (analyze) {
+			ReferenceCorrelatedColumns(op.Cast<LogicalDependentJoin>().correlated_columns);
+		}
+		break;
+	case LogicalOperatorType::LOGICAL_TRIGGER:
+		if (analyze) {
+			ReferenceCorrelatedColumns(op.Cast<LogicalTrigger>().correlated_columns);
+		}
 		break;
 	case LogicalOperatorType::LOGICAL_UNION: {
 		auto &setop = op.Cast<LogicalSetOperation>();
@@ -785,7 +846,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 					entries.push_back(column_idx);
 				}
 			}
-			if (entries.empty()) {
+			if (entries.empty() && !analyze_cte_demand) {
 				entries.emplace_back(0);
 			}
 			for (auto &child : op.children) {
@@ -879,7 +940,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			RemoveUnusedColumns remove(*this, false);
 			for (idx_t i = 0; i < proj.expressions.size(); i++) {
 				auto binding = ColumnBinding(proj.table_index, ProjectionIndex(i));
-				if (everything_referenced || column_references.find(binding) != column_references.end()) {
+				if (NeedsOutput(binding, *proj.expressions[i])) {
 					remove.VisitExpression(&proj.expressions[i]);
 				}
 			}
@@ -964,8 +1025,9 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		auto &cte = op.Cast<LogicalCTE>();
 		auto &cte_map_entry = cte_map_ref[cte.table_index];
 
-		// Gather all scans of this CTE in the query and mark them as expected readers of this CTE
-		GatherCTEScans(cte.table_index, *cte.children[1], cte_map_entry.expected_readers);
+		if (!analyze_cte_demand) {
+			GatherCTEScans(cte.table_index, *cte.children[1], cte_map_entry.expected_readers);
+		}
 		cte_map_entry.everything_referenced = false;
 		auto output_bindings = cte.GetColumnBindings();
 		bool has_output_references = false;
@@ -979,7 +1041,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		// A materialized CTE returns the RHS/continuation columns. If this pass is allowed to prune outputs and a
 		// parent registered explicit references to those columns, use them to prune the continuation. Respect
 		// everything_referenced barriers, e.g. DML operators that rely on a fixed child schema.
-		auto prune_rhs_outputs = !everything_referenced && has_output_references;
+		auto prune_rhs_outputs = !everything_referenced && (has_output_references || analyze_cte_demand);
 		RemoveUnusedColumns rhs_child_optimizer(*this, !prune_rhs_outputs);
 		if (prune_rhs_outputs) {
 			rhs_child_optimizer.column_references.reserve(column_references.size());
@@ -994,12 +1056,8 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			referenced_columns_in_rhs.insert(entry.first.column_index);
 		}
 
-		// If we have seen all readers of this CTE, and not all columns are referenced, we can prune the left-hand side
-		// of the CTE. However, if we have not seen all readers, we opt to not prune, because we might miss column
-		// references, resulting in incorrect query results.
-		auto have_seen_all_readers = cte_map_entry.expected_readers == cte_map_entry.seen_readers;
-		if (!have_seen_all_readers) {
-			// We did not traverse the entire plan. Something is wrong.
+		// Only the rewrite needs every reader. Analysis can skip subqueries in unused outputs.
+		if (!analyze && cte_map_entry.expected_readers != cte_map_entry.seen_readers) {
 			throw InternalException("CTE pruning did not traverse the entire plan. This is a bug in the optimizer.");
 		}
 
@@ -1022,7 +1080,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			remove.VisitOperator(cte.children[0]);
 			return;
 		}
-		if (referenced_columns_in_rhs.empty()) {
+		if (referenced_columns_in_rhs.empty() && !analyze_cte_demand) {
 			// If we have no columns selected just select the first column.
 			referenced_columns_in_rhs.emplace(0);
 		}
@@ -1090,13 +1148,18 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		auto &cte_map_ref = *cte_info_map;
 		auto it = cte_map_ref.find(cte_ref.cte_index);
 		if (it == cte_map_ref.end()) {
-			if (allow_missing_cte_references) {
+			if (analyze) {
 				break;
 			}
 			throw InternalException("Could not find CTE definition for CTE reference");
 		}
 		auto &cte_entry = it->second;
 		auto &referenced_columns = cte_entry.column_references;
+		if (analyze && everything_referenced) {
+			for (auto &binding : cte_ref.GetColumnBindings()) {
+				referenced_columns.emplace(binding, ReferencedColumn());
+			}
+		}
 
 		// Mark this CTE reference as a seen reader of the CTE
 		it->second.seen_readers.insert(cte_ref.table_index);
