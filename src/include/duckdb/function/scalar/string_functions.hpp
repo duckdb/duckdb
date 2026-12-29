@@ -340,7 +340,7 @@ struct RegexpMatchesFun {
 	static constexpr const char *Name = "regexp_matches";
 	static constexpr const char *Parameters = "string,regex\001string,regex,options";
 	static constexpr const char *Description = "Returns `true` if `string` contains the `regex`, `false` otherwise.\001Returns `true` if `string` contains the `regex`, `false` otherwise. A set of regex `options` can be set.";
-	static constexpr const char *Example = "regexp_matches('anabanana', '(an)*')\001regexp_matches('anaBANana', 'ban', 'i')";
+	static constexpr const char *Example = "regexp_matches('anabanana', '(an)*')\001regexp_matches('DuckDB', 'duck', 'i')";
 	static constexpr const char *Categories = "regex\001regex";
 
 	static ScalarFunctionSet GetFunctions();

@@ -382,7 +382,7 @@
                     {"name": "options"}
                 ],
                 "description": "Returns `true` if `string` contains the `regex`, `false` otherwise. A set of regex `options` can be set.",
-                "example": "regexp_matches('anaBANana', 'ban', 'i')",
+                "example": "regexp_matches('DuckDB', 'duck', 'i')",
                 "categories": ["regex"]
             }
         ],
