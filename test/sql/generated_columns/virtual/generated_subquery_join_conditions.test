@@ -1,0 +1,49 @@
+# name: test/sql/generated_columns/virtual/generated_subquery_join_conditions.test
+# description: Generated values in subqueries bound inside JOIN and MERGE conditions
+# group: [virtual]
+
+statement ok
+CREATE TABLE t(i INTEGER, g AS (i + 1));
+
+statement ok
+INSERT INTO t VALUES (1), (2);
+
+query II rowsort
+SELECT a.i, b.i FROM t a LEFT JOIN t b ON b.i < (SELECT max(g) FROM t WHERE i < 2);
+----
+1	1
+2	1
+
+query II rowsort
+SELECT a.i, b.i FROM t a LEFT JOIN t b
+ON b.i < (SELECT max(x.g) FROM t x WHERE x.i = a.i);
+----
+1	1
+2	1
+2	2
+
+query I
+SELECT a.i FROM t a SEMI JOIN t b ON a.i = b.i AND b.i < (SELECT max(g) FROM t WHERE i < 2);
+----
+1
+
+query I
+SELECT a.i FROM t a ANTI JOIN t b ON a.i = b.i AND b.i < (SELECT max(g) FROM t WHERE i < 2);
+----
+2
+
+query II rowsort
+SELECT a.i, b.i FROM t a ASOF LEFT JOIN t b ON a.i >= b.i AND b.i < (SELECT max(g) FROM t WHERE i < 2);
+----
+1	1
+2	1
+
+statement ok
+MERGE INTO t USING (VALUES (1), (2)) s(i) ON t.i = s.i AND s.i < (SELECT max(g) FROM t)
+WHEN NOT MATCHED THEN INSERT (i) VALUES (s.i);
+
+query I rowsort
+SELECT i FROM t;
+----
+1
+2
