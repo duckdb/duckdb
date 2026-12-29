@@ -1,0 +1,101 @@
+# name: test/sql/storage/compression/rle/rle_analyze_boundaries.test
+# description: Test that RLE analyze counts runs exactly, using tables that are one run apart
+# group: [rle]
+
+load {TEST_DIR}/rle_analyze_boundaries.db
+
+statement ok
+SET threads=1
+
+# RLE is only chosen if its (value, count) entries are smaller than the uncompressed data
+statement ok
+SET disabled_compression_methods='bitpacking,alp,alprd,roaring,chimp,patas'
+
+# 6000 rows: 3999 runs * 6 bytes < 24000 bytes, 4000 runs tie
+statement ok
+CREATE TABLE t_i32_win AS SELECT LEAST(i, 3998)::INTEGER AS v FROM range(6000) t(i)
+
+statement ok
+CREATE TABLE t_i32_tie AS SELECT LEAST(i, 3999)::INTEGER AS v FROM range(6000) t(i)
+
+# signed zeros are different runs - 5000 rows: 3999 runs * 10 bytes < 40000 bytes, 4000 runs tie
+statement ok
+CREATE TABLE t_dbl_win AS SELECT CASE WHEN i < 3999 AND i % 2 = 1 THEN 0e0::DOUBLE ELSE -0e0::DOUBLE END AS v FROM range(5000) t(i)
+
+statement ok
+CREATE TABLE t_dbl_tie AS SELECT CASE WHEN i < 4000 AND i % 2 = 0 THEN -0e0::DOUBLE ELSE 0e0::DOUBLE END AS v FROM range(5000) t(i)
+
+# the remaining tables have 99000 rows: 32999 runs * 3 bytes < 99000 bytes, 33000 runs tie
+
+# a run of exactly 65535 values
+statement ok
+CREATE TABLE t_max_run_win AS
+SELECT CASE WHEN i < 65535 THEN 0 WHEN i <= 98532 THEN i % 2 ELSE 0 END::TINYINT AS v
+FROM range(99000) t(i)
+
+statement ok
+CREATE TABLE t_max_run_tie AS
+SELECT CASE WHEN i < 65535 THEN 0 WHEN i <= 98533 THEN i % 2 ELSE 1 END::TINYINT AS v
+FROM range(99000) t(i)
+
+# a run of more than 65535 values
+statement ok
+CREATE TABLE t_split_run_win AS
+SELECT CASE WHEN i < 10 THEN 2 WHEN i < 65546 THEN 1 WHEN i <= 98541 THEN i % 2 ELSE 1 END::TINYINT AS v
+FROM range(99000) t(i)
+
+statement ok
+CREATE TABLE t_split_run_tie AS
+SELECT CASE WHEN i < 10 THEN 2 WHEN i < 65546 THEN 1 WHEN i <= 98542 THEN i % 2 ELSE 0 END::TINYINT AS v
+FROM range(99000) t(i)
+
+# a run of 65535 values that ends at a vector boundary
+statement ok
+CREATE TABLE t_aligned_run_win AS
+SELECT CASE WHEN i = 0 THEN 2 WHEN i < 65536 THEN 1 WHEN i <= 98532 THEN i % 2 ELSE 0 END::TINYINT AS v
+FROM range(99000) t(i)
+
+statement ok
+CREATE TABLE t_aligned_run_tie AS
+SELECT CASE WHEN i = 0 THEN 2 WHEN i < 65536 THEN 1 WHEN i <= 98533 THEN i % 2 ELSE 1 END::TINYINT AS v
+FROM range(99000) t(i)
+
+# vectors with only NULLs, some NULLs and no NULLs
+statement ok
+CREATE TABLE t_null_win AS
+SELECT CASE
+    WHEN i < 65535 THEN NULL
+    WHEN i < 65600 THEN CASE WHEN i > 65535 AND i % 5 = 0 THEN NULL ELSE 0 END
+    WHEN i < 65664 THEN NULL
+    WHEN i <= 98661 THEN i % 2
+    ELSE 1
+END::TINYINT AS v
+FROM range(99000) t(i)
+
+statement ok
+CREATE TABLE t_null_tie AS
+SELECT CASE
+    WHEN i < 65535 THEN NULL
+    WHEN i < 65600 THEN CASE WHEN i > 65535 AND i % 5 = 0 THEN NULL ELSE 0 END
+    WHEN i < 65664 THEN NULL
+    WHEN i <= 98662 THEN i % 2
+    ELSE 0
+END::TINYINT AS v
+FROM range(99000) t(i)
+
+statement ok
+CHECKPOINT
+
+foreach table t_i32 t_dbl t_max_run t_split_run t_aligned_run t_null
+
+query I
+SELECT DISTINCT compression FROM pragma_storage_info('${table}_win') WHERE segment_type <> 'VALIDITY' AND compression <> 'Constant'
+----
+RLE
+
+query I
+SELECT DISTINCT compression FROM pragma_storage_info('${table}_tie') WHERE segment_type <> 'VALIDITY' AND compression <> 'Constant'
+----
+Uncompressed
+
+endloop
