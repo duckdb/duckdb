@@ -120,9 +120,9 @@ SELECT count(*) FROM (SELECT * FROM range(16384) t(i) USING SAMPLE 10000 ROWS)
 10000
 
 query I
-SELECT count(*) FROM (SELECT * FROM range(20480) t(i) USING SAMPLE 10 PERCENT (reservoir, 42))
+SELECT count(*) FROM (SELECT * FROM range(20480) t(i) USING SAMPLE 80 PERCENT (reservoir, 42))
 ----
-2048
+16384
 
 # hash aggregates report progress while scanning a partition
 query I

@@ -15,11 +15,6 @@ SET max_execution_time = 500;
 
 # the list would have more than 2^32 elements: without an interrupt check the statement only fails after counting them
 statement error
-SELECT generate_series(c0, c1, c2) FROM (VALUES ('1970-01-01 00:00:00'::TIMESTAMPTZ, '2000-02-29 12:34:56.789012'::TIMESTAMPTZ, INTERVAL '1 microsecond')) t(c0, c1, c2);
-----
-Query exceeded maximum execution time
-
-statement error
 SELECT range(c0, c1, c2) FROM (VALUES ('2000-02-29 12:34:56.789012'::TIMESTAMPTZ, '1970-01-01 00:00:00'::TIMESTAMPTZ, INTERVAL '-1 microsecond')) t(c0, c1, c2);
 ----
 Query exceeded maximum execution time

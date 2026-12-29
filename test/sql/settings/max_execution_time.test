@@ -130,3 +130,15 @@ SELECT 42;
 
 statement ok
 SET max_execution_time=0;
+
+# The operation observes a short execution deadline.
+statement ok
+SET max_execution_time=25;
+
+statement error
+BEGIN; COMMIT; SELECT sleep_ms(3000);
+----
+Query exceeded maximum execution time
+
+statement ok
+RESET max_execution_time;

@@ -28,10 +28,10 @@ SET enable_fsst_vectors = true;
 foreach compression dictionary fsst
 
 query IIII
-SELECT count(*), count(DISTINCT s), min(length(s)), sum(length(s)) FROM (SELECT s, unnest(CASE WHEN i IN (0, 2048) THEN range(2100) ELSE [0] END)
+SELECT count(*), count(DISTINCT s), min(length(s)), sum(length(s)) FROM (SELECT s, unnest(CASE WHEN i IN (1000, 3000) THEN range(5000) ELSE [0] END)
 FROM db.{compression}_strs);
 ----
-8294	4096	102	863463
+14094	4096	102	1478760
 
 endloop
 

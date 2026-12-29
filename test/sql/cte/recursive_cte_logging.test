@@ -170,3 +170,121 @@ CALL enable_logging('PhysicalOperator');
 
 statement ok
 CALL truncate_duckdb_logs();
+
+# Distinct metrics separate useful insertions from rejected recursive duplicates.
+query II
+WITH RECURSIVE t(i) AS (
+	VALUES (1)
+	UNION
+	(
+		SELECT i + 1 FROM t WHERE i < 4
+		UNION ALL
+		SELECT i + 1 FROM t WHERE i < 4
+	)
+)
+SELECT count(*), max(i) FROM t;
+----
+4	4
+
+statement ok
+CALL disable_logging();
+
+query IIII
+SELECT info.distinct_grouping_work_ns::UBIGINT > 0,
+       info.distinct_candidate_rows::UBIGINT = 7,
+       info.distinct_inserted_rows::UBIGINT = 4,
+       info.distinct_duplicate_rows::UBIGINT = 3
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class = 'PhysicalRecursiveCTE' AND event = 'EpochSummary';
+----
+1	1	1	1
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# Key-delta metrics distinguish aggregate candidates from observable state changes.
+query II rowsort
+WITH RECURSIVE t(k, v) USING KEY (k, min(v)) AS (
+	VALUES (1, 5), (1, 6), (2, 10)
+	UNION
+	SELECT k, CASE k WHEN 1 THEN v + 1 ELSE v - 1 END
+	FROM t
+	WHERE (k = 1 AND v = 5) OR (k = 2 AND v = 10)
+)
+TABLE t;
+----
+1	5
+2	9
+
+statement ok
+CALL disable_logging();
+
+query IIIIIIIIIIIIIII
+SELECT info.key_delta_work_ns::UBIGINT > 0,
+       info.key_delta_candidate_rows::UBIGINT = 5,
+       info.key_delta_touched_keys::UBIGINT = 4,
+       info.key_delta_new_keys::UBIGINT = 2,
+       info.key_delta_changed_keys::UBIGINT = 1,
+       info.key_delta_unchanged_keys::UBIGINT = 1,
+	   info.key_preaggregation_work_ns::UBIGINT = 0,
+	   info.key_preaggregation_combine_work_ns::UBIGINT = 0,
+	   info.key_preaggregation_candidate_rows::UBIGINT = 0,
+	   info.key_preaggregation_groups::UBIGINT = 0,
+	   info.local_key_preaggregation_work_ns::UBIGINT = 0,
+	   info.local_key_preaggregation_candidate_rows::UBIGINT = 0,
+	   info.local_key_preaggregation_groups::UBIGINT = 0,
+	   info.local_key_preaggregation_states::UBIGINT = 0,
+	   info.local_key_preaggregation_residual_rows::UBIGINT = 0
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class = 'PhysicalRecursiveCTE' AND event = 'EpochSummary';
+----
+1	1	1	1	1	1	1	1	1	1	1	1	1	1	1
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# Duplicate-heavy epochs activate preaggregation after streaming at most the current frontier.
+# The bounded classifier can stream multiple sample batches, so validate the attribution invariant rather than an
+# exact local-versus-residual split that depends on vector layout.
+statement ok
+SET threads=1;
+
+query II
+WITH RECURSIVE t(k, v) USING KEY (k, min(v)) AS (
+	SELECT i, 3
+	FROM range(current_setting('standard_vector_size')::BIGINT) r(i), range(8) duplicates(_)
+	UNION
+	SELECT k, v - 1 FROM t, range(8) duplicates(_) WHERE v > 0
+)
+SELECT count(*) = current_setting('standard_vector_size')::BIGINT, max(v) FROM t;
+----
+1	0
+
+statement ok
+CALL disable_logging();
+
+query IIIIIIIIIIIII
+SELECT info.key_preaggregation_classification_work_ns::UBIGINT > 0,
+	   info.key_preaggregation_combine_work_ns::UBIGINT > 0,
+	   info.local_key_preaggregation_classification_work_ns::UBIGINT > 0,
+	   info.local_key_preaggregation_work_ns::UBIGINT > 0,
+	   info.local_key_preaggregation_candidate_rows::UBIGINT > 0,
+	   info.local_key_preaggregation_groups::UBIGINT > 0,
+	   info.local_key_preaggregation_groups::UBIGINT <= info.local_key_preaggregation_candidate_rows::UBIGINT,
+	   info.local_key_preaggregation_states::UBIGINT > 0,
+	   info.local_key_preaggregation_residual_rows::UBIGINT > 0,
+	   info.local_key_preaggregation_candidate_rows::UBIGINT +
+	       info.local_key_preaggregation_residual_rows::UBIGINT = info.key_delta_candidate_rows::UBIGINT,
+	   info.key_preaggregation_candidate_rows::UBIGINT <= info.local_key_preaggregation_residual_rows::UBIGINT,
+	   info.key_delta_candidate_rows::UBIGINT = current_setting('standard_vector_size')::UBIGINT * 32,
+	   info.key_delta_touched_keys::UBIGINT = current_setting('standard_vector_size')::UBIGINT * 4
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class = 'PhysicalRecursiveCTE' AND event = 'EpochSummary';
+----
+1	1	1	1	1	1	1	1	1	1	1	1	1

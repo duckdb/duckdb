@@ -11,3 +11,15 @@ query I
 SELECT len(generate_series(c0, c1, c2)) FROM (VALUES (TIMESTAMP '2021-03-14 02:30:00', TIMESTAMP '2021-03-14 02:30:00.003', INTERVAL '1 microsecond')) t(c0, c1, c2);
 ----
 3001
+
+# The operation observes a short execution deadline.
+statement ok
+SET max_execution_time=25;
+
+statement error
+SELECT generate_series(c0, c1, c2) FROM (VALUES (TIMESTAMP '2021-03-14 02:30:00', TIMESTAMP '2024-12-31 23:59:59.999999', INTERVAL '1 microsecond')) t(c0, c1, c2);
+----
+Query exceeded maximum execution time
+
+statement ok
+RESET max_execution_time;

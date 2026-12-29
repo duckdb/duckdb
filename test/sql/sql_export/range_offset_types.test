@@ -26,3 +26,37 @@ ORDER BY id
 6	6	6
 
 endloop
+
+# An offset of a different type must round trip through the SQL export.
+
+statement ok
+SET VARIABLE one_tinyint = 1::TINYINT;
+
+statement ok
+CREATE OR REPLACE TABLE range_keys AS SELECT id, k::BIGINT AS k FROM (VALUES (1, 1), (2, 2), (3, 2), (4, 4), (5, 7), (6, NULL)) t(id, k);
+
+query II
+SELECT id, sum(id) OVER (ORDER BY k RANGE BETWEEN getvariable('one_tinyint') PRECEDING AND getvariable('one_tinyint') FOLLOWING) FROM range_keys ORDER BY id
+----
+1	6
+2	6
+3	6
+4	4
+5	5
+6	6
+
+# The frame arithmetic binds at the maximum decimal width.
+
+statement ok
+CREATE TABLE range_decimal_39 AS SELECT id, k::DECIMAL(38,0) AS k, k::DECIMAL(38,2) AS s, 1::INTEGER AS i, 1::DECIMAL(38,0) AS d FROM (VALUES (1, 1), (2, 2), (3, 2), (4, 4), (5, 7), (6, NULL)) t(id, k);
+
+statement ok
+SET max_decimal_width=39;
+
+query TT
+EXPLAIN (SQL) SELECT sum(id) OVER (ORDER BY k RANGE BETWEEN 1 PRECEDING AND 2::BIGINT FOLLOWING) FROM range_decimal_39
+----
+sql	<REGEX>:.*RANGE BETWEEN CAST\(1 AS INTEGER\) PRECEDING AND CAST\(2 AS BIGINT\) FOLLOWING.*
+
+statement ok
+RESET max_decimal_width;

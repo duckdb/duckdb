@@ -7,7 +7,7 @@ require parquet
 require json
 
 # 40000 levels, arrays and objects with a single key alternating, built from the binary encoding as in
-# test/issues/general/test_26373.test
+# test/issues/general/test_26373.test_slow
 statement ok
 CREATE TABLE levels AS
 WITH RECURSIVE levels(depth, child_length, width) AS (

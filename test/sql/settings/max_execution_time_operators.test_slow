@@ -2,78 +2,6 @@
 # description: Test max_execution_time setting
 # group: [settings]
 
-# verify default is 0 (no limit)
-query I
-SELECT current_setting('max_execution_time')
-----
-0
-
-# set and verify
-statement ok
-SET max_execution_time=5000
-
-query I
-SELECT current_setting('max_execution_time')
-----
-5000
-
-# reset and verify
-statement ok
-RESET max_execution_time
-
-query I
-SELECT current_setting('max_execution_time')
-----
-0
-
-# test that setting appears in duckdb_settings()
-query III
-SELECT name, value, input_type FROM duckdb_settings() WHERE name = 'max_execution_time'
-----
-max_execution_time	0	BIGINT
-
-# set small value and verify it shows
-statement ok
-SET max_execution_time=100
-
-query III
-SELECT name, value, input_type FROM duckdb_settings() WHERE name = 'max_execution_time'
-----
-max_execution_time	100	BIGINT
-
-# test timeout triggers (50ms timeout on slow cross-product query)
-statement ok
-SET max_execution_time=50
-
-statement error
-SELECT COUNT(*) FROM range(100000000) t1, range(1000) t2
-----
-Query exceeded maximum execution time
-
-# increase timeout so RESET can succeed
-statement ok
-SET max_execution_time=5000
-
-# verify the increased timeout
-query I
-SELECT current_setting('max_execution_time')
-----
-5000
-
-# now reset should work fine
-statement ok
-RESET max_execution_time
-
-# verify reset worked
-query I
-SELECT current_setting('max_execution_time')
-----
-0
-
-# simple query succeeds with no timeout
-statement ok
-SELECT 1
-
 # Recursive CTE (tight loop in ExecuteRecursivePipelines)
 statement ok
 SET max_execution_time=100
@@ -200,35 +128,5 @@ SELECT current_setting('max_execution_time')
 ----
 0
 
-
-# very large values do not overflow the deadline
 statement ok
-SET max_execution_time=9223372036854775807;
-
-query I
-SELECT 42;
-----
-42
-
-statement ok
-SET max_execution_time=10000000000000;
-
-query I
-SELECT 42;
-----
-42
-
-statement ok
-SET max_execution_time=0;
-
-# a COMMIT doesn't disable the deadline of the statements after it in the same query string
-statement ok
-SET max_execution_time=500;
-
-statement error
-BEGIN; COMMIT; SELECT sleep_ms(3000);
-----
-Query exceeded maximum execution time
-
-statement ok
-SET max_execution_time=0;
+RESET max_execution_time;

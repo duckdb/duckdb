@@ -76,9 +76,3 @@ SELECT count(*) FROM duckdb_logs WHERE type = 'PhysicalOperator' AND message LIK
 
 statement ok
 CALL truncate_duckdb_logs();
-
-statement ok
-SET threads=4;
-
-statement ok
-CREATE TABLE rf_t AS SELECT (range % 2000000)::BIGINT k FROM range(8000000);

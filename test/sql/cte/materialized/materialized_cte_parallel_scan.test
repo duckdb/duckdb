@@ -53,11 +53,11 @@ endloop
 # Sparse producer chunks and a count-only consumer alongside an ordered consumer.
 query II
 WITH c AS MATERIALIZED (
-	SELECT i FROM range(32771) r(i) WHERE i % 97 = 0
+	SELECT i FROM range(32771) r(i) WHERE i % 7 = 0
 )
-SELECT (SELECT count(*) FROM c), (SELECT i FROM c ORDER BY i LIMIT 1 OFFSET 300);
+SELECT (SELECT count(*) FROM c), (SELECT i FROM c ORDER BY i LIMIT 1 OFFSET 4000);
 ----
-338	29100
+4682	28000
 
 # Each recursive epoch must start with fresh scan and local state.
 query II
