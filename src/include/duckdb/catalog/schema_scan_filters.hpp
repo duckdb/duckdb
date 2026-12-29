@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "duckdb/common/common.hpp"
+#include "duckdb/catalog/entry_scan_filters.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 
 namespace duckdb {
@@ -21,16 +21,16 @@ class Value;
 class SchemaScanFilters {
 public:
 	optional_ptr<const TableFilter> GetSchemaName() const {
-		return schema_name;
+		return filters.GetName();
 	}
 	optional_ptr<const TableFilter> GetSchemaOid() const {
-		return schema_oid;
+		return filters.GetOid();
 	}
 	void SetSchemaName(optional_ptr<const TableFilter> filter) {
-		schema_name = filter;
+		filters.SetName(filter);
 	}
 	void SetSchemaOid(optional_ptr<const TableFilter> filter) {
-		schema_oid = filter;
+		filters.SetOid(filter);
 	}
 
 	//! Whether the schema satisfies every filter present.
@@ -39,8 +39,7 @@ public:
 	static bool Satisfies(ClientContext &context, optional_ptr<const TableFilter> filter, const Value &value);
 
 private:
-	optional_ptr<const TableFilter> schema_name;
-	optional_ptr<const TableFilter> schema_oid;
+	EntryScanFilters filters;
 };
 
 } // namespace duckdb

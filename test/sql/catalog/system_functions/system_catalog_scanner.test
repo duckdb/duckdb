@@ -125,6 +125,13 @@ WHERE t.database_name = 'db1' AND c.column_name = 'i' ORDER BY t.table_name;
 t1
 t2
 
+# Keep schema and table predicates independent when the join also filters on schema_oid.
+query TT
+SELECT t.database_name, t.table_name FROM duckdb_tables() t JOIN duckdb_schemas() s ON t.schema_oid = s.oid
+WHERE s.database_name = 'db2' AND t.schema_name = 's2' AND t.table_name = 't2';
+----
+db2	t2
+
 # WITH ORDINALITY (pushdown skipped by the optimizer, still correct)
 query I
 SELECT table_name FROM duckdb_tables() WITH ORDINALITY WHERE schema_name = 's1' ORDER BY database_name, table_name;

@@ -45,6 +45,7 @@
 #include "duckdb/catalog/schema_scan_filters.hpp"
 #include "duckdb/catalog/entry_scan_filters.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/storage/database_size.hpp"
 #include "duckdb/main/settings/extensions.hpp"
@@ -1564,13 +1565,47 @@ bool SchemaScanFilters::Satisfies(ClientContext &context, optional_ptr<const Tab
 }
 
 bool SchemaScanFilters::Accepts(ClientContext &context, const SchemaCatalogEntry &schema) const {
-	return Satisfies(context, schema_name, Value(schema.name.GetIdentifierName())) &&
-	       Satisfies(context, schema_oid, Value::BIGINT(NumericCast<int64_t>(schema.oid)));
+	return filters.Accepts(context, schema);
+}
+
+struct EntryScanFilters::Evaluator {
+	Evaluator(ClientContext &context, const TableFilter &filter_p)
+	    : filter(ExpressionFilter::GetExpressionFilter(filter_p, "EntryScanFilters")),
+	      expression(filter.GetConstantEvaluationExpression()), executor(context, *expression) {
+	}
+
+	bool Accepts(const Value &value) {
+		return filter.EvaluateWithConstant(executor, value);
+	}
+
+	const ExpressionFilter &filter;
+	unique_ptr<Expression> expression;
+	ExpressionExecutor executor;
+};
+
+EntryScanFilters::EntryScanFilters() = default;
+EntryScanFilters::EntryScanFilters(EntryScanFilters &&) noexcept = default;
+EntryScanFilters::~EntryScanFilters() = default;
+
+void EntryScanFilters::SetName(optional_ptr<const TableFilter> filter) {
+	name = filter;
+	name_evaluator.reset();
+}
+
+void EntryScanFilters::SetOid(optional_ptr<const TableFilter> filter) {
+	oid = filter;
+	oid_evaluator.reset();
 }
 
 bool EntryScanFilters::Accepts(ClientContext &context, const CatalogEntry &entry) const {
-	return SchemaScanFilters::Satisfies(context, name, Value(entry.name.GetIdentifierName())) &&
-	       SchemaScanFilters::Satisfies(context, oid, Value::BIGINT(NumericCast<int64_t>(entry.oid)));
+	if (name && !name_evaluator) {
+		name_evaluator = make_uniq<Evaluator>(context, *name);
+	}
+	if (oid && !oid_evaluator) {
+		oid_evaluator = make_uniq<Evaluator>(context, *oid);
+	}
+	return (!name_evaluator || name_evaluator->Accepts(Value(entry.name.GetIdentifierName()))) &&
+	       (!oid_evaluator || oid_evaluator->Accepts(Value::BIGINT(NumericCast<int64_t>(entry.oid))));
 }
 
 vector<reference<SchemaCatalogEntry>> Catalog::GetSchemasForScan(ClientContext &context,
