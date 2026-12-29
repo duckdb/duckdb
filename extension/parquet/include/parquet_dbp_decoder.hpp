@@ -67,8 +67,7 @@ public:
 		if (miniblock_offset > number_of_values_in_a_miniblock) {
 			throw InvalidInputException("Parquet file has invalid miniblocks for DELTA_BINARY_PACKED");
 		}
-		auto data = make_unsafe_uniq_array<int64_t>(number_of_values_in_a_miniblock);
-		GetBatchInternal<int64_t>(data_ptr_cast(data.get()), number_of_values_in_a_miniblock - miniblock_offset);
+		GetBatchInternal<int64_t, true>(nullptr, number_of_values_in_a_miniblock - miniblock_offset);
 		D_ASSERT(miniblock_offset == number_of_values_in_a_miniblock);
 	}
 
@@ -106,6 +105,9 @@ private:
 			is_first_value = false;
 		}
 
+		constexpr bool is_exact_int = std::is_same<T, int32_t>::value || std::is_same<T, int64_t>::value ||
+		                              std::is_same<T, uint32_t>::value || std::is_same<T, uint64_t>::value;
+
 		while (target_values_offset < batch_size) {
 			// Copy over any remaining data
 			const idx_t next = MinValue(batch_size - target_values_offset, unpacked_data_count - unpacked_data_offset);
@@ -114,8 +116,7 @@ private:
 				const auto delta = static_cast<uint64_t>(min_delta);
 				const auto unpacked = unpacked_data + unpacked_data_offset;
 				idx_t i = 0;
-				if constexpr (!SKIP_READ && (std::is_same<T, int32_t>::value || std::is_same<T, int64_t>::value ||
-				                             std::is_same<T, uint32_t>::value || std::is_same<T, uint64_t>::value)) {
+				if constexpr (!SKIP_READ && is_exact_int) {
 					// Sum both pairs of deltas independently before adding the preceding value.
 					for (; i + 4 <= next; i += 4) {
 						const auto values = unpacked + i;
@@ -163,12 +164,45 @@ private:
 				}
 			}
 
-			// Unpack up to 128 values within this miniblock. Only read the groups needed by this request,
-			// preserving the final partial miniblock's padding and Finalize() behavior.
 			const auto widths = buffer_.GetPtrAt(list_of_bitwidths_relative_offset);
 			const auto width = Load<bitpacking_width_t>(widths + miniblock_index);
-			const auto group_size = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 			const auto remaining = batch_size - target_values_offset;
+			if (width == 0) {
+				// All residuals are zero: generate or skip the arithmetic run without unpacking.
+				const auto next = MinValue(remaining, number_of_values_in_a_miniblock - miniblock_offset);
+				const auto delta = static_cast<uint64_t>(min_delta);
+				if constexpr (is_exact_int) {
+					using U = typename std::make_unsigned<T>::type;
+					const auto base = static_cast<U>(previous_value);
+					const auto step = static_cast<U>(delta);
+					if constexpr (!SKIP_READ) {
+						auto *output = target_values + target_values_offset;
+						auto current = base;
+						for (idx_t i = 0; i < next; i++) {
+							current += step;
+							output[i] = static_cast<T>(current);
+						}
+					}
+					previous_value = static_cast<int64_t>(static_cast<T>(base + static_cast<U>(next) * step));
+				} else {
+					auto previous = previous_value;
+					for (idx_t i = 0; i < next; i++) {
+						auto current_value = static_cast<T>(static_cast<uint64_t>(previous) + delta);
+						if constexpr (!SKIP_READ) {
+							target_values[target_values_offset + i] = current_value;
+						}
+						previous = static_cast<int64_t>(current_value);
+					}
+					previous_value = previous;
+				}
+				miniblock_offset += next;
+				target_values_offset += next;
+				continue;
+			}
+
+			// Unpack up to 128 values within this miniblock. Only read the groups needed by this request,
+			// preserving the final partial miniblock's padding and Finalize() behavior.
+			const auto group_size = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 			const auto max_count =
 			    MinValue<idx_t>(UNPACKED_CAPACITY, ((remaining + group_size - 1) / group_size) * group_size);
 			unpacked_data_count = MinValue(max_count, number_of_values_in_a_miniblock - miniblock_offset);

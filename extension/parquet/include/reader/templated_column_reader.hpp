@@ -75,6 +75,10 @@ public:
 	bool SupportsDirectFilter() const override {
 		return true;
 	}
+
+	bool SupportsDirectPlainDecode() const override {
+		return VALUE_CONVERSION::PlainConstantSize() == sizeof(VALUE_TYPE);
+	}
 };
 
 template <class PARQUET_PHYSICAL_TYPE, class DUCKDB_PHYSICAL_TYPE,

@@ -241,6 +241,10 @@ protected:
 	virtual bool SupportsDirectSelect() const {
 		return false;
 	}
+	//! Whether PLAIN-encoded bytes have the exact same layout as the result FlatVector.
+	virtual bool SupportsDirectPlainDecode() const {
+		return false;
+	}
 	void DirectFilter(ColumnReaderInput &input, Vector &result, const TableFilter &filter,
 	                  TableFilterState &filter_state, SelectionVector &sel, idx_t &approved_tuple_count);
 	void DirectSelect(ColumnReaderInput &input, Vector &result, const SelectionVector &sel, idx_t approved_tuple_count);
