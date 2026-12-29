@@ -632,9 +632,6 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		if (is_document) {
 			// a function can bind differently under an alias list
 			empty_ref.column_name_alias = result->bound_aliases;
-		} else {
-			// the names below come from a binding without the alias list: a document of the copy binds the same way
-			result->bound_aliases.clear();
 		}
 		TableFunctionBindInput input(result->parameters, result->named_parameters, result->input_table_types,
 		                             result->input_table_names, function.function_info.get(), nullptr, result->function,
@@ -648,8 +645,10 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		bind_data = function.bind(context, input, bind_return_types, bind_names);
 		// a plan written by an older version does not hold the names of its first binding
 		auto check_names = is_document && !result->bound_names.empty();
-		auto saved_names = std::move(result->bound_names);
-		result->bound_names = bind_names;
+		auto saved_names = result->bound_names;
+		if (is_document) {
+			result->bound_names = bind_names;
+		}
 		if (result->ordinality_idx.IsValid()) {
 			// checked for every reader: the position becomes an iterator offset
 			if (result->ordinality_idx.GetIndex() > bind_return_types.size()) {
