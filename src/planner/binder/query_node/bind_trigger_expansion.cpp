@@ -22,6 +22,7 @@
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/trigger_transition.hpp"
@@ -183,6 +184,13 @@ public:
 		auto scan = scans.find(ref.Binding().table_index);
 		if (scan != scans.end()) {
 			scan->second.get()[ref.Binding().column_index.GetIndex()] = true;
+		}
+		return nullptr;
+	}
+
+	unique_ptr<Expression> VisitReplace(BoundSubqueryExpression &expr, unique_ptr<Expression> *) override {
+		if (expr.Subquery().plan) {
+			VisitOperator(*expr.Subquery().plan);
 		}
 		return nullptr;
 	}
