@@ -1037,5 +1037,15 @@ TEST_CASE("StringVector avoids allocating a StringHeap for inlined strings", "[l
 		Vector null_buf_empty(LogicalType::VARCHAR, nullptr);
 		StringVector::EmptyString(null_buf_empty, inlined.size());
 		REQUIRE(null_buf_empty.GetBufferRef().get() != nullptr);
+
+#ifndef DUCKDB_CRASH_ON_ASSERT
+		// inlined strings are rejected too when the vector has another type of buffer
+		SelectionVector sel(1, 1);
+		Vector dictionary(vec, sel, 1);
+		auto wrong_buffer = Catch::Contains("does NOT have a string buffer");
+		REQUIRE_THROWS_WITH(StringVector::AddString(dictionary, inlined), wrong_buffer);
+		REQUIRE_THROWS_WITH(StringVector::AddString(dictionary, string_t(inlined)), wrong_buffer);
+		REQUIRE_THROWS_WITH(StringVector::EmptyString(dictionary, inlined.size()), wrong_buffer);
+#endif
 	}
 }
