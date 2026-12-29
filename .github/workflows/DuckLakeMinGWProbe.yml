@@ -28,9 +28,16 @@ permissions:
 
 jobs:
   runtime-inventory:
+    name: Rtools${{ matrix.rtools }} runtime inventory
     if: github.repository == 'duckdb/duckdb'
     runs-on: namespace-profile-windows-x64
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        rtools: ['42', '45']
+    env:
+      RTOOLS_TARGET_ROOT: C:/rtools${{ matrix.rtools }}/x86_64-w64-mingw32.static.posix
     steps:
       - name: Checkout PR head
         uses: actions/checkout@v6
@@ -43,12 +50,12 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Setup original Rtools toolchain
+      - name: Setup Rtools${{ matrix.rtools }} toolchain
         uses: r-lib/actions/setup-r@d3c5be51b12e724e68f33216ca3c148b66d5f0b6
         with:
           r-version: devel
           update-rtools: true
-          rtools-version: '42'
+          rtools-version: ${{ matrix.rtools }}
 
       - name: Inspect compiler and runtime library selection
         run: python scripts/ci/rtools_runtime_inventory.py
@@ -57,7 +64,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: rtools42-runtime-inventory
+          name: rtools${{ matrix.rtools }}-runtime-inventory
           retention-days: 7
           path: runtime-inventory/
 

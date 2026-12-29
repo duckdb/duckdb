@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Inventory how stock Rtools42 selects its pthread runtime on Windows CI.
+"""Inventory how an Rtools installation selects its pthread runtime on Windows CI.
 
-The goal is to establish which pthread runtime the shipped Rtools42 GCC driver
+The goal is to establish which pthread runtime the selected Rtools GCC driver
 picks and whether its own matching import/static libraries and runtime DLLs are
 present. This records facts only, it never concludes that an arbitrary MSYS2 DLL
 is ABI-compatible, and it never compiles or links anything (driver calls use
@@ -14,7 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-# Fixed stock location, overridable only for troubleshooting a different install.
+# Default to Rtools42, CI selects each installation through RTOOLS_TARGET_ROOT.
 DEFAULT_ROOT = "C:/rtools42/x86_64-w64-mingw32.static.posix"
 LIBGCC_RUNTIME_DLL = "libgcc_s_seh-1.dll"  # typos:ignore
 
@@ -36,7 +36,14 @@ FILE_NAME_QUERIES = [
 RUNTIME_DLL_NAMES = {"libwinpthread-1.dll", "libstdc++-6.dll", LIBGCC_RUNTIME_DLL, "libgcc_s_dw2-1.dll"}
 
 # WINPTHREAD-related macros worth surfacing from the preprocessor dump.
-PTHREAD_MACRO_NAMES = {"_REENTRANT", "__MINGW32__", "__MINGW64__"}
+PTHREAD_MACRO_NAMES = {
+    "_REENTRANT",
+    "__MINGW32__",
+    "__MINGW64__",
+    "__GTHREADS",
+    "_GLIBCXX_HAS_GTHREADS",
+    "_GLIBCXX_USE_PTHREAD_RWLOCK_T",
+}
 
 
 def run(command, log, timeout=120):
@@ -88,7 +95,7 @@ def main():
     summary = {"root": str(root), "compiler": str(gxx), "ar": str(ar)}
     try:
         if not gxx.is_file():
-            raise FileNotFoundError(f"Rtools42 compiler not found at {gxx}")
+            raise FileNotFoundError(f"Rtools compiler not found at {gxx}")
         summary["compiler_present"] = True
 
         version_file = root / ".version"
@@ -114,6 +121,11 @@ def main():
             if key in ("dumpmachine", "dumpfullversion"):
                 summary[key] = output.strip()
                 print(f"{key}: {summary[key]}", flush=True)
+            if key == "verbose":
+                for line in output.splitlines():
+                    if line.startswith("Thread model:"):
+                        summary["thread_model"] = line.split(":", 1)[1].strip()
+                        print(line, flush=True)
         summary["version_first_line"] = (
             (out / "query-version.log").read_text(encoding="utf8", errors="replace").splitlines()[0].strip()
         )
@@ -140,7 +152,9 @@ def main():
         # import library, so inspect rather than assume it is a static archive.
         summary["archive_members"] = {}
         if ar.is_file():
-            for name in ("libwinpthread.a", "libpthread.a", "libstdc++.a"):
+            for name in FILE_NAME_QUERIES:
+                if not name.endswith(".a"):
+                    continue
                 info = summary["file_names"].get(name, {})
                 if info.get("exists"):
                     safe = name.replace(".", "_").replace("+", "x")
@@ -175,7 +189,7 @@ def main():
 
         # Preprocessor-only macro inventory: no object or binary is produced.
         code, output = run(
-            [gxx, "-dM", "-E", "-x", "c++", "-include", "pthread.h", "-"],
+            [gxx, "-std=c++17", "-dM", "-E", "-x", "c++", "-include", "pthread.h", "-include", "shared_mutex", "-"],
             out / "macros.log",
             timeout=60,
         )
