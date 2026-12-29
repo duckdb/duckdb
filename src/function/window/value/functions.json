@@ -3,7 +3,7 @@
         "name": "first_value",
         "parameters": "expr",
         "description": "The first value of expr in the frame. Can IGNORE or RESPECT NULLS.",
-        "example": "FIRST_VALUE(athlete) OVER (PARTITION BY event ORDER BY points) AS gold",
+        "example": "first_value(c_name) OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)",
         "categories": "",
 
         "type": "window_function"
@@ -12,7 +12,7 @@
     "name": "last_value",
         "parameters": "expr",
         "description": "The last value of expr in the frame. Can IGNORE or RESPECT NULLS.",
-        "example": "LAST_VALUE(athlete) OVER (PARTITION BY event ORDER BY points) AS bottom",
+        "example": "last_value(c_name) OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)",
         "categories": "",
 
         "type": "window_function"
@@ -21,7 +21,7 @@
         "name": "nth_value",
         "parameters": "expr,n",
         "description": "The nth value of expr in the frame. Can IGNORE or RESPECT NULLS.",
-        "example": "NTH_VALUE(athlete, 2) OVER (PARTITION BY event ORDER BY points) AS silver",
+        "example": "nth_value(c_name, 2) OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)",
         "categories": "",
 
         "type": "window_function"
@@ -30,7 +30,7 @@
         "name": "lead",
         "parameters": "col,offset,default",
         "description": "The value of expr n rows after the current row, or the default. Can IGNORE or RESPECT NULLS.",
-        "example": "LEAD(athlete, 1, NULL) OVER (PARTITION BY event ORDER BY points) AS victorious_over",
+        "example": "lead(o_totalprice, 1, 0) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)",
         "categories": "",
         "extra_functions": ["static WindowFunction GetTypedFunction(const LogicalType &type, idx_t nargs);"],
         "type": "window_function"
@@ -39,7 +39,7 @@
         "name": "lag",
         "parameters": "col,offset,default",
         "description": "The value of expr n rows after the current row, or the default. Can IGNORE or RESPECT NULLS.",
-        "example": "LAG(athlete, 1, NULL) OVER (PARTITION BY event ORDER BY points) AS defeated_by",
+        "example": "lag(o_totalprice, 1, 0) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)",
         "categories": "",
 
         "type": "window_function"
@@ -48,7 +48,7 @@
         "name": "fill",
         "parameters": "expr",
         "description": "Fill in missing values using linear interpolation with ORDER BY as the X-axis.",
-        "example": "FILL(usage) OVER (PARTITION BY customer ORDER BY date)",
+        "example": "fill(CASE WHEN o_orderpriority <> '1-URGENT' THEN o_totalprice END) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)",
         "categories": "",
 
         "type": "window_function"

@@ -214,6 +214,7 @@ private:
 				auto inserted =
 				    producer_properties.emplace(op.Cast<LogicalMaterializedCTE>().table_index, child_properties);
 				D_ASSERT(inserted.second);
+				(void)inserted;
 			}
 			properties.Combine(child_properties);
 		}
@@ -254,6 +255,7 @@ private:
 		CTEContext context(cte, recursive_depth);
 		auto inserted = active_ctes.emplace(cte.table_index, context);
 		D_ASSERT(inserted.second);
+		(void)inserted;
 		Visit(cte.children[1], nullptr);
 		auto &producer = producer_properties.at(cte.table_index);
 		unique_ptr<Expression> restriction;

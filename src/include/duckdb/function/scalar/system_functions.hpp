@@ -11,7 +11,8 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
 
 namespace duckdb {
 
@@ -109,7 +110,7 @@ struct ParseLogMessage {
 	static constexpr const char *Name = "parse_duckdb_log_message";
 	static constexpr const char *Parameters = "type,message";
 	static constexpr const char *Description = "Parse the message into the expected logical type";
-	static constexpr const char *Example = "parse_duckdb_log_message('FileSystem', log_message)";
+	static constexpr const char *Example = "parse_duckdb_log_message('FileSystem', '{\"fs\":\"LocalFileSystem\",\"path\":\"data.csv\",\"op\":\"OPEN\"}')";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();

@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -17,7 +19,7 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
@@ -122,6 +124,7 @@ public:
 		get_bind_info = MultiFileGetBindInfo;
 		projection_pushdown = true;
 		pushdown_complex_filter = MultiFileComplexFilterPushdown;
+		copy_pushdown = MultiFileCopyPushdown;
 		get_partition_info = MultiFileGetPartitionInfo;
 		get_virtual_columns = MultiFileGetVirtualColumns;
 		get_metrics = MultiFileGetMetrics;
@@ -1472,6 +1475,16 @@ public:
 			data.file_list = std::move(new_list);
 			MultiFileReader::PruneReaders(data, *data.file_list);
 		}
+	}
+
+	static void MultiFileCopyPushdown(const LogicalGet &source, LogicalGet &copy) {
+		if (!source.extra_info.total_files.IsValid()) {
+			return;
+		}
+		// the files the consumed file filters left: binding again lists every file, and the filters are gone
+		auto &data = copy.bind_data.write().Cast<MultiFileBindData>();
+		data.file_list = source.bind_data->Cast<MultiFileBindData>().file_list->Copy();
+		MultiFileReader::PruneReaders(data, *data.file_list);
 	}
 
 	static BindInfo MultiFileGetBindInfo(TableFunctionGetBindInfoInput &input) {

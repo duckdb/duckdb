@@ -13,6 +13,8 @@
 
 namespace duckdb {
 
+struct AggregateInputData;
+
 struct AggregateSortKeyHelpers {
 	template <class STATE, class OP, OrderType ORDER_TYPE = OrderType::ASCENDING, bool IGNORE_NULLS = true>
 	static void UnaryUpdate(Vector inputs[], AggregateInputData &input_data, idx_t input_count, Vector &state_vector,
