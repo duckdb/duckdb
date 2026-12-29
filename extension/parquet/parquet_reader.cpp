@@ -1987,7 +1987,9 @@ FilterPropagateResult ParquetReader::CheckRowGroupFilterStatistics(ClientContext
 	auto stats = column_reader.Stats(group_index, group.columns);
 	if (stats) {
 		bool has_min_max = false;
-		if (!is_generated_column) {
+		// the bounds of a column with an unrecognized logical type must be ignored, so it takes the unknown
+		// statistics from column_reader.Stats() and not the NaN-aware path below
+		if (!is_generated_column && !column_reader.Schema().unrecognized_logical_type) {
 			has_min_max = group.columns[schema_column_index].meta_data.statistics.__isset.min_value &&
 			              group.columns[schema_column_index].meta_data.statistics.__isset.max_value;
 		}
