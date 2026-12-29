@@ -23,6 +23,8 @@ struct RecursiveCTEDistinctPartition {
 RecursiveCTEUnionState::RecursiveCTEUnionState(ClientContext &context, const PhysicalRecursiveCTE &op)
     : RecursiveCTEState(context, op), intermediate_table(context, op.GetTypes()),
       temporary_memory_state(TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext())) {
+	// The anchor runs before the first declaration, so hold no reservation until then
+	temporary_memory_state->SetZero();
 	// like the working table, so the iterations alternating between them never copy shared large list children
 	intermediate_table.EnableSharedListChildren();
 	if (!op.UnionAll()) {
