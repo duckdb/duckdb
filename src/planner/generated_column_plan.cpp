@@ -163,7 +163,9 @@ static void ProjectGeneratedColumns(Binder &binder, unique_ptr<LogicalOperator> 
 			D_ASSERT(plan.levels[id] == depth && plan.definitions[id]);
 			expressions.push_back(plan.TakeDefinition(id, request));
 		}
-		layers.push_back(make_uniq<LogicalProjection>(output_index, std::move(expressions)));
+		auto layer = make_uniq<LogicalProjection>(output_index, std::move(expressions));
+		layer->is_generated_column_projection = true;
+		layers.push_back(std::move(layer));
 		outputs = std::move(inputs);
 		output_index = input_index;
 	}

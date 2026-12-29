@@ -45,6 +45,12 @@
         "id": 201,
         "name": "expressions",
         "type": "vector<Expression*>"
+      },
+      {
+        "id": 202,
+        "name": "is_generated_column_projection",
+        "type": "bool",
+        "version": "v2.1.0"
       }
     ],
     "constructor": [

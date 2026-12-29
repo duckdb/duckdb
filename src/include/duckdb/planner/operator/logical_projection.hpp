@@ -24,6 +24,8 @@ public:
 	LogicalProjection(TableIndex table_index, vector<unique_ptr<Expression>> select_list);
 
 	TableIndex table_index;
+	//! Evaluates generated values for a native table scan.
+	bool is_generated_column_projection = false;
 
 public:
 	//! Projects every column of the child unchanged

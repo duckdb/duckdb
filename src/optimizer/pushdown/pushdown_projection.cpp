@@ -1,3 +1,4 @@
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -7,6 +8,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -17,11 +19,35 @@ namespace duckdb {
 
 enum class ProjectionFilterAction : uint8_t { KEEP, SPLIT, PUSH, REWRITE };
 
+static bool CanSplitThrowingFilter(LogicalProjection &proj) {
+	auto &child = *proj.children[0];
+	if (child.type != LogicalOperatorType::LOGICAL_GET) {
+		return false;
+	}
+	auto &get = child.Cast<LogicalGet>();
+	auto table = get.GetTable();
+	if (!table || !table->IsDuckTable() || !get.SupportsFilterPushdown()) {
+		return false;
+	}
+	bool has_computation = false;
+	for (auto &expr : proj.expressions) {
+		if (expr->IsVolatile() || ExpressionBarrier::Contains(*expr) || CMUtils::CompressesInput(*expr)) {
+			return false;
+		}
+		has_computation |= expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF;
+	}
+	return has_computation;
+}
+
 static ProjectionFilterAction ClassifyProjectionFilter(Optimizer &optimizer, LogicalProjection &proj,
                                                        const FilterPushdown::Filter &filter,
-                                                       FilterPushdown::ProjectionMode mode) {
+                                                       FilterPushdown::ProjectionMode mode, bool has_siblings) {
 	auto &expr = *filter.filter;
-	if (!filter.has_barrier && expr.CanThrow()) {
+	const bool throwing = !filter.has_barrier && expr.CanThrow();
+	// Moving a fallible predicate must not cross a sibling that could guard it.
+	if (throwing &&
+	    (!proj.is_generated_column_projection || has_siblings || expr.IsVolatile() || filter.bindings.empty() ||
+	     mode == FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS)) {
 		return ProjectionFilterAction::KEEP;
 	}
 	bool keep = false;
@@ -37,6 +63,9 @@ static ProjectionFilterAction ClassifyProjectionFilter(Optimizer &optimizer, Log
 	});
 	if (keep) {
 		return ProjectionFilterAction::KEEP;
+	}
+	if (throwing) {
+		return !computed && CanSplitThrowingFilter(proj) ? ProjectionFilterAction::SPLIT : ProjectionFilterAction::KEEP;
 	}
 	if (!computed) {
 		return ProjectionFilterAction::PUSH;
@@ -138,14 +167,25 @@ unique_ptr<LogicalOperator> FilterPushdown::SplitProjection(unique_ptr<LogicalOp
 		CollectReferencedProjections(proj, *expr, referenced_projections);
 	}
 	bool all_projections_referenced = true;
-	for (auto referenced : referenced_projections) {
-		if (!referenced) {
-			all_projections_referenced = false;
-			break;
-		}
+	bool needs_lower_projection = false;
+	for (idx_t i = 0; i < proj.expressions.size(); i++) {
+		all_projections_referenced &= referenced_projections[i];
+		needs_lower_projection |=
+		    referenced_projections[i] && proj.expressions[i]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF;
 	}
 	if (all_projections_referenced) {
 		return AddLogicalFilter(std::move(op), std::move(split_expressions));
+	}
+
+	if (!needs_lower_projection) {
+		// The split has no computations below the filter. Rebind directly to the child.
+		for (auto &expr : split_expressions) {
+			expr = ReplaceProjectionBindings(proj, std::move(expr));
+		}
+		auto pushdown = CreateChildPushdown();
+		auto filtered_child = AddLogicalFilter(std::move(proj.children[0]), std::move(split_expressions));
+		proj.children[0] = pushdown.Rewrite(std::move(filtered_child));
+		return op;
 	}
 
 	const auto lower_table_index = optimizer.binder.GenerateTableIndex();
@@ -191,7 +231,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownProjection(unique_ptr<Logica
 	// A barrier cannot pass a filter that stays above the scan.
 	bool hold_back_barriers = false;
 	for (auto &filter : filters) {
-		auto action = ClassifyProjectionFilter(optimizer, proj, *filter, projection_mode);
+		auto action = ClassifyProjectionFilter(optimizer, proj, *filter, projection_mode, filters.size() > 1);
 		if (!filter->has_barrier &&
 		    (action == ProjectionFilterAction::KEEP || action == ProjectionFilterAction::SPLIT)) {
 			hold_back_barriers = true;
