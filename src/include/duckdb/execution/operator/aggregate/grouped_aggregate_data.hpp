@@ -10,7 +10,7 @@
 
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/execution/expression_executor.hpp"
-#include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/aggregate_function_decl.hpp"
 #include "duckdb/parser/group_by_node.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 
