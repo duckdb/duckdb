@@ -70,6 +70,7 @@ void RadixHTContribution::Clear() {
 		partitions.clear();
 	}
 	exported_bytes = 0;
+	largest_exported_partition = 0;
 	indexed_groups = 0;
 	if (error.HasError()) {
 		error.Throw();
@@ -117,7 +118,9 @@ void RadixHTContribution::Export(ClientContext &context, const AggregateStateSpi
 			}
 			idx_t new_size = 0;
 			for (idx_t child = 0; child < fanout; child++) {
-				new_size += bucket[i * fanout + child].front()->SizeInBytes();
+				const auto slot_size = bucket[i * fanout + child].front()->SizeInBytes();
+				new_size += slot_size;
+				largest_exported_partition = MaxValue(largest_exported_partition, slot_size);
 			}
 			exported_bytes += new_size - previous_size;
 		}

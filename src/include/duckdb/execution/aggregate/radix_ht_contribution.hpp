@@ -45,6 +45,8 @@ public:
 
 	//! Bytes exported by this local contribution.
 	idx_t exported_bytes = 0;
+	//! The bytes of the largest partition this contribution exported
+	idx_t largest_exported_partition = 0;
 
 private:
 	//! Groups indexed by the last table appended to this contribution.

@@ -89,6 +89,8 @@ public:
 	atomic<idx_t> total_row_size {0};
 	//! State bytes all threads exported
 	atomic<idx_t> total_exported_size {0};
+	//! Sum of each thread's largest exported partition, which bounds any partition's exported bytes
+	atomic<idx_t> exported_partition_bound {0};
 	//! Threads that are sinking and have not combined yet
 	atomic<idx_t> live_sinkers {0};
 

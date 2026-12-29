@@ -80,6 +80,8 @@ public:
 	static constexpr idx_t AGGREGATE_STATE_PRESSURE_DIVISOR = 2;
 	//! Estimated memory amplification when importing exported states
 	static constexpr idx_t EXPORTED_STATE_MEMORY_MULTIPLIER = 3;
+	//! Multiple of the average exported partition beyond which a partition counts as skewed
+	static constexpr idx_t EXPORTED_PARTITION_SKEW_FACTOR = 2;
 
 	//! Minimum amount of data to combine and scan per thread in the Source phase
 	static constexpr idx_t MINIMUM_SOURCE_BYTES_PER_THREAD = 262144;

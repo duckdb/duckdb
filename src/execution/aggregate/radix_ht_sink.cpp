@@ -172,6 +172,7 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	gstate.total_arena_step = 0;
 	gstate.total_row_size = 0;
 	gstate.total_exported_size = 0;
+	gstate.exported_partition_bound = 0;
 	gstate.live_sinkers = 0;
 	gstate.partitions.clear();
 	gstate.finalize_done = 0;
@@ -268,8 +269,10 @@ static void ExportLocalData(ClientContext &context, RadixHTGlobalSinkState &gsta
 	const auto sink_bits = gstate.config.GetRadixBits();
 	const auto wide_bits = gstate.exported_radix_bits.load();
 	const auto exported_before = data.exported_bytes;
+	const auto largest_before = data.largest_exported_partition;
 	data.Export(context, *gstate.spill_plan, batch_size, wide_bits <= sink_bits + 1 ? wide_bits : sink_bits);
 	gstate.total_exported_size += data.exported_bytes - exported_before;
+	gstate.exported_partition_bound += data.largest_exported_partition - largest_before;
 }
 
 // The states in this thread's arena. Abandons clear the table count, so count the materialized plus the native ones.
@@ -585,7 +588,7 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	lstate.combined_group_count = ht.Count();
 	lstate.DetachData();
 	// The finalize copies the retained arenas while they are live, so keep this arena only if
-	// the retained ones, counted twice for that copy, leave room for it
+	// the retained ones, counted twice for that copy, leave room for it and for the largest partition's imports
 	const auto combine_arena = ht.GetAggregateAllocator()->AllocationSize();
 	if (gstate.spill_plan && combine_arena != 0) {
 		// The source copies the states of one vector of groups per thread into its results
@@ -596,10 +599,18 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 		const auto can_export = BufferManager::GetBufferManager(context.client).HasTemporaryDirectory();
 		// No chunk follows a combine, so the budget leaves out this thread's step
 		const auto budget = gstate.ArenaBudget(lstate.counted_arena_step, true);
+		// The finalize runs fewer partitions at once to fit even ones, so only a skewed partition needs this room
+		const auto bits = MaxValue(gstate.config.GetRadixBits(), gstate.exported_radix_bits.load());
+		const auto even_partition = RadixHTConfig::EXPORTED_PARTITION_SKEW_FACTOR * gstate.total_exported_size.load() /
+		                            RadixPartitioning::NumberOfPartitions(bits);
+		const auto bound = gstate.exported_partition_bound.load();
+		const auto largest_imports =
+		    RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER * (bound - MinValue(bound, even_partition));
 		// A thread that exported ran short of memory, so it exports the rest of its states too
 		const auto retention_fits =
-		    !can_export || (lstate.contribution->exported_bytes == 0 &&
-		                    gstate.retained_arena_size.load() + combine_arena + result_size <= budget);
+		    !can_export ||
+		    (lstate.contribution->exported_bytes == 0 &&
+		     gstate.retained_arena_size.load() + combine_arena + result_size + largest_imports <= budget);
 		if (!retention_fits || ShouldExportStates(gstate, lstate, ht)) {
 			gstate.config.SetRadixBitsToExternal();
 			ExportLocalData(context.client, gstate, lstate);
