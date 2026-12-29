@@ -16,7 +16,7 @@
 #include "duckdb/common/enums/filter_propagate_result.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/scalar/tablefilter_functions.hpp"
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 
 namespace duckdb {
