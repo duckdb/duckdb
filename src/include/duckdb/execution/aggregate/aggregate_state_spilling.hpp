@@ -45,7 +45,6 @@ private:
 	//! Serialize the source in batches and pass each chunk to append.
 	void ExportInternal(TupleDataCollection &source, const std::function<void(DataChunk &)> &append);
 	//! Append each partition's rows of the chunk to its collection.
-	template <bool FIXED>
 	void AppendPartitions(DataChunk &chunk, vector<vector<unique_ptr<ColumnDataCollection>>> &bucket);
 	void AppendChunk(ColumnDataCollection &exported, DataChunk &chunk);
 	//! Borrowed query context and immutable spill metadata.

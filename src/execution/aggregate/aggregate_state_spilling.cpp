@@ -99,11 +99,10 @@ void AggregateStateExporter::Export(TupleDataCollection &source, ColumnDataColle
 	ExportInternal(source, [&](DataChunk &chunk) { AppendChunk(exported, chunk); });
 }
 
-template <bool FIXED>
 void AggregateStateExporter::AppendPartitions(DataChunk &chunk,
                                               vector<vector<unique_ptr<ColumnDataCollection>>> &bucket) {
-	using GETTER = TemplatedMapGetter<list_entry_t, FIXED>;
-	auto &partition_entries = partition_state.GetMap<FIXED>();
+	using GETTER = TemplatedMapGetter<list_entry_t, true>;
+	auto &partition_entries = partition_state.GetMap<true>();
 	for (auto it = partition_entries.begin(); it != partition_entries.end(); ++it) {
 		const auto &entry = GETTER::GetValue(it);
 		// One partition at a time, so only one block is pinned
@@ -125,7 +124,8 @@ void AggregateStateExporter::Export(TupleDataCollection &source,
                                     idx_t target_bits) {
 	const auto hash_col_idx = source.GetLayout().ColumnCount() - 1;
 	const auto max_partition_idx = bucket.size() - 1;
-	const auto use_fixed_size_map = max_partition_idx < PartitionSelectionState::MAP_THRESHOLD;
+	// Exports use at most the maximum sink radix bits, so every partition fits the fixed-size map
+	D_ASSERT(max_partition_idx < PartitionSelectionState::MAP_THRESHOLD);
 	partition_state.Initialize(max_partition_idx);
 	ExportInternal(source, [&](DataChunk &chunk) {
 		UnaryExecutor::Execute<hash_t, hash_t>(
@@ -135,13 +135,11 @@ void AggregateStateExporter::Export(TupleDataCollection &source,
 			    return partition_index;
 		    });
 		partition_state.Build(*FlatVector::IncrementalSelectionVector(), chunk.size(), max_partition_idx);
-		const auto single_partition = partition_state.GetPartitionIndexIfSinglePartition(use_fixed_size_map);
+		const auto single_partition = partition_state.GetPartitionIndexIfSinglePartition(true);
 		if (single_partition.IsValid()) {
 			AppendChunk(*bucket[single_partition.GetIndex()].front(), chunk);
-		} else if (use_fixed_size_map) {
-			AppendPartitions<true>(chunk, bucket);
 		} else {
-			AppendPartitions<false>(chunk, bucket);
+			AppendPartitions(chunk, bucket);
 		}
 	});
 }
