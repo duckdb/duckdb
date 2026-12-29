@@ -1056,14 +1056,15 @@ TEST_CASE("Small states batch up again after a forced export", "[radix_ht_sink]"
 	REQUIRE(fixture.ScanGroupCount() > 0);
 }
 
-TEST_CASE("Workers below one export batch keep their tables under another worker's state pressure", "[radix_ht_sink]") {
+TEST_CASE("Workers below one export batch keep their tables under state pressure but export at a boundary",
+          "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true, LogicalType::VARCHAR, 4);
 	auto &global = fixture.Global();
 	auto &context = fixture.con.context->GetContext();
 	fixture.Keys(0, 1);
 	fixture.SetPayload(Value(string((16ULL << 20) / STANDARD_VECTOR_SIZE, 'p')));
 	fixture.Sink(0);
-	fixture.SetPayload(Value("p"));
+	fixture.SetPayload(Value(string(16, 'p')));
 	fixture.Sink(2);
 	fixture.SetPayload(Value(LogicalType::VARCHAR));
 	fixture.Sink(1);
@@ -1074,9 +1075,13 @@ TEST_CASE("Workers below one export batch keep their tables under another worker
 	// not abandon their rows
 	fixture.Sink(1);
 	REQUIRE(fixture.Local(1).ht->Count() == 1);
-	fixture.SetPayload(Value("p"));
+	fixture.SetPayload(Value(string(16, 'p')));
 	fixture.Sink(2);
 	REQUIRE(fixture.Local(2).ht->Count() == 1);
+	// A table boundary under that pressure still exports the small arena
+	fixture.Local(2).local_sink_capacity = STANDARD_VECTOR_SIZE;
+	fixture.Sink(2);
+	REQUIRE(fixture.Local(2).contribution->exported_bytes > 0);
 	other.reset();
 }
 
