@@ -1163,6 +1163,25 @@ TEST_CASE("The arena budget leaves room for memory other operators use without d
 	REQUIRE(fixture.ScanGroupCount() == groups);
 }
 
+TEST_CASE("Declarations that fit the database leave an operator-limited budget unchanged", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true);
+	REQUIRE_NO_FAIL(fixture.con.Query("SET operator_memory_limit='256MB'"));
+	fixture.global.reset();
+	fixture.global = fixture.radix->GetGlobalSinkState(*fixture.con.context);
+	auto &global = fixture.Global();
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	const auto base_budget = global.ArenaBudget();
+	// Another operator declares a whole operator limit, which still fits the database beside this sink
+	auto &context = fixture.con.context->GetContext();
+	auto other = TemporaryMemoryManager::Get(context).Register(context);
+	other->SetRemainingSize(global.memory_limit);
+	REQUIRE(global.ArenaBudget() == base_budget);
+	other.reset();
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
 TEST_CASE("A foreign declaration cannot starve the budget below the granted share", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();
