@@ -15,7 +15,6 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/constraints/bound_check_constraint.hpp"
-#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -300,6 +299,7 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 				}
 				constraint_name += "_" + to_string(index);
 			}
+			data.constraint_names.insert(Identifier(constraint_name));
 			constraint_index.Append(Value::BIGINT(NumericCast<int64_t>(data.unique_constraint_offset++)));
 			constraint_type_vec.Append(Value(constraint_type));
 			constraint_text.Append(Value(constraint->ToString()));
@@ -338,6 +338,7 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 		if (data.constraint_offset >= constraints.size()) {
 			data.constraint_offset = 0;
 			data.offset++;
+			data.constraint_names.clear();
 		}
 	}
 }
