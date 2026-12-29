@@ -130,7 +130,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
    AND CMAKE_SIZEOF_VOID_P EQUAL 8
    AND ENABLE_UNITTEST_CPP_TESTS
    AND TARGET duckdb)
-  if(NOT DISABLE_THREADS)
+  # The pthread interposer must not replace sanitizer thread hooks.
+  if(NOT DISABLE_THREADS
+     AND NOT ENABLE_THREAD_SANITIZER
+     AND NOT
+         (ENABLE_SANITIZER
+          AND (FORCE_ASSERT
+               OR RELEASE_SANITIZER
+               OR CMAKE_BUILD_TYPE STREQUAL "Debug")))
     add_executable(scheduler_thread_creation api/scheduler_thread_creation.cpp)
     target_link_libraries(scheduler_thread_creation duckdb pthread
                           ${CMAKE_DL_LIBS})
