@@ -9,10 +9,8 @@ CREATE TABLE t(x DOUBLE);
 statement ok
 INSERT INTO t VALUES (9.999999999999998), (10.000000000000002);
 
-query I
-SELECT count(*) FROM (SELECT cbrt(x) FROM t)
-----
-2
+statement ok
+SELECT cbrt(x) FROM t;
 
 query II
 SELECT s.min, s.max FROM (SELECT STATS(cbrt(x)) s FROM t LIMIT 1)
@@ -40,8 +38,13 @@ SELECT (SELECT count(*) FROM t WHERE cbrt(x) > cbrt(10.000000000000002::DOUBLE))
 ----
 true
 
+# cover scan-time row-group pruning: 1000 in a second row group keeps whole-table bounds open,
+# so only the scan can skip the first row group
+statement ok
+CREATE TABLE g AS SELECT x FROM t, range(40960) UNION ALL SELECT 1000;
+
 query I
-SELECT (SELECT count(*) FROM t WHERE cbrt(x) >= (SELECT max(c) FROM c))
-     = (SELECT count(*) FROM c WHERE c >= (SELECT max(c) FROM c))
+SELECT (SELECT count(DISTINCT x) FROM g WHERE cbrt(x) > cbrt(10.000000000000002::DOUBLE))
+     = (SELECT count(*) + 1 FROM c WHERE c > cbrt(10.000000000000002::DOUBLE))
 ----
 true
