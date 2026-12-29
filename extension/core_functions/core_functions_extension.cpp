@@ -1,11 +1,17 @@
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "core_functions_extension.hpp"
 #include "core_functions/function_list.hpp"
 
 namespace duckdb {
 
 static void LoadInternal(ExtensionLoader &loader) {
-	FunctionList::RegisterExtensionFunctions(loader, CoreFunctionList::GetFunctionList());
+	if (loader.GetRegisteredExtensionName() != "core_functions" || loader.GetDefaultSchema() != DEFAULT_SCHEMA) {
+		FunctionList::RegisterExtensionFunctions(loader, CoreFunctionList::GetFunctionList());
+		return;
+	}
+	static const NoDestructor<StaticExtensionFunctionList> functions(CoreFunctionList::GetFunctionList());
+	functions->Register(loader);
 }
 
 // LCOV_EXCL_START
