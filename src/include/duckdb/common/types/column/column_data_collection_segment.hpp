@@ -189,6 +189,10 @@ struct VectorMetaData {
 	VectorChildIndex child_index;
 	//! Next vector entry (in case there is more data - used only in case of children of lists)
 	VectorDataIndex next_data;
+	//! The last entry of a buffer-managed VARCHAR vector's string heap chain
+	VectorDataIndex heap_tail;
+	//! The bytes allocated to heap_tail
+	idx_t heap_tail_size = 0;
 };
 
 struct ChunkMetaData {
