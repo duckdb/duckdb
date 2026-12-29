@@ -1120,7 +1120,8 @@ TEST_CASE("Cached database blocks leave the sink's states resident", "[radix_ht_
 	const auto block_size = buffer_manager.GetBlockAllocSize();
 	vector<shared_ptr<BlockHandle>> cached;
 	while (buffer_manager.GetUsedMemory() + block_size <= buffer_manager.GetMaxMemory()) {
-		cached.push_back(buffer_manager.Allocate(MemoryTag::BASE_TABLE, block_size).GetBlockHandle());
+		cached.push_back(
+		    buffer_manager.Allocate(MemoryTag::BASE_TABLE, buffer_manager.GetBlockSize()).GetBlockHandle());
 	}
 	idx_t groups = STANDARD_VECTOR_SIZE;
 	// Sink the same bytes at every vector size
@@ -1147,7 +1148,8 @@ TEST_CASE("Cached blocks keep room to export the sink's states", "[radix_ht_sink
 	const auto block_size = buffer_manager.GetBlockAllocSize();
 	vector<shared_ptr<BlockHandle>> cached;
 	while (buffer_manager.GetUsedMemory() + block_size <= buffer_manager.GetMaxMemory()) {
-		cached.push_back(buffer_manager.Allocate(MemoryTag::BASE_TABLE, block_size).GetBlockHandle());
+		cached.push_back(
+		    buffer_manager.Allocate(MemoryTag::BASE_TABLE, buffer_manager.GetBlockSize()).GetBlockHandle());
 	}
 	// The arenas grow into the cached blocks while the rest can take their export
 	idx_t groups = STANDARD_VECTOR_SIZE;
