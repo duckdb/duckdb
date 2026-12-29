@@ -41,6 +41,8 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 static idx_t BitmapAllocationSize(idx_t word_count) {
@@ -368,43 +370,26 @@ public:
 
 	FilterPropagateResult LookupRange(U lower_bound, U upper_bound) const {
 		const U lb_y = lower_bound - min;
-		const U lb_bit_idx = lb_y >> shift;
-		const auto lb_word_idx = lb_bit_idx >> WORD_SHIFT;
-
 		const U ub_y = upper_bound - min;
-		const U ub_bit_idx = ub_y >> shift;
+		const auto lb_bit_idx = UnsafeNumericCast<idx_t>(lb_y >> shift);
+		const auto ub_bit_idx = UnsafeNumericCast<idx_t>(ub_y >> shift);
+		const auto lb_word_idx = lb_bit_idx >> WORD_SHIFT;
 		const auto ub_word_idx = ub_bit_idx >> WORD_SHIFT;
-
-		const idx_t lb_bit_off = UnsafeNumericCast<idx_t>(lb_bit_idx & UnsafeNumericCast<U>(WORD_MASK));
-		const idx_t ub_bit_off = UnsafeNumericCast<idx_t>(ub_bit_idx & UnsafeNumericCast<U>(WORD_MASK));
+		const auto lb_word_mask = ~0ULL << (lb_bit_idx & WORD_MASK);
+		const auto ub_word_mask = ~0ULL >> (WORD_MASK - (ub_bit_idx & WORD_MASK));
 
 		// TODO: Count the amount of 1's in the range, compare to a threshold, and make a decision if we want to use the
 		// per-row filter for this row group.
+		bool has_match;
 		if (lb_word_idx == ub_word_idx) {
-			const auto range_mask = ((~0ULL << lb_bit_off) & (~0ULL >> (WORD_MASK - ub_bit_off)));
-			if (bitmap[lb_word_idx] & range_mask) {
-				return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-			}
-			return FilterPropagateResult::FILTER_ALWAYS_FALSE;
+			has_match = (bitmap[lb_word_idx] & lb_word_mask & ub_word_mask) != 0;
+		} else {
+			// Check both endpoints before scanning a potentially large gap in a sparse bitmap.
+			has_match =
+			    (bitmap[lb_word_idx] & lb_word_mask) || (bitmap[ub_word_idx] & ub_word_mask) ||
+			    std::any_of(bitmap + lb_word_idx + 1, bitmap + ub_word_idx, [](uint64_t word) { return word != 0; });
 		}
-
-		const auto lb_word_mask = (~0ULL << lb_bit_off);
-		if (bitmap[lb_word_idx] & lb_word_mask) {
-			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-		}
-
-		for (idx_t i = UnsafeNumericCast<idx_t>(lb_word_idx) + 1; i < UnsafeNumericCast<idx_t>(ub_word_idx); i++) {
-			if (bitmap[i]) {
-				return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-			}
-		}
-
-		const auto ub_word_mask = ~0ULL >> (WORD_MASK - ub_bit_off);
-		if (bitmap[ub_word_idx] & ub_word_mask) {
-			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-		}
-
-		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
+		return has_match ? FilterPropagateResult::NO_PRUNING_POSSIBLE : FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	}
 
 	bool IsInitialized() const {

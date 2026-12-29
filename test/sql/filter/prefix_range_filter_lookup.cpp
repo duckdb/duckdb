@@ -32,6 +32,35 @@ TEST_CASE("Perfect hash scan filters retain the numeric membership words", "[fil
 	REQUIRE(owner.expired());
 }
 
+TEST_CASE("Sparse prefix ranges respect both inclusive bounds and interior words", "[filter][prefix_range]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Vector keys(LogicalType::INTEGER, 3);
+	{
+		auto writer = FlatVector::Writer<int32_t>(keys, 3);
+		writer.WriteValue(0);
+		writer.WriteValue(1025);
+		writer.WriteValue(2050);
+	}
+	auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::INTEGER);
+	filter->Initialize(*con.context, keys.size(), Value::INTEGER(0), Value::INTEGER(2050), 4096);
+	auto state = filter->InitializeBuildState(*con.context);
+	filter->InsertKeys(keys, *state);
+	filter->MergeBuildState(std::move(state));
+
+	auto lookup = [&](int32_t lower, int32_t upper) {
+		return filter->LookupRange(Value::INTEGER(lower), Value::INTEGER(upper));
+	};
+	REQUIRE(lookup(1024, 1024) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	REQUIRE(lookup(1025, 1025) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	// Both boundary words have a set bit just outside the range.
+	REQUIRE(lookup(1, 1024) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	REQUIRE(lookup(1, 1025) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(lookup(1025, 2049) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(lookup(1026, 2049) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	REQUIRE(lookup(1, 2049) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+}
+
 TEST_CASE("Prefix range membership collisions follow the configured representation", "[filter][prefix_range]") {
 	DuckDB db(nullptr);
 	Connection con(db);
