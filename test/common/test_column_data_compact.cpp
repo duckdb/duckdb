@@ -407,6 +407,54 @@ static void AppendDictionaryChunk(ColumnDataCollection &collection, ColumnDataAp
 	collection.Append(state, chunk);
 }
 
+TEST_CASE("Selected dictionary strings share their heap across repeated rows", "[column_data_compact]") {
+	if (STANDARD_VECTOR_SIZE < 64) {
+		return;
+	}
+	DuckDB db(":memory:");
+	auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
+	ColumnDataCollection collection(buffer_manager, {LogicalType::VARCHAR});
+	const vector<Value> values {Value(LogicalType::VARCHAR), Value(string(128, 'x')), Value(""), Value("short"),
+	                            Value("123456789012"),       Value("1234567890123")};
+	const idx_t count = STANDARD_VECTOR_SIZE * 3 / 4;
+	{
+		auto dictionary = DictionaryVector::CreateReusableDictionary(LogicalType::VARCHAR, values.size());
+		for (idx_t i = 0; i < values.size(); i++) {
+			dictionary->data.SetValue(i, values[i]);
+		}
+		DataChunk input;
+		collection.InitializeScanChunk(input);
+		SelectionVector codes(STANDARD_VECTOR_SIZE);
+		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+			codes.set_index(i, i % values.size());
+		}
+		input.data[0].Dictionary(std::move(dictionary), codes, STANDARD_VECTOR_SIZE);
+		input.CheckCardinality(STANDARD_VECTOR_SIZE);
+
+		// Selected appends bypass compact storage. The second append straddles two output chunks.
+		auto sel = SelectionVector::Incremental(1, count);
+		ColumnDataAppendState state;
+		collection.InitializeAppend(state);
+		collection.Append(state, input, sel, count);
+		collection.Append(state, input, sel, count);
+	}
+
+	idx_t row = 0;
+	for (auto &chunk : collection.Chunks()) {
+		REQUIRE(chunk.data[0].GetVectorType() == VectorType::FLAT_VECTOR);
+		for (idx_t i = 0; i < chunk.size(); i++) {
+			const auto &expected = values[((row + i) % count + 1) % values.size()];
+			REQUIRE(Value::NotDistinctFrom(chunk.GetValue(0, i), expected));
+		}
+		if (row == 0) {
+			auto strings = chunk.data[0].Values<string_t>();
+			REQUIRE(strings[0].GetValue().GetPointer() == strings[values.size()].GetValue().GetPointer());
+		}
+		row += chunk.size();
+	}
+	REQUIRE(row == 2 * count);
+}
+
 TEST_CASE("Compact string entries survive block relocation", "[column_data_compact]") {
 	if (STANDARD_VECTOR_SIZE < 1024) {
 		// the shapes below assume full-size vectors
