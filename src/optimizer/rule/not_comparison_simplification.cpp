@@ -20,6 +20,15 @@ unique_ptr<Expression> NotComparisonSimplificationRule::Apply(LogicalOperator &o
 
 	auto &child = not_expr.GetChildrenMutable()[0];
 
+	const auto type = child->GetExpressionType();
+	if (type == ExpressionType::OPERATOR_IS_NULL || type == ExpressionType::OPERATOR_IS_NOT_NULL) {
+		const auto negated_type = type == ExpressionType::OPERATOR_IS_NULL ? ExpressionType::OPERATOR_IS_NOT_NULL
+		                                                                   : ExpressionType::OPERATOR_IS_NULL;
+		auto &null_check = child->Cast<BoundOperatorExpression>();
+		auto &operand = null_check.GetChildrenMutable()[0];
+		return make_uniq<BoundOperatorExpression>(negated_type, LogicalType::BOOLEAN, std::move(operand));
+	}
+
 	if (op.type == LogicalOperatorType::LOGICAL_FILTER && child->GetExpressionType() == ExpressionType::OPERATOR_NOT) {
 		auto &column = child->Cast<BoundOperatorExpression>().GetChildrenMutable()[0];
 		if (column->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF &&
