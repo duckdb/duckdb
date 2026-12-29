@@ -250,8 +250,10 @@ bool CompressedStringScanState::EnsureDictionary() {
 	auto &dict_data = dictionary->data;
 	if (layout.mode == DictFSSTMode::DICTIONARY && !all_values_inlined) {
 		// Out-of-line plain strings borrow bytes from the block, and the dictionary can outlive this scan.
+		// The strings point into the block this scan state pinned, a flush can have moved the segment to a copy.
 		auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
-		StringVector::AddHandle(dict_data, buffer_manager.Pin(segment.GetBlockHandle()));
+		auto block = handle.GetBlockHandle();
+		StringVector::AddHandle(dict_data, buffer_manager.Pin(block));
 	}
 	auto dict_child_data = FlatVector::GetDataMutable<string_t>(dict_data);
 	auto &validity = FlatVector::ValidityMutable(dict_data);

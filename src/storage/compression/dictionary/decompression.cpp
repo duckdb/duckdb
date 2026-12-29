@@ -160,8 +160,10 @@ void CompressedStringScanState::InitializeDictionary(ColumnSegment &segment) {
 	if (max_string_length > string_t::INLINE_LENGTH) {
 		// Out-of-line strings borrow bytes from the block, and the dictionary can outlive this scan state's own pin.
 		// Inlined strings carry their bytes, so an all-inlined dictionary leaves the block evictable.
+		// The strings point into the block this scan state pinned, a flush can have moved the segment to a copy.
 		auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
-		StringVector::AddHandle(dictionary->data, buffer_manager.Pin(segment.GetBlockHandle()));
+		auto block = owned_handle.GetBlockHandle();
+		StringVector::AddHandle(dictionary->data, buffer_manager.Pin(block));
 	}
 }
 
