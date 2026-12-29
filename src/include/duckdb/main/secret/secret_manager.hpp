@@ -9,7 +9,7 @@
 #pragma once
 
 #include "duckdb/common/identifier.hpp"
-#include "duckdb/catalog/default/default_generator.hpp"
+#include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
@@ -232,29 +232,6 @@ private:
 	SecretManagerConfig config;
 	//! Pointer to current db instance
 	optional_ptr<DatabaseInstance> db;
-};
-
-//! The DefaultGenerator for persistent secrets. This is used to store lazy loaded secrets in the catalog
-class DefaultSecretGenerator : public DefaultGenerator {
-public:
-	DefaultSecretGenerator(Catalog &catalog, SecretManager &secret_manager, identifier_set_t &persistent_secrets,
-	                       shared_ptr<PersistentSecretFiles> files);
-
-public:
-	unique_ptr<CatalogEntry> CreateDefaultEntry(CatalogTransaction transaction, const Identifier &entry_name) override;
-	unique_ptr<CatalogEntry> CreateDefaultEntry(ClientContext &context, const Identifier &entry_name) override;
-	vector<Identifier> GetDefaultEntries() override;
-	bool LockDuringCreate() const override {
-		return true;
-	}
-
-protected:
-	unique_ptr<CatalogEntry> CreateDefaultEntryInternal(const Identifier &entry_name);
-
-	SecretManager &secret_manager;
-	mutex lock;
-	identifier_set_t persistent_secrets;
-	shared_ptr<PersistentSecretFiles> files;
 };
 
 } // namespace duckdb

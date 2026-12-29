@@ -1,0 +1,38 @@
+# name: test/sql/logging/logging_system_transaction.test
+# description: Commits and rollbacks of the system transaction are logged
+# group: [logging]
+
+# the in-memory log does not survive a restart
+require skip_reload
+
+statement ok
+CALL enable_logging(level = 'debug', storage = 'memory');
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH ':memory:' AS logged_x
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH ':memory:' AS logged_y
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging();
+
+query II
+SELECT count_if(message = '{''database'': system, ''type'': Rollback, ''transaction_id'': NULL}'),
+       count_if(message = '{''database'': system, ''type'': Commit, ''transaction_id'': NULL}') > 0
+FROM duckdb_logs
+WHERE type = 'Transaction'
+----
+1	1

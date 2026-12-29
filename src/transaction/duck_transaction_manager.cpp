@@ -208,9 +208,6 @@ bool DuckTransactionManager::HasOtherTransactions(DuckTransaction &transaction) 
 DuckTransactionManager::CheckpointDecision
 DuckTransactionManager::CanCheckpoint(DuckTransaction &transaction, StorageLockKey &lock,
                                       const UndoBufferProperties &undo_properties) {
-	if (db.IsSystem()) {
-		return CheckpointDecision("system transaction");
-	}
 	if (transaction.IsReadOnly()) {
 		return CheckpointDecision("transaction is read-only");
 	}
@@ -425,7 +422,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
 	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
 	unique_lock<mutex> t_lock(transaction_lock);
-	if (!db.IsSystem() && !db.IsTemporary()) {
+	if (!db.IsTemporary()) {
 		if (transaction.ChangesMade()) {
 			if (transaction.IsReadOnly()) {
 				throw InternalException("Attempting to commit a transaction that is read-only but has made changes - "
@@ -500,11 +497,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 	}
 	// in-memory databases don't have a WAL - we estimate how large their changeset is based on the undo properties
-	if (!db.IsSystem()) {
-		auto &storage_manager = db.GetStorageManager();
-		if (storage_manager.InMemory() || db.GetRecoveryMode() == RecoveryMode::NO_WAL_WRITES) {
-			storage_manager.AddWALSize(undo_properties.estimated_size);
-		}
+	auto &storage_manager = db.GetStorageManager();
+	if (storage_manager.InMemory() || db.GetRecoveryMode() == RecoveryMode::NO_WAL_WRITES) {
+		storage_manager.AddWALSize(undo_properties.estimated_size);
 	}
 	// obtain a commit id for the transaction
 	CommitInfo info;
@@ -636,10 +631,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		lock.Reset();
 	}
 
-	// A failed commit rolls back inline, queueing teardowns as RollbackTransaction does. Drain here too,
-	// so the call that fills the queue is the one that empties it.
-	DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
-
 	// now perform a checkpoint if (1) we are able to checkpoint, and (2) the WAL has reached sufficient size to
 	// checkpoint
 	if (checkpoint_decision.can_checkpoint) {
@@ -683,10 +674,6 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 	}
 
 	CleanupTransactions();
-
-	// Run external-resource teardowns the rollback queued (see RollbackState): they execute SQL, so
-	// they can only run here, after rollback finishes and the transaction is removed.
-	DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
 
 	if (error.HasError()) {
 		throw FatalException("Failed to rollback transaction. Cannot continue operation.\nError: %s", error.Message());
@@ -838,21 +825,12 @@ idx_t DuckTransactionManager::GetCatalogVersion(Transaction &transaction_p) {
 void DuckTransactionManager::PushCatalogEntry(Transaction &transaction_p, duckdb::CatalogEntry &entry,
                                               duckdb::data_ptr_t extra_data, duckdb::idx_t extra_data_size) {
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
-	if (!db.IsSystem() && !db.IsTemporary() && transaction.IsReadOnly()) {
+	if (!db.IsTemporary() && transaction.IsReadOnly()) {
 		throw InternalException("Attempting to do catalog changes on a transaction that is read-only - "
 		                        "this should not be possible");
 	}
 	transaction.catalog_version = ++last_uncommitted_catalog_version;
 	transaction.PushCatalogEntry(entry, extra_data, extra_data_size);
-}
-
-void DuckTransactionManager::PushAttach(Transaction &transaction_p, AttachedDatabase &attached_db) {
-	auto &transaction = transaction_p.Cast<DuckTransaction>();
-	if (!db.IsSystem()) {
-		throw InternalException("Can only ATTACH in the system catalog");
-	}
-	transaction.catalog_version = ++last_uncommitted_catalog_version;
-	transaction.PushAttach(attached_db);
 }
 
 } // namespace duckdb

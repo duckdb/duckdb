@@ -1,0 +1,115 @@
+# name: test/sql/attach/attach_rollback_failed_commit.test
+# description: A commit that fails in another database detaches the databases the transaction attached
+# group: [attach]
+
+statement ok
+ATTACH '{TEST_DIR}/order_pk_other.db' AS other
+
+statement ok
+CREATE TABLE other.t(i INTEGER PRIMARY KEY)
+
+# a function call and a write before the ATTACH
+statement ok con1
+BEGIN
+
+query I con1
+SELECT abs(-1)
+----
+1
+
+statement ok con1
+INSERT INTO other.t VALUES (1)
+
+statement ok con1
+ATTACH ':memory:' AS late_attachment
+
+statement ok con2
+INSERT INTO other.t VALUES (1)
+
+statement error con1
+COMMIT
+----
+PRIMARY KEY or UNIQUE constraint violation
+
+query I
+SELECT count(*) FROM other.t
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'late_attachment'
+----
+0
+
+# the ATTACH before the write
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH ':memory:' AS early_attachment
+
+statement ok con1
+INSERT INTO other.t VALUES (2)
+
+statement ok con2
+INSERT INTO other.t VALUES (2)
+
+statement error con1
+COMMIT
+----
+PRIMARY KEY or UNIQUE constraint violation
+
+query I
+SELECT count(*) FROM other.t
+----
+2
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'early_attachment'
+----
+0
+
+# a write before the first function call
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO other.t VALUES (3)
+
+query I con1
+SELECT abs(-1)
+----
+1
+
+statement ok con1
+ATTACH ':memory:' AS late_attachment
+
+statement ok con2
+INSERT INTO other.t VALUES (3)
+
+statement error con1
+COMMIT
+----
+PRIMARY KEY or UNIQUE constraint violation
+
+query I
+SELECT count(*) FROM other.t
+----
+3
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'late_attachment'
+----
+0
+
+# the names can be attached again
+statement ok con1
+ATTACH ':memory:' AS late_attachment
+
+statement ok con1
+ATTACH ':memory:' AS early_attachment
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name IN ('late_attachment', 'early_attachment')
+----
+2

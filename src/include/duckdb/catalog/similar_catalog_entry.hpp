@@ -29,6 +29,8 @@ struct SimilarCatalogEntry {
 	}
 
 	DUCKDB_API string GetQualifiedName(bool qualify_catalog, bool qualify_schema) const;
+	//! The candidate most similar to the name. Call this without holding a catalog lock.
+	static SimilarCatalogEntry MostSimilar(vector<Identifier> candidates, const Identifier &name);
 };
 
 } // namespace duckdb

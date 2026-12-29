@@ -1,0 +1,41 @@
+# name: test/sql/attach/attach_rollback_shared_transaction.test
+# description: Connections sharing one transaction attach concurrently, and a rollback detaches every database
+# group: [attach]
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 8
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+loop r 0 100
+
+statement ok
+ATTACH ':memory:' AS db_{threadid}_{r}
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name LIKE 'db\_%' ESCAPE '\'
+----
+800
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name LIKE 'db\_%' ESCAPE '\'
+----
+0

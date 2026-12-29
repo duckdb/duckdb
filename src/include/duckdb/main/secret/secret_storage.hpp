@@ -9,19 +9,16 @@
 #pragma once
 
 #include "duckdb/common/identifier.hpp"
-#include "duckdb/catalog/catalog.hpp"
-#include "duckdb/catalog/catalog_set.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/enums/on_create_conflict.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/mutex.hpp"
 
 namespace duckdb {
 
 class BaseSecret;
-class Catalog;
-class CatalogSet;
 struct CatalogTransaction;
 class DatabaseInstance;
 class FileSystem;
@@ -113,21 +110,12 @@ private:
 	identifier_map_t<unique_ptr<SecretEntry>> secrets;
 };
 
-//! Wrapper struct around a SecretEntry to allow storing it
-struct SecretCatalogEntry : public InCatalogEntry {
+//! Base implementation for the secret storages shared by all connections. Their secrets are not transactional. A
+//! change is visible to all connections immediately and is not undone when the transaction that made it rolls back.
+class GlobalSecretStorage : public SecretStorage {
 public:
-	SecretCatalogEntry(unique_ptr<SecretEntry> secret_p, Catalog &catalog);
-	SecretCatalogEntry(unique_ptr<const BaseSecret> secret_p, Catalog &catalog);
-
-	//! The secret to store in a catalog
-	unique_ptr<SecretEntry> secret;
-};
-
-//! Base Implementation for catalog set based secret storage
-class CatalogSetSecretStorage : public SecretStorage {
-public:
-	CatalogSetSecretStorage(DatabaseInstance &db_instance, const string &name_p, const int64_t offset)
-	    : SecretStorage(name_p, offset), db(db_instance) {};
+	GlobalSecretStorage(DatabaseInstance &db_instance, const string &name_p, const int64_t offset);
+	~GlobalSecretStorage() override;
 
 public:
 	//! SecretStorage API
@@ -149,26 +137,31 @@ protected:
 	//! Callback called on Store to allow child classes to implement persistence.
 	virtual void WriteSecret(const BaseSecret &secret, OnCreateConflict on_conflict);
 	virtual void RemoveSecret(const string &name, OnEntryNotFound on_entry_not_found);
-	//! Returns the CatalogTransaction in `transaction` if not set, return the System transaction
-	CatalogTransaction GetTransactionOrDefault(optional_ptr<CatalogTransaction> transaction);
+	//! Callbacks that allow child classes to load secrets lazily, before the secret (or all secrets) are accessed
+	virtual void LoadSecret(const Identifier &name);
+	virtual void LoadAllSecrets();
 
-	//! CatalogSet containing the secrets
-	unique_ptr<CatalogSet> secrets;
-	//! DB instance for accessing the system catalog transaction
+	//! The stored secret with the name, or nullptr
+	unique_ptr<SecretEntry> GetSecretInternal(const Identifier &name);
+	//! Adds a lazily loaded secret, unless a secret with the name is stored already
+	void AddLoadedSecret(const Identifier &name, unique_ptr<SecretEntry> secret);
+
+	//! Guards secrets
+	mutex secret_lock;
+	//! The secrets, by name
+	identifier_tree_t<unique_ptr<SecretEntry>> secrets;
+	//! DB instance the secrets belong to
 	DatabaseInstance &db;
 	//! Serializes stores and drops, WriteSecret and RemoveSecret included, so a secret's file and entry change together
 	mutex store_lock;
 };
 
-class TemporarySecretStorage : public CatalogSetSecretStorage {
+class TemporarySecretStorage : public GlobalSecretStorage {
 public:
 	TemporarySecretStorage(const string &name_p, DatabaseInstance &db_p)
-	    : CatalogSetSecretStorage(db_p, name_p, TEMPORARY_STORAGE_OFFSET) {
-		secrets = make_uniq<CatalogSet>(Catalog::GetSystemCatalog(db));
+	    : GlobalSecretStorage(db_p, name_p, TEMPORARY_STORAGE_OFFSET) {
 		persistent = false;
 	}
-
-protected:
 };
 
 //! The file of each persistent secret. The file name alone does not identify the secret: names are escaped in file
@@ -190,7 +183,7 @@ private:
 	identifier_map_t<string> paths;
 };
 
-class LocalFileSecretStorage : public CatalogSetSecretStorage {
+class LocalFileSecretStorage : public GlobalSecretStorage {
 public:
 	LocalFileSecretStorage(SecretManager &manager, DatabaseInstance &db, const string &name_p,
 	                       const string &secret_path);
@@ -207,11 +200,18 @@ protected:
 	void WriteSecret(const BaseSecret &secret, OnCreateConflict on_conflict) override;
 	//! Implements the deletes from disk
 	void RemoveSecret(const string &secret, OnEntryNotFound on_entry_not_found) override;
+	//! Loads the persistent secrets from their files
+	void LoadSecret(const Identifier &name) override;
+	void LoadAllSecrets() override;
 
-	//! Set of persistent secrets that are lazily loaded
+	//! The secret manager, used to deserialize secrets
+	SecretManager &manager;
+	//! Guards persistent_secrets
+	mutex load_lock;
+	//! Set of persistent secrets that are not loaded yet
 	identifier_set_t persistent_secrets;
-	//! The files of the persistent secrets, shared with the generator that loads them
-	shared_ptr<PersistentSecretFiles> files;
+	//! The files of the persistent secrets
+	PersistentSecretFiles files;
 	//! Path that is searched for secrets;
 	string secret_path;
 };
@@ -222,8 +222,7 @@ protected:
 //! That gives automatic, crash-robust cleanup (the secrets die with the ClientContext) and full isolation between
 //! connections. A context-less lookup (e.g. a system/background call) simply returns no match, so it never leaks
 //! across connections and never resolves where there is no connection to attribute the request to.
-//! The container keeps the pre-image of every secret the active transaction touched, so a CREATE or DROP inside an
-//! aborted transaction is undone, like in the global storages.
+//! Like the global storages, it is not transactional. A CREATE or DROP is not undone when its transaction rolls back.
 class ConnectionSecretStorage : public SecretStorage {
 public:
 	explicit ConnectionSecretStorage(const string &name_p) : SecretStorage(name_p, CONNECTION_STORAGE_OFFSET) {

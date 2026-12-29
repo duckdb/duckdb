@@ -4,6 +4,7 @@
 #include "duckdb/logging/log_manager.hpp"
 
 #include "duckdb/catalog/duck_catalog.hpp"
+#include "duckdb/catalog/system_catalog.hpp"
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/enums/checkpoint_on_detach.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -18,6 +19,7 @@
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
+#include "duckdb/transaction/system_transaction_manager.hpp"
 #include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/storage/block_allocator.hpp"
@@ -132,9 +134,8 @@ Context &AttachedDatabase::GetContext() {
 }
 
 AttachedDatabase::AttachedDatabase(DatabaseInstance &db, AttachedDatabaseType type)
-    : CatalogEntry(CatalogType::DATABASE_ENTRY,
-                   Identifier(type == AttachedDatabaseType::SYSTEM_DATABASE ? SYSTEM_CATALOG : TEMP_CATALOG), 0),
-      db(db), validity(db), type(type), close_lock(make_shared_ptr<mutex>()) {
+    : db(db), name(type == AttachedDatabaseType::SYSTEM_DATABASE ? SYSTEM_CATALOG : TEMP_CATALOG), validity(db),
+      type(type), close_lock(make_shared_ptr<mutex>()) {
 	// This database does not have storage, or uses temporary_objects for in-memory storage.
 	D_ASSERT(type == AttachedDatabaseType::TEMP_DATABASE || type == AttachedDatabaseType::SYSTEM_DATABASE);
 	if (type == AttachedDatabaseType::TEMP_DATABASE) {
@@ -145,15 +146,17 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, AttachedDatabaseType ty
 		storage = make_uniq<SingleFileStorageManager>(*this, string(IN_MEMORY_PATH), attach_options);
 	}
 
-	catalog = make_uniq<DuckCatalog>(*this);
-	transaction_manager = make_uniq<DuckTransactionManager>(*this);
-	internal = true;
+	if (type == AttachedDatabaseType::SYSTEM_DATABASE) {
+		catalog = make_uniq<SystemCatalog>(*this);
+		transaction_manager = make_uniq<SystemTransactionManager>(*this);
+	} else {
+		catalog = make_uniq<DuckCatalog>(*this);
+		transaction_manager = make_uniq<DuckTransactionManager>(*this);
+	}
 }
 
-AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Identifier name_p, string file_path_p,
-                                   AttachOptions &options)
-    : CatalogEntry(CatalogType::DATABASE_ENTRY, catalog_p, std::move(name_p)), db(db), validity(db),
-      parent_catalog(&catalog_p), close_lock(make_shared_ptr<mutex>()) {
+AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Identifier name_p, string file_path_p, AttachOptions &options)
+    : db(db), name(std::move(name_p)), validity(db), close_lock(make_shared_ptr<mutex>()) {
 	if (options.access_mode == AccessMode::READ_ONLY) {
 		type = AttachedDatabaseType::READ_ONLY_DATABASE;
 	} else {
@@ -176,13 +179,12 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Ide
 	storage = make_uniq<SingleFileStorageManager>(*this, std::move(file_path_p), options);
 	transaction_manager = make_uniq<DuckTransactionManager>(*this);
 	attach_options = options.options;
-	internal = true;
 }
 
-AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, StorageExtension &storage_extension_p,
-                                   ClientContext &context, Identifier name_p, AttachInfo &info, AttachOptions &options)
-    : CatalogEntry(CatalogType::DATABASE_ENTRY, catalog_p, std::move(name_p)), db(db), validity(db),
-      parent_catalog(&catalog_p), storage_extension(&storage_extension_p), close_lock(make_shared_ptr<mutex>()) {
+AttachedDatabase::AttachedDatabase(DatabaseInstance &db, StorageExtension &storage_extension_p, ClientContext &context,
+                                   Identifier name_p, AttachInfo &info, AttachOptions &options)
+    : db(db), name(std::move(name_p)), validity(db), storage_extension(&storage_extension_p),
+      close_lock(make_shared_ptr<mutex>()) {
 	if (options.access_mode == AccessMode::READ_ONLY) {
 		type = AttachedDatabaseType::READ_ONLY_DATABASE;
 	} else {
@@ -215,7 +217,6 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Sto
 		    "AttachedDatabase - create_transaction_manager function did not return a transaction manager");
 	}
 	attach_options = options.options;
-	internal = true;
 }
 
 AttachedDatabase::~AttachedDatabase() {
@@ -395,14 +396,6 @@ Catalog &AttachedDatabase::GetCatalog() {
 
 TransactionManager &AttachedDatabase::GetTransactionManager() {
 	return *transaction_manager;
-}
-
-Catalog &AttachedDatabase::ParentCatalog() {
-	return *parent_catalog;
-}
-
-const Catalog &AttachedDatabase::ParentCatalog() const {
-	return *parent_catalog;
 }
 
 bool AttachedDatabase::IsInitialDatabase() const {
