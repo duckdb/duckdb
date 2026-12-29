@@ -136,3 +136,350 @@ statement error
 select cast(4294967295.5::DOUBLE as UINTEGER)
 ----
 can't be cast because the value is out of range for the destination type UINT32
+
+# Multi-row flat vectors (non-null fast path) across all signed and unsigned integer targets
+
+foreach src FLOAT DOUBLE
+
+foreach dst TINYINT SMALLINT INTEGER BIGINT
+
+query IIII
+SELECT count(*), min(c), max(c), sum(c::BIGINT)
+FROM (
+    SELECT cast((i::{src} - 50.0::{src}) + 0.5::{src} AS {dst}) AS c
+    FROM range(0, 100) t(i)
+)
+----
+100	-50	50	0
+
+endloop
+
+foreach dst UTINYINT USMALLINT UINTEGER UBIGINT
+
+query IIII
+SELECT count(*), min(c), max(c), sum(c::BIGINT)
+FROM (
+    SELECT cast(i::{src} + 0.5::{src} AS {dst}) AS c
+    FROM range(0, 100) t(i)
+)
+----
+100	0	100	5000
+
+endloop
+
+# Multi-row nullable flat vectors spanning all-valid, all-null, mixed, and ragged 64-row validity words
+
+foreach dst TINYINT SMALLINT INTEGER BIGINT UTINYINT USMALLINT UINTEGER UBIGINT
+
+query III
+SELECT count(c), min(c), max(c)
+FROM (
+    SELECT cast(
+        CASE
+            WHEN i BETWEEN 64 AND 127 THEN NULL
+            WHEN i BETWEEN 128 AND 191 AND i % 2 = 0 THEN NULL
+            ELSE (i % 100)::{src} + 0.5::{src}
+        END AS {dst}
+    ) AS c
+    FROM range(0, 200) t(i)
+)
+----
+104	0	100
+
+endloop
+
+# Nullable flat vector where NULL slots retain NaN/Inf underlying payload via NULLIF
+
+query III
+SELECT count(c), min(c), max(c)
+FROM (
+    SELECT cast(
+        nullif(CASE WHEN i = 50 THEN 'nan'::{src} ELSE i::{src} END, 'nan'::{src}) AS INTEGER
+    ) AS c
+    FROM range(0, 100) t(i)
+)
+----
+99	0	99
+
+# Boundary-sliver rounding inside multi-row flat vectors (falls back from range pre-check and preserves exact rounding)
+
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+    SELECT cast(
+        CASE i
+            WHEN 0 THEN -128.5::{src}
+            WHEN 99 THEN 127.4::{src}
+            ELSE 0.0::{src}
+        END AS TINYINT
+    ) AS c
+    FROM range(0, 100) t(i)
+)
+----
+100	-128	127
+
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+    SELECT cast(
+        CASE i
+            WHEN 0 THEN -0.5::{src}
+            WHEN 1 THEN (-0.0)::{src}
+            WHEN 99 THEN 255.4::{src}
+            ELSE 1.0::{src}
+        END AS UTINYINT
+    ) AS c
+    FROM range(0, 100) t(i)
+)
+----
+100	0	255
+
+# Single NaN / Inf / out-of-range value in a multi-row flat vector
+
+statement error
+SELECT cast(CASE WHEN i = 75 THEN 'nan'::{src} ELSE i::{src} END AS INTEGER)
+FROM range(0, 100) t(i)
+----
+can't be cast because the value is out of range for the destination type INT32
+
+statement error
+SELECT cast(CASE WHEN i = 75 THEN 'inf'::{src} ELSE i::{src} END AS INTEGER)
+FROM range(0, 100) t(i)
+----
+can't be cast because the value is out of range for the destination type INT32
+
+statement error
+SELECT cast(CASE WHEN i = 75 THEN '-inf'::{src} ELSE i::{src} END AS INTEGER)
+FROM range(0, 100) t(i)
+----
+can't be cast because the value is out of range for the destination type INT32
+
+statement error
+SELECT cast(CASE WHEN i = 75 THEN 127.5::{src} ELSE 0.0::{src} END AS TINYINT)
+FROM range(0, 100) t(i)
+----
+can't be cast because the value is out of range for the destination type INT8
+
+# TRY_CAST on flat vectors mixing valid, NULL, NaN, Inf, and out-of-range rows (preserves source validity)
+
+query IIII
+SELECT count(x), count(c), min(c), max(c)
+FROM (
+    SELECT x, try_cast(x AS TINYINT) AS c
+    FROM (
+        SELECT
+            CASE i
+                WHEN 10 THEN NULL
+                WHEN 20 THEN 'nan'::{src}
+                WHEN 30 THEN 'inf'::{src}
+                WHEN 40 THEN '-inf'::{src}
+                WHEN 50 THEN 127.5::{src}
+                WHEN 60 THEN -128.6::{src}
+                WHEN 70 THEN -128.5::{src}
+                WHEN 80 THEN 127.4::{src}
+                ELSE (i % 10)::{src} + 0.5::{src}
+            END AS x
+        FROM range(0, 100) t(i)
+    )
+)
+----
+99	94	-128	127
+
+endloop
+
+# Exact representable upper/lower bounds for wide integer targets in flat vectors
+
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+    SELECT cast(
+        CASE i
+            WHEN 0 THEN '-9223372036854775808.0'::DOUBLE
+            WHEN 99 THEN '9223372036854774784.0'::DOUBLE
+            ELSE i::DOUBLE
+        END AS BIGINT
+    ) AS c
+    FROM range(0, 100) t(i)
+)
+----
+100	-9223372036854775808	9223372036854774784
+
+statement error
+SELECT cast(CASE WHEN i = 50 THEN '9223372036854775808.0'::DOUBLE ELSE i::DOUBLE END AS BIGINT)
+FROM range(0, 100) t(i)
+----
+can't be cast because the value is out of range for the destination type INT64
+
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+    SELECT cast(
+        CASE i
+            WHEN 0 THEN (-0.0)::DOUBLE
+            WHEN 99 THEN '18446744073709549568.0'::DOUBLE
+            ELSE i::DOUBLE
+        END AS UBIGINT
+    ) AS c
+    FROM range(0, 100) t(i)
+)
+----
+100	0	18446744073709549568
+
+statement error
+SELECT cast(CASE WHEN i = 50 THEN '18446744073709551616.0'::DOUBLE ELSE i::DOUBLE END AS UBIGINT)
+FROM range(0, 100) t(i)
+----
+can't be cast because the value is out of range for the destination type UINT64
+
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+    SELECT cast(
+        CASE i
+            WHEN 0 THEN '-2147483648.0'::FLOAT
+            WHEN 99 THEN '2147483520.0'::FLOAT
+            ELSE i::FLOAT
+        END AS INTEGER
+    ) AS c
+    FROM range(0, 100) t(i)
+)
+----
+100	-2147483648	2147483520
+
+statement error
+SELECT cast(CASE WHEN i = 50 THEN '2147483648.0'::FLOAT ELSE i::FLOAT END AS INTEGER)
+FROM range(0, 100) t(i)
+----
+can't be cast because the value is out of range for the destination type INT32
+
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+    SELECT cast(
+        CASE i
+            WHEN 0 THEN (-0.0)::FLOAT
+            WHEN 99 THEN '4294967040.0'::FLOAT
+            ELSE i::FLOAT
+        END AS UINTEGER
+    ) AS c
+    FROM range(0, 100) t(i)
+)
+----
+100	0	4294967040
+
+statement error
+SELECT cast(CASE WHEN i = 50 THEN '4294967296.0'::FLOAT ELSE i::FLOAT END AS UINTEGER)
+FROM range(0, 100) t(i)
+----
+can't be cast because the value is out of range for the destination type UINT32
+
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+    SELECT cast(
+        CASE i
+            WHEN 0 THEN '-9223372036854775808.0'::FLOAT
+            WHEN 99 THEN '9223371487098961920.0'::FLOAT
+            ELSE i::FLOAT
+        END AS BIGINT
+    ) AS c
+    FROM range(0, 100) t(i)
+)
+----
+100	-9223372036854775808	9223371487098961920
+
+statement error
+SELECT cast(CASE WHEN i = 50 THEN '9223372036854775808.0'::FLOAT ELSE i::FLOAT END AS BIGINT)
+FROM range(0, 100) t(i)
+----
+can't be cast because the value is out of range for the destination type INT64
+
+query III
+SELECT count(*), min(c), max(c)
+FROM (
+    SELECT cast(
+        CASE i
+            WHEN 0 THEN (-0.0)::FLOAT
+            WHEN 99 THEN '18446742974197923840.0'::FLOAT
+            ELSE i::FLOAT
+        END AS UBIGINT
+    ) AS c
+    FROM range(0, 100) t(i)
+)
+----
+100	0	18446742974197923840
+
+statement error
+SELECT cast(CASE WHEN i = 50 THEN '18446744073709551616.0'::FLOAT ELSE i::FLOAT END AS UBIGINT)
+FROM range(0, 100) t(i)
+----
+can't be cast because the value is out of range for the destination type UINT64
+
+# Filtered (dictionary vector) CAST and TRY_CAST, multi-chunk (>2048 rows), all-NULL, and empty inputs
+
+foreach src FLOAT DOUBLE
+
+query IIII
+SELECT count(c), min(c), max(c), sum(c::BIGINT)
+FROM (
+    SELECT cast(x AS INTEGER) AS c
+    FROM (SELECT (i % 100)::{src} + 0.5::{src} AS x, i FROM range(0, 5000) t(i))
+    WHERE i % 3 <> 0
+)
+----
+3333	0	100	166634
+
+query III
+SELECT count(c), min(c), max(c)
+FROM (
+    SELECT try_cast(x AS TINYINT) AS c
+    FROM (
+        SELECT
+            i,
+            CASE i % 100
+                WHEN 1 THEN NULL
+                WHEN 2 THEN 'nan'::{src}
+                WHEN 4 THEN 'inf'::{src}
+                WHEN 5 THEN '-inf'::{src}
+                WHEN 7 THEN 127.5::{src}
+                WHEN 8 THEN -128.6::{src}
+                WHEN 10 THEN -128.5::{src}
+                WHEN 11 THEN 127.4::{src}
+                ELSE (i % 10)::{src} + 0.5::{src}
+            END AS x
+        FROM range(0, 300) t(i)
+    )
+    WHERE i % 3 <> 0
+)
+----
+188	-128	127
+
+statement error
+SELECT cast(x AS TINYINT)
+FROM (
+    SELECT i, CASE WHEN i = 10 THEN 'nan'::{src} ELSE (i % 50)::{src} END AS x
+    FROM range(0, 100) t(i)
+)
+WHERE i % 3 <> 0
+----
+can't be cast because the value is out of range for the destination type INT8
+
+query II
+SELECT count(*), count(c)
+FROM (
+    SELECT cast(NULL::{src} AS INTEGER) AS c
+    FROM range(0, 200) t(i)
+)
+----
+200	0
+
+query I
+SELECT count(*)
+FROM (
+    SELECT cast(i::{src} AS INTEGER) AS c
+    FROM range(0, 0) t(i)
+)
+----
+0
+
+endloop
