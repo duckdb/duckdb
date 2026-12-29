@@ -1,0 +1,11 @@
+diff --git a/src/storage/ducklake_transaction_changes.cpp b/src/storage/ducklake_transaction_changes.cpp
+index 0c19cec2c..6953fd3b5 100644
+--- a/src/storage/ducklake_transaction_changes.cpp
++++ b/src/storage/ducklake_transaction_changes.cpp
+@@ -1,5 +1,6 @@
+ #include "storage/ducklake_transaction_changes.hpp"
+ #include "common/ducklake_util.hpp"
++#include "duckdb/common/to_string.hpp"
+ 
+ namespace duckdb {
+ 
