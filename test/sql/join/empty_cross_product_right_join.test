@@ -1,0 +1,61 @@
+# name: test/sql/join/empty_cross_product_right_join.test
+# description: An empty cross product stops both pipelines of a right join
+# group: [join]
+
+query I
+SELECT count(*)
+FROM range(4096) AS l(i)
+RIGHT JOIN range(2049) AS r(i) ON l.i = r.i
+CROSS JOIN (SELECT 1 AS x WHERE false) AS e;
+----
+0
+
+# Keep the product downstream and discover the empty build at execution time.
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
+
+statement ok
+CREATE SEQUENCE probe_seq;
+
+query I
+SELECT count(l.i)
+FROM (SELECT nextval('probe_seq') AS i FROM range(4096)) l
+RIGHT JOIN range(2049) r(i) ON l.i = r.i
+CROSS JOIN range(0);
+----
+0
+
+# No probe rows should have been evaluated.
+query I
+SELECT nextval('probe_seq');
+----
+1
+
+# The join source emits unmatched rows without evaluating the left input.
+statement ok
+CREATE SEQUENCE unmatched_seq;
+
+query I
+SELECT count(v)
+FROM (
+	SELECT nextval('unmatched_seq') + coalesce(l.i, 0) AS v
+	FROM range(0) l(i)
+	RIGHT JOIN range(2049) r(i) ON l.i = r.i
+)
+CROSS JOIN range(0);
+----
+0
+
+query I
+SELECT nextval('unmatched_seq');
+----
+1
+
+# A nonempty product must multiply both matched and unmatched rows.
+query II
+SELECT count(*), count(l.i)
+FROM range(1) l(i)
+RIGHT JOIN range(2049) r(i) ON l.i = r.i
+CROSS JOIN range(2);
+----
+4098	2

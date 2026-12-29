@@ -482,13 +482,15 @@ bool CSVReaderOptions::SetBaseOption(Context &context, const Identifier &loption
 	} else if (loption == "header") {
 		SetHeader(ParseBoolean(context, value, loption));
 	} else if (loption == "nullstr" || loption == "null") {
+		if (null_str_set) {
+			throw BinderException("CSV %s function option null and nullstr are aliases, only one can be supplied",
+			                      write_option ? "Writer" : "Reader");
+		}
+		null_str_set = true;
 		auto &child_type = value.type();
 		null_str.clear();
 		if (child_type.id() != LogicalTypeId::LIST && child_type.id() != LogicalTypeId::VARCHAR) {
 			throw BinderException("CSV Reader function option %s requires a string or a list as input", loption);
-		}
-		if (!null_str.empty()) {
-			throw BinderException("CSV Reader function option nullstr can only be supplied once");
 		}
 		if (child_type.id() == LogicalTypeId::LIST) {
 			auto &list_child = ListType::GetChildType(child_type);

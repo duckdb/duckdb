@@ -353,11 +353,24 @@ SELECT count(*) FROM duckdb_functions() WHERE lower(function_name) = 'mixedcase'
 ----
 2
 
-# duckdb_functions has no schema_oid column, so only database_name, schema_name and the entry columns are pushed
-statement error
-SELECT schema_oid FROM duckdb_functions();
+# duckdb_functions has a schema_oid column, which tells a nested schema apart from others with the same name
+statement ok
+SET VARIABLE child_oid = (SELECT oid FROM duckdb_schemas() WHERE database_name = 'db1' AND schema_name = 'child');
+
+query II
+EXPLAIN SELECT function_name FROM duckdb_functions() WHERE schema_oid = getvariable('child_oid');
 ----
-Binder Error
+physical_plan	<REGEX>:.*Filters:.*schema_oid = \d+.*
+
+query III
+SELECT database_name, schema_name, function_name FROM duckdb_functions() WHERE schema_oid = getvariable('child_oid');
+----
+db1	child	m3
+
+query II
+EXPLAIN ANALYZE SELECT function_name FROM duckdb_functions() WHERE schema_oid = getvariable('child_oid');
+----
+analyzed_plan	<REGEX>:.*Schemas Scanned: 1/.*
 
 # the entries are sorted by type with a stable sort, so a filtered result is a subsequence of the full scan. The
 # fixture macros are unique per (oid, parameters) in the snapshot, so each filtered row maps to one snapshot position.
@@ -508,6 +521,17 @@ query II
 EXPLAIN ANALYZE SELECT proname FROM pg_catalog.pg_proc WHERE proname = 'm1';
 ----
 analyzed_plan	<REGEX>:.*Filters: function_name = 'm1'.*Entries Scanned: 4/.*
+
+# pronamespace is the schema oid of duckdb_functions
+query II
+SELECT proname, prosqlbody FROM pg_catalog.pg_proc WHERE pronamespace = getvariable('child_oid');
+----
+m3	3
+
+query II
+EXPLAIN ANALYZE SELECT proname FROM pg_catalog.pg_proc WHERE pronamespace = getvariable('child_oid');
+----
+analyzed_plan	<REGEX>:.*Filters: schema_oid = \d+.*Schemas Scanned: 1/.*
 
 query I
 SELECT count(*) FROM pg_catalog.pg_class WHERE relname = 'i1';
