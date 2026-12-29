@@ -1023,4 +1023,8 @@ string BaseFileSystem::GenericCanonicalizePath(const string &path_p) {
 	return result;
 }
 
+bool BaseFileSystem::DecodesEscapedSeparators(const string &path) {
+	return true;
+}
+
 } // namespace duckdb

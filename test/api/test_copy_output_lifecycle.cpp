@@ -99,6 +99,14 @@ public:
 	}
 };
 
+// A partition sink whose backend stores escaped separators as part of an object key.
+class LiteralKeyPartitionCopyFileSystem : public PartitionCopyFileSystem {
+public:
+	bool DecodesEscapedSeparators(const string &) override {
+		return false;
+	}
+};
+
 // A remote output sink that counts the existence checks of a COPY, the files it opens and removes, and keeps nothing.
 class ExistenceCountingFileSystem : public BaseFileSystem {
 public:
@@ -560,6 +568,53 @@ TEST_CASE("Partitioned COPY to remote storage does not require the local filesys
 	                                     "(FORMAT copy_remote_partitions, PARTITION_BY (p))");
 	REQUIRE_FAIL(local_result);
 	REQUIRE(local_result->GetError().find("LocalFileSystem has been disabled") != string::npos);
+}
+
+TEST_CASE("Sandboxed partitioned COPY to remote storage with parent segments in a value", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	bool literal_keys = false;
+	SECTION("Escaped separators may separate segments") {
+	}
+	SECTION("Escaped separators are part of the key") {
+		literal_keys = true;
+	}
+	if (literal_keys) {
+		VirtualFileSystem::Get(*connection.context).RegisterSubSystem(make_uniq<LiteralKeyPartitionCopyFileSystem>());
+	} else {
+		VirtualFileSystem::Get(*connection.context).RegisterSubSystem(make_uniq<PartitionCopyFileSystem>());
+	}
+	auto info = make_shared_ptr<LifecycleCopyInfo>();
+	RegisterLifecycleCopyFunction(db, "copy_remote_partitions", info);
+	REQUIRE_NO_FAIL(connection.Query("SET allowed_directories=['s3://partition-copy-test/']"));
+	REQUIRE_NO_FAIL(connection.Query("SET enable_external_access=false"));
+
+	auto copy = [&](const string &value) {
+		return connection.Query("COPY (SELECT '" + value +
+		                        "' AS p, 42 AS v) TO 's3://partition-copy-test/output' "
+		                        "(FORMAT copy_remote_partitions, PARTITION_BY (p), FILENAME_PATTERN 'part_{i}')");
+	};
+	// resolves inside the allowed directory either way
+	REQUIRE_NO_FAIL(copy("a/../b"));
+	REQUIRE(info->finalized_paths.size() == 1);
+	REQUIRE(info->finalized_paths[0] == "s3://partition-copy-test/output/p=a%2F..%2Fb/part_0.test");
+
+	// would leave the bucket if the backend decoded the escaped separators
+	auto result = copy("../../../../x");
+	if (literal_keys) {
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(info->finalized_paths.size() == 2);
+		REQUIRE(info->finalized_paths[1] == "s3://partition-copy-test/output/p=..%2F..%2F..%2F..%2Fx/part_0.test");
+	} else {
+		REQUIRE_FAIL(result);
+		REQUIRE(result->GetError().find("Cannot access directory") != string::npos);
+	}
+
+	// a literal parent segment is refused either way
+	auto literal_result = connection.Query("COPY (SELECT 1 AS p, 42 AS v) TO 's3://partition-copy-test/../other' "
+	                                       "(FORMAT copy_remote_partitions, PARTITION_BY (p))");
+	REQUIRE_FAIL(literal_result);
+	REQUIRE(literal_result->GetError().find("Cannot access") != string::npos);
 }
 
 TEST_CASE("COPY to remote storage does not check whether each output file exists", "[api][copy]") {
