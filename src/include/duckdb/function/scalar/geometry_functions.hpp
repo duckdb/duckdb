@@ -11,7 +11,8 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
 
 namespace duckdb {
 
@@ -19,7 +20,7 @@ struct StGeomfromwkbFun {
 	static constexpr const char *Name = "st_geomfromwkb";
 	static constexpr const char *Parameters = "wkb";
 	static constexpr const char *Description = "Creates a geometry from Well-Known Binary (WKB) representation";
-	static constexpr const char *Example = "ST_GeomFromWKB(X'01010000000000000000000000000000000000000000000000')";
+	static constexpr const char *Example = "ST_GeomFromWKB(X'0101000000000000000000F03F0000000000000040')";
 	static constexpr const char *Categories = "geometry";
 
 	static ScalarFunction GetFunction();
@@ -29,7 +30,7 @@ struct StGeogfromwkbFun {
 	static constexpr const char *Name = "st_geogfromwkb";
 	static constexpr const char *Parameters = "wkb";
 	static constexpr const char *Description = "Creates a geography from Well-Known Binary (WKB) representation, validating the canonical coordinate ranges";
-	static constexpr const char *Example = "ST_GeogFromWKB(X'01010000000000000000000000000000000000000000000000')";
+	static constexpr const char *Example = "ST_GeogFromWKB(X'0101000000000000000000F03F0000000000000040')";
 	static constexpr const char *Categories = "geometry";
 
 	static ScalarFunction GetFunction();
@@ -39,7 +40,7 @@ struct StAswkbFun {
 	static constexpr const char *Name = "st_aswkb";
 	static constexpr const char *Parameters = "geom";
 	static constexpr const char *Description = "Returns the Well-Known Binary (WKB) representation of the geometry";
-	static constexpr const char *Example = "st_aswkb(ST_GeomFromWKB(X'01010000000000000000000000000000000000000000000000000'))";
+	static constexpr const char *Example = "st_aswkb('POINT(1 2)'::GEOMETRY)";
 	static constexpr const char *Categories = "geometry";
 
 	static ScalarFunctionSet GetFunctions();
@@ -55,7 +56,7 @@ struct StAstextFun {
 	static constexpr const char *Name = "st_astext";
 	static constexpr const char *Parameters = "geom";
 	static constexpr const char *Description = "Returns the Well-Known Text (WKT) representation of the geometry";
-	static constexpr const char *Example = "ST_AsText(ST_GeomFromWKB(X'01010000000000000000000000000000000000000000000000'))";
+	static constexpr const char *Example = "ST_AsText('POINT(1 2)'::GEOMETRY)";
 	static constexpr const char *Categories = "geometry";
 
 	static ScalarFunctionSet GetFunctions();
@@ -87,7 +88,7 @@ struct StCrsFun {
 	static constexpr const char *Name = "st_crs";
 	static constexpr const char *Parameters = "geom";
 	static constexpr const char *Description = "Returns the Coordinate Reference System (CRS) identifier of the geometry";
-	static constexpr const char *Example = "";
+	static constexpr const char *Example = "st_crs('POINT(0 1)'::GEOMETRY('OGC:CRS84'))";
 	static constexpr const char *Categories = "geometry";
 
 	static ScalarFunctionSet GetFunctions();
@@ -97,7 +98,7 @@ struct StSetcrsFun {
 	static constexpr const char *Name = "st_setcrs";
 	static constexpr const char *Parameters = "geom,crs";
 	static constexpr const char *Description = "Sets the Coordinate Reference System (CRS) identifier of the geometry";
-	static constexpr const char *Example = "";
+	static constexpr const char *Example = "st_setcrs('POINT(0 1)'::GEOMETRY, 'OGC:CRS84')";
 	static constexpr const char *Categories = "geometry";
 
 	static ScalarFunctionSet GetFunctions();

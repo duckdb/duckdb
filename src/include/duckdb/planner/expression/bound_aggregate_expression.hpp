@@ -8,8 +8,9 @@
 
 #pragma once
 
+#include "duckdb/planner/bound_result_modifier.hpp"
 #include "duckdb/planner/expression.hpp"
-#include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/aggregate_function_decl.hpp"
 #include <memory>
 
 namespace duckdb {
