@@ -8345,7 +8345,7 @@ public:
 	auto GetName() const -> std::string_view;
 
 	/// The name as SQL text, quoting each part only where the identifier requires it, so it parses back to an equal
-	/// name.
+	/// name, unless it has more parts than `Parse` accepts.
 	auto Render() const -> std::string;
 
 	/// Whether two names have the same parts, compared case-insensitively the way the engine compares identifiers.
@@ -8380,8 +8380,8 @@ public:
 
 	~TableDescription() override;
 
-	/// The fully resolved name: the catalog, schema and table the lookup landed on, with the casing the table was
-	/// created with.
+	/// The fully resolved name: the catalog, every schema level and the table the lookup landed on, with the casing the
+	/// table was created with. It has three parts, or more when the table is in a nested schema.
 	auto GetQualifiedName() const -> QualifiedName;
 
 	/// How many columns the table has, generated columns included.
