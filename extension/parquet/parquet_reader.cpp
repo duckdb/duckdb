@@ -1383,7 +1383,9 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 	}
 
 	ParquetColumnSchema result;
-	if (child_schemas.size() > 1 || !is_wrapper) {
+	if (child_schemas.empty() && (is_wrapper || is_repeated)) {
+		throw InvalidInputException("Failed to read Parquet file \"%s\": schema element has no children", file.path);
+	} else if (child_schemas.size() > 1 || !is_wrapper) {
 		child_list_t<LogicalType> struct_types;
 		for (auto &child_schema : child_schemas) {
 			struct_types.emplace_back(make_pair(child_schema.name, child_schema.type));
@@ -1399,8 +1401,6 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 		    is_variant ? ParquetColumnSchemaType::VARIANT : ParquetColumnSchemaType::COLUMN;
 		result = ParquetColumnSchema::FromChildSchemas(s_ele.name, result_type, max_define, max_repeat, this_idx,
 		                                               next_file_idx, std::move(child_schemas), schema_type);
-	} else if (child_schemas.empty()) {
-		throw InvalidInputException("Failed to read Parquet file \"%s\": schema element has no children", file.path);
 	} else {
 		// if we have a struct with only a single type, pull up
 		result = std::move(child_schemas[0]);
