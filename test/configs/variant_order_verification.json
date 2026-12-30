@@ -91,7 +91,8 @@
     {
       "reason": "This test pins the Top-N row group pruning result with parquet_can_have_nan false, which loses the NaN row; the injected CAST to VARIANT keeps the Top-N dynamic filter out of the Parquet scan, so the NaN row is kept.",
       "paths": [
-        "test/sql/copy/parquet/parquet_nan_setting.test"
+        "test/sql/copy/parquet/parquet_nan_setting.test",
+        "test/sql/copy/parquet/parquet_nan_setting_matrix.test_slow"
       ]
     },
     {

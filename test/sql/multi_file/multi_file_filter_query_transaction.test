@@ -132,7 +132,7 @@ SELECT count(*) FROM del
 
 # interrupting the scan interrupts its filter query
 statement ok
-SET max_execution_time=500
+SET max_execution_time=50
 
 statement error
 SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/filter_query_transaction.parquet', 'filter_query': 'SELECT 0::BIGINT, max(t1.range + t2.range)::BIGINT, NULL::BIT FROM range(1000000) t1, range(1000000) t2'}])

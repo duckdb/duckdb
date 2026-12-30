@@ -1,4 +1,4 @@
-# name: test/sql/attach/attach_no_wal_writes_concurrent_checkpoint.test
+# name: test/sql/attach/attach_no_wal_writes_concurrent_checkpoint.test_slow
 # description: A NO_WAL_WRITES commit that lands while an automatic checkpoint runs must survive DETACH
 # group: [attach]
 

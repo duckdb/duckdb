@@ -1,4 +1,4 @@
-# name: test/sql/copy/parquet/many_pages_per_chunk.test
+# name: test/sql/copy/parquet/many_pages_per_chunk.test_slow
 # description: Reading a Parquet file with more than 32767 pages per column chunk
 # group: [parquet]
 

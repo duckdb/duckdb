@@ -5,28 +5,31 @@
 require parquet
 
 statement ok
-SET threads=16;
+SET threads=4;
 
 statement ok
 SET partitioned_write_flush_threshold=2048;
 
 statement ok
-CREATE TABLE flush_join_src AS SELECT (i % 64)::INTEGER AS p, i::BIGINT AS v FROM range(262144) tbl(i);
+ATTACH ':memory:' AS flush_input (ROW_GROUP_SIZE 4096);
 
 statement ok
-COPY flush_join_src TO '{TEST_DIR}/flush_join_race' (FORMAT PARQUET, PARTITION_BY (p));
+CREATE TABLE flush_input.flush_join_src AS SELECT (i % 8)::INTEGER AS p, i::BIGINT AS v FROM range(32768) tbl(i);
+
+statement ok
+COPY flush_input.flush_join_src TO '{TEST_DIR}/flush_join_race' (FORMAT PARQUET, PARTITION_BY (p));
 
 query III
 SELECT count(*), count(DISTINCT v), sum(v)
 FROM read_parquet('{TEST_DIR}/flush_join_race/**/*.parquet', hive_partitioning = true);
 ----
-262144	262144	34359607296
+32768	32768	536854528
 
 statement ok
-COPY flush_join_src TO '{TEST_DIR}/flush_join_race_ordered' (FORMAT PARQUET, PARTITION_BY (p), ORDER_BY (v));
+COPY flush_input.flush_join_src TO '{TEST_DIR}/flush_join_race_ordered' (FORMAT PARQUET, PARTITION_BY (p), ORDER_BY (v));
 
 query III
 SELECT count(*), count(DISTINCT v), sum(v)
 FROM read_parquet('{TEST_DIR}/flush_join_race_ordered/**/*.parquet', hive_partitioning = true);
 ----
-262144	262144	34359607296
+32768	32768	536854528

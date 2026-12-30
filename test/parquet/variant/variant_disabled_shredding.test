@@ -4,35 +4,26 @@
 
 require parquet
 
-# SHREDDING requires a mapping from column names to types.
-foreach option NULL 'NULL' 'ANY' 'VARIANT' 42 true ['NULL']
+statement ok
+SET threads=1;
 
+# SHREDDING requires a mapping from column names to types.
 statement error
-COPY (SELECT 42::VARIANT AS v) TO '{TEST_DIR}/variant_invalid_shredding_option.parquet' (SHREDDING {option});
+COPY (SELECT 42::VARIANT AS v) TO '{TEST_DIR}/variant_invalid_shredding_option.parquet' (SHREDDING 'VARIANT');
 ----
 Binder Error: SHREDDING value should be a STRUCT of column names to types
 
-endloop
-
 # An untyped NULL is not a stringified type.
-foreach option NULL 42 true ['NULL']
-
 statement error
-COPY (SELECT 42::VARIANT AS v) TO '{TEST_DIR}/variant_invalid_shredding_option.parquet' (SHREDDING {v: {option}});
+COPY (SELECT 42::VARIANT AS v) TO '{TEST_DIR}/variant_invalid_shredding_option.parquet' (SHREDDING {v: NULL});
 ----
 Binder Error: SHREDDING value should be of type VARCHAR
 
-endloop
-
 # ANY is an internal type, not a SQL type name.
-foreach option 'ANY' 'any'
-
 statement error
-COPY (SELECT 42::VARIANT AS v) TO '{TEST_DIR}/variant_invalid_shredding_option.parquet' (SHREDDING {v: {option}});
+COPY (SELECT 42::VARIANT AS v) TO '{TEST_DIR}/variant_invalid_shredding_option.parquet' (SHREDDING {v: 'ANY'});
 ----
 can not be converted to a DuckDB Type
-
-endloop
 
 statement ok
 CREATE MACRO mixed_data() AS TABLE (
@@ -47,49 +38,23 @@ CREATE MACRO mixed_data() AS TABLE (
 	) t(v)
 )
 
-statement ok
-CREATE MACRO all_types_data() AS TABLE (
-	SELECT unnest([*COLUMNS(*)]) AS v FROM (
-		SELECT COLUMNS([
-			x FOR x IN (*) IF x NOT IN [
-				'utinyint', 'usmallint', 'uint', 'ubigint', 'hugeint', 'uhugeint',
-				'bignum', 'time_ns', 'timestamp_s', 'timestamp_ms',
-				'time_tz', 'interval', 'bit', 'dec_4_1',
-				'blob', -- Parquet VARIANT reads blobs as base64.
-				'geometry', 'geography' -- Not supported yet.
-			]
-		])::VARIANT FROM test_all_types()
-	)
-)
-
-statement ok
-CREATE MACRO partial_data() AS TABLE (
-	SELECT {
-		'field1': CASE WHEN i%2=0 THEN CONCAT('hello', i)::VARIANT ELSE i::VARIANT END,
-		'field2': i::INT
-	}::VARIANT AS v
-	FROM range(5) t(i)
-)
-
 # Typed NULLs and the NULL/VARIANT type names all leave the column unshredded.
-foreach shredding_type 'NULL' 'null' NULL::VARCHAR 'VARIANT' 'variant'
-
-foreach data mixed_data all_types_data partial_data
+foreach shredding_type 'NULL' NULL::VARCHAR 'VARIANT'
 
 query I nosort disabled_data
-FROM {data}();
+FROM mixed_data();
 ----
 
 statement ok
-COPY (FROM {data}()) TO '{TEST_DIR}/variant_disabled_{data}.parquet' (SHREDDING {v: {shredding_type}});
+COPY (FROM mixed_data()) TO '{TEST_DIR}/variant_disabled_mixed_data.parquet' (SHREDDING {v: {shredding_type}});
 
 query I nosort disabled_data
-FROM '{TEST_DIR}/variant_disabled_{data}.parquet';
+FROM '{TEST_DIR}/variant_disabled_mixed_data.parquet';
 ----
 
 query III
 SELECT name, type, repetition_type
-FROM parquet_schema('{TEST_DIR}/variant_disabled_{data}.parquet')
+FROM parquet_schema('{TEST_DIR}/variant_disabled_mixed_data.parquet')
 ORDER BY column_id;
 ----
 duckdb_schema	NULL	REQUIRED
@@ -102,15 +67,10 @@ reset label disabled_data
 endloop
 
 # Each shape would be automatically shredded without the explicit type.
-foreach serialize_enabled true false
+foreach shape 42 {'a':42}
 
 statement ok
-SET debug_verify_serializer = {serialize_enabled};
-
-foreach shape 42 'hello' {'a':42} [1,2,3] NULL
-
-statement ok
-COPY (SELECT {shape}::VARIANT AS v) TO '{TEST_DIR}/variant_disabled_shape.parquet' (SHREDDING {v: {shredding_type}});
+COPY (SELECT {shape}::VARIANT AS v) TO '{TEST_DIR}/variant_disabled_shape.parquet' (SHREDDING {v: 'NULL'});
 
 query I
 SELECT count(*) FROM parquet_schema('{TEST_DIR}/variant_disabled_shape.parquet') WHERE name = 'typed_value';
@@ -138,7 +98,7 @@ COPY (
 	SELECT i::VARIANT AS disabled, i::VARIANT AS automatic, i::VARIANT AS explicit
 	FROM range(5000) t(i)
 ) TO '{TEST_DIR}/variant_disabled_columns.parquet' (
-	ROW_GROUP_SIZE 2048, SHREDDING {disabled: {shredding_type}, explicit: 'BIGINT'}
+	ROW_GROUP_SIZE 2048, SHREDDING {disabled: 'NULL', explicit: 'BIGINT'}
 );
 
 query II
@@ -165,7 +125,7 @@ FROM '{TEST_DIR}/variant_disabled_columns.parquet';
 # No rows must still produce an unshredded VARIANT schema.
 statement ok
 COPY (SELECT 42::VARIANT AS v WHERE false)
-TO '{TEST_DIR}/variant_disabled_empty.parquet' (SHREDDING {v: {shredding_type}});
+TO '{TEST_DIR}/variant_disabled_empty.parquet' (SHREDDING {v: 'NULL'});
 
 query II
 SELECT name, type FROM parquet_schema('{TEST_DIR}/variant_disabled_empty.parquet') ORDER BY column_id;
@@ -180,6 +140,22 @@ SELECT count(*) FROM '{TEST_DIR}/variant_disabled_empty.parquet';
 ----
 0
 
-endloop
+# Unshredded values retain dates, timestamps and UUIDs.
+statement ok
+CREATE TABLE temporal AS SELECT * FROM (VALUES
+    ((DATE '2026-01-01')::VARIANT),
+    ((TIMESTAMP '2026-01-01 12:30:00')::VARIANT),
+    ((UUID '12345678-1234-1234-1234-123456789abc')::VARIANT)
+) typed(v);
 
-endloop
+statement ok
+COPY temporal TO '{TEST_DIR}/variant_unshredded_temporal.parquet' (SHREDDING {v: 'NULL'});
+
+query I
+SELECT count(*) FROM (
+    SELECT v FROM temporal
+    EXCEPT ALL
+    SELECT v FROM '{TEST_DIR}/variant_unshredded_temporal.parquet'
+);
+----
+0

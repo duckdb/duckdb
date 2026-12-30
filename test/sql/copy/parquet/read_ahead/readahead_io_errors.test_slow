@@ -1,4 +1,4 @@
-# name: test/sql/copy/parquet/read_ahead/readahead_io_errors.test
+# name: test/sql/copy/parquet/read_ahead/readahead_io_errors.test_slow
 # description: An OOM while jobs are prefetched ahead must not hang or crash the scan
 # group: [read_ahead]
 

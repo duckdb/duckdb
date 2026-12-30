@@ -1,4 +1,4 @@
-# name: test/sql/copy/parquet/parquet_prefetch_cost_model_remote.test
+# name: test/sql/copy/parquet/parquet_prefetch_cost_model_remote.test_slow
 # description: Check Parquet Prefetching gap adapts to measured network latency/bandwidth (over remote files)
 # group: [parquet]
 

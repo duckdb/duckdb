@@ -12,6 +12,9 @@ CALL enable_logging('HTTP')
 statement ok
 SET http_retries=2
 
+statement ok
+SET http_retry_wait_ms=1
+
 statement error
 FROM "http://localhost:2338/test.csv"
 ----

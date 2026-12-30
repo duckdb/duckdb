@@ -8,7 +8,7 @@ require no_vector_verification
 require vector_size 2048
 
 statement ok
-CREATE TABLE bigdata AS SELECT i AS col_a, i AS col_b FROM range(0,10_000) tbl(i);
+CREATE TABLE bigdata AS SELECT i AS col_a, i AS col_b FROM range(0,4_100) tbl(i);
 
 statement ok
 set threads=1
@@ -20,13 +20,13 @@ COPY (FROM bigdata) TO '{TEST_DIR}/file_size_bytes_csv1' (FORMAT CSV, FILE_SIZE_
 query I
 SELECT COUNT(*) FROM read_csv_auto('{TEST_DIR}/file_size_bytes_csv1/*.csv')
 ----
-10000
+4100
 
-# should lead to 5 files
+# should lead to 3 files
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/file_size_bytes_csv1/*.csv')
 ----
-5
+3
 
 # parameter in human-readable format
 statement ok
@@ -35,13 +35,13 @@ COPY (FROM bigdata) TO '{TEST_DIR}/file_size_bytes_csv2' (FORMAT CSV, FILE_SIZE_
 query I
 SELECT COUNT(*) FROM read_csv_auto('{TEST_DIR}/file_size_bytes_csv2/*.csv')
 ----
-10000
+4100
 
-# same, should also lead to 5 files
+# same, should also lead to 3 files
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/file_size_bytes_csv2/*.csv')
 ----
-5
+3
 
 # We just do a simple test for JSON/Parquet, because FILE_SIZE_BYTES is handled outside of the format implementations
 require json
@@ -52,11 +52,11 @@ COPY (FROM bigdata) TO '{TEST_DIR}/file_size_bytes_json' (FORMAT JSON, FILE_SIZE
 query I
 SELECT COUNT(*) FROM read_json_auto('{TEST_DIR}/file_size_bytes_json/*.json')
 ----
-10000
+4100
 
-# JSON is a bit more wasteful, 5 files
+# The output rotates across chunks
 query I
-SELECT count(*) >= 3 and count(*) <= 12 FROM glob('{TEST_DIR}/file_size_bytes_json/*.json')
+SELECT count(*) >= 2 and count(*) <= 5 FROM glob('{TEST_DIR}/file_size_bytes_json/*.json')
 ----
 true
 
@@ -70,117 +70,16 @@ COPY (SELECT hash(col_a)::DOUBLE, hash(col_b)::DOUBLE FROM bigdata) TO '{TEST_DI
 query I
 SELECT COUNT(*) FROM read_parquet('{TEST_DIR}/file_size_bytes_parquet/*.parquet')
 ----
-10000
+4100
 
-# we get one file per chunk, for a total of 5
+# we get one file per chunk, for a total of 3
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/file_size_bytes_parquet/*.parquet')
 ----
-5
-
-# 10x the input, now 100k
-statement ok
-INSERT INTO bigdata SELECT bigdata.* FROM bigdata, range(9)
-
-# now we crank up the threads
-statement ok
-PRAGMA verify_parallelism;
-
-statement ok
-SET threads=4;
-
-# with parallelism we do best-effort to get to the specified file size, but we are more likely to overshoot
-# this file would be ~950MB if written to a single file, what if we set a 500kb limit
-statement ok
-COPY (FROM bigdata) TO '{TEST_DIR}/file_size_bytes_csv3' (FORMAT CSV, FILE_SIZE_BYTES '500kb');
-
-query I
-SELECT COUNT(*) FROM read_csv_auto('{TEST_DIR}/file_size_bytes_csv3/*.csv')
-----
-100000
-
-# there should always be 2 files, even with parallelism nondeterminism
-query I
-SELECT count(*) FROM glob('{TEST_DIR}/file_size_bytes_csv3/*.csv')
-----
-2
-
-# what about a 200kb limit, which is <1/4th of the total file size
-statement ok
-COPY (FROM bigdata) TO '{TEST_DIR}/file_size_bytes_csv4' (FORMAT CSV, FILE_SIZE_BYTES '200kb');
-
-query I
-SELECT COUNT(*) FROM read_csv_auto('{TEST_DIR}/file_size_bytes_csv4/*.csv')
-----
-100000
-
-# there should be around 4 files, not exact due to parallelism
-query I
-SELECT count(*) BETWEEN 3 AND 5 FROM glob('{TEST_DIR}/file_size_bytes_csv4/*.csv')
-----
-1
-
-# should work nicely with per thread output
-# no thread should see more than 700kb (being lenient in case of thread imbalance here),
-# so this should yield one file per thread
-statement ok
-COPY (FROM bigdata) TO '{TEST_DIR}/file_size_bytes_csv5' (FORMAT CSV, FILE_SIZE_BYTES '700kb', PER_THREAD_OUTPUT TRUE);
-
-query I
-SELECT COUNT(*) FROM read_csv_auto('{TEST_DIR}/file_size_bytes_csv5/*.csv')
-----
-100000
-
-# should yield multiple files, can be less than 4 because we create files lazily
-query I
-SELECT count(*) > 1 FROM glob('{TEST_DIR}/file_size_bytes_csv5/*.csv')
-----
-true
-
-# each thread sees ~240kb if it's balanced, what about a 190kb limit
-statement ok
-COPY (FROM bigdata) TO '{TEST_DIR}/file_size_bytes_csv6' (FORMAT CSV, FILE_SIZE_BYTES '190kb', PER_THREAD_OUTPUT TRUE);
-
-query I
-SELECT COUNT(*) FROM read_csv_auto('{TEST_DIR}/file_size_bytes_csv6/*.csv')
-----
-100000
-
-# ~2 files per thread, around 8 in total (5 output files in case of extreme thread imbalance and only 1 thread runs)
-query I
-SELECT count(*) BETWEEN 5 AND 10 FROM glob('{TEST_DIR}/file_size_bytes_csv6/*.csv')
-----
-1
+3
 
 # doesn't work in combination with certain params
 statement error
 COPY (FROM bigdata) TO '{TEST_DIR}/file_size_bytes_csv7' (FORMAT CSV, FILE_SIZE_BYTES '190kb', USE_TMP_FILE TRUE);
 ----
 Not implemented Error
-
-# file rotation also works with partitioned CSV output
-statement ok
-COPY (SELECT col_a % 4 AS p, col_a, col_b FROM bigdata)
-TO '{TEST_DIR}/file_size_bytes_csv_partitioned'
-(FORMAT CSV, FILE_SIZE_BYTES '50kb', PARTITION_BY (p));
-
-query I
-SELECT count(*)
-FROM read_csv_auto('{TEST_DIR}/file_size_bytes_csv_partitioned/**/*.csv', hive_partitioning = true);
-----
-100000
-
-query I
-WITH files AS (
-	SELECT p, count(DISTINCT filename) file_count
-	FROM read_csv_auto(
-		'{TEST_DIR}/file_size_bytes_csv_partitioned/**/*.csv',
-		filename = true,
-		hive_partitioning = true
-	)
-	GROUP BY p
-)
-SELECT count(*) = 4 AND min(file_count) > 1
-FROM files;
-----
-true

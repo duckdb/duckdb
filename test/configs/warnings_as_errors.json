@@ -91,8 +91,11 @@
         "test/extension/install_extension_httpfs.test",
         "test/extension/install_httpfs_https_repository.test",
         "test/extension/local_extension_coverage.test",
+        "test/extension/install_extension_repositories.test_slow",
+        "test/extension/local_extension_coverage_binaries.test_slow",
         "test/sql/attach/external_resource_type_autoload.test",
         "test/sql/extensions/allowed_directories_install.test",
+        "test/sql/extensions/allowed_directories_install_request.test_slow",
         "test/sql/extensions/extension_repository_not_autoloaded.test",
         "test/sql/logging/http_response_log_redaction.test",
         "test/sql/peg_parser/transformer/load_statement.test"
