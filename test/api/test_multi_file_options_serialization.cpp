@@ -114,8 +114,8 @@ TEST_CASE("Per-file open options survive plan serialization", "[api][multi_file]
 	}
 
 	SECTION("read_single_json_file") {
-		// the single-file JSON scan serializes through a rebind of the stored call - with the dropped
-		// serialization stubs still registered, serializing this plan throws NotImplementedException
+		// the single-file JSON scan has no serialization callbacks, so it serializes as its call and
+		// deserialization re-binds that call
 		auto path = TestCreatePath("extended_info_serialization_single.json");
 		REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 a, 'hello' b) TO '" + path + "' (FORMAT JSON)"));
 		auto plan = PlanQuery(con, "SELECT * FROM read_single_json_file({'filename': '" + path +

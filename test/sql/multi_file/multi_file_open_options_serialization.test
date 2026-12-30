@@ -35,8 +35,7 @@ SELECT * FROM read_parquet([
 42	hello
 43	world
 
-# the options reach the deserialized readers: a footer_size that does not match the file must still be
-# rejected when the scan executes after the round trip
+# a footer_size option that does not match the file is rejected
 statement error
 SELECT * FROM read_parquet([{'filename': '{TEST_DIR}/serialized_options_1.parquet', 'footer_size': 999999::UBIGINT}])
 ----
