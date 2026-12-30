@@ -460,6 +460,8 @@ SourceResultType RecursiveCTEUnionState::GetData(ExecutionContext &context, Data
 		}
 		// set up the scan again
 		source_phase = RecursiveCTESourcePhase::SCANNING_UNION;
+		// The step grew the output and the dedup tables, and the consumer of these rows runs next
+		DeclareTables(CurrentOutputTable());
 		CurrentOutputTable().InitializeScan(scan_state);
 		source.StartIteration(CurrentOutputTable().Count());
 	}

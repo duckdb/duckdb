@@ -272,6 +272,15 @@ WITH RECURSIVE t(k, p) AS (SELECT i, repeat('x', 128) || i::VARCHAR FROM range(9
 ----
 20000	121368890
 
+# and again before the aggregate reads the rows of each recursive step
+statement ok
+SET memory_limit='100MB';
+
+query II
+WITH RECURSIVE t(k, p, d) AS (SELECT -1::BIGINT, repeat('x', 128), 0 UNION SELECT i, repeat('x', 128) || i::VARCHAR, 1 FROM t CROSS JOIN range(215000) s(i) WHERE d = 0) SELECT count(*), sum(length(x)) FROM (SELECT k % 20000 g, string_agg(p, ',') x FROM t GROUP BY g);
+----
+20001	28894018
+
 # with smaller vectors the nested aggregate below needs more than its limit
 require vector_size 2048
 
