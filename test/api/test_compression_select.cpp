@@ -405,6 +405,9 @@ TEST_CASE("A DICT_FSST flat scan result shares the decoded dictionary heap", "[s
 }
 
 TEST_CASE("Kept dictionary scan results keep their rows while the scan continues", "[storage][compression]") {
+	if (STANDARD_VECTOR_SIZE < 8) {
+		return;
+	}
 	string compression;
 	string attach_options;
 	SECTION("dictionary") {
