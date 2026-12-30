@@ -208,11 +208,11 @@ RowGroupPruner::CreateRowGroupReordererOptions(const optional_idx row_limit, con
 					combined_limit = row_limit.GetIndex() + offset_puning_result.offset_remainder;
 				}
 
-				return make_uniq<RowGroupOrderOptions>(
-				    storage_index, order_by, order_type, null_order, column_type, combined_limit,
-				    offset_puning_result.pruned_row_group_count, offset_puning_result.leading_null_group_offset,
-				    offset_puning_result.local_pruned_row_group_count,
-				    offset_puning_result.local_leading_null_group_offset);
+				return make_uniq<RowGroupOrderOptions>(storage_index, order_by, order_type, null_order, column_type,
+				                                       combined_limit, offset_puning_result.pruned_row_group_count,
+				                                       offset_puning_result.leading_null_group_offset,
+				                                       offset_puning_result.local_pruned_row_group_count,
+				                                       offset_puning_result.local_leading_null_group_offset);
 			}
 		}
 	}
