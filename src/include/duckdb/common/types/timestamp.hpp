@@ -83,6 +83,7 @@ public:
 	//! Truncates a timestamp to a coarser precision, towards -infinity rather than the epoch
 	template <class SRC, class DST = timestamp_t>
 	static inline DST Truncate(const SRC &input) {
+		static_assert(SRC::PRECISION >= DST::PRECISION, "Truncate only lowers the precision");
 		if (!input.IsFinite()) {
 			return DST(input.value);
 		}
