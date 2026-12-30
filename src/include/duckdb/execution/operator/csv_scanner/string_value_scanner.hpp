@@ -591,8 +591,7 @@ private:
 	bool IsRowValid(CSVIterator &current_iterator) const;
 	//! If most rows from a row start up to an end position are valid
 	bool MostRowsValid(CSVIterator first_row, const idx_t end_pos) const;
-	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false,
-	                    optional_ptr<CSVStates> end_states = nullptr) const;
+	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 
 	StringValueResult result;
