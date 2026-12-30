@@ -58,3 +58,12 @@ SELECT h1, h2 FROM read_csv('{TEST_DIR}/comment_header.csv', comment = '#');
 ----
 x	1
 2	3
+
+# a header without the delimiter, rows with it in several chunks
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN 'a|b' ELSE i || '|2|' END FROM range(3000) t(i)) TO '{TEST_DIR}/trailing_header.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+query III
+SELECT count(*), min(a), max(a) FROM read_csv('{TEST_DIR}/trailing_header.csv', columns = {'a': 'INTEGER', 'b': 'INTEGER'});
+----
+2999	1	2999
