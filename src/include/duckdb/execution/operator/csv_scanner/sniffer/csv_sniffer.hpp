@@ -159,7 +159,7 @@ private:
 	void RefineCandidates();
 
 	//! Checks if candidate still produces good values for the next chunk
-	bool RefineCandidateNextChunk(ColumnCountScanner &candidate) const;
+	bool RefineCandidateNextChunk(ColumnCountScanner &candidate, const bool same_columns) const;
 
 	//! If a line has values of the given types
 	bool HasSetTypes(DataChunk &lines, const idx_t row_idx) const;

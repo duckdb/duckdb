@@ -1,0 +1,182 @@
+# name: test/sql/copy/csv/test_comment_quotes_later_chunk.test
+# description: Next to comments, quotes and escapes that come behind the first rows are found when the columns are given
+# group: [csv]
+
+statement ok
+CREATE TABLE stock(name VARCHAR, amount INTEGER);
+
+# the first quotes come behind the first rows
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN '# exported' WHEN i < 3000 THEN 'pen,1' ELSE '"ink",2' END FROM range(4000) t(i)) TO '{TEST_DIR}/comment_quotes_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options header=false header=false,comment='#' header=false,ignore_errors=true,comment='#' header=false,null_padding=true
+
+query III
+SELECT name, amount, count(*) FROM read_csv('{TEST_DIR}/comment_quotes_later.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, {options}) GROUP BY ALL ORDER BY amount;
+----
+pen	1	2999
+ink	2	1000
+
+endloop
+
+# the first escaped quote comes behind the first rows, the comment stands above or below the header
+foreach comment 0 1
+
+statement ok
+COPY (SELECT CASE i WHEN {comment} THEN '# exported' WHEN 1 - {comment} THEN 'name,amount' WHEN 3000 THEN '"6"" nail",2' ELSE '"pen",1' END FROM range(4000) t(i)) TO '{TEST_DIR}/comment_escape_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options header=true header=true,comment='#' header=true,ignore_errors=true,comment='#' comment='#'
+
+query III
+SELECT name, amount, count(*) FROM read_csv('{TEST_DIR}/comment_escape_later.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, {options}) GROUP BY ALL ORDER BY amount;
+----
+pen	1	3997
+6" nail	2	1
+
+endloop
+
+endloop
+
+# a line to skip in front of the comment
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN 'Report' WHEN 1 THEN '# exported' WHEN 3000 THEN '"6"" nail","2"' ELSE '"pen","1"' END FROM range(4000) t(i)) TO '{TEST_DIR}/comment_skip_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY stock FROM '{TEST_DIR}/comment_skip_later.csv' (HEADER false, SKIP 1, IGNORE_ERRORS);
+
+statement ok
+COPY stock FROM '{TEST_DIR}/comment_skip_later.csv' (HEADER false, SKIP 1, COMMENT '#');
+
+query III
+SELECT name, amount, count(*) FROM stock GROUP BY ALL ORDER BY amount;
+----
+pen	1	7994
+6" nail	2	2
+
+# rows that end with a delimiter, the last one without
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN '# exported' WHEN i = 2999 THEN 'ink' WHEN i % 2 = 0 THEN '"pen";' ELSE 'ink;' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_delimiter.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT name, count(*) FROM read_csv('{TEST_DIR}/comment_quotes_delimiter.csv', columns = {'name': 'VARCHAR'}, header = false, comment = '#') GROUP BY ALL ORDER BY ALL;
+----
+ink	1500
+pen	1499
+
+# a given comment that stands in place of the last value
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 2500 THEN 'ink;#2;' ELSE 'pen;1;' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_cut.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT name, amount, count(*) FROM read_csv('{TEST_DIR}/comment_quotes_cut.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, comment = '#') GROUP BY ALL ORDER BY ALL;
+----
+ink	NULL	1
+pen	1	2998
+
+# a broken or open quote behind the first rows does not make the quotes a part of the values
+foreach line "ink"_x,2 "ink,2
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 2500 THEN replace('{line}', '_', ' ') ELSE '"pen",1' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_open.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_quotes_open.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, comment = '#');
+----
+CSV Error on Line: 2501
+
+query III
+SELECT name, amount, count(*) FROM read_csv('{TEST_DIR}/comment_quotes_open.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, comment = '#', ignore_errors = true) GROUP BY ALL;
+----
+pen	1	2499
+
+endloop
+
+# an open quote in more than one buffer is no line that is too long for a dialect without quotes
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 2500 THEN '"ink,1' ELSE 'pen,1' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_long.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT name, count(*) FROM read_csv('{TEST_DIR}/comment_quotes_long.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, comment = '#', buffer_size = 200, max_line_size = 64) GROUP BY ALL ORDER BY ALL;
+----
+"ink	1
+pen	2998
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 2500 THEN '"ink' ELSE 'pen' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_long.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT name, count(*) FROM read_csv('{TEST_DIR}/comment_quotes_long.csv', columns = {'name': 'VARCHAR'}, header = false, comment = '#', buffer_size = 200, max_line_size = 64) GROUP BY ALL ORDER BY ALL;
+----
+"ink	1
+pen	2998
+
+# a first comment behind the first rows is not padded
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '# exported' ELSE '"pen",1' END FROM range(2049) t(i)) TO '{TEST_DIR}/comment_quotes_padded.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_quotes_padded.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, null_padding = true);
+----
+Error when sniffing file
+
+# without comments, the other kind of quotes behind the first rows is found, also next to one value with the first kind
+foreach line "cup",ink #_a,"b"
+
+statement ok
+COPY (SELECT CASE WHEN i = 100 THEN replace('{line}', '_', ' ') WHEN i < 2100 THEN 'pen,ink' ELSE '''pad'',ink' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_two.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT name, count(*) FROM read_csv('{TEST_DIR}/comment_quotes_two.csv', columns = {'name': 'VARCHAR', 'other': 'VARCHAR'}, header = false) WHERE name LIKE 'p%' OR name LIKE '''%' GROUP BY ALL ORDER BY ALL;
+----
+pad	900
+pen	2099
+
+endloop
+
+# next to a comment as well
+statement ok
+COPY (SELECT CASE WHEN i = 100 THEN '"cup",ink' WHEN i = 200 THEN '# exported' WHEN i < 2100 THEN 'pen,ink' ELSE '''pad'',ink' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_two.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT name, count(*) FROM read_csv('{TEST_DIR}/comment_quotes_two.csv', columns = {'name': 'VARCHAR', 'other': 'VARCHAR'}, header = false) WHERE name LIKE 'p%' OR name LIKE '''%' GROUP BY ALL ORDER BY ALL;
+----
+pad	900
+pen	2098
+
+# with both kinds in the first rows, the first one counts
+statement ok
+COPY (SELECT CASE i WHEN 100 THEN '# a,''b''' WHEN 2999 THEN '# c,"d' ELSE '"pen","ink"' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_both.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_quotes_both.csv', columns = {'name': 'VARCHAR', 'other': 'VARCHAR'}, header = false);
+----
+CSV Error on Line: 3000
+
+# with one column, a later row that ends with the delimiter does not bring another one
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN 'pad,' ELSE '"pen"' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_one_column.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT name, count(*) FROM read_csv('{TEST_DIR}/comment_quotes_one_column.csv', columns = {'name': 'VARCHAR'}, header = false) GROUP BY ALL ORDER BY ALL;
+----
+pad	1
+pen	2999
+
+# behind a comment, the scan judges the columns of a row at the start of a later chunk
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 2049 THEN 'pad,2,' ELSE 'pen,1' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_columns.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT name, amount, count(*) FROM read_csv('{TEST_DIR}/comment_quotes_columns.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, comment = '#') GROUP BY ALL ORDER BY amount;
+----
+pen	1	2998
+pad	2	1
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 2049 THEN 'pad' ELSE 'pen,1' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_columns.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT name, amount, count(*) FROM read_csv('{TEST_DIR}/comment_quotes_columns.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, comment = '#', null_padding = true) GROUP BY ALL ORDER BY amount;
+----
+pen	1	2998
+pad	NULL	1

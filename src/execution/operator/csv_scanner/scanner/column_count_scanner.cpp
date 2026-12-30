@@ -87,9 +87,11 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 	result.last_position = cur_position;
 	bool empty_last_value = result.states.EmptyLastValue();
 	if (result.state_machine.options.columns_set) {
-		// A comment line does not tell how the rows end, and the file can end behind the last delimiter
-		empty_last_value =
-		    empty_last_value || result.cur_line_starts_as_comment || result.states.IsState(CSVState::DELIMITER);
+		// A comment line does not tell how the rows end, a given comment or the end can stand behind the last delimiter
+		auto &comment = result.state_machine.options.dialect_options.state_machine_options.comment;
+		const bool comment_for_value = comment.IsSetByUser() && result.comment && result.comment_starts_value;
+		empty_last_value = empty_last_value || result.cur_line_starts_as_comment || comment_for_value ||
+		                   result.states.IsState(CSVState::DELIMITER);
 	}
 	if (!empty_last_value) {
 		idx_t col_count_idx = result.result_position;
