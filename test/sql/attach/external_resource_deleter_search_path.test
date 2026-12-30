@@ -323,6 +323,9 @@ CALL deregister_external_resource('re');
 # Catalog and schema lookup is case-insensitive, so a differently-cased spelling of the same path is the
 # same identity too.
 statement ok
+USE rdb;
+
+statement ok
 CREATE MACRO c_destroy(h) AS TABLE SELECT 1 AS n;
 
 statement ok
