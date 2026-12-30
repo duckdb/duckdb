@@ -1,0 +1,7 @@
+# name: test/issues/general/test_26373.test
+# description: Comparing, grouping and sorting deeply nested VARIANT values does not overflow the stack
+# group: [general]
+
+set variable levels 20000
+
+include test/issues/general/test_26373.test_template

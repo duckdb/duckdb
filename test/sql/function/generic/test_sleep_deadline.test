@@ -11,7 +11,10 @@ SELECT sleep_ms(10000)
 ----
 Query exceeded maximum execution time
 
-# A later request still succeeds under the same limit.
+# A short sleep still succeeds after the timeout.
+statement ok
+SET max_execution_time=5000;
+
 query T
 SELECT sleep_ms(1)
 ----

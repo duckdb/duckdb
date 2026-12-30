@@ -1,13 +1,11 @@
 # name: test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion_matrix.test_slow
-# description: The nested buffered-consumer cycle must resolve through a CYCLE demotion, not cost selection
+# description: Buffered consumers gated by optional sibling ordering keep streaming
 # group: [materialized]
 
 # The fanout-budget sizes below assume standard vectors.
 require exact_vector_size 2048
 
-# Skipped in configs that restart the database between statements (the in-memory log does not survive) and
-# with the optimizer disabled (without cardinality estimates the probe is kept materialized by cost, so no
-# cycle forms). The behavioral coverage lives in cte_nested_buffered_consumer_cycle.test.
+# Configs that restart the database between statements skip these checks because the log is in memory.
 
 set query_timeout 60
 

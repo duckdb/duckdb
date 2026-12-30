@@ -7,7 +7,7 @@ CREATE TABLE expression_inputs AS
 SELECT i, CASE WHEN i % 2 = 0 THEN NULL ELSE i END a,
        CASE WHEN i % 3 = 0 THEN NULL ELSE i + 100 END b,
        CASE WHEN i % 5 = 0 THEN NULL ELSE i + 200 END c
-FROM range(2051) t(i)
+FROM range(70003) t(i)
 
 query I
 SELECT count(*) FROM expression_inputs
@@ -94,7 +94,7 @@ PRAGMA enable_optimizer
 
 # TRY reuses the same expression states when retrying failing rows individually.
 query I
-SELECT count(*) FROM expression_inputs
+SELECT count(*) FROM (SELECT * FROM expression_inputs WHERE i < 2051)
 WHERE TRY(coalesce(a, ('invalid-' || i::VARCHAR)::BIGINT, b)) IS DISTINCT FROM a
 ----
 0

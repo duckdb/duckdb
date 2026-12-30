@@ -353,8 +353,7 @@
     {
       "reason": "Without optimizer cardinality estimates the probe consumer is kept materialized by cost, so no cycle demotion occurs.",
       "paths": [
-        "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test",
-        "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion_matrix.test_slow"
+        "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"
       ]
     },
     {
