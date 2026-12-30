@@ -12,8 +12,8 @@
 #include "duckdb/common/enums/operator_result_type.hpp"
 #include "duckdb/common/named_parameter_map.hpp"
 #include "duckdb/function/function.hpp"
-#include "duckdb/function/table_function.hpp"
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 #include "duckdb/parser/parsed_data/create_function_info.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 

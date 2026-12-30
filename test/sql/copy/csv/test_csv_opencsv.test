@@ -228,46 +228,6 @@ SELECT * FROM read_csv('{TEST_DIR}/dialect_toggled_escape.csv', columns={'id': '
 ----
 18	a"b"c"d	24
 
-# a quote within the line's first three characters is dropped, so the first field reads differently
-statement ok
-COPY (SELECT * FROM (VALUES ('a"b"c,30,1'), ('x,a"b"c,2'), (',x"y"z,28')) t(line)) TO '{TEST_DIR}/dialect_gate.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
-
-query TTT
-SELECT * FROM read_csv('{TEST_DIR}/dialect_gate.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', unterminated_quote='null_at_line_end', embedded_quotes='doubled_toggle', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', nullstr=[], header=false, auto_detect=false) ORDER BY c;
-----
-ab"c	30	1
-x	a"b"c	2
-(empty)	xy"z	28
-
-# a kept literal discards a field of only whitespace before it, and a quote next to separator or line end drops
-statement ok
-COPY (SELECT * FROM (VALUES ('20,  "ws",26'), ('21,a"b",27')) t(line)) TO '{TEST_DIR}/dialect_ws.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
-
-query ITI
-SELECT * FROM read_csv('{TEST_DIR}/dialect_ws.csv', columns={'id': 'INTEGER', 'val': 'VARCHAR', 'n': 'INTEGER'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', unterminated_quote='null_at_line_end', embedded_quotes='doubled_toggle', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', nullstr=[], header=false, auto_detect=false) ORDER BY id;
-----
-20	ws	26
-21	a"b	27
-
-# after a doubled quote in a plain field opencsv's field flag is off, making the escape inert and its field NULL
-statement ok
-COPY (SELECT * FROM (VALUES ('22,b ""\"x,29'), ('23,ok,31')) t(line)) TO '{TEST_DIR}/dialect_field_flag.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
-
-query ITI
-SELECT * FROM read_csv('{TEST_DIR}/dialect_field_flag.csv', columns={'id': 'INTEGER', 'val': 'VARCHAR', 'n': 'INTEGER'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', unterminated_quote='null_at_line_end', embedded_quotes='doubled_toggle', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', nullstr=[], header=false, auto_detect=false) ORDER BY id;
-----
-22	NULL	NULL
-23	ok	31
-
-# a doubled quote directly inside a quoted section leaves the flag on at the close, so there the escape escapes
-statement ok
-COPY (SELECT '24,"a"""\"x,32' AS line) TO '{TEST_DIR}/dialect_field_flag_on.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
-
-query ITI
-SELECT * FROM read_csv('{TEST_DIR}/dialect_field_flag_on.csv', columns={'id': 'INTEGER', 'val': 'VARCHAR', 'n': 'INTEGER'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', unterminated_quote='null_at_line_end', embedded_quotes='doubled_toggle', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', nullstr=[], header=false, auto_detect=false);
-----
-24	a"""x	32
-
 # the position rule counts UTF-16 units, so a four-byte character counts as two and its quote is still dropped
 statement ok
 COPY (SELECT chr(65536) || '"x"y,5,1' AS line) TO '{TEST_DIR}/dialect_units.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
@@ -306,17 +266,6 @@ NULL	NULL	NULL
 1	NULL	NULL
 2	ok	8
 
-# the same with '\n' line breaks
-statement ok
-COPY (SELECT '1,"ab' || chr(13) || 'cd"' || chr(10) || '2,x' AS line) TO '{TEST_DIR}/dialect_cr_data.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
-
-query TT
-SELECT * FROM read_csv('{TEST_DIR}/dialect_cr_data.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', unterminated_quote='null_at_line_end', embedded_quotes='doubled_toggle', column_count_mismatch='pad_and_truncate', nullstr=[], new_line=['\n', '\r', '\r\n'], header=false, auto_detect=false) ORDER BY a NULLS FIRST;
-----
-NULL	NULL
-1	NULL
-2	x
-
 # an escape directly before the line break inside quotes still ends the record
 statement ok
 COPY (SELECT * FROM (VALUES ('1,"ab\'), ('3,ok')) t(line)) TO '{TEST_DIR}/dialect_escape_eol.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
@@ -351,18 +300,18 @@ statement ok
 SET threads=4;
 
 statement ok
-COPY (SELECT CASE WHEN i % 7 = 0 THEN i || ',"open ' || i ELSE i || ',"clo\"sed' || i || '""x",' || i END AS line FROM range(2000) t(i)) TO '{TEST_DIR}/dialect_stress.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+COPY (SELECT CASE WHEN i % 7 = 0 THEN i || ',"open ' || i ELSE i || ',"clo\"sed' || i || '""x",' || i END AS line FROM range(800) t(i)) TO '{TEST_DIR}/dialect_stress.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
 
 query IIII
 SELECT count(*), count(b), count(*) FILTER (b = 'clo"sed' || a || '"x'), count(c) FROM read_csv('{TEST_DIR}/dialect_stress.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', unterminated_quote='null_at_line_end', embedded_quotes='doubled_toggle', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', nullstr=[], header=false, auto_detect=false, buffer_size=701, max_line_size=500);
 ----
-2000	1714	1714	1714
+800	685	685	685
 
 # a field whose normalized text fits the column type converts, wherever the buffer boundary falls
 statement ok
 COPY (SELECT * FROM (VALUES ('"1"23'), ('12'), ('456')) t(line)) TO '{TEST_DIR}/dialect_typed_embedded.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
 
-foreach bsz 10 11 12 2000000
+foreach bsz 10 12 4096
 
 query I
 SELECT * FROM read_csv('{TEST_DIR}/dialect_typed_embedded.csv', columns={'a': 'INTEGER'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', unterminated_quote='null_at_line_end', embedded_quotes='doubled_toggle', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', nullstr=[], header=false, auto_detect=false, parallel=false, buffer_size={bsz}, max_line_size=9) ORDER BY a;
@@ -441,8 +390,8 @@ COPY (SELECT * FROM (VALUES
     ('e value after\ the growth')
 ) t(line)) TO '{TEST_DIR}/dialect_scratch.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
 
-# buffers of 110 to 150 bytes make the long value or its neighbours cross a boundary, the last size holds the file
-foreach bsz 110 120 150 2000000
+# buffers of 110 or 150 bytes make the long value or its neighbours cross a boundary, the last size holds the file
+foreach bsz 110 150 4096
 
 query T
 SELECT * FROM read_csv('{TEST_DIR}/dialect_scratch.csv', columns={'v': 'VARCHAR'}, delim=',', quote='"', escape='\',

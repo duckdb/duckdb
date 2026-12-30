@@ -837,12 +837,15 @@ functions:
         description: The values for the array
       value_count:
         type: idx
-        description: The number of values in the array
+        description: The number of values in the array, between 1 and 100000
     return_type: value
     description: |
       Creates an array value from a child (element) type and an array of values of length `value_count`.
       Must be destroyed with `duckdb_destroy_value`.
-    return_description: The array value, or nullptr, if the child type is `DUCKDB_TYPE_ANY` or `DUCKDB_TYPE_INVALID`.
+      Returns nullptr if `value_count` is 0 or greater than 100000.
+    return_description: >
+      The array value, or nullptr, if the child type is `DUCKDB_TYPE_ANY` or `DUCKDB_TYPE_INVALID`,
+      or if `value_count` is 0 or greater than 100000.
   create_map_value:
     offset: 532
     lifecycle:
@@ -1376,6 +1379,10 @@ functions:
     return_type: string
     description: |
       **DEPRECATION NOTICE**: This method is scheduled for removal in a future release.
+
+      The returned string is truncated at the first embedded null byte. To preserve embedded null bytes,
+      fetch data with `duckdb_fetch_chunk` and use `duckdb_string_t_length` and `duckdb_string_t_data`
+      on the values in the VARCHAR vector returned by `duckdb_vector_get_data`.
     return_description: The string value at the specified location. Attempts to cast the result value to string.
   value_varchar_internal:
     offset: 383
@@ -1415,6 +1422,10 @@ functions:
     return_type: string
     description: |
       **DEPRECATION NOTICE**: This method is scheduled for removal in a future release.
+
+      The returned string is truncated at the first embedded null byte. To preserve embedded null bytes,
+      fetch data with `duckdb_fetch_chunk` and use `duckdb_string_t_length` and `duckdb_string_t_data`
+      on the values in the VARCHAR vector returned by `duckdb_vector_get_data`.
     return_description: |-
       The char* value at the specified location. ONLY works on VARCHAR columns and does not auto-cast.
       If the column is NOT a VARCHAR column this function will return NULL.

@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/join_order/relation_manager.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"
@@ -471,6 +472,8 @@ static bool OperatorIsNonReorderable(const LogicalOperator &op) {
 	case LogicalOperatorType::LOGICAL_INSERT:
 	case LogicalOperatorType::LOGICAL_UPDATE:
 	case LogicalOperatorType::LOGICAL_DELETE:
+	// The semantics of an extension operator are unknown: nothing can move across it.
+	case LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR:
 		return true;
 	default:
 		return false;

@@ -670,6 +670,34 @@ static optional<RelationStats> ExtractSetOperationStats(LogicalSetOperation &set
 	return result;
 }
 
+RelationStats
+RelationStatisticsHelper::ExtractExtensionOperatorStats(LogicalExtensionOperator &op, ClientContext &context,
+                                                        const vector<reference<const RelationStats>> &child_stats) {
+	RelationStats result;
+	// The operator can add or remove rows, so there is no upper bound.
+	result.cardinality = op.EstimateCardinality(context);
+	result.stats_initialized = true;
+	result.table_name = Identifier(op.GetName());
+	RelationColumnStatsLookup child_columns;
+	for (auto &child : child_stats) {
+		child_columns.AddRelation(child.get());
+	}
+	auto bindings = op.GetColumnBindings();
+	for (auto &binding : bindings) {
+		auto child_column = child_columns.Find(binding);
+		if (child_column) {
+			result.columns.emplace_back(binding, child_column->total_domain, child_column->current_domain,
+			                            child_column->name);
+		} else {
+			result.columns.emplace_back(binding, DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY),
+			                            Identifier("extension"));
+		}
+	}
+	result.CapCurrentDomainsToCardinality();
+	result.Verify(bindings);
+	return result;
+}
+
 RelationStats RelationStatisticsHelper::ExtractExplainStats(LogicalOperator &op) {
 	RelationStats result;
 	result.cardinality = 3;
@@ -779,6 +807,8 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 		return ExtractEmptyResultStats(op.Cast<LogicalEmptyResult>());
 	case LogicalOperatorType::LOGICAL_EXPLAIN:
 		return ExtractExplainStats(op);
+	case LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR:
+		return ExtractExtensionOperatorStats(op.Cast<LogicalExtensionOperator>(), context, child_stats);
 	default:
 		return {};
 	}

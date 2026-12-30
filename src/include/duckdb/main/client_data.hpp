@@ -10,6 +10,7 @@
 
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/once_flag.hpp"
 
 namespace duckdb {
@@ -24,6 +25,25 @@ class QueryProfiler;
 class PreparedStatementData;
 class RandomEngine;
 
+//! The client's prepared statements. Guarded by a lock: PhysicalPrepare and PhysicalDrop run on pipeline worker
+//! threads, while ~PreparedStatement can erase its registration from the client thread with that query still in
+//! flight (destroying the handle does not end the submitted query).
+class PreparedStatementMap {
+public:
+	void Insert(const Identifier &name, shared_ptr<PreparedStatementData> statement);
+	//! Returns the entry, or nullptr when there is none
+	shared_ptr<PreparedStatementData> Find(const Identifier &name) const;
+	void Erase(const Identifier &name);
+	void Clear();
+	bool Empty() const;
+	//! A copy of the entries, for iteration
+	vector<pair<Identifier, shared_ptr<PreparedStatementData>>> Snapshot() const;
+
+private:
+	mutable mutex lock;
+	identifier_map_t<shared_ptr<PreparedStatementData>> statements;
+};
+
 struct ClientData {
 public:
 	explicit ClientData(ClientContext &context);
@@ -33,7 +53,7 @@ public:
 	//! The set of temporary objects belonging to this client.
 	shared_ptr<AttachedDatabase> temporary_objects;
 	//! The set of bound prepared statements belonging to this client.
-	identifier_map_t<shared_ptr<PreparedStatementData>> prepared_statements;
+	PreparedStatementMap prepared_statements;
 
 	//! The random generator used by random().
 	//! Its seed value can be set by setseed().

@@ -1,0 +1,57 @@
+# name: test/sql/parallelism/interquery/concurrent_failed_commit_visibility.test_slow
+# description: Transactions starting during a failed commit's rollback cannot see its changes
+# group: [interquery]
+
+require skip_reload
+
+statement ok
+CREATE TABLE original_name(id INTEGER)
+
+statement ok
+CREATE TABLE small AS SELECT range AS id, 0 AS value FROM range(4)
+
+statement ok
+CREATE TABLE big AS SELECT range AS id, 0 AS value FROM range(2000000)
+
+statement ok
+SET GLOBAL debug_force_commit_failure = true
+
+# Thread 0 fails to commit while the other threads repeatedly start fresh read transactions.
+concurrentloop threadid 0 5
+
+loop attempt 0 10
+
+# Rollback undoes the bulk update first, giving readers time to observe the other changes if they leak.
+onlyif threadid=0
+statement ok
+BEGIN;
+ALTER TABLE original_name RENAME TO new_name;
+UPDATE small SET value = 1 WHERE id = 1;
+DELETE FROM small WHERE id = 2;
+UPDATE big SET value = 1;
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+Forced commit failure
+
+endloop
+
+loop probe 0 1000
+
+onlyif threadid>0
+query IIII
+SELECT count(*), sum(value),
+       (SELECT count(*) FROM duckdb_tables() WHERE table_name = 'original_name'),
+       (SELECT count(*) FROM duckdb_tables() WHERE table_name = 'new_name')
+FROM small
+----
+4	0	1	0
+
+endloop
+
+endloop
+
+statement ok
+SET GLOBAL debug_force_commit_failure = false

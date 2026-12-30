@@ -1,4 +1,6 @@
 #include "duckdb/main/query_profiler.hpp"
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/common/enums/metric_type.hpp"
 #include "duckdb/common/fstream.hpp"

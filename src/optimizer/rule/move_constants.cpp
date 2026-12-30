@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/rule/move_constants.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 
 #include "duckdb/common/bignum.hpp"
 #include "duckdb/common/exception.hpp"

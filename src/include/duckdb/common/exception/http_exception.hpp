@@ -11,6 +11,7 @@
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/to_string.hpp"
+#include "duckdb/main/http/http_util.hpp"
 
 namespace duckdb {
 
@@ -29,8 +30,14 @@ public:
 	    : Exception(extra_info, ExceptionType::HTTP, message) {
 	}
 
+	template <typename... ARGS>
+	explicit HTTPException(const HTTPResponse &response, const string &msg, ARGS &&...params)
+	    : HTTPException(static_cast<int>(response.status), response.body, response.headers, response.GetDiagnostic(),
+	                    msg, std::forward<ARGS>(params)...) {
+	}
+
 	template <class RESPONSE, typename ResponseShape<decltype(RESPONSE::status)>::status = 0, typename... ARGS>
-	explicit HTTPException(RESPONSE &response, const string &msg, ARGS &&...params)
+	explicit HTTPException(const RESPONSE &response, const string &msg, ARGS &&...params)
 	    : HTTPException(static_cast<int>(response.status), response.body, response.headers, response.reason, msg,
 	                    std::forward<ARGS>(params)...) {
 	}

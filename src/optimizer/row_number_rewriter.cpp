@@ -54,10 +54,11 @@ bool RowNumberRewriter::CanOptimize(LogicalOperator &op) {
 		return false;
 	}
 
-	// cannot rewrite if there are table filters pushed into the scan
+	// cannot rewrite if rows are filtered, sampled, or partitioned during the scan:
 	// the virtual row_number column counts absolute row positions in storage,
-	// which does not match row_number() over() when rows are filtered out
-	if (get.table_filters.HasFilters()) {
+	// which does not match row_number() over() when rows are skipped
+	if (get.table_filters.HasFilters() || get.extra_info.sample_options ||
+	    (get.dynamic_filters && get.dynamic_filters->HasFilters()) || !get.scan_partition_indices.empty()) {
 		return false;
 	}
 

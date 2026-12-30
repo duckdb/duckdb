@@ -14,8 +14,7 @@
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
-#include "duckdb/function/function_set.hpp"
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
 
 namespace duckdb {
 class ClientContext;

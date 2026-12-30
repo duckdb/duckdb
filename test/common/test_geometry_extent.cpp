@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/geometry.hpp"
 
 #include <algorithm>

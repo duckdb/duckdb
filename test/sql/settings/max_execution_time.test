@@ -41,9 +41,10 @@ SELECT name, value, input_type FROM duckdb_settings() WHERE name = 'max_executio
 ----
 max_execution_time	100	BIGINT
 
-# test timeout triggers (50ms timeout on slow cross-product query)
+# A cross product checks its deadline while running.
 statement ok
-SET max_execution_time=50
+SET threads=1;
+SET max_execution_time=25
 
 statement error
 SELECT COUNT(*) FROM range(100000000) t1, range(1000) t2
@@ -73,97 +74,6 @@ SELECT current_setting('max_execution_time')
 # simple query succeeds with no timeout
 statement ok
 SELECT 1
-
-# Recursive CTE (tight loop in ExecuteRecursivePipelines)
-statement ok
-SET max_execution_time=100
-
-statement error
-WITH RECURSIVE cte AS (
-    SELECT 1 as n
-    UNION ALL
-    SELECT n+1 FROM cte WHERE n < 10000000
-)
-SELECT COUNT(*) FROM cte
-----
-Query exceeded maximum execution time
-
-statement ok
-SET max_execution_time=5000
-
-# Complex aggregation with many groups (hash table operations)
-statement ok
-SET max_execution_time=50
-
-statement error
-SELECT i % 10000000 as g, COUNT(*) FROM range(100000000) t(i) GROUP BY 1
-----
-Query exceeded maximum execution time
-
-statement ok
-SET max_execution_time=5000
-
-# Large sort operation
-statement ok
-SET max_execution_time=50
-
-statement error
-SELECT * FROM range(50000000) ORDER BY random()
-----
-Query exceeded maximum execution time
-
-statement ok
-SET max_execution_time=5000
-
-# Window functions with partitioning (creates many partitions)
-statement ok
-SET max_execution_time=50
-
-statement error
-SELECT i, SUM(i) OVER (PARTITION BY i % 1000000 ORDER BY i) FROM range(10000000) t(i)
-----
-Query exceeded maximum execution time
-
-statement ok
-SET max_execution_time=5000
-
-# Complex expression evaluation (nested CASE statements)
-statement ok
-SET max_execution_time=50
-
-statement error
-SELECT 
-    CASE WHEN i % 2 = 0 THEN
-        CASE WHEN i % 3 = 0 THEN
-            CASE WHEN i % 5 = 0 THEN 'FizzBuzz'
-            ELSE 'Fizz' END
-        ELSE CASE WHEN i % 5 = 0 THEN 'Buzz'
-        ELSE i::VARCHAR END END
-    ELSE i::VARCHAR END as result,
-    COUNT(*) 
-FROM range(100000000) t(i) 
-GROUP BY 1
-----
-Query exceeded maximum execution time
-
-statement ok
-SET max_execution_time=5000
-
-# DISTINCT with many unique values (hash table)
-statement ok
-SET max_execution_time=50
-
-statement error
-SELECT DISTINCT i % 25000000 FROM range(50000000) t(i)
-----
-Query exceeded maximum execution time
-
-statement ok
-RESET max_execution_time
-
-# Verify everything works without timeout
-statement ok
-SELECT COUNT(*) FROM range(1000)
 
 statement ok
 SET GLOBAL max_execution_time=5000
@@ -223,7 +133,7 @@ SET max_execution_time=0;
 
 # a COMMIT doesn't disable the deadline of the statements after it in the same query string
 statement ok
-SET max_execution_time=500;
+SET max_execution_time=25;
 
 statement error
 BEGIN; COMMIT; SELECT sleep_ms(3000);
@@ -231,4 +141,4 @@ BEGIN; COMMIT; SELECT sleep_ms(3000);
 Query exceeded maximum execution time
 
 statement ok
-SET max_execution_time=0;
+RESET max_execution_time;

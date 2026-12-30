@@ -1,0 +1,15 @@
+diff --git a/test/sql/stats/filter_stress.test b/test/sql/stats/filter_stress.test
+index f25ddbb3..55303b4f 100644
+--- a/test/sql/stats/filter_stress.test
++++ b/test/sql/stats/filter_stress.test
+@@ -2,6 +2,10 @@
+ # description: Stress-test DuckLake file pruning correctness (comparing it with a reference DuckDB table)
+ # group: [stats]
+
++# MinGW winpthreads aborts in rwlock.c during this stress test.
++# https://github.com/duckdb/duckdb/actions/runs/52536934129/job/162576495854
++require notmingw
++
+ require ducklake
+
+ require parquet

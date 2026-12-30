@@ -1,0 +1,12 @@
+diff --git a/sirius-duckdb/loader/src/sirius_loader.cpp b/sirius-duckdb/loader/src/sirius_loader.cpp
+index 1c8b6a13..2376e981 100644
+--- a/sirius-duckdb/loader/src/sirius_loader.cpp
++++ b/sirius-duckdb/loader/src/sirius_loader.cpp
+@@ -22,6 +22,7 @@
+ #include "duckdb/common/sql_identifier.hpp"
+ #include "duckdb/common/string_util.hpp"
+ #include "duckdb/function/table_function.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/logging/logger.hpp"
+ #include "duckdb/main/client_context.hpp"
+ #include "duckdb/main/config.hpp"

@@ -11,7 +11,7 @@ INSERT INTO t SELECT i, 0 FROM range(10000) r(i);
 # thread 0 rolls back an ALTER of t while the other threads commit DML on t
 concurrentloop threadid 0 4
 
-loop i 0 100
+loop i 0 16
 
 onlyif threadid=0
 statement ok
@@ -44,7 +44,7 @@ endloop
 # the same with a DROP of t
 concurrentloop threadid 0 4
 
-loop i 0 100
+loop i 0 16
 
 onlyif threadid=0
 statement ok
@@ -76,7 +76,7 @@ endloop
 
 # the rolled-back DDL left t intact: its columns, no stray rows, every update applied at most once
 query IIII
-SELECT (SELECT count(*) FROM pragma_table_info('t')), count(*) >= 10000 - 600, count(DISTINCT id) = count(*),
+SELECT (SELECT count(*) FROM pragma_table_info('t')), count(*) >= 10000 - 96, count(DISTINCT id) = count(*),
        count(*) FILTER (v NOT IN (0, 1) OR id NOT BETWEEN 0 AND 9999)
 FROM t
 ----

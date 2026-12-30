@@ -14,12 +14,14 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/dialect_extension.hpp"
 #include "duckdb/parser/peg/syntax_error.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/peg/keyword_helper/default_keyword_maps.hpp"
+#include "duckdb/parser/peg/keyword_helper/duckdb_keyword_helper.hpp"
 #include "duckdb/parser/peg/keyword_helper/parsed_grammar_keyword_helper.hpp"
 #include "duckdb/parser/peg/matcher/identifier_matcher.hpp"
 #include "duckdb/parser/peg/matcher/choice_matcher.hpp"
@@ -287,6 +289,26 @@ TEST_CASE("Literal IDs and opaque flags are independent", "[api][grammar_extensi
 	}
 }
 
+TEST_CASE("Keyword categories match the grammar literal table", "[api][grammar_extension]") {
+	auto &keyword_helper = DuckDBKeywordHelper::Instance();
+	auto keywords = keyword_helper.KeywordList();
+	REQUIRE(!keywords.empty());
+	for (auto &keyword : keywords) {
+		auto mixed_case = StringUtil::Lower(keyword.name);
+		mixed_case[0] = StringUtil::CharacterToUpper(mixed_case[0]);
+		for (auto &word : {StringUtil::Lower(keyword.name), StringUtil::Upper(keyword.name), mixed_case}) {
+			INFO(word);
+			auto expected = DefaultKeywordMaps::GetKeywordCategory(keyword_helper.LookupKeyword(word));
+			REQUIRE(expected != KeywordCategory::KEYWORD_NONE);
+			REQUIRE(KeywordHelper::KeywordCategoryType(word) == expected);
+		}
+	}
+	// a grammar literal that is not a keyword
+	REQUIRE(keyword_helper.IsGrammarWord("REPOSITORY"));
+	REQUIRE(KeywordHelper::KeywordCategoryType("REPOSITORY") == KeywordCategory::KEYWORD_NONE);
+	REQUIRE(KeywordHelper::KeywordCategoryType("my_column") == KeywordCategory::KEYWORD_NONE);
+}
+
 TEST_CASE("Default keyword categories decode independently of literal IDs", "[api][grammar_extension]") {
 	DefaultKeywordMaps maps;
 	vector<KeywordCategory> expected;
@@ -420,7 +442,6 @@ TEST_CASE("Token literal caches follow grammar identity and token edits", "[api]
 	REQUIRE(iterator.CurrentLiteralInfo(first) == first.Lookup("SELECT"));
 	TokenIterator branch(iterator);
 	branch.Advance();
-	branch.SetPreviousTokenType(TokenType::COLUMN_NAME);
 	REQUIRE(iterator.CurrentLiteralInfo(first) == first.Lookup("SELECT"));
 	REQUIRE(iterator.CurrentLiteralInfo(*second) == second->Lookup("SELECT"));
 	REQUIRE_FALSE(iterator.CurrentLiteralInfo(*second) == first.Lookup("SELECT"));
@@ -4504,12 +4525,6 @@ TEST_CASE("Tokenizer assigns FIRST set token classes", "[api][grammar_extension]
 	REQUIRE(tokens[0].token_class == 0);
 	REQUIRE(tokens[1].type == TokenType::END_OF_INPUT);
 	REQUIRE(tokens[1].token_class == 0);
-	// re-typing a matched token does not change its class
-	tokens = TokenizeFirstSetTestInput(*grammar, "'path'");
-	TokenIterator iterator(tokens);
-	iterator.Advance();
-	iterator.SetPreviousTokenType(TokenType::TABLE_NAME);
-	REQUIRE(tokens[0].token_class == string_literal);
 }
 
 //! Checks MightMatch against the expectation, and that a rejected matcher indeed fails to match
@@ -5632,6 +5647,27 @@ TEST_CASE("Derived matchers can forward to built-in processes through deep heap 
 	}
 }
 
+TEST_CASE("A root process whose constructor throws leaves the process arena where it was", "[api][grammar_extension]") {
+	vector<MatcherToken> tokens;
+	TokenIterator iterator(tokens);
+	vector<MatcherSuggestion> suggestions;
+	ParseResultAllocator allocator;
+	idx_t max_token_index = 0;
+	ArenaAllocator processes(Allocator::DefaultAllocator());
+	MatchContext context(suggestions, allocator, processes, max_token_index);
+	MatchState state(iterator, context);
+	MatchProcessLifetimeState lifetime;
+	lifetime.depth = 1;
+	lifetime.throw_in_constructor = true;
+	ArenaNestedTestMatcher matcher(lifetime);
+	processes.Make<uint64_t>(0);
+	auto parent_bytes = processes.SizeInBytes();
+	MatchStack stack;
+	REQUIRE_THROWS_WITH(stack.Execute({matcher, state}), Catch::Contains("Nested process constructor failure"));
+	REQUIRE(lifetime.active == 0);
+	REQUIRE(processes.SizeInBytes() == parent_bytes);
+}
+
 TEST_CASE("Packrat cache preserves entries across indexed and fallback growth", "[api][grammar_extension]") {
 	MatcherAllocator matchers;
 	auto &first = matchers.Allocate(make_uniq<NumberLiteralMatcher>());
@@ -6154,4 +6190,93 @@ TEST_CASE("Top-level transform arenas honor the database memory limit", "[api][g
 	REQUIRE_THROWS_MATCHES(
 	    parser.ParseQuery("ARENA_MEMORY"), std::exception,
 	    ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("While parsing SQL: failed to allocate data")));
+}
+
+TEST_CASE("ParserExtension fallback receives unmutated lexical token types after speculative PEG backtracking",
+          "[api][grammar_extension]") {
+	struct TokenProbeInfo final : public ParserExtensionInfo {
+		vector<SimpleToken> seen;
+	};
+
+	DuckDB db(nullptr);
+	auto probe = make_shared_ptr<TokenProbeInfo>();
+	ParserExtension ext;
+	ext.parser_info = probe;
+	ext.parse_function = [](ParserExtensionInfo *info, const vector<SimpleToken> &tokens) {
+		info->Cast<TokenProbeInfo>().seen = tokens;
+		return ParserExtensionParseResult();
+	};
+	ParserExtension::Register(DBConfig::GetConfig(*db.instance), std::move(ext));
+	Connection con(db);
+
+	const vector<string> queries = {
+	    "CREATE INDEX i ON 'p' (x) USING BTREE;",
+	    "SHOW INDEXES ON 'p';",
+	    "ALTER TABLE t DROP TAG 'v';",
+	};
+
+	auto verify_tokens = [&](const string &sql, const vector<SimpleToken> &expected) {
+		REQUIRE(probe->seen.size() == expected.size());
+		for (idx_t i = 0; i < expected.size(); i++) {
+			INFO("sql=" << sql << " idx=" << i << " text=" << expected[i].text);
+			REQUIRE(probe->seen[i].text == expected[i].text);
+			REQUIRE(probe->seen[i].type == expected[i].type);
+		}
+	};
+
+	for (const auto &sql : queries) {
+		ParserTokenizerBehavior lexer(sql);
+		CompiledGrammar::DefaultGrammar()->GetTokenizer().TokenizeInput(lexer);
+		auto expected = TokenIterator(lexer).RemainingTokens();
+
+		// 1. Parser::ParseQuery
+		probe->seen.clear();
+		Parser query_parser(*con.context);
+		REQUIRE_THROWS_MATCHES(query_parser.ParseQuery(sql), std::exception,
+		                       ExceptionMatches(ExceptionType::PARSER, Catch::Contains("syntax error")));
+		verify_tokens(sql, expected);
+
+		// 2. ParseIterator::Peek
+		probe->seen.clear();
+		ParseIterator it(*con.context, sql);
+		REQUIRE_THROWS_MATCHES(it.Peek(), std::exception,
+		                       ExceptionMatches(ExceptionType::PARSER, Catch::Contains("syntax error")));
+		verify_tokens(sql, expected);
+
+		// 3. Parser::IsQueryComplete
+		probe->seen.clear();
+		Parser parser(*con.context);
+		REQUIRE(parser.IsQueryComplete(sql));
+		verify_tokens(sql, expected);
+	}
+
+	// Grammar matches, but the PEG transformer throws ParserException and falls back to ParserExtension
+	{
+		const string sql = "SELECT ifnull(a, 2, 3) FROM 'p';";
+		ParserTokenizerBehavior lexer(sql);
+		CompiledGrammar::DefaultGrammar()->GetTokenizer().TokenizeInput(lexer);
+		auto expected = TokenIterator(lexer).RemainingTokens();
+
+		probe->seen.clear();
+		Parser query_parser(*con.context);
+		REQUIRE_THROWS_MATCHES(query_parser.ParseQuery(sql), std::exception,
+		                       ExceptionMatches(ExceptionType::PARSER, Catch::Contains("IFNULL")));
+		verify_tokens(sql, expected);
+
+		probe->seen.clear();
+		ParseIterator it(*con.context, sql);
+		REQUIRE_THROWS_MATCHES(it.Peek(), std::exception,
+		                       ExceptionMatches(ExceptionType::PARSER, Catch::Contains("IFNULL")));
+		verify_tokens(sql, expected);
+	}
+
+	// sql_tokenize still annotates semantic token types (including partial/incomplete queries)
+	auto tok_res = con.Query("SELECT token_type, word FROM sql_tokenize('SELECT a FROM t')");
+	REQUIRE_NO_FAIL(*tok_res);
+	REQUIRE(CHECK_COLUMN(tok_res, 0, {"KEYWORD", "COLUMN_NAME", "KEYWORD", "TABLE_NAME"}));
+	REQUIRE(CHECK_COLUMN(tok_res, 1, {"SELECT", "a", "FROM", "t"}));
+
+	auto partial_res = con.Query("SELECT token_type, word FROM sql_tokenize('SELECT json::json FROM')");
+	REQUIRE_NO_FAIL(*partial_res);
+	REQUIRE(CHECK_COLUMN(partial_res, 0, {"KEYWORD", "COLUMN_NAME", "OPERATOR", "TYPE_NAME", "KEYWORD"}));
 }

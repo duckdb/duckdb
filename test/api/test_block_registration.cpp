@@ -23,46 +23,6 @@ BlockManager &GetBlockManager(Connection &con) {
 
 } // namespace
 
-// A handle that was orphaned (its id unregistered while the handle is alive, then re-registered
-// with a new handle) must not unregister the newer handle when it is destroyed.
-TEST_CASE("A dying stale block handle does not unregister a newer handle", "[storage]") {
-	auto path = TestCreatePath("stale_handle_unregister.db");
-	DeleteDatabase(path);
-	{
-		DuckDB db(path);
-		Connection con(db);
-		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
-		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
-		auto &block_manager = GetBlockManager(con);
-
-		// take a fresh block id so that retiring it goes through the newly-used path
-		auto test_id = block_manager.GetFreeBlockId();
-		auto stale = block_manager.RegisterBlock(test_id);
-		// orphan the handle
-		block_manager.UnregisterBlock(test_id);
-		// register a new handle for the same block id
-		auto current = block_manager.RegisterBlock(test_id);
-		REQUIRE(current.get() != stale.get());
-		// retire the block id - the live handle moves it to free_blocks_in_use instead of the
-		// free list, so the block cannot be reused while the handle exists
-		block_manager.MarkBlockAsModified(test_id);
-		auto free_blocks_before = block_manager.FreeBlocks();
-
-		// destroying the stale handle must leave the newer handle registered and must not
-		// release the block id to the free list
-		stale.reset();
-		REQUIRE(block_manager.FreeBlocks() == free_blocks_before);
-		auto resolved = block_manager.RegisterBlock(test_id);
-		REQUIRE(resolved.get() == current.get());
-
-		// once the last handle dies, the block id must become available again
-		resolved.reset();
-		current.reset();
-		REQUIRE(block_manager.FreeBlocks() == free_blocks_before + 1);
-	}
-	DeleteDatabase(path);
-}
-
 // A dying handle's registration check and free-list transition must be atomic: destroying expired
 // handles for a block id while another thread re-registers the same id must never drop the live
 // handle's registration (or release the id to the free list).

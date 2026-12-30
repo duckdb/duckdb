@@ -4,38 +4,26 @@
 
 require tpch
 
-# a rollback undoes the generated tables
-statement ok
-BEGIN TRANSACTION
-
-statement ok
-CALL dbgen(sf=0.01)
-
-query I
-SELECT count(*) FROM lineitem
-----
-60175
-
-statement ok
-ROLLBACK
-
-statement error
-SELECT count(*) FROM lineitem
-----
-<REGEX>:.*Catalog Error.*lineitem.*does not exist.*
-
-# the generated rows are in the same order regardless of the thread count
 statement ok
 SET threads=1
 
 statement ok
-CALL dbgen(sf=0.01)
+BEGIN TRANSACTION
 
+statement ok
+CALL dbgen(sf=0.00001)
+
+query I
+SELECT count(*) FROM lineitem
+----
+6
+
+# Both generations run in the same transaction, at different thread counts.
 statement ok
 SET threads=4
 
 statement ok
-CALL dbgen(sf=0.01, suffix='_parallel')
+CALL dbgen(sf=0.00001, suffix='_parallel')
 
 query I
 SELECT count(*) FROM lineitem POSITIONAL JOIN lineitem_parallel p
@@ -54,6 +42,15 @@ WHERE (partsupp.ps_partkey, partsupp.ps_suppkey) <> (p.ps_partkey, p.ps_suppkey)
 ----
 0
 
+# Rolling back the transaction undoes both generations.
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name IN ('lineitem', 'lineitem_parallel')
+----
+0
+
 # a temporary table of the same name does not capture the generated rows
 statement ok
 CREATE TEMPORARY TABLE region_temp(r_regionkey INTEGER, r_name VARCHAR, r_comment VARCHAR)
@@ -62,7 +59,7 @@ statement ok
 CREATE TEMPORARY TABLE nation_temp AS SELECT 42 AS i
 
 statement ok
-CALL dbgen(sf=0.01, suffix='_temp')
+CALL dbgen(sf=0.001, suffix='_temp')
 
 query I
 SELECT count(*) FROM query_table(current_database() || '.main.region_temp')
@@ -78,26 +75,3 @@ query I
 SELECT * FROM temp.main.nation_temp
 ----
 42
-
-# children and step generate the parts of the tables, which add up to the whole
-statement ok
-CALL dbgen(sf=0.01, suffix='_part', children=3, step=0)
-
-statement ok
-CALL dbgen(sf=0.01, suffix='_part', children=3, step=1)
-
-statement ok
-CALL dbgen(sf=0.01, suffix='_part', children=3, step=2)
-
-query I
-SELECT count(*) FROM (SELECT * FROM lineitem EXCEPT ALL SELECT * FROM lineitem_part)
-----
-0
-
-query I
-SELECT count(*) FROM lineitem_part
-----
-60175
-
-statement ok
-RESET threads

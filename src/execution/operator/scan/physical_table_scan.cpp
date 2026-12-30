@@ -1,4 +1,6 @@
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -11,6 +13,8 @@
 #include "duckdb/execution/physical_table_scan_enum.hpp"
 #include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parallel/pipeline.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/parallel/async_result.hpp"
 
 #include <utility>
 
@@ -54,13 +58,9 @@ public:
 		}
 		if (op.function.in_out_function) {
 			// this is an in-out function, we need to setup the input chunk
-			vector<LogicalType> input_types;
+			input_chunk.data.reserve(op.parameters.size());
 			for (auto &param : op.parameters) {
-				input_types.push_back(param.type());
-			}
-			input_chunk.Initialize(BufferAllocator::Get(context), input_types);
-			for (idx_t c = 0; c < op.parameters.size(); c++) {
-				input_chunk.data[c].Reference(op.parameters[c], count_t(1));
+				input_chunk.data.emplace_back(param, count_t(1));
 			}
 		}
 	}

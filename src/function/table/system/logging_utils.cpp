@@ -1,3 +1,6 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -10,6 +13,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_entries.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

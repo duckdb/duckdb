@@ -1,3 +1,5 @@
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"

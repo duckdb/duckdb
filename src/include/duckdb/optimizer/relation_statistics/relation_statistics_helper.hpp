@@ -33,6 +33,7 @@ class LogicalProjection;
 class LogicalWindow;
 class RelationStatsExtractor;
 class NodeStatistics;
+struct LogicalExtensionOperator;
 
 struct SemiAntiJoinDomain {
 	CardinalityValue total_domain;
@@ -73,6 +74,9 @@ public:
 	static RelationStats ExtractExpressionGetStats(LogicalExpressionGet &expression_get, ClientContext &context);
 	static RelationStats ExtractColumnDataGetStats(LogicalColumnDataGet &column_data_get, ClientContext &context);
 	static RelationStats ExtractExplainStats(LogicalOperator &op);
+	//! Default statistics: domains of child columns pass through, new columns can be distinct in every row.
+	static RelationStats ExtractExtensionOperatorStats(LogicalExtensionOperator &op, ClientContext &context,
+	                                                   const vector<reference<const RelationStats>> &child_stats);
 	static optional<RelationStats> ExtractOperatorStats(LogicalOperator &op, ClientContext &context,
 	                                                    const vector<reference<const RelationStats>> &child_stats);
 	//! The caller has already validated the child snapshots and resolved the output layout.

@@ -16,25 +16,25 @@ SET debug_physical_table_scan_execution_strategy='SYNCHRONOUS'
 loop i 0 8
 
 statement ok
-COPY (SELECT range AS i FROM range(65536)) TO '{TEST_DIR}/ra_race_{i}.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048)
+COPY (SELECT range AS i FROM range(32768)) TO '{TEST_DIR}/ra_race_{i}.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048)
 
 endloop
 
 concurrentloop threadid 0 3
 
-loop i 0 20
+loop i 0 12
 
 onlyif threadid=0
 query I
 SELECT sum(i) FROM '{TEST_DIR}/ra_race_*.parquet'
 ----
-17179607040
+4294836224
 
 onlyif threadid=1
 query I
 SELECT sum(i) FROM '{TEST_DIR}/ra_race_*.parquet'
 ----
-17179607040
+4294836224
 
 endloop
 

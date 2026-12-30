@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
 #include "duckdb/common/string_util.hpp"
@@ -8,6 +9,7 @@
 #include "duckdb/main/settings/sql.hpp"
 #include "duckdb/parser/grammar_change.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

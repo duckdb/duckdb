@@ -1,12 +1,8 @@
 # name: test/sql/peg_parser/transformer/call_statement.test
-# description: Test analyze and vacuum statements in peg parser
+# description: Test CALL statements with positional and named arguments
 # group: [transformer]
 
-require tpch
-
 require skip_reload
-
-require no_extension_autoloading "FIXME: to be reviewed whether this can be lifted"
 
 statement ok
 CALL enable_logging(['FileSystem'], storage='file', storage_config={'path': '{TEST_DIR}/logging_csv_log.csv', 'normalize': false});
@@ -15,12 +11,16 @@ statement ok
 CALL enable_logging(['QueryLog', 'FileSystem']);
 
 statement error
-CALL dbgen(sf=0.01, children=-1);
+CALL read_csv('{DATA_DIR}/csv/glob/a1/a1.csv', children=-1);
 ----
-<REGEX>:.*Binder Error: No function matches.*dbgen.*children.*
+Binder Error
+
+query I
+CALL range(3);
+----
+0
+1
+2
 
 statement ok
-CALL dbgen(sf=0.1);
-
-statement ok
-CALL dbgen(sf=0.1, suffix='_original');
+CALL read_csv('{DATA_DIR}/csv/glob/a1/a1.csv', header=true, delim=',');

@@ -1,4 +1,5 @@
 #include "duckdb/main/config.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/enums/optimizer_type.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
 

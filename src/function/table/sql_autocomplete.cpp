@@ -1,4 +1,6 @@
 #include "duckdb/function/built_in_functions.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/peg/sql_formatter.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -7,6 +9,7 @@
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings/security.hpp"
 #include "duckdb/main/settings/sql.hpp"
@@ -27,6 +30,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 struct AutoCompleteSuggestion;
@@ -455,12 +459,22 @@ static unique_ptr<SQLTokenizeFunctionData> GenerateTokens(ClientContext &context
 	TokenIterator token_iterator(tokens);
 	auto identifier_case_mode = Settings::Get<PreserveIdentifierCaseSetting>(context);
 	ArenaAllocator process_allocator(Allocator::DefaultAllocator());
+	vector<TokenType> token_annotations;
+	token_annotations.reserve(tokens.size());
+	for (const auto &token : tokens) {
+		token_annotations.push_back(token.type);
+	}
 	MatchContext match_context(suggestions, parse_allocator, process_allocator, max_token_index,
 	                           MatchMode::RECOGNIZE_ONLY, identifier_case_mode);
+	match_context.token_annotations = token_annotations;
 	MatchState state(token_iterator, match_context);
 
 	compiled_grammar->ProgramMatcher().MatchParseResult(state);
 	process_allocator.FreeAll();
+
+	for (idx_t i = 0; i < tokens.size(); i++) {
+		tokens[i].type = token_annotations[i];
+	}
 
 	return make_uniq<SQLTokenizeFunctionData>(std::move(tokens));
 }

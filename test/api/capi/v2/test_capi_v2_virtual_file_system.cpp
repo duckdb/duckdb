@@ -642,24 +642,8 @@ std::vector<std::string> VfsQueryStrings(duckdb_v2_connection_handle conn, const
 
 // Runs a query expected to fail, returning the error text.
 std::string VfsQueryError(duckdb_v2_connection_handle conn, const char *sql) {
-	duckdb_v2_result_handle result = nullptr;
 	duckdb_v2_error_info_handle err = nullptr;
-	auto rc = Query(conn, sql, &result, &err);
-	if (rc == DUCKDB_V2_ERROR_NONE) {
-		// Execution is lazy: the failure may only surface once the result is stepped.
-		auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
-		while (rc == DUCKDB_V2_ERROR_NONE && status != DUCKDB_V2_RESULT_STEP_STATUS_FINISHED) {
-			duckdb_v2_data_chunk_handle chunk = nullptr;
-			rc = duckdb_v2_result_step(result, &chunk, &status, &err);
-			if (chunk) {
-				duckdb_v2_data_chunk_destroy(&chunk);
-			}
-			if (rc == DUCKDB_V2_ERROR_NONE && status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
-				rc = duckdb_v2_result_wait(result, &err);
-			}
-		}
-		duckdb_v2_result_destroy(&result);
-	}
+	auto rc = RunSql(conn, sql, &err);
 	REQUIRE(rc != DUCKDB_V2_ERROR_NONE);
 	return ErrorTextOf(&err);
 }

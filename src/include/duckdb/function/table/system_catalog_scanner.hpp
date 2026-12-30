@@ -8,12 +8,13 @@
 
 #pragma once
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/entry_scan_filters.hpp"
 #include "duckdb/function/function.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 
 namespace duckdb {
 

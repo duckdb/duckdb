@@ -1,4 +1,5 @@
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/static_string_table.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/logging/log_manager.hpp"

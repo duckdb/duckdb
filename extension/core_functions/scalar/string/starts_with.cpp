@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_helpers.hpp"
 #include "core_functions/scalar/string_functions.hpp"
 
 #include "duckdb/common/exception.hpp"

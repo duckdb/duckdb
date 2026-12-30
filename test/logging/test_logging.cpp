@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb.hpp"
@@ -9,6 +10,7 @@
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <thread>
 
@@ -230,7 +232,7 @@ TEST_CASE("Test thread context logger", "[logging][.]") {
 	REQUIRE(CHECK_COLUMN(res, 1, {"thread_logger"}));
 }
 
-TEST_CASE("Test copying the connection logger while statements replace it", "[logging]") {
+static void CheckConcurrentLoggerCopies(idx_t iterations) {
 	DuckDB db(nullptr);
 	Connection con(db);
 
@@ -245,12 +247,20 @@ TEST_CASE("Test copying the connection logger while statements replace it", "[lo
 	});
 
 	bool success = true;
-	for (idx_t i = 0; i < 5000 || copies < 5000; i++) {
+	for (idx_t i = 0; i < iterations || copies < iterations; i++) {
 		success = success && !con.Query("SELECT 42")->HasError();
 	}
 	finished = true;
 	reader.join();
 	REQUIRE(success);
+}
+
+TEST_CASE("Test copying the connection logger while statements replace it", "[logging]") {
+	CheckConcurrentLoggerCopies(256);
+}
+
+TEST_CASE("Stress copying the connection logger while statements replace it", "[logging][.]") {
+	CheckConcurrentLoggerCopies(5000);
 }
 
 // Testing pluggable log sink

@@ -1,5 +1,6 @@
 #include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"

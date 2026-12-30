@@ -1,0 +1,50 @@
+# name: test/optimizer/statistics/statistics_cbrt_libm.test
+# description: cbrt must not be treated as monotone: libm cbrt can invert the order of adjacent doubles
+# group: [statistics]
+
+statement ok
+CREATE TABLE t(x DOUBLE);
+
+# on glibc libm cbrt(min) > cbrt(max) for this pair, which used to raise an INTERNAL error at optimize time
+statement ok
+INSERT INTO t VALUES (9.999999999999998), (10.000000000000002);
+
+statement ok
+SELECT cbrt(x) FROM t;
+
+query II
+SELECT s.min, s.max FROM (SELECT STATS(cbrt(x)) s FROM t LIMIT 1)
+----
+NULL	NULL
+
+# widened bounds from aggregate arithmetic can also produce an inverted corner pair (#30824)
+query I
+SELECT CBRT((MAX(10.0::float8) + PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY 5e-324::float8))) = CBRT(10.0::float8)
+----
+true
+
+# with the corners in order, an interior value can still exceed cbrt(max) (glibc libm); bounds derived
+# from the corners used to prune the matching row away. Which rows match depends on the platform libm,
+# so compare against a materialized copy of cbrt(x), which cannot be pruned
+statement ok
+INSERT INTO t VALUES (9.999999999999996);
+
+statement ok
+CREATE TABLE c AS SELECT cbrt(x) c FROM t;
+
+query I
+SELECT (SELECT count(*) FROM t WHERE cbrt(x) > cbrt(10.000000000000002::DOUBLE))
+     = (SELECT count(*) FROM c WHERE c > cbrt(10.000000000000002::DOUBLE))
+----
+true
+
+# cover scan-time row-group pruning: 1000 in a second row group keeps whole-table bounds open,
+# so only the scan can skip the first row group
+statement ok
+CREATE TABLE g AS SELECT x FROM t, range(40960) UNION ALL SELECT 1000;
+
+query I
+SELECT (SELECT count(DISTINCT x) FROM g WHERE cbrt(x) > cbrt(10.000000000000002::DOUBLE))
+     = (SELECT count(*) + 1 FROM c WHERE c > cbrt(10.000000000000002::DOUBLE))
+----
+true

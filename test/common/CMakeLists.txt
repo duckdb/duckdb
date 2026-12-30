@@ -29,6 +29,7 @@ set(TEST_COMMON_FILES
     test_file_system.cpp
     test_external_file_cache.cpp
     test_csv_error_handler.cpp
+    test_csv_value_parser.cpp
     test_parse_memory_limit_slurm.cpp
     test_storage_fuzz.cpp)
 set_source_files_properties(${TEST_COMMON_FILES} PROPERTIES UNITY_GROUP files)

@@ -1,4 +1,6 @@
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/function/scalar/compressed_materialization_functions.hpp"
 #include "duckdb/function/scalar/operator_functions.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"

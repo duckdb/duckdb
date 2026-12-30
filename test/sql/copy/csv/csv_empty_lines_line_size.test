@@ -2,19 +2,19 @@
 # description: Empty lines are not part of the size of the line that follows them
 # group: [csv]
 
-# two rows with 3 MB of empty lines between them, more than the default maximum line size of 2 MB
+# two rows with 4 KiB of empty lines between them, exceeding the configured maximum line size
 statement ok
-COPY (SELECT CASE WHEN i = 0 OR i = 3000000 THEN '1,2' END AS a FROM range(3000001) t(i)) TO '{TEST_DIR}/empty_lines_two_columns.csv' (HEADER false, DELIM '|', QUOTE '');
+COPY (SELECT CASE WHEN i = 0 OR i = 4096 THEN '1,2' END AS a FROM range(4097) t(i)) TO '{TEST_DIR}/empty_lines_two_columns.csv' (HEADER false, DELIM '|', QUOTE '');
 
 query III
-SELECT count(*), sum(column0), sum(column1) FROM read_csv('{TEST_DIR}/empty_lines_two_columns.csv', header = false);
+SELECT count(*), sum(column0), sum(column1) FROM read_csv('{TEST_DIR}/empty_lines_two_columns.csv', header = false, max_line_size = 256);
 ----
 2	2	4
 
 foreach parallel true false
 
 query III
-SELECT count(*), sum(a), sum(b) FROM read_csv('{TEST_DIR}/empty_lines_two_columns.csv', columns = {'a': 'BIGINT', 'b': 'BIGINT'}, header = false, auto_detect = false, parallel = {parallel});
+SELECT count(*), sum(a), sum(b) FROM read_csv('{TEST_DIR}/empty_lines_two_columns.csv', columns = {'a': 'BIGINT', 'b': 'BIGINT'}, header = false, auto_detect = false, parallel = {parallel}, max_line_size = 256);
 ----
 2	2	4
 
@@ -22,12 +22,12 @@ endloop
 
 # with a single column an empty line is a NULL row
 statement ok
-COPY (SELECT CASE WHEN i = 0 OR i = 3000000 THEN 'x' END AS a FROM range(3000001) t(i)) TO '{TEST_DIR}/empty_lines_one_column.csv' (HEADER false);
+COPY (SELECT CASE WHEN i = 0 OR i = 4096 THEN 'x' END AS a FROM range(4097) t(i)) TO '{TEST_DIR}/empty_lines_one_column.csv' (HEADER false);
 
 query II
-SELECT count(*), count(column0) FROM read_csv('{TEST_DIR}/empty_lines_one_column.csv', header = false);
+SELECT count(*), count(column0) FROM read_csv('{TEST_DIR}/empty_lines_one_column.csv', header = false, max_line_size = 256);
 ----
-3000001	2
+4097	2
 
 # small buffers: 40 empty lines between two rows, the maximum line size follows the buffer size
 statement ok

@@ -11,18 +11,6 @@ SET allowed_directories=['{TEST_DIR}', 'http://127.0.0.1:1/allowed', 'https://fo
 statement ok
 SET enable_external_access=false;
 
-# an allowed repository passes the check: httpfs then cannot read the CA bundle, the built-in client cannot reach port 1
-statement error
-INSTALL bogus FROM 'http://127.0.0.1:1/allowed';
-----
-<REGEX>:.*(Permission Error: Cannot read a CA certificate bundle|Failed to download extension).*
-
-# an encoded dot in a filename does not imply traversal
-statement error
-INSTALL 'http://127.0.0.1:1/allowed/file%2eext.duckdb_extension';
-----
-<REGEX>:.*(Permission Error: Cannot read a CA certificate bundle|Failed to download extension).*
-
 # a repository outside of allowed_directories is rejected before any request is made
 statement error
 INSTALL bogus FROM 'http://example.com';

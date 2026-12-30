@@ -4,7 +4,13 @@
 
 require skip_reload
 
-load {TEST_DIR}/create_table_checkpoint_lock.db
+load {TEST_DIR}/create_table_checkpoint_lock_base.db
+
+statement ok
+ATTACH '{TEST_DIR}/create_table_checkpoint_lock.db' AS ctas_db (ROW_GROUP_SIZE 4096);
+
+statement ok
+SET write_buffer_row_group_count=1
 
 statement ok
 SET checkpoint_threshold='1TB'
@@ -16,23 +22,23 @@ statement ok
 SET debug_verify_blocks=true
 
 statement ok
-CREATE TABLE tick (i INTEGER)
+CREATE TABLE ctas_db.tick (i INTEGER)
 
 statement ok
-CHECKPOINT
+CHECKPOINT ctas_db
 
 # rolled back after a checkpoint wrote its header
 statement ok con1
 BEGIN TRANSACTION
 
 statement ok con1
-CREATE TABLE rolled_back AS SELECT i, 's' || i AS s FROM range(300000) t(i)
+CREATE TABLE ctas_db.rolled_back AS SELECT i, 's' || i AS s FROM range(12288) t(i)
 
 statement ok
-INSERT INTO tick VALUES (1)
+INSERT INTO ctas_db.tick VALUES (1)
 
 statement ok
-CHECKPOINT
+CHECKPOINT ctas_db
 
 statement ok con1
 ROLLBACK
@@ -42,45 +48,45 @@ statement ok con1
 BEGIN TRANSACTION
 
 statement ok con1
-CREATE TABLE created_and_dropped AS SELECT i, 's' || i AS s FROM range(300000) t(i)
+CREATE TABLE ctas_db.created_and_dropped AS SELECT i, 's' || i AS s FROM range(12288) t(i)
 
 statement ok
-INSERT INTO tick VALUES (2)
+INSERT INTO ctas_db.tick VALUES (2)
 
 statement ok
-CHECKPOINT
+CHECKPOINT ctas_db
 
 statement ok con1
-DROP TABLE created_and_dropped
+DROP TABLE ctas_db.created_and_dropped
 
 statement ok con1
 COMMIT
 
 # committed after a checkpoint wrote its header, which lists the blocks of their rows as free
 statement ok
-CREATE TABLE replaced AS SELECT i, 'old' || i AS s FROM range(300000) t(i)
+CREATE TABLE ctas_db.replaced AS SELECT i, 'old' || i AS s FROM range(12288) t(i)
 
 statement ok
-CHECKPOINT
+CHECKPOINT ctas_db
 
 statement ok con1
 BEGIN TRANSACTION
 
 statement ok con1
-CREATE TABLE ctas AS SELECT i, 's' || i AS s FROM range(300000) t(i)
+CREATE TABLE ctas_db.ctas AS SELECT i, 's' || i AS s FROM range(12288) t(i)
 
 # the checkpoint still writes the table that this replaces
 statement ok con2
 BEGIN TRANSACTION
 
 statement ok con2
-CREATE OR REPLACE TABLE replaced AS SELECT i, 'new' || i AS s FROM range(200000) t(i)
+CREATE OR REPLACE TABLE ctas_db.replaced AS SELECT i, 'new' || i AS s FROM range(8192) t(i)
 
 statement ok
-INSERT INTO tick VALUES (3)
+INSERT INTO ctas_db.tick VALUES (3)
 
 statement ok
-CHECKPOINT
+CHECKPOINT ctas_db
 
 statement ok con1
 COMMIT
@@ -92,44 +98,47 @@ COMMIT
 restart
 
 statement ok
+ATTACH '{TEST_DIR}/create_table_checkpoint_lock.db' AS ctas_db (ROW_GROUP_SIZE 4096);
+
+statement ok
 SET checkpoint_threshold='1TB'
 
 statement ok
 SET debug_verify_blocks=true
 
 query I
-SELECT table_name FROM duckdb_tables() ORDER BY ALL
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'ctas_db' ORDER BY ALL
 ----
 ctas
 replaced
 tick
 
 query III
-SELECT COUNT(*), SUM(i), MAX(s) FROM ctas
+SELECT COUNT(*), SUM(i), MAX(s) FROM ctas_db.ctas
 ----
-300000	44999850000	s99999
+12288	75491328	s9999
 
 query III
-SELECT COUNT(*), SUM(i), MIN(s) FROM replaced
+SELECT COUNT(*), SUM(i), MIN(s) FROM ctas_db.replaced
 ----
-200000	19999900000	new0
+8192	33550336	new0
 
 statement ok
-INSERT INTO tick VALUES (4)
+INSERT INTO ctas_db.tick VALUES (4)
 
 # the checkpoint accounts for every block
 statement ok
-CHECKPOINT
+CHECKPOINT ctas_db
 
 # an index that is committed after the replace statement: the replace cannot commit
 statement ok con1
 BEGIN TRANSACTION
 
 statement ok con1
-CREATE OR REPLACE TABLE replaced (i INTEGER)
+CREATE OR REPLACE TABLE ctas_db.replaced (i INTEGER)
 
 statement ok
-CREATE INDEX replaced_i ON replaced(i)
+CREATE INDEX replaced_i ON ctas_db.replaced(i)
 
 statement error con1
 COMMIT
@@ -141,13 +150,13 @@ statement ok con1
 BEGIN TRANSACTION
 
 statement ok con1
-CREATE OR REPLACE TABLE replaced (i INTEGER)
+CREATE OR REPLACE TABLE ctas_db.replaced (i INTEGER)
 
 statement ok
-INSERT INTO tick VALUES (5)
+INSERT INTO ctas_db.tick VALUES (5)
 
 statement error
-CHECKPOINT
+CHECKPOINT ctas_db
 ----
 Cannot CHECKPOINT
 
@@ -159,25 +168,25 @@ statement ok
 SET max_vacuum_tasks=99
 
 statement ok
-CREATE TABLE vacuumed AS SELECT i FROM range(1000000) t(i)
+CREATE TABLE ctas_db.vacuumed AS SELECT i FROM range(36864) t(i)
 
 statement ok
-CHECKPOINT
+CHECKPOINT ctas_db
 
 statement ok
-DELETE FROM vacuumed WHERE i % 2 = 0
+DELETE FROM ctas_db.vacuumed WHERE i % 2 = 0
 
 statement ok con1
 BEGIN TRANSACTION
 
 statement ok con1
-CREATE TABLE ctas_during_vacuum AS SELECT i FROM vacuumed WHERE i < 1000
+CREATE TABLE ctas_db.ctas_during_vacuum AS SELECT i FROM ctas_db.vacuumed WHERE i < 1000
 
 statement ok
-CHECKPOINT
+CHECKPOINT ctas_db
 
 query I
-SELECT COUNT(DISTINCT row_group_id) > 6 FROM pragma_storage_info('vacuumed')
+SELECT COUNT(DISTINCT row_group_id) > 6 FROM pragma_storage_info('ctas_db.vacuumed')
 ----
 true
 
@@ -185,14 +194,14 @@ statement ok con1
 COMMIT
 
 statement ok
-CHECKPOINT
+CHECKPOINT ctas_db
 
 query I
-SELECT COUNT(DISTINCT row_group_id) <= 6 FROM pragma_storage_info('vacuumed')
+SELECT COUNT(DISTINCT row_group_id) <= 6 FROM pragma_storage_info('ctas_db.vacuumed')
 ----
 true
 
 query II
-SELECT COUNT(*), SUM(i) FROM ctas_during_vacuum
+SELECT COUNT(*), SUM(i) FROM ctas_db.ctas_during_vacuum
 ----
 500	250000

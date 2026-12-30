@@ -395,76 +395,92 @@ TEST_CASE("Dictionary validity preserves ownership and dictionary entries", "[st
 	}
 }
 
+enum class RLEReadMode : uint8_t { FULL, PARTIAL, SELECT, SKIP, FILTER };
+
 TEST_CASE("RLE validation covers batch boundaries before decoding", "[storage][compression][rle]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto function = RLEFun::GetFunction(PhysicalType::INT32);
-	const auto entries = GENERATE(31, 32, 33, 64, 65);
-	const auto zeros = GENERATE(false, true);
-	vector<uint16_t> counts(entries, 1);
-	if (zeros) {
-		counts[0] = 0;
-		counts[entries - 1] = 0;
-		if (entries > 32) {
-			counts[31] = counts[32] = 0;
-		}
-	}
-	vector<int32_t> expected;
-	for (idx_t i = 0; i < counts.size(); i++) {
-		if (counts[i]) {
-			expected.push_back(NumericCast<int32_t>(i + 1));
-		}
-	}
-	// Bytes after the last logical row are not another run to validate.
-	counts.push_back(0);
-	counts.push_back(65535);
-	const auto row_count = expected.size();
-	auto segment = MakeRLETestSegment(db, function, counts, row_count);
-	ColumnScanState state(nullptr, *con.context);
-	segment->InitializeScan(state);
-	Vector result(LogicalType::INTEGER, row_count + 3);
-	auto check = [&](idx_t offset, idx_t count, idx_t expected_offset) {
-		auto values = result.Values<int32_t>();
-		for (idx_t i = 0; i < count; i++) {
-			REQUIRE(values[offset + i].GetValue() == expected[expected_offset + i]);
-		}
-	};
+	const auto read_mode =
+	    GENERATE(RLEReadMode::FULL, RLEReadMode::PARTIAL, RLEReadMode::SELECT, RLEReadMode::SKIP, RLEReadMode::FILTER);
 
-	SECTION("scan") {
-		segment->Scan(state, row_count, result, 0, ScanVectorType::SCAN_ENTIRE_VECTOR);
-		check(0, row_count, 0);
-	}
-	SECTION("partial scans reuse the validation frontier") {
-		const auto first = MinValue<idx_t>(31, row_count - 1);
-		segment->Scan(state, first, result, 0, ScanVectorType::SCAN_FLAT_VECTOR);
-		state.offset_in_column = first;
-		segment->Scan(state, row_count - first, result, first, ScanVectorType::SCAN_FLAT_VECTOR);
-		check(0, row_count, 0);
-	}
-	SECTION("selection advances over the unselected tail") {
-		SelectionVector selection(1);
-		selection.set_index(0, 0);
-		segment->Select(state, row_count - 1, result, selection, 1, 0, ScanVectorType::SCAN_FLAT_VECTOR);
-		check(0, 1, 0);
-		state.offset_in_column = row_count - 1;
-		segment->Scan(state, 1, result, 1, ScanVectorType::SCAN_FLAT_VECTOR);
-		check(1, 1, row_count - 1);
-	}
-	SECTION("skip then scan") {
-		state.offset_in_column = row_count - 1;
-		segment->Skip(state);
-		segment->Scan(state, 1, result, 0, ScanVectorType::SCAN_ENTIRE_VECTOR);
-		check(0, 1, row_count - 1);
-	}
-	SECTION("filter validates the complete dictionary") {
-		auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(0));
-		auto filter_state = TableFilterState::Initialize(*con.context, *filter);
-		FlatVector::SetSize(result, count_t(row_count));
-		SelectionVector selection;
-		idx_t selected_count = row_count;
-		segment->Filter(state, row_count, result, selection, selected_count, *filter, *filter_state);
-		REQUIRE(selected_count == row_count);
-		check(0, row_count, 0);
+	for (idx_t entries : {31, 32, 33, 64, 65}) {
+		for (bool zeros : {false, true}) {
+			CAPTURE(entries, zeros);
+			vector<uint16_t> counts(entries, 1);
+			if (zeros) {
+				counts[0] = 0;
+				counts[entries - 1] = 0;
+				if (entries > 32) {
+					counts[31] = counts[32] = 0;
+				}
+			}
+			vector<int32_t> expected;
+			for (idx_t i = 0; i < counts.size(); i++) {
+				if (counts[i]) {
+					expected.push_back(NumericCast<int32_t>(i + 1));
+				}
+			}
+			// Bytes after the last logical row are not another run to validate.
+			counts.push_back(0);
+			counts.push_back(65535);
+			const auto row_count = expected.size();
+			auto segment = MakeRLETestSegment(db, function, counts, row_count);
+			ColumnScanState state(nullptr, *con.context);
+			segment->InitializeScan(state);
+			Vector result(LogicalType::INTEGER, row_count + 3);
+			auto check = [&](idx_t offset, idx_t count, idx_t expected_offset) {
+				auto values = result.Values<int32_t>();
+				for (idx_t i = 0; i < count; i++) {
+					REQUIRE(values[offset + i].GetValue() == expected[expected_offset + i]);
+				}
+			};
+
+			switch (read_mode) {
+			case RLEReadMode::FULL: {
+				segment->Scan(state, row_count, result, 0, ScanVectorType::SCAN_ENTIRE_VECTOR);
+				check(0, row_count, 0);
+				break;
+			}
+			case RLEReadMode::PARTIAL: {
+				const auto first = MinValue<idx_t>(31, row_count - 1);
+				segment->Scan(state, first, result, 0, ScanVectorType::SCAN_FLAT_VECTOR);
+				state.offset_in_column = first;
+				segment->Scan(state, row_count - first, result, first, ScanVectorType::SCAN_FLAT_VECTOR);
+				check(0, row_count, 0);
+				break;
+			}
+			case RLEReadMode::SELECT: {
+				SelectionVector selection(1);
+				selection.set_index(0, 0);
+				segment->Select(state, row_count - 1, result, selection, 1, 0, ScanVectorType::SCAN_FLAT_VECTOR);
+				check(0, 1, 0);
+				state.offset_in_column = row_count - 1;
+				segment->Scan(state, 1, result, 1, ScanVectorType::SCAN_FLAT_VECTOR);
+				check(1, 1, row_count - 1);
+				break;
+			}
+			case RLEReadMode::SKIP: {
+				state.offset_in_column = row_count - 1;
+				segment->Skip(state);
+				segment->Scan(state, 1, result, 0, ScanVectorType::SCAN_ENTIRE_VECTOR);
+				check(0, 1, row_count - 1);
+				break;
+			}
+			case RLEReadMode::FILTER: {
+				auto filter =
+				    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(0));
+				auto filter_state = TableFilterState::Initialize(*con.context, *filter);
+				FlatVector::SetSize(result, count_t(row_count));
+				SelectionVector selection;
+				idx_t selected_count = row_count;
+				segment->Filter(state, row_count, result, selection, selected_count, *filter, *filter_state);
+				REQUIRE(selected_count == row_count);
+				check(0, row_count, 0);
+				break;
+			}
+			}
+		}
 	}
 }
 
@@ -575,47 +591,62 @@ TEST_CASE("Malformed RLE batches fail before unchecked run access", "[storage][c
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto function = RLEFun::GetFunction(PhysicalType::INT32);
-	const auto entries = GENERATE(31, 32, 33, 64, 65);
-	const auto corruption = GENERATE(0, 1, 2);
-	vector<uint16_t> counts(entries, 1);
-	idx_t row_count = entries + 1;
-	if (corruption == 1) {
-		// A nonnegative batch cannot hide a run exceeding the logical remainder.
-		counts[MinValue<idx_t>(31, entries - 1)] = 65535;
-	} else if (corruption == 2) {
-		std::fill(counts.begin(), counts.end(), 0);
-	}
-	auto segment = MakeRLETestSegment(db, function, counts, row_count);
-	ColumnScanState state(nullptr, *con.context);
-	segment->InitializeScan(state);
-	Vector result(LogicalType::INTEGER, row_count);
+	const auto read_mode =
+	    GENERATE(RLEReadMode::FULL, RLEReadMode::PARTIAL, RLEReadMode::SELECT, RLEReadMode::SKIP, RLEReadMode::FILTER);
 
-	SECTION("scan") {
-		REQUIRE_THROWS_WITH(segment->Scan(state, row_count, result, 0, ScanVectorType::SCAN_ENTIRE_VECTOR),
-		                    Catch::Contains("Corrupted RLE segment:"));
-	}
-	SECTION("partial scan") {
-		REQUIRE_THROWS_WITH(segment->Scan(state, row_count, result, 0, ScanVectorType::SCAN_FLAT_VECTOR),
-		                    Catch::Contains("Corrupted RLE segment:"));
-	}
-	SECTION("selection validates its unselected tail") {
-		SelectionVector selection(1);
-		selection.set_index(0, 0);
-		REQUIRE_THROWS_WITH(
-		    segment->Select(state, row_count, result, selection, 1, 0, ScanVectorType::SCAN_FLAT_VECTOR),
-		    Catch::Contains("Corrupted RLE segment:"));
-	}
-	SECTION("skip") {
-		state.offset_in_column = row_count;
-		REQUIRE_THROWS_WITH(segment->Skip(state), Catch::Contains("Corrupted RLE segment:"));
-	}
-	SECTION("filter validates beyond the requested vector") {
-		auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(0));
-		auto filter_state = TableFilterState::Initialize(*con.context, *filter);
-		SelectionVector selection;
-		idx_t selected_count = 1;
-		REQUIRE_THROWS_WITH(segment->Filter(state, 1, result, selection, selected_count, *filter, *filter_state),
-		                    Catch::Contains("Corrupted RLE segment:"));
+	for (idx_t entries : {31, 32, 33, 64, 65}) {
+		for (int32_t corruption : {0, 1, 2}) {
+			CAPTURE(entries, corruption);
+			vector<uint16_t> counts(entries, 1);
+			idx_t row_count = entries + 1;
+			if (corruption == 1) {
+				// A nonnegative batch cannot hide a run exceeding the logical remainder.
+				counts[MinValue<idx_t>(31, entries - 1)] = 65535;
+			} else if (corruption == 2) {
+				std::fill(counts.begin(), counts.end(), 0);
+			}
+			auto segment = MakeRLETestSegment(db, function, counts, row_count);
+			ColumnScanState state(nullptr, *con.context);
+			segment->InitializeScan(state);
+			Vector result(LogicalType::INTEGER, row_count);
+
+			switch (read_mode) {
+			case RLEReadMode::FULL: {
+				REQUIRE_THROWS_WITH(segment->Scan(state, row_count, result, 0, ScanVectorType::SCAN_ENTIRE_VECTOR),
+				                    Catch::Contains("Corrupted RLE segment:"));
+				break;
+			}
+			case RLEReadMode::PARTIAL: {
+				REQUIRE_THROWS_WITH(segment->Scan(state, row_count, result, 0, ScanVectorType::SCAN_FLAT_VECTOR),
+				                    Catch::Contains("Corrupted RLE segment:"));
+				break;
+			}
+			case RLEReadMode::SELECT: {
+				SelectionVector selection(1);
+				selection.set_index(0, 0);
+				REQUIRE_THROWS_WITH(
+				    segment->Select(state, row_count, result, selection, 1, 0, ScanVectorType::SCAN_FLAT_VECTOR),
+				    Catch::Contains("Corrupted RLE segment:"));
+				break;
+			}
+			case RLEReadMode::SKIP: {
+				state.offset_in_column = row_count;
+				REQUIRE_THROWS_WITH(segment->Skip(state), Catch::Contains("Corrupted RLE segment:"));
+				break;
+			}
+			case RLEReadMode::FILTER: {
+				auto filter =
+				    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(0));
+				auto filter_state = TableFilterState::Initialize(*con.context, *filter);
+				SelectionVector selection;
+				idx_t selected_count = 1;
+				REQUIRE_THROWS_WITH(
+				    segment->Filter(state, 1, result, selection, selected_count, *filter, *filter_state),
+				    Catch::Contains("Corrupted RLE segment:"));
+				break;
+			}
+			}
+		}
 	}
 }
 

@@ -752,6 +752,20 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 		}
 	}
 	if (node.on_conflict_info) {
+		if (node.on_conflict_info->action_type != OnConflictAction::NOTHING) {
+			// Updating conflicting rows does not fire UPDATE triggers.
+			auto transaction = table.ParentCatalog().GetCatalogTransaction(context);
+			auto update_triggers =
+			    table.GetTriggersForEvent(transaction, TriggerEventType::UPDATE_EVENT, TriggerForEach::STATEMENT);
+			if (update_triggers.empty()) {
+				update_triggers =
+				    table.GetTriggersForEvent(transaction, TriggerEventType::UPDATE_EVENT, TriggerForEach::ROW);
+			}
+			if (!update_triggers.empty()) {
+				throw NotImplementedException(
+				    "ON CONFLICT DO UPDATE is not yet supported on tables with UPDATE triggers");
+			}
+		}
 		// generate a MERGE INTO statement and bind it instead
 		auto merge_into = GenerateMergeInto(node, table);
 		return Bind(*merge_into);

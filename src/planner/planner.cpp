@@ -4,6 +4,7 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
@@ -65,10 +66,15 @@ static bool ContainsDataSource(const LogicalOperator &op) {
 }
 
 // Planning can embed the current database state in the plan, so a reused plan can miss later changes.
+static bool PlanDependsOnData(const StatementProperties &properties, const LogicalOperator &op) {
+	return !properties.read_databases.empty() && ContainsDataSource(op);
+}
+
 static void RequireRebindOfDataDependentPrepares(LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_PREPARE) {
-		auto &prepared = op.Cast<LogicalPrepare>().prepared;
-		if (!prepared->properties.read_databases.empty() && ContainsDataSource(op)) {
+		auto &prepare = op.Cast<LogicalPrepare>();
+		auto &prepared = prepare.prepared;
+		if (!prepare.serves_execution && PlanDependsOnData(prepared->properties, op)) {
 			prepared->properties.always_require_rebind = true;
 			// every EXECUTE binds and optimizes the statement again, so the plan is never used
 			op.children.clear();
@@ -268,7 +274,7 @@ void Planner::CreatePlan(SQLStatement &statement) {
 	auto &profiler = QueryProfiler::Get(context);
 	auto parameter_count = statement.named_param_map.size();
 
-	BoundParameterMap bound_parameters(parameter_data);
+	BoundParameterMap bound_parameters(parameter_data, parameter_types);
 
 	// first bind the tables and columns to the catalog
 	bool parameters_resolved = true;
@@ -319,18 +325,8 @@ void Planner::CreatePlan(SQLStatement &statement) {
 		// The bind only mode skips these passes, so they must not change what the signature reads
 		BindSignatureState bind_state(*binder, bound_parameters);
 #endif
-		auto max_tree_depth = Settings::Get<MaxExpressionDepthSetting>(context);
-		CheckTreeDepth(*plan, max_tree_depth);
-
 		// A LogicalPlanStatement carries an already planned (and possibly optimized) plan
-		if (statement.type != StatementType::LOGICAL_PLAN_STATEMENT) {
-			RewriteTriggersToDependent(*this->binder, *this->plan);
-			RecursiveDependentJoinPlanner::Plan(*this->binder, this->plan);
-			this->plan = FlattenDependentJoins::DecorrelateIndependent(*this->binder, std::move(this->plan));
-		}
-		D_ASSERT(!ContainsDependentJoin(*this->plan));
-		D_ASSERT(VerifyPlannedExpressions(*this->plan));
-		D_ASSERT(VerifyCanonicalComparisonJoins(*this->plan));
+		PlanBoundStatement(*plan, statement.type != StatementType::LOGICAL_PLAN_STATEMENT);
 		D_ASSERT(BindSignatureState(*binder, bound_parameters) == bind_state);
 	}
 	this->properties = binder->GetStatementProperties();
@@ -355,6 +351,18 @@ void Planner::CreatePlan(SQLStatement &statement) {
 	}
 }
 
+void Planner::PlanBoundStatement(const LogicalOperator &statement_root, bool decorrelate) {
+	CheckTreeDepth(statement_root, Settings::Get<MaxExpressionDepthSetting>(context));
+	if (decorrelate) {
+		RewriteTriggersToDependent(*binder, *plan);
+		RecursiveDependentJoinPlanner::Plan(*binder, plan);
+		plan = FlattenDependentJoins::DecorrelateIndependent(*binder, std::move(plan));
+	}
+	D_ASSERT(!ContainsDependentJoin(*plan));
+	D_ASSERT(VerifyPlannedExpressions(*plan));
+	D_ASSERT(VerifyCanonicalComparisonJoins(*plan));
+}
+
 shared_ptr<PreparedStatementData> Planner::PrepareSQLStatement(unique_ptr<SQLStatement> statement) {
 	auto copied_statement = statement->Copy();
 	// create a plan of the underlying statement
@@ -369,14 +377,86 @@ shared_ptr<PreparedStatementData> Planner::PrepareSQLStatement(unique_ptr<SQLSta
 	prepared_data->types = types;
 	prepared_data->value_map = std::move(value_map);
 	prepared_data->properties = properties;
+	prepared_data->search_path = ClientData::Get(context).catalog_search_path->GetPaths();
 	return prepared_data;
+}
+
+PreparedStatementReplacement::~PreparedStatementReplacement() {
+}
+
+bool PreparedStatementReplacement::CanFallBack(const PreparedExecution &execution, ExceptionType type) {
+	if (execution.bind_values.empty()) {
+		// without arguments the statement prepared again is the statement this execution binds
+		return false;
+	}
+	// errors that invalidate the database, internal errors and interrupts end the EXECUTE
+	return !Exception::InvalidatesDatabase(type) && type != ExceptionType::INTERNAL && type != ExceptionType::INTERRUPT;
+}
+
+//! Whether a prepared statement with these properties and this plan keeps its physical plan
+static bool KeepsPlan(const StatementProperties &properties, const LogicalOperator &plan) {
+	return !properties.always_require_rebind && !PlanDependsOnData(properties, plan);
+}
+
+unique_ptr<PreparedStatementReplacement> Planner::PrepareAgain(const Identifier &name, PreparedExecution &execution) {
+	auto &old = *execution.prepared;
+	auto result = make_uniq<PreparedStatementReplacement>();
+	result->name = name;
+	result->planner = make_uniq<Planner>(context);
+	auto &planner = *result->planner;
+	// the parameter map a PREPARE binds with, which the post-bind hooks and the optimizer read
+	result->parameters = make_uniq<BoundParameterMap>(planner.parameter_data);
+	planner.binder->SetParameters(*result->parameters);
+	bool binds_with_values;
+	try {
+		// the parameters keep the types they were bound with, which the arguments fit
+		Planner statement_planner(context);
+		for (const auto &entry : old.value_map) {
+			statement_planner.parameter_types.emplace(entry.first, old.GetType(entry.first));
+		}
+		auto prepared = statement_planner.PrepareSQLStatement(old.unbound_statement->Copy());
+		// bound as a PREPARE for the post-bind hooks, the stored statement already has the pre-bind rewrites
+		auto bound_statement = planner.binder->BindPrepare(name, statement_planner, std::move(prepared));
+		RunPostBindExtensions(context, *planner.binder, bound_statement);
+		auto &plan = bound_statement.plan;
+		// a hook may replace the prepare, and one that wraps it leaves no prepare to run
+		binds_with_values = !plan || plan->type != LogicalOperatorType::LOGICAL_PREPARE || plan->children.empty();
+		if (!binds_with_values) {
+			auto &prepare = plan->Cast<LogicalPrepare>();
+			result->prepared = prepare.prepared;
+			result->prepared->kept_binding = old.LastKeptBinding();
+			auto keeps_plan = KeepsPlan(result->prepared->properties, *plan);
+			result->plan_source = keeps_plan ? ReplacementPlan::KEEP : ReplacementPlan::THIS_EXECUTION;
+			// planned as the PREPARE is, which leaves its plan in the prepared statement for this execution
+			prepare.serves_execution = true;
+			// the hooks may have changed the statement, which gets the passes a PREPARE gives it after them
+			auto &statement_root = *prepare.children[0];
+			planner.plan = std::move(plan);
+			planner.PlanBoundStatement(statement_root, true);
+			Planner::VerifyPlan(context, planner.plan);
+		}
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (!PreparedStatementReplacement::CanFallBack(execution, error.Type())) {
+			throw;
+		}
+		binds_with_values = true;
+	}
+	if (binds_with_values) {
+		// every execution under this path binds with its values
+		result->planner.reset();
+		result->plan_source = ReplacementPlan::NONE;
+		result->prepared =
+		    old.CopyWithoutPlan(ClientData::Get(context).catalog_search_path->GetPaths(), old.LastKeptBinding());
+	}
+	return result;
 }
 
 void Planner::CreateExecutePlan(ExecuteStatement &statement) {
 	RunPreBindExtensions(context, *binder, statement);
 	auto execution = binder->ResolveExecute(statement);
-	if (!execution.rebind && execution.prepared->physical_plan) {
-		auto &prepared = *execution.prepared;
+	auto &prepared = *execution.prepared;
+	if (!execution.rebind && prepared.physical_plan) {
 		prepared.Bind(context, execution.bind_values);
 		names = prepared.names;
 		types = prepared.types;
@@ -385,7 +465,25 @@ void Planner::CreateExecutePlan(ExecuteStatement &statement) {
 		reused_statement = std::move(execution.prepared);
 		return;
 	}
-	// plan the prepared statement again
+	// after a path change a plan with slots runs where the registered statement would run its plan for these
+	// arguments, and back on the path of the plan the statement kept last with nothing that plan read changed since
+	if (prepared.SearchPathChanged(context) && !execution.rebind_requested &&
+	    prepared.BoundTypesFit(context, execution.bind_values) &&
+	    (prepared.RunsPlan(context, execution.bind_values) || prepared.KeptPlanUnchanged(context))) {
+		// prepare the statement again under the current path and run this execution on it
+		replacement = PrepareAgain(statement.name, execution);
+		if (replacement->plan_source != ReplacementPlan::NONE) {
+			// the client context plans it, and binds with the values if it cannot run this execution
+			properties = replacement->prepared->properties;
+			properties.parameter_count = execution.parameter_count;
+			replacement->execution = make_uniq<PreparedExecution>(std::move(execution));
+			return;
+		}
+	}
+	PlanExecuteWithValues(execution);
+}
+
+void Planner::PlanExecuteWithValues(PreparedExecution &execution) {
 	auto bound_statement = binder->BindExecute(execution);
 	RunPostBindExtensions(context, *binder, bound_statement);
 	names = std::move(bound_statement.names);

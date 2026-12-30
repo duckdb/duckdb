@@ -268,6 +268,9 @@ struct GlobalWriteCSVData : public GlobalFunctionData {
 	             compressed_writer ? static_cast<WriteStream &>(*compressed_writer) : *file_writer) {
 	}
 
+	//! Set when RETURN_STATS is requested; filled in at finalize
+	optional_ptr<CopyFunctionFileStatistics> written_stats;
+
 	CSVWriter &GetWriter() {
 		return writer;
 	}
@@ -277,6 +280,11 @@ struct GlobalWriteCSVData : public GlobalFunctionData {
 			return writer.BytesWritten();
 		}
 		return writer.FileSize();
+	}
+
+	//! Bytes handed to the file (compressed bytes for a compressed file); valid after Close
+	idx_t TotalBytesWritten() const {
+		return file_writer->GetTotalWritten();
 	}
 
 	unique_ptr<CSVWriterState> GetLocalState(ClientContext &context, const idx_t flush_size) {
@@ -397,6 +405,10 @@ void WriteCSVFinalize(ClientContext &context, const FunctionData &bind_data, Glo
 		writer.WriteRawString(writer.writer_options.newline);
 	}
 	global_state.Close();
+	if (global_state.written_stats) {
+		global_state.written_stats->row_count = writer.RowsWritten();
+		global_state.written_stats->file_size_bytes = global_state.TotalBytesWritten();
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -466,6 +478,14 @@ idx_t WriteCSVFileSizeBytes(GlobalFunctionData &gstate) {
 	return global_state.FileSize();
 }
 
+//===--------------------------------------------------------------------===//
+// Written Statistics
+//===--------------------------------------------------------------------===//
+static void WriteCSVGetWrittenStatistics(ClientContext &context, const FunctionData &bind_data,
+                                         GlobalFunctionData &gstate, CopyFunctionFileStatistics &statistics) {
+	gstate.Cast<GlobalWriteCSVData>().written_stats = statistics;
+}
+
 void CSVCopyFunction::RegisterFunction(BuiltinFunctions &set) {
 	CopyFunction info("csv");
 	info.copy_to_bind = WriteCSVBind;
@@ -480,6 +500,7 @@ void CSVCopyFunction::RegisterFunction(BuiltinFunctions &set) {
 	info.prepare_batch = WriteCSVPrepareBatch;
 	info.flush_batch = WriteCSVFlushBatch;
 	info.file_size_bytes = WriteCSVFileSizeBytes;
+	info.copy_to_get_written_statistics = WriteCSVGetWrittenStatistics;
 
 	info.copy_from_bind = TableFunctionMultiFileWrapper::MultiFileBindCopy;
 	info.copy_from_function = ReadCSVTableFunction::GetFunction();

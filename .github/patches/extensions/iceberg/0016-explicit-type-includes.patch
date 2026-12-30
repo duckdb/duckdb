@@ -1,0 +1,104 @@
+diff --git a/src/function/iceberg_scalar_functions.cpp b/src/function/iceberg_scalar_functions.cpp
+--- a/src/function/iceberg_scalar_functions.cpp
++++ b/src/function/iceberg_scalar_functions.cpp
+@@ -9,6 +9,8 @@
+ //===----------------------------------------------------------------------===//
+
+ #include "function/iceberg_functions.hpp"
++#include "duckdb/common/vector/string_vector.hpp"
++#include "duckdb/function/scalar_function_input.hpp"
+ #include "core/expression/iceberg_hash.hpp"
+
+ #include "duckdb.hpp"
+diff --git a/src/function/metadata/iceberg_column_stats.cpp b/src/function/metadata/iceberg_column_stats.cpp
+--- a/src/function/metadata/iceberg_column_stats.cpp
++++ b/src/function/metadata/iceberg_column_stats.cpp
+@@ -1,4 +1,5 @@
+ #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
++#include "duckdb/common/vector/string_vector.hpp"
+ #include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/planner/operator/logical_comparison_join.hpp"
+ #include "duckdb/common/file_lookup_info.hpp"
+diff --git a/src/function/metadata/iceberg_metadata.cpp b/src/function/metadata/iceberg_metadata.cpp
+--- a/src/function/metadata/iceberg_metadata.cpp
++++ b/src/function/metadata/iceberg_metadata.cpp
+@@ -1,4 +1,5 @@
+ #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
++#include "duckdb/common/vector/string_vector.hpp"
+ #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+ #include "duckdb/common/enums/join_type.hpp"
+ #include "duckdb/function/table_function_input.hpp"
+diff --git a/src/function/metadata/iceberg_partition_stats.cpp b/src/function/metadata/iceberg_partition_stats.cpp
+--- a/src/function/metadata/iceberg_partition_stats.cpp
++++ b/src/function/metadata/iceberg_partition_stats.cpp
+@@ -1,4 +1,5 @@
+ #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
++#include "duckdb/common/vector/string_vector.hpp"
+ #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+ #include "duckdb/common/enums/join_type.hpp"
+ #include "duckdb/function/table_function_input.hpp"
+diff --git a/src/function/metadata/iceberg_schema_properties_functions.cpp b/src/function/metadata/iceberg_schema_properties_functions.cpp
+--- a/src/function/metadata/iceberg_schema_properties_functions.cpp
++++ b/src/function/metadata/iceberg_schema_properties_functions.cpp
+@@ -1,4 +1,5 @@
+ #include "catalog/rest/catalog_entry/schema/iceberg_schema_entry.hpp"
++#include "duckdb/common/vector/string_vector.hpp"
+ #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+ #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+ #include "duckdb/function/table_function_input.hpp"
+diff --git a/src/function/metadata/iceberg_snapshots.cpp b/src/function/metadata/iceberg_snapshots.cpp
+--- a/src/function/metadata/iceberg_snapshots.cpp
++++ b/src/function/metadata/iceberg_snapshots.cpp
+@@ -1,4 +1,5 @@
+ #include "duckdb/common/file_lookup_info.hpp"
++#include "duckdb/common/vector/string_vector.hpp"
+ #include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/context.hpp"
+ #include "duckdb/main/client_context.hpp"
+diff --git a/src/function/metadata/iceberg_table_properties_functions.cpp b/src/function/metadata/iceberg_table_properties_functions.cpp
+--- a/src/function/metadata/iceberg_table_properties_functions.cpp
++++ b/src/function/metadata/iceberg_table_properties_functions.cpp
+@@ -1,4 +1,5 @@
+ #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
++#include "duckdb/common/vector/string_vector.hpp"
+ #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+ #include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/parser/tableref/joinref.hpp"
+diff --git a/src/iceberg_attach.cpp b/src/iceberg_attach.cpp
+--- a/src/iceberg_attach.cpp
++++ b/src/iceberg_attach.cpp
+@@ -1,4 +1,5 @@
+ #include "iceberg_attach.hpp"
++#include "duckdb/common/array.hpp"
+ #include "catalog/rest/iceberg_catalog.hpp"
+
+ #include "catalog/rest/storage/iceberg_authorization.hpp"
+diff --git a/src/include/execution/operator/iceberg_insert.hpp b/src/include/execution/operator/iceberg_insert.hpp
+--- a/src/include/execution/operator/iceberg_insert.hpp
++++ b/src/include/execution/operator/iceberg_insert.hpp
+@@ -9,6 +9,7 @@
+ #pragma once
+
+ #include "duckdb/execution/physical_plan_generator.hpp"
++#include "duckdb/planner/bound_result_modifier.hpp"
+ #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
+ #include "duckdb/execution/physical_operator.hpp"
+ #include "duckdb/common/index_vector.hpp"
+diff --git a/src/planning/pruning/iceberg_file_pruner.cpp b/src/planning/pruning/iceberg_file_pruner.cpp
+--- a/src/planning/pruning/iceberg_file_pruner.cpp
++++ b/src/planning/pruning/iceberg_file_pruner.cpp
+@@ -1,4 +1,5 @@
+ #include "planning/pruning/iceberg_file_pruner.hpp"
++#include "duckdb/storage/statistics/base_statistics.hpp"
+
+ #include "core/expression/iceberg_predicate_stats.hpp"
+ #include "duckdb/common/numeric_utils.hpp"
+diff --git a/src/planning/scan_plan/iceberg_scan_planner.cpp b/src/planning/scan_plan/iceberg_scan_planner.cpp
+--- a/src/planning/scan_plan/iceberg_scan_planner.cpp
++++ b/src/planning/scan_plan/iceberg_scan_planner.cpp
+@@ -1,4 +1,5 @@
+ #include "planning/scan_plan/iceberg_scan_planner.hpp"
++#include "duckdb/storage/statistics/node_statistics.hpp"
+
+ #include "catalog/rest/catalog_entry/table/iceberg_table_schema_version.hpp"
+ #include "common/iceberg_utils.hpp"

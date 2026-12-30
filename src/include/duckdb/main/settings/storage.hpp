@@ -216,6 +216,19 @@ struct MaxVacuumTasksSetting {
 	static constexpr idx_t SettingIndex = 139;
 };
 
+struct MetadataCompactionSetting {
+	using RETURN_TYPE = bool;
+	static constexpr const char *Name = "metadata_compaction";
+	static constexpr const char *Description = "Rewrite all metadata chains in a checkpoint when the existing metadata "
+	                                           "blocks are mostly free, so they can be freed.";
+	static constexpr const char *InputType = "BOOLEAN";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "true";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = 182;
+};
+
 struct PartitionedWriteFlushThresholdSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "partitioned_write_flush_threshold";

@@ -1,3 +1,4 @@
+#include "duckdb/function/window_function_decl.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"

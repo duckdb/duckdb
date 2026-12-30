@@ -1,4 +1,7 @@
 #include "duckdb/main/context.hpp"
+#include "duckdb/common/types/interval.hpp"
+#include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 
 #include "duckdb/common/checksum.hpp"
@@ -236,7 +239,7 @@ public:
 	    : FileHandle(file_system, std::move(path), flags), fd(fd), db(db) {
 	}
 	~UnixFileHandle() override {
-		UnixFileHandle::Close();
+		CloseDescriptor();
 	}
 
 	int fd;
@@ -247,12 +250,24 @@ public:
 
 public:
 	void Close() override {
-		if (fd != -1) {
-			close(fd);
-			fd = -1;
-			DUCKDB_LOG_FILE_SYSTEM_CLOSE((*this));
+		auto error = CloseDescriptor();
+		if (error != 0 && flags.OpenForWriting()) {
+			throw IOException({{"errno", std::to_string(error)}}, "Could not close file \"%s\": %s", path,
+			                  strerror(error));
 		}
 	};
+
+private:
+	//! Returns the errno of a failed close, or 0
+	int CloseDescriptor() {
+		if (fd == -1) {
+			return 0;
+		}
+		auto error = close(fd) == -1 ? errno : 0;
+		fd = -1;
+		DUCKDB_LOG_FILE_SYSTEM_CLOSE((*this));
+		return error;
+	}
 };
 
 static void CloseFileAndAppendError(int fd, string &extended_error) {
@@ -631,23 +646,23 @@ bool LocalFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 }
 
 int64_t LocalFileSystem::GetFileSize(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_size;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.path).file_size;
 }
 
 timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.last_modification_time;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.path).last_modification_time;
 }
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_type;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.path).file_type;
 }
 
 FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
 	int fd = handle.Cast<UnixFileHandle>().fd;
-	auto file_metadata = StatsInternal(fd, handle.GetPath());
+	auto file_metadata = StatsInternal(fd, handle.path);
 	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
 	return file_metadata;
 }
@@ -1509,13 +1524,13 @@ bool LocalFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 }
 
 int64_t LocalFileSystem::GetFileSize(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_size;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.path).file_size;
 }
 
 timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.last_modification_time;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.path).last_modification_time;
 }
 
 void LocalFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
@@ -1764,13 +1779,13 @@ void LocalFileSystem::MoveFile(Context &context, const string &source, const str
 }
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_type;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.path).file_type;
 }
 
 FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
-	auto file_metadata = StatsInternal(hFile, handle.GetPath());
+	auto file_metadata = StatsInternal(hFile, handle.path);
 	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
 	return file_metadata;
 }
@@ -2045,7 +2060,11 @@ unique_ptr<MemoryMappedFile> LocalFileSystem::MemoryMapFile(Context &context, co
 void LocalFileSystem::AbortFileWrite(FileHandle &handle) {
 	auto remove_path = handle.GetFlags().ExclusiveCreate();
 	auto path = handle.GetPath();
-	handle.Close();
+	// the write is aborted, so a failed close is ignored
+	try {
+		handle.Close();
+	} catch (...) { // NOLINT
+	}
 	if (remove_path) {
 		RemoveExpandedFile(path);
 	}

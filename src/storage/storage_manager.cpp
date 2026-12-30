@@ -1501,6 +1501,8 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	}
 
 	if (should_checkpoint) {
+		options.force_full_metadata_write = Settings::Get<MetadataCompactionSetting>(config) &&
+		                                    block_manager->GetMetadataManager().ShouldCompactAllMetadata();
 		try {
 			// Start timing the checkpoint.
 			auto profiler = context.TryGetQueryProfiler();

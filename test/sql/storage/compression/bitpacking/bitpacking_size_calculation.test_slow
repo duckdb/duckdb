@@ -1,0 +1,20 @@
+# name: test/sql/storage/compression/bitpacking/bitpacking_size_calculation.test_slow
+# description: Test for a bug found in the size calculation
+# group: [bitpacking]
+
+require parquet
+
+require httpfs
+
+load {TEST_DIR}/test_bitpacking.db
+
+statement ok
+SET force_compression='bitpacking'
+
+statement ok
+CREATE OR REPLACE TABLE toy_table AS
+  SELECT *
+  FROM 'https://blobs.duckdb.org/duckdb-data/bp_bug.parquet' ;
+
+statement ok
+CHECKPOINT;

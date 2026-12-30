@@ -23,6 +23,9 @@ using bound_parameter_map_t = identifier_map_t<shared_ptr<BoundParameterData>>;
 struct BoundParameterMap {
 public:
 	explicit BoundParameterMap(identifier_map_t<BoundParameterData> &parameter_data);
+	//! Parameters in parameter_types are bound as slots of that type
+	BoundParameterMap(identifier_map_t<BoundParameterData> &parameter_data,
+	                  const identifier_map_t<LogicalType> &parameter_types);
 
 public:
 	LogicalType GetReturnType(const Identifier &identifier);
@@ -46,6 +49,8 @@ private:
 	bound_parameter_map_t parameters;
 	// Pre-provided parameter data if populated
 	identifier_map_t<BoundParameterData> &parameter_data;
+	//! Types of parameters without pre-provided data, if set
+	optional_ptr<const identifier_map_t<LogicalType>> parameter_types;
 };
 
 } // namespace duckdb

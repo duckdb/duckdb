@@ -1,0 +1,207 @@
+# name: test/sql/trigger/trigger_on_conflict_update_delete.test
+# description: Reject INSERT ON CONFLICT DO UPDATE / OR REPLACE when table has UPDATE triggers; allow non-updating conflict clauses
+# group: [trigger]
+
+require noforcestorage
+
+# Table with both AFTER INSERT and AFTER UPDATE triggers
+statement ok
+CREATE TABLE t_upd (id INTEGER PRIMARY KEY, val VARCHAR);
+
+statement ok
+CREATE TABLE audit_upd (msg VARCHAR);
+
+statement ok
+INSERT INTO t_upd VALUES (1, 'init');
+
+statement ok
+CREATE TRIGGER trg_ins AFTER INSERT ON t_upd FOR EACH STATEMENT
+    INSERT INTO audit_upd VALUES ('ins');
+
+statement ok
+CREATE TRIGGER trg_upd AFTER UPDATE ON t_upd FOR EACH STATEMENT
+    INSERT INTO audit_upd VALUES ('upd');
+
+# ON CONFLICT DO UPDATE must fail instead of silently skipping trg_upd
+statement error
+INSERT INTO t_upd VALUES (1, 'v2') ON CONFLICT (id) DO UPDATE SET val = excluded.val;
+----
+Not implemented Error: ON CONFLICT DO UPDATE is not yet supported on tables with UPDATE triggers
+
+# INSERT OR REPLACE must also fail
+statement error
+INSERT OR REPLACE INTO t_upd VALUES (1, 'v3');
+----
+Not implemented Error: ON CONFLICT DO UPDATE is not yet supported on tables with UPDATE triggers
+
+# Upsert inside a CTE read by another INSERT into the same table must also fail
+statement error
+WITH u AS (INSERT INTO t_upd VALUES (1, 'v2') ON CONFLICT (id) DO UPDATE SET val = excluded.val RETURNING id, val),
+     i AS (INSERT INTO t_upd SELECT id + 10, val FROM u RETURNING id)
+SELECT id FROM i;
+----
+Not implemented Error: ON CONFLICT DO UPDATE is not yet supported on tables with UPDATE triggers
+
+# Neither the table nor the audit log was modified by any rejected statement
+query IT
+SELECT id, val FROM t_upd;
+----
+1	init
+
+query I
+SELECT COUNT(*) FROM audit_upd;
+----
+0
+
+# ON CONFLICT DO NOTHING and INSERT OR IGNORE do not update rows and continue to fire the INSERT trigger
+statement ok
+INSERT INTO t_upd VALUES (1, 'v4') ON CONFLICT DO NOTHING;
+
+statement ok
+INSERT OR IGNORE INTO t_upd VALUES (1, 'v5'), (2, 'two');
+
+query IT
+SELECT id, val FROM t_upd ORDER BY id;
+----
+1	init
+2	two
+
+query T
+SELECT msg FROM audit_upd;
+----
+ins
+ins
+
+# Plain UPDATE still fires the UPDATE trigger normally
+statement ok
+UPDATE t_upd SET val = 'updated' WHERE id = 1;
+
+query T
+SELECT msg FROM audit_upd;
+----
+ins
+ins
+upd
+
+# Table with BEFORE INSERT and BEFORE UPDATE triggers
+statement ok
+CREATE TABLE t_before (id INTEGER PRIMARY KEY, val VARCHAR);
+
+statement ok
+CREATE TABLE audit_before (msg VARCHAR);
+
+statement ok
+INSERT INTO t_before VALUES (1, 'init');
+
+statement ok
+CREATE TRIGGER trg_before_ins BEFORE INSERT ON t_before FOR EACH STATEMENT
+    INSERT INTO audit_before VALUES ('before_ins');
+
+statement ok
+CREATE TRIGGER trg_before_upd BEFORE UPDATE ON t_before FOR EACH STATEMENT
+    INSERT INTO audit_before VALUES ('before_upd');
+
+statement error
+INSERT INTO t_before VALUES (1, 'v2') ON CONFLICT (id) DO UPDATE SET val = excluded.val;
+----
+Not implemented Error: ON CONFLICT DO UPDATE is not yet supported on tables with UPDATE triggers
+
+statement error
+INSERT OR REPLACE INTO t_before VALUES (1, 'v3');
+----
+Not implemented Error: ON CONFLICT DO UPDATE is not yet supported on tables with UPDATE triggers
+
+query I
+SELECT COUNT(*) FROM audit_before;
+----
+0
+
+# Table with AFTER INSERT and UPDATE OF trigger
+statement ok
+CREATE TABLE t_upd_of (id INTEGER PRIMARY KEY, a VARCHAR, b VARCHAR);
+
+statement ok
+CREATE TABLE audit_upd_of (msg VARCHAR);
+
+statement ok
+INSERT INTO t_upd_of VALUES (1, 'a0', 'b0');
+
+statement ok
+CREATE TRIGGER trg_upd_of_ins AFTER INSERT ON t_upd_of FOR EACH STATEMENT
+    INSERT INTO audit_upd_of VALUES ('ins');
+
+statement ok
+CREATE TRIGGER trg_upd_of AFTER UPDATE OF a ON t_upd_of FOR EACH STATEMENT
+    INSERT INTO audit_upd_of VALUES ('upd_a');
+
+statement error
+INSERT INTO t_upd_of VALUES (1, 'a1', 'b1') ON CONFLICT (id) DO UPDATE SET a = excluded.a;
+----
+Not implemented Error: ON CONFLICT DO UPDATE is not yet supported on tables with UPDATE triggers
+
+# Table with AFTER INSERT and AFTER DELETE triggers: ON CONFLICT does not delete rows, so both succeed and fire INSERT
+statement ok
+CREATE TABLE t_del (id INTEGER PRIMARY KEY, val VARCHAR);
+
+statement ok
+CREATE TABLE audit_del (msg VARCHAR);
+
+statement ok
+INSERT INTO t_del VALUES (1, 'init');
+
+statement ok
+CREATE TRIGGER trg_del_ins AFTER INSERT ON t_del FOR EACH STATEMENT
+    INSERT INTO audit_del VALUES ('ins');
+
+statement ok
+CREATE TRIGGER trg_del AFTER DELETE ON t_del FOR EACH STATEMENT
+    INSERT INTO audit_del VALUES ('del');
+
+statement ok
+INSERT OR IGNORE INTO t_del VALUES (1, 'x'), (2, 'new');
+
+statement ok
+INSERT INTO t_del VALUES (1, 'v2') ON CONFLICT (id) DO UPDATE SET val = excluded.val;
+
+query IT
+SELECT id, val FROM t_del ORDER BY id;
+----
+1	v2
+2	new
+
+query T
+SELECT msg FROM audit_del;
+----
+ins
+ins
+
+# Trigger on another table whose body does INSERT ... ON CONFLICT DO UPDATE into t_upd is rejected
+statement ok
+CREATE TABLE t_caller (id INTEGER);
+
+statement error
+CREATE TRIGGER trg_caller AFTER INSERT ON t_caller FOR EACH STATEMENT
+    INSERT INTO t_upd VALUES (1, 'from_trigger') ON CONFLICT (id) DO UPDATE SET val = excluded.val;
+----
+Not implemented Error: ON CONFLICT DO UPDATE is not yet supported on tables with UPDATE triggers
+
+# Dropping the UPDATE trigger restores ON CONFLICT DO UPDATE and still fires the INSERT trigger
+statement ok
+DROP TRIGGER trg_upd ON t_upd;
+
+statement ok
+INSERT INTO t_upd VALUES (1, 'after_drop') ON CONFLICT (id) DO UPDATE SET val = excluded.val;
+
+query IT
+SELECT id, val FROM t_upd ORDER BY id;
+----
+1	after_drop
+2	two
+
+query T
+SELECT msg FROM audit_upd;
+----
+ins
+ins
+upd
+ins

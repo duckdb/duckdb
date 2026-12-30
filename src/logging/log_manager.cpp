@@ -1,4 +1,5 @@
 #include "duckdb/logging/log_type.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/logging/log_sink.hpp"

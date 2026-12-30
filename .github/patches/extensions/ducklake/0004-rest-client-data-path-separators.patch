@@ -1,0 +1,183 @@
+diff --git a/src/rest/ducklake_rest_codec.cpp b/src/rest/ducklake_rest_codec.cpp
+index b55f057f4..f293cc388 100644
+--- a/src/rest/ducklake_rest_codec.cpp
++++ b/src/rest/ducklake_rest_codec.cpp
+@@ -61,14 +61,24 @@ string RESTPathMapper::Map(const string &path, const string &from, const string
+ 	}
+ 	// the data path without its trailing separator, a path can continue it with either separator (e.g. on Windows)
+ 	auto prefix = from.substr(0, from.size() - 1);
+-	if (!StringUtil::StartsWith(path, prefix)) {
++	if (from.back() == '\\') {
++		// a data path on Windows can mix slashes and backslashes, and the paths below it can have other ones
++		if (!StringUtil::StartsWith(StringUtil::Replace(path, "/", "\\"), StringUtil::Replace(prefix, "/", "\\"))) {
++			return path;
++		}
++	} else if (!StringUtil::StartsWith(path, prefix)) {
+ 		return path;
+ 	}
+ 	if (path.size() == prefix.size()) {
+ 		return to.substr(0, to.size() - 1); // LCOV_EXCL_LINE: the paths of the API are below the data path
+ 	}
+ 	if (path[prefix.size()] == '/' || path[prefix.size()] == '\\') {
+-		return to + path.substr(prefix.size() + 1);
++		auto suffix = path.substr(prefix.size() + 1);
++		if (from.back() != to.back()) {
++			// the two sides have different separators, e.g. a client on Windows and a server with a remote data path
++			suffix = StringUtil::Replace(suffix, string(1, from.back()), string(1, to.back()));
++		}
++		return to + suffix;
+ 	}
+ 	return path; // LCOV_EXCL_LINE: a path that merely starts with the name of the data path
+ }
+diff --git a/src/storage/ducklake_initializer.cpp b/src/storage/ducklake_initializer.cpp
+index f021fdd9b..e765cf194 100644
+--- a/src/storage/ducklake_initializer.cpp
++++ b/src/storage/ducklake_initializer.cpp
+@@ -425,8 +425,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
+ 			} else {
+ 				// the client of a REST catalog can have another view of the data path than the server
+ 				bool is_rest = catalog.MetadataType() == "rest";
+-				if (is_rest && options.data_path != metadata_manager.LoadPath(tag.value)) {
+-					catalog.GetRESTClient().SetPathMapping(options.data_path, metadata_manager.LoadPath(tag.value));
++				if (is_rest && options.data_path != tag.value) {
++					// the data path of the server keeps its separators, the client can run on another system
++					catalog.GetRESTClient().SetPathMapping(options.data_path, tag.value);
+ 				}
+ 				// verify that they match if override_data_path is not set to true
+ 				if (metadata_manager.StorePath(options.data_path) != tag.value && !options.override_data_path &&
+diff --git a/src/storage/ducklake_metadata_manager.cpp b/src/storage/ducklake_metadata_manager.cpp
+index 4e282009b..1ad27d560 100644
+--- a/src/storage/ducklake_metadata_manager.cpp
++++ b/src/storage/ducklake_metadata_manager.cpp
+@@ -7943,7 +7943,8 @@ string DuckLakeMetadataManager::FromRelativePath(const DuckLakePath &path, const
+ DuckLakePath DuckLakeMetadataManager::GetRelativePath(const string &path, const string &data_path,
+                                                       const string &separator) {
+ 	DuckLakePath result;
+-	if (StringUtil::StartsWith(path, data_path)) {
++	// on Windows both can have slashes and backslashes
++	if (StringUtil::StartsWith(LoadPath(path, separator), LoadPath(data_path, separator))) {
+ 		result.path = path.substr(data_path.size());
+ 		result.path_is_relative = true;
+ 	} else {
+diff --git a/test/sql/rest/rest_connect.test b/test/sql/rest/rest_connect.test
+index 0f6bd0e12..a6e76df96 100644
+--- a/test/sql/rest/rest_connect.test
++++ b/test/sql/rest/rest_connect.test
+@@ -79,6 +79,58 @@ SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**/*.parquet')
+ ----
+ 0
+ 
++# the paths of a schema, of a table in it and of an added file are mapped as well, on Windows also with slashes
++statement ok
++DETACH dl
++
++statement ok
++SET VARIABLE client_files = replace('{TEST_DIR}/rest_connect_client_files', '\', '/')
++
++set variable client_files <variable:client_files>
++
++statement ok
++ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_PATH '{client_files}', DATA_INLINING_ROW_LIMIT 0)
++
++statement ok
++BEGIN
++
++statement ok
++CREATE SCHEMA dl.s
++
++statement ok
++CREATE TABLE dl.s.t AS SELECT 43 AS i
++
++statement ok
++COMMIT
++
++statement ok
++COPY (SELECT 44 AS i) TO '{client_files}/added.parquet' (FORMAT parquet)
++
++statement ok
++CALL ducklake_add_data_files('dl', 't', '{client_files}/added.parquet', schema => 's')
++
++query I
++SELECT i FROM dl.s.t ORDER BY i
++----
++43
++44
++
++# the server stores its own paths, relative to the data path, the schema or the table that they are in
++query II rest_db:rest_server_con
++SELECT regexp_replace(regexp_replace(path, '[0-9a-f]{8}-[0-9a-f-]{27}', 'UUID'), '^.*{BASE_TEST_NAME}_rest_files', 'DATA_PATH'), path_is_relative::BOOLEAN
++FROM (
++	SELECT path, path_is_relative FROM __ducklake_metadata_rest_lake.ducklake_schema
++	UNION ALL SELECT path, path_is_relative FROM __ducklake_metadata_rest_lake.ducklake_table
++	UNION ALL SELECT path, path_is_relative FROM __ducklake_metadata_rest_lake.ducklake_data_file)
++ORDER BY ALL
++----
++DATA_PATH/added.parquet	false
++ducklake-UUID.parquet	true
++main/	true
++s/	true
++t/	true
++t/	true
++
+ statement ok
+ DETACH dl
+ 
+diff --git a/test/sql/rest/rest_remote_data_path.test b/test/sql/rest/rest_remote_data_path.test
+new file mode 100644
+index 000000000..2c77cd11e
+--- /dev/null
++++ b/test/sql/rest/rest_remote_data_path.test
+@@ -0,0 +1,53 @@
++# name: test/sql/rest/rest_remote_data_path.test
++# description: A server with a remote data path gets paths with slashes, also from a client on Windows with a local one
++# group: [rest]
++
++require ducklake
++
++require parquet
++
++require json
++
++require httpfs
++
++# the server only stores the paths, the client reads and writes the files
++statement ok rest_db:rest_server_con
++ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_server.db' AS rest_lake (DATA_PATH 's3://bucket/lake')
++
++statement ok rest_db:rest_server_con
++SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
++
++set variable rest_server <variable:rest_server_con:rest_listen_uri>
++
++statement ok
++ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_client_files', DATA_INLINING_ROW_LIMIT 0)
++
++statement ok
++CREATE SCHEMA dl.s
++
++statement ok
++CREATE TABLE dl.s.t AS SELECT 42 AS i
++
++query I
++SELECT i FROM dl.s.t
++----
++42
++
++query I
++SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_client_files/s/t/*.parquet')
++----
++1
++
++query II rest_db:rest_server_con
++SELECT path, path_is_relative::BOOLEAN FROM __ducklake_metadata_rest_lake.ducklake_schema WHERE schema_name = 's'
++UNION ALL SELECT path, path_is_relative::BOOLEAN FROM __ducklake_metadata_rest_lake.ducklake_table
++UNION ALL SELECT regexp_replace(path, '[0-9a-f]{8}-[0-9a-f-]{27}', 'UUID'), path_is_relative::BOOLEAN FROM __ducklake_metadata_rest_lake.ducklake_data_file
++----
++s/	true
++t/	true
++ducklake-UUID.parquet	true
++
++statement ok
++DETACH dl
++
++include test/template/rest_teardown.test_template

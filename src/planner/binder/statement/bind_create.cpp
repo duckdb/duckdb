@@ -32,6 +32,7 @@
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
+#include "duckdb/parser/query_node/insert_query_node.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
@@ -905,6 +906,14 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 		}
 		if (create_trigger_info.trigger_action->type == QueryNodeType::UPDATE_QUERY_NODE) {
 			throw NotImplementedException("UPDATE trigger bodies in FOR EACH ROW triggers are not yet supported");
+		}
+		if (create_trigger_info.trigger_action->type == QueryNodeType::MERGE_QUERY_NODE) {
+			throw NotImplementedException("MERGE INTO trigger bodies in FOR EACH ROW triggers are not yet supported");
+		}
+		if (create_trigger_info.trigger_action->type == QueryNodeType::INSERT_QUERY_NODE &&
+		    create_trigger_info.trigger_action->Cast<InsertQueryNode>().on_conflict_info) {
+			throw NotImplementedException(
+			    "INSERT ... ON CONFLICT trigger bodies in FOR EACH ROW triggers are not yet supported");
 		}
 		auto col_names = vector<Identifier>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 		auto col_types = vector<LogicalType>::WithCapacity(table.GetColumns().PhysicalColumnCount());

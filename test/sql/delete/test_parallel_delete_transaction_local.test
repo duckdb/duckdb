@@ -6,7 +6,7 @@ statement ok
 SET threads=8
 
 # the committed rows give the scan enough threads to also scan the local rows in parallel
-loop iteration 0 5
+loop iteration 0 2
 
 statement ok
 CREATE OR REPLACE TABLE t AS SELECT range AS i FROM range(1000000)

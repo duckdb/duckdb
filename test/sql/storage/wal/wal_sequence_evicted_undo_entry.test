@@ -18,13 +18,13 @@ statement ok
 SET threads=1;
 
 statement ok
-SET memory_limit='16MB';
+SET memory_limit='4MB';
 
 statement ok
 CREATE SEQUENCE seq
 
 statement ok
-CREATE TABLE t AS SELECT i::BIGINT AS id, i::BIGINT AS v FROM range(1000000) r(i)
+CREATE TABLE t AS SELECT i::BIGINT AS id, i::BIGINT AS v FROM range(300000) r(i)
 
 statement ok
 CHECKPOINT

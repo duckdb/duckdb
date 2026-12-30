@@ -3,9 +3,50 @@
 
 require json
 
-set variable sf 0.001
-
-include test/sql/tpch/tpch_setup.test_template
+statement ok
+CREATE TABLE lineitem AS SELECT * FROM (VALUES
+	('egular courts above the', DATE '1996-02-12', 0.04::DECIMAL(15,2), 17954.55::DECIMAL(15,2), 1::BIGINT,
+	 'O', 1::BIGINT, 156::BIGINT, 17.00::DECIMAL(15,2), DATE '1996-03-22',
+	 'N', DATE '1996-03-13', 'DELIVER IN PERSON', 'TRUCK', 4::BIGINT,
+	 0.02::DECIMAL(15,2)),
+	('ly final dependencies: slyly bold ', DATE '1996-02-28', 0.09::DECIMAL(15,2), 34850.16::DECIMAL(15,2), 2::BIGINT,
+	 'O', 1::BIGINT, 68::BIGINT, 36.00::DECIMAL(15,2), DATE '1996-04-20',
+	 'N', DATE '1996-04-12', 'TAKE BACK RETURN', 'MAIL', 9::BIGINT,
+	 0.06::DECIMAL(15,2)),
+	('riously. regular, express dep', DATE '1996-03-05', 0.10::DECIMAL(15,2), 7712.48::DECIMAL(15,2),
+	 3::BIGINT, 'O', 1::BIGINT, 64::BIGINT, 8.00::DECIMAL(15,2),
+	 DATE '1996-01-31', 'N', DATE '1996-01-29', 'TAKE BACK RETURN', 'REG AIR',
+	 5::BIGINT, 0.02::DECIMAL(15,2)),
+	('lites. fluffily even de', DATE '1996-03-30', 0.09::DECIMAL(15,2), 25284.00::DECIMAL(15,2), 4::BIGINT,
+	 'O', 1::BIGINT, 3::BIGINT, 28.00::DECIMAL(15,2), DATE '1996-05-16',
+	 'N', DATE '1996-04-21', 'NONE', 'AIR', 6::BIGINT,
+	 0.06::DECIMAL(15,2)),
+	(' pending foxes. slyly re', DATE '1996-03-14', 0.10::DECIMAL(15,2), 22200.48::DECIMAL(15,2), 5::BIGINT,
+	 'O', 1::BIGINT, 25::BIGINT, 24.00::DECIMAL(15,2), DATE '1996-04-01',
+	 'N', DATE '1996-03-30', 'NONE', 'FOB', 8::BIGINT,
+	 0.04::DECIMAL(15,2)),
+	('arefully slyly ex', DATE '1996-02-07', 0.07::DECIMAL(15,2), 29312.32::DECIMAL(15,2), 6::BIGINT,
+	 'O', 1::BIGINT, 16::BIGINT, 32.00::DECIMAL(15,2), DATE '1996-02-03',
+	 'N', DATE '1996-01-30', 'DELIVER IN PERSON', 'MAIL', 3::BIGINT,
+	 0.02::DECIMAL(15,2)),
+	('ven requests. deposits breach a', DATE '1997-01-14', 0.00::DECIMAL(15,2), 38269.80::DECIMAL(15,2), 1::BIGINT,
+	 'O', 2::BIGINT, 107::BIGINT, 38.00::DECIMAL(15,2), DATE '1997-02-02',
+	 'N', DATE '1997-01-28', 'TAKE BACK RETURN', 'RAIL', 2::BIGINT,
+	 0.05::DECIMAL(15,2)),
+	('ongside of the furiously brave acco', DATE '1994-01-04', 0.06::DECIMAL(15,2), 40725.00::DECIMAL(15,2), 1::BIGINT,
+	 'F', 3::BIGINT, 5::BIGINT, 45.00::DECIMAL(15,2), DATE '1994-02-23',
+	 'R', DATE '1994-02-02', 'NONE', 'AIR', 2::BIGINT,
+	 0.00::DECIMAL(15,2)),
+	(' unusual accounts. eve', DATE '1993-12-20', 0.10::DECIMAL(15,2), 45080.98::DECIMAL(15,2), 2::BIGINT,
+	 'F', 3::BIGINT, 20::BIGINT, 49.00::DECIMAL(15,2), DATE '1993-11-24',
+	 'R', DATE '1993-11-09', 'TAKE BACK RETURN', 'RAIL', 10::BIGINT,
+	 0.00::DECIMAL(15,2)),
+	('nal foxes wake. ', DATE '1993-11-22', 0.06::DECIMAL(15,2), 27786.24::DECIMAL(15,2), 3::BIGINT,
+	 'F', 3::BIGINT, 129::BIGINT, 27.00::DECIMAL(15,2), DATE '1994-01-23',
+	 'A', DATE '1994-01-16', 'DELIVER IN PERSON', 'SHIP', 8::BIGINT,
+	 0.07::DECIMAL(15,2))
+) t(l_comment, l_commitdate, l_discount, l_extendedprice, l_linenumber, l_linestatus, l_orderkey, l_partkey,
+    l_quantity, l_receiptdate, l_returnflag, l_shipdate, l_shipinstruct, l_shipmode, l_suppkey, l_tax);
 
 statement ok
 attach '{TEST_DIR}/tpch_sf0001_variant.db' as foo (STORAGE_VERSION 'v1.5.0');

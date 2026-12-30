@@ -418,7 +418,7 @@ SingleFileBlockManager::SingleFileBlockManager(AttachedDatabase &db_p, const str
 }
 
 SingleFileBlockManager::~SingleFileBlockManager() {
-	// flip the flag to not perform UnregisterBlock on the block manager that is being destructed
+	// flip the flag to not unregister blocks on the block manager that is being destructed
 	this->in_destruction = true;
 }
 
@@ -1371,7 +1371,7 @@ bool SingleFileBlockManager::AddFreeBlock(unique_lock<mutex> &lock, block_id_t b
 	// the block exists - add to blocks in use
 	free_blocks_in_use.insert(block_id);
 
-	// release the lock while destroying the block since the block destructor can call UnregisterBlock
+	// release the lock while destroying the block since the block destructor can call UnregisterExpiredBlock
 	lock.unlock();
 	block.reset();
 	lock.lock();
@@ -1544,13 +1544,6 @@ void SingleFileBlockManager::ReleaseFreeBlockInUse(unique_lock<mutex> &lock, blo
 		free_list.insert(id);
 		free_blocks_in_use.erase(entry);
 	}
-}
-
-void SingleFileBlockManager::UnregisterBlock(block_id_t id) {
-	unique_lock<mutex> lock(single_file_block_lock);
-	// perform the actual unregistration
-	BlockManager::UnregisterBlock(id);
-	ReleaseFreeBlockInUse(lock, id);
 }
 
 bool SingleFileBlockManager::UnregisterExpiredBlock(block_id_t id) {

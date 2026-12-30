@@ -9,10 +9,10 @@
 #pragma once
 
 #include "duckdb/common/base_file_system.hpp"
-#include "duckdb/common/virtual_file_system.hpp"
 
 namespace duckdb {
 class MultiFileList;
+class VirtualFileSystem;
 
 //! A file system bound to a context: it wraps a BaseFileSystem and passes that context into every call after checking
 //! that the access is allowed. It is not a BaseFileSystem: code that obtains it through
@@ -179,34 +179,15 @@ public:
 	}
 
 	//! Sub-file system management
-	std::string GetName() const {
-		auto fixed_fs = GetFixedFileSystem();
-		return "FileSystem - " + (fixed_fs ? fixed_fs->GetName() : GetFileSystem().GetName());
-	}
-	void RegisterSubSystem(unique_ptr<BaseFileSystem> sub_fs) {
-		GetFileSystem().RegisterSubSystem(std::move(sub_fs));
-	}
-	void UnregisterSubSystem(const string &name) {
-		GetFileSystem().UnregisterSubSystem(name);
-	}
-	unique_ptr<BaseFileSystem> ExtractSubSystem(const string &name) {
-		return GetFileSystem().ExtractSubSystem(name);
-	}
-	void SetDisabledFileSystems(const vector<string> &names) {
-		GetFileSystem().SetDisabledFileSystems(names);
-	}
-	vector<string> GetDisabledFileSystems() {
-		return GetFileSystem().GetDisabledFileSystems();
-	}
-	bool SubSystemIsDisabled(const string &name) {
-		return GetFileSystem().SubSystemIsDisabled(name);
-	}
-	bool IsDisabledForPath(const string &path) {
-		return GetFileSystem().IsDisabledForPath(path);
-	}
-	vector<string> ListSubSystems() {
-		return GetFileSystem().ListSubSystems();
-	}
+	DUCKDB_API std::string GetName() const;
+	DUCKDB_API void RegisterSubSystem(unique_ptr<BaseFileSystem> sub_fs);
+	DUCKDB_API void UnregisterSubSystem(const string &name);
+	DUCKDB_API unique_ptr<BaseFileSystem> ExtractSubSystem(const string &name);
+	DUCKDB_API void SetDisabledFileSystems(const vector<string> &names);
+	DUCKDB_API vector<string> GetDisabledFileSystems();
+	DUCKDB_API bool SubSystemIsDisabled(const string &name);
+	DUCKDB_API bool IsDisabledForPath(const string &path);
+	DUCKDB_API vector<string> ListSubSystems();
 
 	template <class TARGET>
 	TARGET &Cast() {

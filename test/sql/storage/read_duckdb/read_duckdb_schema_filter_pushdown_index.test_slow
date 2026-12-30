@@ -1,0 +1,93 @@
+# name: test/sql/storage/read_duckdb/read_duckdb_schema_filter_pushdown_index.test_slow
+# description: Filters on columns read_duckdb reads as stored reach the table scan when another column is converted
+# group: [read_duckdb]
+
+require json
+
+require no_alternative_verify
+
+statement ok
+SET threads = 1
+
+# an equality on an indexed column that is read as stored uses the index, also beside a filter on a converted column
+# the rows are shuffled, so the zonemaps of id exclude nothing
+statement ok
+ATTACH '{TEST_DIR}/rd_schema_pushdown_index.db' AS rd
+
+statement ok
+CREATE TABLE rd.t (id INTEGER PRIMARY KEY, x INTEGER, p UBIGINT, q UBIGINT)
+
+statement ok
+INSERT INTO rd.t SELECT i, i % 1000, hash(i), hash(i + 1) FROM range(600000) r(i) ORDER BY hash(i + 7)
+
+statement ok
+CHECKPOINT rd
+
+statement ok
+DETACH rd
+
+statement ok
+CREATE VIEW indexed AS FROM read_duckdb('{TEST_DIR}/rd_schema_pushdown_index.db', schema = MAP {
+	'id': {name: 'id', type: 'INTEGER', default_value: NULL},
+	'x': {name: 'x', type: 'BIGINT', default_value: NULL},
+	'p': {name: 'p', type: 'UBIGINT', default_value: NULL}
+})
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/rd_schema_pushdown_index_all.json'
+
+query II
+SELECT count(*), bit_xor(p) = (SELECT bit_xor(hash(i)) FROM range(600000) r(i)) FROM indexed
+----
+600000	true
+
+statement ok
+PRAGMA disable_profiling
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/rd_schema_pushdown_index_key.json'
+
+query III
+SELECT id, x, p = hash(77777) FROM indexed WHERE id = 77777
+----
+77777	777	true
+
+statement ok
+PRAGMA disable_profiling
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/rd_schema_pushdown_index_both.json'
+
+query III
+SELECT id, x, p = hash(77777) FROM indexed WHERE id = 77777 AND x = 777
+----
+77777	777	true
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT count(*) FROM indexed WHERE id = 77777 AND x = 778
+----
+0
+
+query I
+SELECT k.io.total_bytes_read * 4 < a.io.total_bytes_read
+FROM '{TEST_DIR}/rd_schema_pushdown_index_all.json' a, '{TEST_DIR}/rd_schema_pushdown_index_key.json' k
+----
+true
+
+query I
+SELECT b.io.total_bytes_read * 4 < a.io.total_bytes_read
+FROM '{TEST_DIR}/rd_schema_pushdown_index_all.json' a, '{TEST_DIR}/rd_schema_pushdown_index_both.json' b
+----
+true

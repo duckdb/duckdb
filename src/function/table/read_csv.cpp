@@ -1,4 +1,6 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/function/table/read_csv.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/function/table/read_duckdb.hpp"
@@ -33,6 +35,7 @@
 #include "duckdb/execution/operator/csv_scanner/csv_schema.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_schema_discovery.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

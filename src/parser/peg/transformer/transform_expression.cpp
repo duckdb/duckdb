@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -1323,7 +1324,8 @@ PEGTransformerFactory::TransformBetweenLikeOp(PEGTransformer &transformer, const
                                               unique_ptr<ParsedExpression> between_like_op_expression) {
 	if (has_result && between_like_op_expression->GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &function_name = between_like_op_expression->Cast<FunctionExpression>().FunctionName();
-		if (StringUtil::StartsWith(function_name.GetIdentifierName(), "!")) {
+		if (StringUtil::StartsWith(function_name.GetIdentifierName(), "!") || function_name == "not_like_escape" ||
+		    function_name == "not_ilike_escape") {
 			throw ParserException("NOT cannot precede an operator that is already negated (!~~, !~~*, !~ or !~*)");
 		}
 	}
@@ -1403,6 +1405,10 @@ PEGTransformerFactory::TransformLikeClause(PEGTransformer &transformer, const st
 			like_variation = "like_escape";
 		} else if (like_variation == "~~*") {
 			like_variation = "ilike_escape";
+		} else if (like_variation == "!~~") {
+			like_variation = "not_like_escape";
+		} else if (like_variation == "!~~*") {
+			like_variation = "not_ilike_escape";
 		}
 		like_children.push_back(std::move(*escape_clause));
 	}

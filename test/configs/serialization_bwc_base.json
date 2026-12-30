@@ -55,6 +55,7 @@
         "test/sql/storage/compression/alprd/alprd_simple_float.test",
         "test/sql/storage/compression/alprd/alprd_zeros.test",
         "test/sql/storage/compression/bitpacking/bitpacking_constant_delta.test",
+        "test/sql/storage/compression/bitpacking/bitpacking_constant_delta_matrix.test_slow",
         "test/sql/storage/compression/bitpacking/bitpacking_filter_pushdown.test",
         "test/sql/storage/compression/bitpacking/bitpacking_hugeint.test",
         "test/sql/storage/compression/bitpacking/bitpacking_nulls.test",

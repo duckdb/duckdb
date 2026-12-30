@@ -1,0 +1,11 @@
+diff --git a/test/sql/copy/parquet/snowflake_lineitem.test b/test/sql/copy/parquet/snowflake_lineitem.test_slow
+similarity index 81%
+rename from test/sql/copy/parquet/snowflake_lineitem.test
+rename to test/sql/copy/parquet/snowflake_lineitem.test_slow
+index b22b9ad..2b8e814 100644
+--- a/test/sql/copy/parquet/snowflake_lineitem.test
++++ b/test/sql/copy/parquet/snowflake_lineitem.test_slow
+@@ -1,2 +1,2 @@
+-# name: test/sql/copy/parquet/snowflake_lineitem.test
++# name: test/sql/copy/parquet/snowflake_lineitem.test_slow
+ # description: Test parquet file exported from snowflake
