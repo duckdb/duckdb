@@ -188,6 +188,8 @@ private:
 	vector<VectorCache> vector_caches;
 
 private:
+	void InitializeInternal(Allocator &allocator, const vector<LogicalType> &types,
+	                        optional_ptr<const vector<bool>> initialize, idx_t capacity);
 	void VerifyInternal(DebugVerificationMode mode, optional_ptr<DatabaseInstance> db);
 	//! Derives the cardinality from the child vectors when no explicit count is set.
 	//! Kept out-of-line so that ::size() inlines down to a load and a branch.

@@ -1,0 +1,13 @@
+# name: test/sql/table_function/duckdb_functions_variant_fields.test
+# description: An empty field of the last variant of a functions.json entry stays empty in duckdb_functions()
+# group: [table_function]
+
+# the second variant of array_length declares no categories, and does not show the example of the first variant
+query III
+SELECT parameters, categories, list_contains(examples, 'array_length([1, 2, 3])') AS shows_first_example
+FROM duckdb_functions()
+WHERE function_name = 'array_length'
+ORDER BY ALL;
+----
+[list]	[list]	true
+[list, dimension]	[]	false

@@ -103,10 +103,8 @@ jobs:
         starts asan -fsanitize=address || rc=$?
         if [ "$rc" -eq 2 ]; then
           image="macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
-          echo "::warning::ASan hangs at startup on runner image $image, building without ASan and skipping the library-loaded ADBC tests"
+          echo "::warning::ASan hangs at startup on runner image $image, building without ASan"
           echo "EXTRA_CMAKE_VARIABLES=${EXTRA_CMAKE_VARIABLES:-} -DENABLE_SANITIZER=FALSE" >> "$GITHUB_ENV"
-          # without ASan the shell links its own core, so an ADBC driver loaded from libduckdb would be a second one
-          echo "SKIP_LIBRARY_LOADED_TESTS=1" >> "$GITHUB_ENV"
         fi
 
     - name: Build
@@ -114,7 +112,6 @@ jobs:
       run: python3 scripts/ci/retry.py -- make
 
     - name: Set DUCKDB_INSTALL_LIB for ADBC tests
-      if: env.SKIP_LIBRARY_LOADED_TESTS != '1'
       shell: bash
       run: echo "DUCKDB_INSTALL_LIB=$(find "$PWD" -name 'libduck*.dylib' | head -n 1)" >> "$GITHUB_ENV"
 

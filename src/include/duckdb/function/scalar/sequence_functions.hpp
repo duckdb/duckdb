@@ -11,7 +11,8 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
 
 namespace duckdb {
 
@@ -37,10 +38,10 @@ struct NextvalFun {
 
 struct SetvalFun {
 	static constexpr const char *Name = "setval";
-	static constexpr const char *Parameters = "sequence_name,value,is_called";
-	static constexpr const char *Description = "Set the value of the sequence to the specified value. If is_called is true, the sequence is called. If is_called is false, the sequence is not called.";
-	static constexpr const char *Example = "setval('my_sequence_name', 100, true)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "sequence_name,value\001sequence_name,value,is_called";
+	static constexpr const char *Description = "Sets the current value of the sequence `sequence_name` to `value`; the next `nextval` returns the value after it.\001Sets the current value of the sequence `sequence_name` to `value`. If `is_called` is false, the next `nextval` returns `value` itself; if it is true, the value after it.";
+	static constexpr const char *Example = "setval('my_sequence_name', 100)\001setval('my_sequence_name', 100, false)";
+	static constexpr const char *Categories = "\001";
 
 	static ScalarFunctionSet GetFunctions();
 };

@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
 
 #include "duckdb/common/enums/optimizer_type.hpp"
@@ -65,7 +66,8 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/optimizer/disjunctive_join_rewriter.hpp"
 
 namespace duckdb {
@@ -411,7 +413,7 @@ void Optimizer::RunBuiltInOptimizers() {
 	// Pre-aggregate SUM/COUNT below joins when GROUP BY is on dimension columns
 	// and the fact side dominates cardinality — reduces probe-side work.
 	RunOptimizer(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN, [&]() {
-		PartialAggregatePushdown partial_aggregate_pushdown(*this);
+		PartialAggregatePushdown partial_aggregate_pushdown(*this, *plan);
 		partial_aggregate_pushdown.VisitOperator(plan);
 	});
 

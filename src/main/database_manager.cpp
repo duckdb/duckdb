@@ -1,4 +1,6 @@
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"

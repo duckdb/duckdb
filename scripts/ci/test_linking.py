@@ -441,5 +441,23 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/host-core.txt"
             self.assertNotIn("Name: newly_unused", extension)
 
 
+@unittest.skipUnless(shutil.which("cc"), "Requires a C compiler")
+class EntrypointExportTests(unittest.TestCase):
+    def test_static_build_does_not_export_entrypoints(self):
+        for header in ["duckdb_extension.h", "duckdb_extension_v2.h"]:
+            for flags, exported in [([], True), (["-DDUCKDB_STATIC_BUILD"], False)]:
+                with self.subTest(header=header, flags=flags):
+                    result = subprocess.run(
+                        ["cc", "-E", "-x", "c", "-D_WIN32", "-DDUCKDB_EXTENSION_NAME=fixture", *flags]
+                        + ["-DDUCKDB_EXTENSION_API_VERSION_UNSTABLE=fixture", "-I", str(ROOT / "src/include"), "-"],
+                        input=f'#include "{header}"\nDUCKDB_EXTENSION_ENTRYPOINT(void) {{}}\n',
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertIn("fixture_init_c_api", result.stdout)
+                    self.assertEqual("__declspec(dllexport)" in result.stdout, exported)
+
+
 if __name__ == "__main__":
     unittest.main()

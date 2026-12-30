@@ -1,4 +1,6 @@
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/gzip/gzip_stream.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
@@ -14,7 +16,8 @@
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 
 #include <fstream>
@@ -302,7 +305,7 @@ InstallFromHttpUrl(DatabaseInstance &db, const string &url, const string &extens
 		if (response->HasRequestError()) {
 			// request error - this means something went wrong performing the request
 			throw IOException("Failed to download extension \"%s\" at URL \"%s\"\n%s (ERROR %s)", extension_name, url,
-			                  message, response->GetRequestError().ToString());
+			                  message, response->GetDiagnostic());
 		}
 		// if this was not a request error this means the server responded - report the response status and response
 		throw HTTPException(*response, "Failed to download extension \"%s\" at URL \"%s\" (HTTP %n)\n%s",

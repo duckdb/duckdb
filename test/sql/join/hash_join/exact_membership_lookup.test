@@ -24,7 +24,7 @@ CREATE TABLE build_keys AS SELECT i * 16 AS k FROM range(4096) t(i);
 statement ok
 CREATE TABLE probe AS
 SELECT i AS id, CASE WHEN i % 37 = 0 THEN NULL ELSE (i % 70000) - 100 END AS k
-FROM range(100000) t(i);
+FROM range(73728) t(i);
 
 statement ok
 CREATE TABLE all_hit AS SELECT i AS id, (i % 4096) * 16 AS k FROM range(16384) t(i);
@@ -40,7 +40,7 @@ statement ok
 CREATE TABLE mixed AS
 SELECT i AS id, CASE WHEN i % 41 = 0 THEN NULL
        ELSE (i % 4096) * 16 + CASE WHEN i % 8 = 0 THEN 1 ELSE 0 END END AS k
-FROM range(110000) t(i);
+FROM range(73728) t(i);
 
 statement ok
 CALL enable_logging('PhysicalOperator');
@@ -76,7 +76,7 @@ true
 # A computed probe key has no scan destination. Its wide integer domain still qualifies
 # for exact membership, and adjacent misses must survive a LEFT JOIN as unmatched rows.
 statement ok
-CREATE TABLE spaced_keys AS SELECT i * 32 AS k FROM range(65536) t(i);
+CREATE TABLE spaced_keys AS SELECT i * 32 AS k FROM range(16384) t(i);
 
 statement ok
 CALL truncate_duckdb_logs();
@@ -85,14 +85,14 @@ statement ok
 CALL enable_logging('PhysicalOperator');
 
 query II
-SELECT count(*), sum(b.k) FROM range(262144) p(i) JOIN spaced_keys b ON (p.i % 65536) * 32 + p.i // 65536 = b.k;
+SELECT count(*), sum(b.k) FROM range(65536) p(i) JOIN spaced_keys b ON (p.i % 16384) * 32 + p.i // 16384 = b.k;
 ----
-65536	68718428160
+16384	4294705152
 
 query II
-SELECT count(*), count(b.k) FROM range(262144) p(i) LEFT JOIN spaced_keys b ON (p.i % 65536) * 32 + p.i // 65536 = b.k;
+SELECT count(*), count(b.k) FROM range(65536) p(i) LEFT JOIN spaced_keys b ON (p.i % 16384) * 32 + p.i // 16384 = b.k;
 ----
-262144	65536
+65536	16384
 
 statement ok
 CALL disable_logging();

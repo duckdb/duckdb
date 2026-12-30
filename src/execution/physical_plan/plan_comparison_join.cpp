@@ -14,7 +14,7 @@
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/planner/joinside.hpp"
 

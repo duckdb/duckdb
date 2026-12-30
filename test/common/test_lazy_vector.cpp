@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "vector_buffer_lifetime.hpp"
 #include "duckdb/common/atomic.hpp"
@@ -22,6 +23,7 @@
 #include "duckdb/main/extension_manager.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb; // NOLINT
 

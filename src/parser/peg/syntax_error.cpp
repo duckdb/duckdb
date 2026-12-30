@@ -11,7 +11,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
@@ -2001,7 +2001,7 @@ private:
 		}
 	}
 
-	//! What matching needs: a copy of the tokens (a matcher can change the type of a token it matches), and the arenas
+	//! What matching needs: a copy of the tokens (matching caches literal lookups in tokens), and the arenas
 	//! and the packrat cache that all rules share
 	struct Matching {
 		Matching(const vector<MatcherToken> &statement, IdentifierCaseMode identifier_case_mode)
@@ -2724,40 +2724,26 @@ EditedText ApplyEdits(const TokenIterator &tokens, const vector<TokenEdit> &edit
 	return edited;
 }
 
-//! A keyword or a name, quoted or not, whatever a matcher has found it to name
-bool IsNameOrKeyword(TokenType type) {
-	switch (type) {
-	case TokenType::STRING_LITERAL:
-	case TokenType::NUMBER_LITERAL:
-	case TokenType::OPERATOR:
-	case TokenType::COMMENT:
-	case TokenType::TERMINATOR:
-	case TokenType::TOKEN_ERROR:
-	case TokenType::END_OF_INPUT:
-	case TokenType::END_OF_INPUT_AUTOCOMPLETE:
-		return false;
-	default:
-		return true;
-	}
-}
-
 //! Whether the tokens of the edited text are the tokens of the statement with each edit's tokens in place of the ones
 //! it replaces - what the edits mean. They are not if text that was added is read as part of a comment or a string,
 //! or if an edit made two tokens into one: the edited text would then parse as something the edit never said.
 bool EditedTokensMatch(const TokenIterator &edited_tokens, const TokenIterator &tokens, const EditedText &edited,
                        const CompiledGrammar &grammar) {
 	idx_t position = 0;
+	const auto is_word_type = [](TokenType type) {
+		return type == TokenType::KEYWORD || type == TokenType::IDENTIFIER;
+	};
 	auto matches = [&](const MatcherToken &expected) {
 		if (position >= edited_tokens.Size()) {
 			return false;
 		}
 		auto &token = edited_tokens.GetToken(position++);
-		// the same text, written the same way (a quoted name is not the keyword), and the same kind of token: a
-		// matcher refines the type of a word it has read (a function name, a table name), the tokenizer does not
+		// the same text, written the same way (a quoted name is not the keyword), and the same type
+		// (an earlier statement in the same string may toggle a grammar extension between IDENTIFIER and KEYWORD)
 		if (token.text != expected.text || token.length != expected.length) {
 			return false;
 		}
-		return token.type == expected.type || (IsNameOrKeyword(token.type) && IsNameOrKeyword(expected.type));
+		return token.type == expected.type || (is_word_type(token.type) && is_word_type(expected.type));
 	};
 	idx_t index = 0;
 	for (auto &edit : edited.applied) {
@@ -2794,16 +2780,18 @@ bool EditedTokensMatch(const TokenIterator &edited_tokens, const TokenIterator &
 enum class ParseOutcome { PARSES, FAILS_IN_EDIT, FAILS_LATER };
 
 //! Whether an exception is one the tokenizer and the transformer reject a text with that is not a valid statement:
-//! a ParserException, a NotImplementedException for syntax that is not supported, and for a value that does not fit
-//! where it stands an InvalidInputException, a BinderException, or the ConversionException or OutOfRangeException of
-//! a cast. Anything else (an internal error, an interrupt, running out of memory) is not about the statement and is
-//! not for this file to handle.
+//! a ParserException, a NotImplementedException for syntax that is not supported, a CatalogException for a name that
+//! cannot stand where it does (a column name used twice), and for a value that does not fit where it stands an
+//! InvalidInputException, a BinderException, or the ConversionException or OutOfRangeException of a cast. Anything
+//! else (an internal error, an interrupt, running out of memory) is not about the statement and is not for this file
+//! to handle.
 bool RejectsStatement(const Exception &exception) {
 	switch (ErrorData(exception).Type()) {
 	case ExceptionType::PARSER:
 	case ExceptionType::NOT_IMPLEMENTED:
 	case ExceptionType::INVALID_INPUT:
 	case ExceptionType::BINDER:
+	case ExceptionType::CATALOG:
 	case ExceptionType::CONVERSION:
 	case ExceptionType::OUT_OF_RANGE:
 		return true;

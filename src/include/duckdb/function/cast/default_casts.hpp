@@ -8,12 +8,13 @@
 
 #pragma once
 
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/query_location.hpp"
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 
 namespace duckdb {
 

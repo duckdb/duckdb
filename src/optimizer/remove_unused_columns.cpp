@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/remove_unused_columns.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/pair.hpp"

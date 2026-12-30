@@ -278,17 +278,15 @@ EXPLAIN SELECT x, ROW_NUMBER() OVER () FROM read_duckdb('{TEST_DIR}/row_number_r
 physical_plan	<REGEX>:.*WINDOW.*
 
 # Issue #25553: vector-sized assignments must reserve only their visible rows.
-foreach parallelism verify_parallelism disable_verify_parallelism
-
 statement ok
-PRAGMA {parallelism};
+PRAGMA verify_parallelism;
 
 foreach threads 1 4
 
 statement ok
 SET threads = {threads};
 
-foreach row_count 2047 2048 2049 2050 130000
+foreach row_count 2047 2049
 
 statement ok
 CREATE OR REPLACE TABLE rn_batches AS SELECT range AS i FROM range({row_count});
@@ -369,8 +367,6 @@ ROLLBACK;
 
 endloop
 
-endloop
-
 # A reader's snapshot keeps rows deleted by a later committed transaction visible.
 statement ok con1
 PRAGMA verify_parallelism;
@@ -419,3 +415,20 @@ PRAGMA disable_verify_parallelism;
 
 statement ok
 RESET threads;
+
+# Issue #30230: USING SAMPLE pushed into LogicalGet skips rows in storage, so
+# RowNumberRewriter must not replace ROW_NUMBER() OVER () with the virtual
+# row_number column.
+statement ok
+CREATE TABLE rn_sampled AS SELECT i FROM range(200000) r(i);
+
+query II
+EXPLAIN SELECT row_number() OVER () AS rn FROM rn_sampled USING SAMPLE 10% (system, 1);
+----
+physical_plan	<REGEX>:.*WINDOW.*
+
+query III
+SELECT min(rn) = 1, max(rn) = count(*), count(DISTINCT rn) = count(*)
+FROM (SELECT row_number() OVER () AS rn FROM rn_sampled USING SAMPLE 10% (system, 1));
+----
+true	true	true

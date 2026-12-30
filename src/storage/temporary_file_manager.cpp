@@ -1,4 +1,6 @@
 #include "duckdb/storage/temporary_file_manager.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/to_string.hpp"
 
 #include "duckdb/common/exception.hpp"
 
@@ -8,7 +10,7 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/buffer/temporary_file_information.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/memory.hpp"
 #include "duckdb/common/encryption_functions.hpp"
 #include "zstd.h"
 
@@ -879,16 +881,28 @@ void TemporaryDirectoryHandle::ClaimOwner() {
 	for (;;) {
 		owner.instance = NextInstanceId();
 		auto marker_path = fs.JoinPath(temp_directory, TemporaryOwnerMarkerName(owner));
+		unique_ptr<FileHandle> marker;
 		try {
-			auto marker = fs.OpenFile(marker_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
-			marker->Close();
-			break;
+			marker = fs.OpenFile(marker_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
+			                                      FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE);
 		} catch (std::exception &) {
 			// taken, by a live instance or by one that died holding it - either way not ours
 			if (!fs.FileExists(marker_path)) {
 				throw;
 			}
+			continue;
 		}
+		try {
+			marker->Close();
+		} catch (...) {
+			// a failed removal must not replace the close error
+			try {
+				fs.TryRemoveFile(marker_path);
+			} catch (...) { // NOLINT
+			}
+			throw;
+		}
+		break;
 	}
 	file_prefix = TemporaryFilePrefix(owner);
 }

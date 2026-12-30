@@ -1,4 +1,5 @@
 #include "duckdb/execution/ie_join_union.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -85,7 +86,7 @@ idx_t IEJoinUnion::AppendKey(ExecutionContext &context, InterruptState &interrup
 
 IEJoinUnion::IEJoinUnion(SortedTable &l2, ColumnDataCollection &li, ColumnDataCollection &p,
                          const vector<JoinCondition> &conditions, const ChunkRange &chunks)
-    : n(0), i(0), li(li), p(p) {
+    : n(0), i(0), li(li), output_li(li), p(p) {
 	// 7. initialize bit-array B (|B| = n), and set all bits to 0
 	n_j = l2.count.load();
 	bit_array.resize(ValidityMask::EntryCount(n_j), 0);
@@ -259,7 +260,7 @@ idx_t IEJoinUnion::JoinBlocks(unsafe_vector<idx_t> &lsel, unsafe_vector<idx_t> &
 			}
 
 			// Filter out tuples with the same sign (they come from the same table)
-			const auto rrid = li[j];
+			const auto rrid = output_li[j];
 			++j;
 
 			D_ASSERT(lrid > 0 && rrid < 0);

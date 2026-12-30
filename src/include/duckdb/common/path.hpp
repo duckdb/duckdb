@@ -35,6 +35,7 @@ namespace duckdb {
 //   "C:\foo" (win)                ""            ""             "C:\"    "foo"         true
 //   "C:relpath" (win)             ""            ""             "C:"     "relpath"     false
 //   "\\server\share\p" (win)      "\\"          "server\share" "\"      "p"           true
+//   "//server/share/p" (win)      "\\"          "server\share" "\"      "p"           true
 //   "\\?\UNC\server\share" (win)  "\\?\UNC\"    "server\share" "\"      ""            true
 //   "\\?\C:\foo" (win)            "\\?"         ""             "C:\"    "foo"         true
 //
@@ -153,7 +154,7 @@ private:
 	static size_t ParseFilePathTail(const string &input, size_t start, Path &parsed);
 	static size_t ParseFileSchemes(const string &input, Path &parsed);
 #if defined(_WIN32)
-	static size_t ParseUNCScheme(const string &input, Path &parsed);
+	static size_t ParseUNCScheme(const string &raw, Path &parsed);
 #endif
 };
 

@@ -1,4 +1,5 @@
 #include "duckdb/storage/standard_buffer_manager.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/enums/memory_tag.hpp"
@@ -12,7 +13,9 @@
 #include "duckdb/storage/temporary_file_manager.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/common/encryption_functions.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/memory.hpp"
 #include "duckdb/parallel/callback_async_task.hpp"
 #include "duckdb/storage/metadata/metadata_manager.hpp"
 

@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -118,6 +119,14 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			if (filter->filter->HasParameter()) {
 				// there is a parameter in the filters! invalidate it
 				BoundParameterExpression::InvalidateRecursive(*filter->filter);
+				// the plan serves only this execution, so a filter on a column filters the scan by its values
+				// a filter without a column keeps its parameter, so it cannot skip a volatile predicate
+				if (use_parameter_values && !filter->bindings.empty()) {
+					filter->filter = ExpressionIterator::PreorderReplace<BoundParameterExpression>(
+					    std::move(filter->filter), [](const BoundParameterExpression &parameter) {
+						    return make_uniq<BoundConstantExpression>(parameter.ParameterData()->GetValue());
+					    });
+				}
 			}
 		}
 	}

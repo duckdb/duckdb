@@ -5,6 +5,12 @@
   "inherit_skip_tests": "test/configs/stats_dependent_tests.json",
   "skip_tests": [
     {
+      "reason": "Checks that the optimizer splits a partitioned window into ranges when statistics allow it.",
+      "paths": [
+        "test/optimizer/partitioned_execution_dml_cte.test"
+      ]
+    },
+    {
       "reason": "Checks selected-row UTF8 validation through a pushed-down Parquet filter.",
       "paths": [
         "test/parquet/selected_dlba_validation.test"
@@ -146,14 +152,17 @@
         "test/sql/copy/parquet/parquet_nan_setting.test",
         "test/sql/storage/prefetch/async_native_scan_read_ahead_pruning.test",
         "test/sql/optimizer/test_rowid_vector_pruning.test",
+        "test/sql/optimizer/test_rowid_vector_pruning_scale.test_slow",
+        "test/sql/optimizer/test_rowid_vector_pruning_prefetch_reuse.test_slow",
         "test/sql/optimizer/test_rowid_vector_pruning_prefetch.test",
-        "test/sql/storage/read_duckdb/read_duckdb_schema_filter_pushdown.test"
+        "test/sql/storage/read_duckdb/read_duckdb_schema_filter_pushdown.test",
+        "test/sql/storage/read_duckdb/read_duckdb_schema_filter_pushdown_index.test_slow"
       ]
     },
     {
       "reason": "Fetching only the selected rows requires filter pushdown from optimizer.",
       "paths": [
-        "test/sql/storage/overflow_strings/blob_row_fetch.test"
+        "test/sql/storage/overflow_strings/blob_row_fetch.test_slow"
       ]
     },
     {
@@ -210,6 +219,7 @@
       "reason": "Time-out without optimizer.",
       "paths": [
         "test/optimizer/join_dependent_filter.test",
+        "test/optimizer/join_dependent_filter_matrix.test_slow",
         "test/optimizer/joins/inequality_only_join_order.test",
         "test/optimizer/joins/no_duplicate_elimination_join.test",
         "test/optimizer/joins/tpcds_nofail.test",
@@ -218,6 +228,7 @@
         "test/sql/optimizer/plan/test_filter_pushdown_large.test",
         "test/optimizer/joins/denominator_cardinality_estimation.test",
         "test/sql/update/update_unordered_row_ids.test",
+        "test/sql/update/update_unordered_row_ids_scale.test_slow",
         "test/optimizer/joins/unnest_list_aggregate_estimate.test"
       ]
     },
@@ -226,7 +237,8 @@
       "paths": [
         "test/sql/parallelism/intraquery/depth_first_evaluation_union_and_join.test",
         "test/sql/sample/reservoir_testing_percentage.test",
-        "test/sql/window/test_constant_orderby.test"
+        "test/sql/window/test_constant_orderby.test",
+        "test/sql/window/test_constant_orderby_tpch.test_slow"
       ]
     },
     {
@@ -238,7 +250,7 @@
     {
       "reason": "Without the window self-join the window operator evaluates the aggregates, which fit in the memory limit.",
       "paths": [
-        "test/sql/aggregate/aggregates/arena_states_memory_limit.test"
+        "test/sql/aggregate/aggregates/arena_states_memory_limit_stress.test_slow"
       ]
     },
     {
@@ -325,6 +337,7 @@
       "reason": "Checks the plans of the top-key filter, and the groups that a LIMIT without ORDER BY returns through it.",
       "paths": [
         "test/optimizer/group_by_top_key.test",
+        "test/optimizer/group_by_top_key_matrix.test_slow",
         "test/optimizer/group_by_top_key_guards.test",
         "test/optimizer/group_by_top_key_limit.test",
         "test/optimizer/group_by_top_key_limit_guards.test"
@@ -353,6 +366,12 @@
       "reason": "Without optimizer cardinality estimates the probe consumer is kept materialized by cost, so no cycle demotion occurs.",
       "paths": [
         "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"      ]
+    },
+    {
+      "reason": "Relies on STRUCT projection pushdown; without it the whole column is cast, including fields the query does not use.",
+      "paths": [
+        "test/sql/json/issues/issue30624_projection_pushdown.test"
+      ]
     }
   ]
 }

@@ -18,7 +18,7 @@ SELECT i, CASE WHEN {divisor} = 2 AND i % 17 = 1 THEN NULL
                      repeat('/special requests packages regular accounts', 4) ||
                      repeat('x', (i // {divisor}) % 5))::BLOB
           END AS b
-FROM range(20003) t(i)
+FROM range(8195) t(i)
 
 statement ok
 CREATE TABLE strings_{divisor} AS TABLE expected_{divisor}

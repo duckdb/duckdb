@@ -22,6 +22,7 @@
 // under the License.
 
 #include "driver_manager.h"
+#include <cerrno>
 #include "duckdb/common/adbc/adbc.h"
 #include "duckdb/common/adbc/adbc.hpp"
 

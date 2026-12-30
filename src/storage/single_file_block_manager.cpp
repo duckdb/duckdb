@@ -13,7 +13,9 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/memory.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
@@ -416,7 +418,7 @@ SingleFileBlockManager::SingleFileBlockManager(AttachedDatabase &db_p, const str
 }
 
 SingleFileBlockManager::~SingleFileBlockManager() {
-	// flip the flag to not perform UnregisterBlock on the block manager that is being destructed
+	// flip the flag to not unregister blocks on the block manager that is being destructed
 	this->in_destruction = true;
 }
 
@@ -1369,7 +1371,7 @@ bool SingleFileBlockManager::AddFreeBlock(unique_lock<mutex> &lock, block_id_t b
 	// the block exists - add to blocks in use
 	free_blocks_in_use.insert(block_id);
 
-	// release the lock while destroying the block since the block destructor can call UnregisterBlock
+	// release the lock while destroying the block since the block destructor can call UnregisterExpiredBlock
 	lock.unlock();
 	block.reset();
 	lock.lock();
@@ -1542,13 +1544,6 @@ void SingleFileBlockManager::ReleaseFreeBlockInUse(unique_lock<mutex> &lock, blo
 		free_list.insert(id);
 		free_blocks_in_use.erase(entry);
 	}
-}
-
-void SingleFileBlockManager::UnregisterBlock(block_id_t id) {
-	unique_lock<mutex> lock(single_file_block_lock);
-	// perform the actual unregistration
-	BlockManager::UnregisterBlock(id);
-	ReleaseFreeBlockInUse(lock, id);
 }
 
 bool SingleFileBlockManager::UnregisterExpiredBlock(block_id_t id) {

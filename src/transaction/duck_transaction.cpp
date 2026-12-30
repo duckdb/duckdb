@@ -4,7 +4,7 @@
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/context.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -146,25 +146,19 @@ UndoBufferReference DuckTransaction::CreateUpdateInfo(DuckTableEntry &table_entr
 }
 
 void DuckTransaction::PushSequenceUsage(SequenceCatalogEntry &sequence, const SequenceData &data) {
+	SequenceValue value {&sequence, data.usage_count, data.counter, data.last_value.has_value(),
+	                     data.last_value.value_or(0)};
 	lock_guard<mutex> l(sequence_lock);
 	auto entry = sequence_usage.find(sequence);
-	if (entry == sequence_usage.end()) {
-		auto undo_entry = undo_buffer.CreateEntry(UndoFlags::SEQUENCE_VALUE, sizeof(SequenceValue));
-		auto sequence_info = reinterpret_cast<SequenceValue *>(undo_entry.GetDataMutable());
-		sequence_info->entry = &sequence;
-		sequence_info->usage_count = data.usage_count;
-		sequence_info->counter = data.counter;
-		sequence_info->has_last_value = data.last_value.has_value();
-		sequence_info->last_value = data.last_value.value_or(0);
-		sequence_usage.emplace(sequence, *sequence_info);
-	} else {
-		auto &sequence_info = entry->second.get();
-		D_ASSERT(RefersToSameObject(*sequence_info.entry, sequence));
-		sequence_info.usage_count = data.usage_count;
-		sequence_info.counter = data.counter;
-		sequence_info.has_last_value = data.last_value.has_value();
-		sequence_info.last_value = data.last_value.value_or(0);
+	if (entry != sequence_usage.end()) {
+		*entry->second = value;
+		return;
 	}
+	// the undo block can be evicted, so the undo entry points to the value kept in sequence_usage
+	auto undo_entry = undo_buffer.CreateEntry(UndoFlags::SEQUENCE_VALUE, sizeof(SequenceValue *));
+	auto stored_value = make_uniq<SequenceValue>(value);
+	Store<SequenceValue *>(stored_value.get(), undo_entry.GetDataMutable());
+	sequence_usage.emplace(sequence, std::move(stored_value));
 }
 
 bool DuckTransaction::ChangesMade() {

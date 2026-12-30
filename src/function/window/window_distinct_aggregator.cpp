@@ -1,6 +1,7 @@
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/function/window/window_distinct_aggregator.hpp"
 
+#include "duckdb/function/window/window_distinct_aggregator.hpp"
 #include "duckdb/common/sorting/sort.hpp"
 #include "duckdb/execution/merge_sort_tree.hpp"
 #include "duckdb/function/window/window_aggregate_states.hpp"

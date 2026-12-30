@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 #include "duckdb/main/capi_v2/capi_v2_data_source_internal.hpp"
 #include "duckdb/main/capi_v2/capi_v2_function_internal.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb::capiv2 {
 

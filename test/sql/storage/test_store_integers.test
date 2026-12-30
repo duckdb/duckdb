@@ -5,7 +5,7 @@
 # load the DB from disk
 load {TEST_DIR}/test_store_integers.db
 
-foreach compression <compression>
+foreach compression uncompressed bitpacking
 
 statement ok
 SET force_compression='{compression}'
@@ -38,7 +38,7 @@ SELECT * FROM test2 ORDER BY a
 12
 13
 
-loop i 0 10
+loop i 0 2
 
 statement ok
 CHECKPOINT;

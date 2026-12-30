@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/array.hpp"
 #include "struct_column_writer.hpp"
 #include "parquet_shredding.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"

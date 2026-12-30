@@ -240,6 +240,16 @@ class JobStagesTest(unittest.TestCase):
             },
         )
 
+    def test_core_group_requires_only_parser_tools(self):
+        for expanded_groups in ([], list(job_stages.MAIN_EXTENSION_GROUPS)):
+            with self.subTest(expanded_groups=expanded_groups):
+                groups = job_stages.configure_extension_groups(
+                    list(job_stages.MAIN_EXTENSION_GROUPS), expanded_groups, "windows_arm64;osx_amd64"
+                )
+                self.assertEqual(groups["core"]["extra_toolchains"], "parser_tools")
+                for group in ("cloud", "search", "scanner"):
+                    self.assertEqual(groups[group]["extra_toolchains"], "unixodbc;parser_tools")
+
     def test_shared_unknown_or_missing_extension_files_select_all_groups(self):
         for files in [
             [".github/config/in_tree_extensions.cmake"],
@@ -480,10 +490,18 @@ class JobStagesTest(unittest.TestCase):
                 "windows_arm64;osx_amd64;linux_amd64_musl;linux_arm64_musl",
             )
             self.assertEqual(len(workflow_dispatch_selection.linux_release_matrix), 4)
+            ccache_keys = [config["ccache_key"] for config in workflow_dispatch_selection.linux_release_matrix]
             self.assertEqual(
-                [config["ccache_key"] for config in workflow_dispatch_selection.linux_release_matrix[:2]],
-                ["linux-cli-amd64-glibc", "linux-cli-arm64-glibc"],
+                ccache_keys,
+                [
+                    "linux-cli-amd64-glibc",
+                    "linux-cli-arm64-glibc",
+                    "linux-cli-thinlto-amd64-glibc",
+                    "linux-cli-thinlto-arm64-glibc",
+                ],
             )
+            for key in ccache_keys:
+                self.assertFalse(any(other.startswith(f"{key}-") for other in ccache_keys), key)
             self.assertEqual(
                 [config["build_artifact"] for config in workflow_dispatch_selection.linux_release_matrix],
                 [
@@ -517,12 +535,9 @@ class JobStagesTest(unittest.TestCase):
                 [config["publish_source"] for config in workflow_dispatch_selection.linux_release_matrix],
                 [True, False, False, False],
             )
-            self.assertTrue(
-                all(
-                    "-DNATIVE_LTO_STATIC_LIBRARIES=1" in config["extra_cmake_variables"]
-                    for config in workflow_dispatch_selection.linux_release_matrix[2:]
-                )
-            )
+            for config in workflow_dispatch_selection.linux_release_matrix[2:]:
+                self.assertIn("-DNATIVE_LTO_STATIC_LIBRARIES=1", config["extra_cmake_variables"])
+                self.assertNotIn("COMPILER_LAUNCHER=", config["extra_cmake_variables"])
             self.assertTrue(workflow_dispatch_selection.save_cache)
 
     def test_regular_branch_excludes_main_only_jobs(self):

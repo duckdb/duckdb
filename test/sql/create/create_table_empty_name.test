@@ -51,7 +51,7 @@ CREATE VIEW '' AS SELECT 42;
 Empty view name not supported
 
 statement error
-CREATE OR REPLACE VIEW s1.'' AS SELECT 42;
+CREATE OR REPLACE VIEW s1."" AS SELECT 42;
 ----
 Empty view name not supported
 

@@ -100,8 +100,6 @@ public:
 	void MarkBlockAsModified(block_id_t block_id) override;
 	//! Increase the reference count of a block. The block should hold at least one reference
 	void IncreaseBlockReferenceCount(block_id_t block_id) override;
-	//! UnregisterBlock, only accepts non-temporary block ids
-	void UnregisterBlock(block_id_t id) override;
 	//! Unregister the block id if no live handle is registered for it
 	bool UnregisterExpiredBlock(block_id_t id) override;
 	//! Return the meta block id

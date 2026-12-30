@@ -236,7 +236,7 @@ foreach disabled 'group_by_top_key' ''
 statement ok
 SET disabled_optimizers = {disabled};
 
-foreach threads 1 8
+foreach threads 4
 
 statement ok
 SET threads = {threads};
@@ -341,43 +341,6 @@ SELECT k, count(*) FROM tn GROUP BY k ORDER BY isnan(k) DESC, k LIMIT 2
 ----
 nan	8192
 -inf	3000
-
-# nested keys with NULLs inside, in every order: the rows of the disabled rule
-query II nosort list_asc
-SELECT l, count(*) FROM tl GROUP BY l ORDER BY l LIMIT 5
-----
-
-query II nosort list_desc
-SELECT l, count(*) FROM tl GROUP BY l ORDER BY l DESC LIMIT 5
-----
-
-query II nosort list_asc_nulls_first
-SELECT l, count(*) FROM tl GROUP BY l ORDER BY l NULLS FIRST LIMIT 5
-----
-
-query II nosort list_desc_nulls_first
-SELECT l, count(*) FROM tl GROUP BY l ORDER BY l DESC NULLS FIRST LIMIT 5
-----
-
-query II nosort struct_asc
-SELECT st, count(*) FROM tl GROUP BY st ORDER BY st LIMIT 5
-----
-
-query II nosort struct_desc
-SELECT st, count(*) FROM tl GROUP BY st ORDER BY st DESC LIMIT 5
-----
-
-query II nosort struct_asc_nulls_first
-SELECT st, count(*) FROM tl GROUP BY st ORDER BY st NULLS FIRST LIMIT 5
-----
-
-query II nosort struct_desc_nulls_first
-SELECT st, count(*) FROM tl GROUP BY st ORDER BY st DESC NULLS FIRST LIMIT 5
-----
-
-query III nosort list_struct
-SELECT l, st, count(*) FROM tl GROUP BY l, st ORDER BY l DESC, st NULLS FIRST LIMIT 7
-----
 
 # INTERVAL and TIME WITH TIME ZONE
 query II

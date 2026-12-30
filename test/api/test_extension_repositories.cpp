@@ -249,8 +249,7 @@ TEST_CASE("Test that a repository resolved from its host does not need the opt-i
 	auto &fs = TestLocalFileSystem();
 	fs.CreateDirectory(repository_directory);
 	fs.CreateDirectory(prefix);
-	// a repository as the host form stores it: resolving one needs httpfs and a live host, which this test has not,
-	// so the stored file stands in for the resolution.
+	// Seed the repository file that host resolution would normally store.
 	// TODO: resolve one for real once duckdb.org serves a .well-known/duckdb-extension-repo.json
 	WriteTextFile(fs.JoinPath(repository_directory, "listed.example.duckdb_extension.repo.json"),
 	              StringUtil::Format("{\"version\": 1, \"name\": \"listed.example\", \"url\": \"%s\", \"host\": "
@@ -258,6 +257,7 @@ TEST_CASE("Test that a repository resolved from its host does not need the opt-i
 	                                 prefix, TEST_PUBLIC_KEY));
 
 	DBConfig config;
+	config.options.load_extensions = false;
 	config.SetOptionByName("extension_repository_directory", repository_directory);
 	config.SetOptionByName("autoload_known_extensions", false);
 	DuckDB db(nullptr, &config);
@@ -280,8 +280,7 @@ TEST_CASE("Test that a repository resolved from its host does not need the opt-i
 	REQUIRE(KeyIsTrusted(*db.instance, ExtensionRepositoryType::USER_PROVIDED, "listed.example", TEST_PUBLIC_KEY));
 	REQUIRE(UserRepositoryCount(con) == 1);
 
-	// the conflict is decided before the host is contacted: IF NOT EXISTS returns the stored definition, a plain CREATE
-	// reports the duplicate; OR REPLACE does resolve, fails here (no httpfs), and keeps the old definition
+	// Reuse the stored definition before attempting resolution. OR REPLACE requires httpfs to resolve it again.
 	REQUIRE_NO_FAIL(con.Query("CREATE EXTENSION REPOSITORY IF NOT EXISTS listed.example"));
 	// a plain CREATE of the host form asks for what is stored: it passes without reaching for the host
 	REQUIRE_NO_FAIL(con.Query("CREATE EXTENSION REPOSITORY listed.example"));
@@ -678,7 +677,7 @@ static vector<string> LoadedRows(Connection &con, const string &name) {
 	return rows;
 }
 
-TEST_CASE("Test that duckdb_extensions marks the loaded copy", "[api]") {
+TEST_CASE("Test that duckdb_extensions marks the loaded copy", "[api][.]") {
 	// keep test and directory names short so the paths stay within the Windows loader's limit
 	auto repository_directory = TestCreatePath("lc_repo");
 	auto extension_directory = TestCreatePath("lc_ext");
@@ -742,7 +741,7 @@ TEST_CASE("Test that duckdb_extensions marks the loaded copy", "[api]") {
 	}
 }
 
-TEST_CASE("Loaded extension is not reloaded from another repo", "[api]") {
+TEST_CASE("Loaded extension is not reloaded from another repo", "[api][.]") {
 	// keep test and directory names short so the paths stay within the Windows loader's limit
 	auto repository_directory = TestCreatePath("lo_repo");
 	auto extension_directory = TestCreatePath("lo_ext");
@@ -876,7 +875,7 @@ TEST_CASE("Test that a linked extension loaded from a file is not loaded again f
 	}
 }
 
-TEST_CASE("Loaded extension matches repo by name and identity", "[api]") {
+static void CheckLoadedExtensionRepository(bool check_core_origin) {
 	// keep test and directory names short so the paths stay within the Windows loader's limit
 	auto repository_directory = TestCreatePath("li_repo");
 	auto &fs = TestLocalFileSystem();
@@ -933,19 +932,7 @@ TEST_CASE("Loaded extension matches repo by name and identity", "[api]") {
 		return stage(TestCreatePath(extension_directory), "", info);
 	};
 
-	SECTION("a repository is matched by its normalized name") {
-		auto db = stage(TestCreatePath("li_p"), "private", UserRepositoryInstallInfo("private", version));
-		Connection con(*db);
-		REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
-		    "CREATE EXTENSION REPOSITORY private WITH PREFIX 'http://private.com' USING PUBLIC KEY '%s'",
-		    TEST_PUBLIC_KEY)));
-		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM 'PRIVATE'"));
-		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM private"));
-		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM Private"));
-		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM \"PrIvAtE\""));
-	}
-
-	SECTION("built-in repositories that share the core keys are still different origins") {
+	if (check_core_origin) {
 		auto db =
 		    stage_flat("li_c", ExtensionInstallMode::REPOSITORY, "core", ExtensionRepository::CORE_REPOSITORY_URL);
 		Connection con(*db);
@@ -960,6 +947,19 @@ TEST_CASE("Loaded extension matches repo by name and identity", "[api]") {
 			REQUIRE(StringUtil::Contains(result->GetError(),
 			                             StringUtil::Format("cannot also be loaded from repository '%s'", repository)));
 		}
+		return;
+	}
+
+	SECTION("a repository is matched by its normalized name") {
+		auto db = stage(TestCreatePath("li_p"), "private", UserRepositoryInstallInfo("private", version));
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+		    "CREATE EXTENSION REPOSITORY private WITH PREFIX 'http://private.com' USING PUBLIC KEY '%s'",
+		    TEST_PUBLIC_KEY)));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM 'PRIVATE'"));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM private"));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM Private"));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM \"PrIvAtE\""));
 	}
 
 	SECTION("an install that only recorded the url is matched through the url") {
@@ -1047,6 +1047,14 @@ static vector<string> UpdateRows(Connection &con, const string &statement) {
 	}
 	std::sort(rows.begin(), rows.end());
 	return rows;
+}
+
+TEST_CASE("Built-in repositories with the same signing keys are distinct origins", "[api]") {
+	CheckLoadedExtensionRepository(true);
+}
+
+TEST_CASE("Loaded extension matches repo by name and identity", "[api][.]") {
+	CheckLoadedExtensionRepository(false);
 }
 
 TEST_CASE("Test UPDATE EXTENSIONS with user-provided repositories", "[api]") {

@@ -1,4 +1,5 @@
 #include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/function/match_recognize.hpp"
 
@@ -9,7 +10,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/main/client_config.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/common/string_util.hpp"
 
 namespace duckdb {

@@ -1,6 +1,6 @@
 #include "duckdb/main/user_settings.hpp"
 #include "duckdb/common/no_destructor.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/generated_setting_info.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/string.hpp"
 #include "duckdb/common/types/interval.hpp"

@@ -1,0 +1,31 @@
+diff --git a/src/include/postgres_binary_writer.hpp b/src/include/postgres_binary_writer.hpp
+--- a/src/include/postgres_binary_writer.hpp
++++ b/src/include/postgres_binary_writer.hpp
+@@ -9,6 +9,8 @@
+ #pragma once
+ 
+ #include "duckdb.hpp"
++#include "duckdb/common/types/date.hpp"
++#include "duckdb/common/types/timestamp.hpp"
+ #include "duckdb/common/operator/subtract.hpp"
+ #include "duckdb/common/types/interval.hpp"
+ #include "duckdb/common/types/geometry_crs.hpp"
+diff --git a/src/postgres_binary_parser.cpp b/src/postgres_binary_parser.cpp
+--- a/src/postgres_binary_parser.cpp
++++ b/src/postgres_binary_parser.cpp
+@@ -1,4 +1,5 @@
+ #include "postgres_binary_parser.hpp"
++#include "duckdb/common/types/interval.hpp"
+ #include "duckdb/common/operator/double_cast_operator.hpp"
+ #include "duckdb/common/types/geometry.hpp"
+ 
+diff --git a/src/storage/postgres_capabilities.cpp b/src/storage/postgres_capabilities.cpp
+--- a/src/storage/postgres_capabilities.cpp
++++ b/src/storage/postgres_capabilities.cpp
+@@ -1,4 +1,6 @@
+ #include "storage/postgres_capabilities.hpp"
++#include "duckdb/common/types/date.hpp"
++#include "duckdb/common/types/timestamp.hpp"
+ 
+ #include "duckdb.hpp"
+ #include "duckdb/catalog/default/default_types.hpp"

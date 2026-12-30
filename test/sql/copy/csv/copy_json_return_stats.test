@@ -1,0 +1,36 @@
+# name: test/sql/copy/csv/copy_json_return_stats.test
+# description: COPY ... (FORMAT json / geojson / geojsonl) goes through the CSV writer and reports the same RETURN_STATS
+# group: [csv]
+
+require json
+
+statement ok
+CREATE TABLE src AS SELECT i, concat('v', i) AS s FROM range(200000) t(i);
+
+foreach array false true
+
+statement ok
+CREATE OR REPLACE TABLE stats_json AS WITH w AS (COPY src TO '{TEST_DIR}/json_stats_{array}.json' (FORMAT json, ARRAY {array}, RETURN_STATS)) FROM w;
+
+query III
+SELECT sum(count), (SELECT size FROM read_blob('{TEST_DIR}/json_stats_{array}.json')) = sum(file_size_bytes), (SELECT count(*) FROM read_json('{TEST_DIR}/json_stats_{array}.json')) = sum(count) FROM stats_json;
+----
+200000	true	true
+
+endloop
+
+# GeoJSON (a FeatureCollection) and GeoJSONL (one Feature per line) use the same writer
+statement ok
+CREATE TABLE g AS SELECT i AS id, 'POINT (1 2)'::GEOMETRY AS geom FROM range(3000) t(i);
+
+foreach fmt geojson geojsonl
+
+statement ok
+CREATE OR REPLACE TABLE stats_geo AS WITH w AS (COPY g TO '{TEST_DIR}/geo_stats.{fmt}' (FORMAT {fmt}, RETURN_STATS)) FROM w;
+
+query II
+SELECT sum(count), (SELECT size FROM read_blob('{TEST_DIR}/geo_stats.{fmt}')) = sum(file_size_bytes) FROM stats_geo;
+----
+3000	true
+
+endloop

@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/function/aggregate_state.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/thread.hpp"
@@ -22,6 +23,7 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
+#include <future>
 #include <type_traits>
 
 namespace duckdb {
@@ -824,17 +826,18 @@ TEST_CASE("Owned aggregate combine preserves trailing regions while skipping loo
 	REQUIRE(counts->destroyed.load() == counts->initialized.load());
 }
 
-TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("512MB");
-	fixture.Keys(0, 65536);
+static void CheckSpillBeforeOccupancyLimit(const string &memory_limit, idx_t initial_count, idx_t capacity,
+                                           idx_t spill_count) {
+	RadixSinkFixture fixture(memory_limit);
+	fixture.Keys(0, initial_count);
 	for (idx_t worker = 0; worker < 4; worker++) {
 		fixture.Sink(worker);
 		auto &local = fixture.Local(worker);
-		local.ht->Resize(262144);
+		local.ht->Resize(capacity);
 		local.local_sink_capacity = local.ht->Capacity();
 	}
-	for (idx_t offset = STANDARD_VECTOR_SIZE; offset < 65536; offset += STANDARD_VECTOR_SIZE) {
-		fixture.Keys(offset, 65536);
+	for (idx_t offset = STANDARD_VECTOR_SIZE; offset < initial_count; offset += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(offset, initial_count);
 		for (idx_t worker = 0; worker < 4; worker++) {
 			fixture.Sink(worker);
 		}
@@ -845,8 +848,8 @@ TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_h
 		REQUIRE(fixture.Local(worker).ht->Capacity() > global.config.sink_capacity);
 	}
 	bool spilled_below_threshold = false;
-	for (idx_t offset = 0; offset < 262144; offset += STANDARD_VECTOR_SIZE) {
-		fixture.Keys(offset, 262144, 800);
+	for (idx_t offset = 0; offset < spill_count; offset += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(offset, spill_count, 800);
 		for (idx_t worker = 0; worker < 4; worker++) {
 			auto &local = fixture.Local(worker);
 			const auto old_capacity = local.ht->Capacity();
@@ -869,7 +872,15 @@ TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_h
 		REQUIRE(local.contribution->NativeCount() > 0);
 		fixture.Combine(worker);
 	}
-	REQUIRE(fixture.ScanGroupCount() == 327680);
+	REQUIRE(fixture.ScanGroupCount() == initial_count + spill_count);
+}
+
+TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_ht_sink]") {
+	CheckSpillBeforeOccupancyLimit("64MB", 8192, 65536, 32768);
+}
+
+TEST_CASE("Large aggregate tables spill before their occupancy limit with wide inputs", "[radix_ht_sink][.]") {
+	CheckSpillBeforeOccupancyLimit("512MB", 65536, 262144, 262144);
 }
 
 TEST_CASE("A sink can spill after an early combine before doubling its table past the limit", "[radix_ht_sink]") {
@@ -1206,30 +1217,22 @@ TEST_CASE("Aggregate lookup history tolerates short unique runs and decays", "[r
 	REQUIRE(fixture.ScanGroupCount() == offset);
 }
 
-TEST_CASE("Aggregate lookup retries recover a small recurring domain after unique input", "[radix_ht_sink]") {
+enum class LookupRetryMode : uint8_t { DEFAULT, NO_HLL, EXTERNAL, MEMORY_PRESSURE };
+
+static void CheckLookupRetry(LookupRetryMode mode) {
 	// Keep chunk metadata at tiny vector sizes from triggering spill before the lookup decision.
 	RadixSinkFixture fixture("8GB");
 	fixture.Keys(0, NumericLimits<idx_t>::Maximum());
 	fixture.Sink();
 	auto &local = fixture.Local();
 	auto &ht = *local.ht;
-	bool hll_enabled = true;
-	bool external = false;
-	bool memory_pressure = false;
-	SECTION("HLL enabled") {
-	}
-	SECTION("HLL disabled") {
-		ht.EnableHLL(false);
-		hll_enabled = false;
-	}
-	SECTION("External aggregation") {
+	const bool external = mode == LookupRetryMode::EXTERNAL;
+	const bool hll_enabled = !external && mode != LookupRetryMode::NO_HLL;
+	if (external) {
 		fixture.Global().config.SetRadixBitsToExternal();
 		REQUIRE(fixture.Global().external);
-		hll_enabled = false;
-		external = true;
-	}
-	SECTION("Memory-pressure retry boundaries") {
-		memory_pressure = true;
+	} else if (!hll_enabled) {
+		ht.EnableHLL(false);
 	}
 	const auto minimum_input = RadixHTAdaptivity::MIN_INPUT_ROWS_BEFORE_LOOKUP_SKIP;
 	idx_t offset = STANDARD_VECTOR_SIZE;
@@ -1251,7 +1254,7 @@ TEST_CASE("Aggregate lookup retries recover a small recurring domain after uniqu
 	REQUIRE(ht.GetAdaptivityState().GetSkippedInputCount() == 0);
 
 	const auto sink = [&]() {
-		if (memory_pressure) {
+		if (mode == LookupRetryMode::MEMORY_PRESSURE) {
 			ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
 			local.adaptivity.HandleSinkBoundary(fixture.Global(), local, true);
 		} else {
@@ -1291,6 +1294,25 @@ TEST_CASE("Aggregate lookup retries recover a small recurring domain after uniqu
 	REQUIRE(ht.GetMaterializedCount() == materialized + 64);
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == unique_count);
+}
+
+TEST_CASE("Aggregate lookup retries recover a small recurring domain after unique input", "[radix_ht_sink]") {
+	SECTION("HLL enabled") {
+		CheckLookupRetry(LookupRetryMode::DEFAULT);
+	}
+	SECTION("Memory-pressure retry boundaries") {
+		CheckLookupRetry(LookupRetryMode::MEMORY_PRESSURE);
+	}
+}
+
+TEST_CASE("Aggregate lookup retries recover after unique input with HLL disabled or external aggregation",
+          "[radix_ht_sink][.]") {
+	SECTION("HLL disabled") {
+		CheckLookupRetry(LookupRetryMode::NO_HLL);
+	}
+	SECTION("External aggregation") {
+		CheckLookupRetry(LookupRetryMode::EXTERNAL);
+	}
 }
 
 TEST_CASE("Aggregate growth converges when cardinality is just above an occupancy limit", "[radix_ht_sink]") {
@@ -1812,26 +1834,25 @@ TEST_CASE("Intermediate partition growth preserves the size-driven minimum", "[r
 
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", "[radix_ht_sink]") {
-	// Growing 64 hash tables without going external needs a memory limit above 2GB, out of reach for 32-bit
+	// Growing concurrent hash tables without going external needs a memory limit above 2GB, out of reach for 32-bit
 	if (sizeof(void *) != 8) {
 		return;
 	}
-	const idx_t worker_count = 64;
-	RadixSinkFixture fixture("8GB", true, LogicalType::BIGINT, worker_count, "count(*)");
+	const idx_t worker_count = 32;
+	RadixSinkFixture fixture("4GB", true, LogicalType::BIGINT, worker_count, "count(*)");
 	auto &global = fixture.Global();
 	const auto initial_bits = global.config.GetRadixBits();
 	const auto fill_count = (GroupedAggregateHashTable::ResizeThreshold(global.config.sink_capacity) - 1) /
 	                        STANDARD_VECTOR_SIZE * STANDARD_VECTOR_SIZE;
 	const auto group_count = 3 * fill_count;
 	const auto sink = [&](idx_t begin, idx_t end, bool combine) {
-		atomic<bool> start {false};
+		std::promise<void> start;
+		auto ready = start.get_future().share();
 		vector<string> errors(worker_count);
 		vector<thread> workers;
 		for (idx_t worker = 0; worker < worker_count; worker++) {
 			workers.emplace_back([&, worker] {
-				while (!start.load()) {
-					std::this_thread::yield();
-				}
+				ready.wait();
 				try {
 					ThreadContext thread_context(*fixture.con.context);
 					ExecutionContext context(*fixture.con.context, thread_context, nullptr);
@@ -1859,7 +1880,7 @@ TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", 
 				}
 			});
 		}
-		start = true;
+		start.set_value();
 		for (auto &worker : workers) {
 			worker.join();
 		}

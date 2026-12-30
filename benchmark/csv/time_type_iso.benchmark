@@ -1,0 +1,14 @@
+# name: benchmark/csv/time_type_iso.benchmark
+# description: Run CSV scan with timestamp and date types in ISO 8601 format
+# group: [csv]
+
+name CSV Read Benchmark with timestamp and date types in ISO 8601 format
+group csv
+
+load
+CREATE TABLE t1 AS select '1992-07-30', '1992-07-30 17:15:30';
+insert into t1  select '1992-07-30', '1992-07-30 17:15:30' from range(0,3000000) tbl(i);
+COPY t1 TO '${BENCHMARK_DIR}/time_timestamp_iso.csv' (FORMAT CSV, HEADER 0);
+
+run
+SELECT * from read_csv('${BENCHMARK_DIR}/time_timestamp_iso.csv',delim= ',',  header = 0)

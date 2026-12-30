@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #pragma once
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/projection_index.hpp"
 #include "duckdb/common/unique_ptr.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 class ClientContext;

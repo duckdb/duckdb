@@ -1,4 +1,5 @@
 #include "duckdb/function/window/window_aggregator.hpp"
+#include "duckdb/function/aggregate_function_input.hpp"
 
 #include "duckdb/function/window/window_collection.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"

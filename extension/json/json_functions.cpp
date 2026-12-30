@@ -1,10 +1,14 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
-#include "json_functions.hpp"
 
+#include "json_functions.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
@@ -291,9 +295,11 @@ static bool CastVarcharToJSON(Vector &source, Vector &result, idx_t count, CastP
 	return success;
 }
 
-static bool CastJSONListToVarchar(Vector &source, Vector &result, idx_t count, CastParameters &) {
-	static constexpr char const *NULL_STRING = "NULL";
+template <bool IS_JSON>
+static bool CastJSONList(Vector &source, Vector &result, idx_t count, CastParameters &) {
+	static constexpr char const *NULL_STRING = IS_JSON ? "null" : "NULL";
 	static constexpr idx_t NULL_STRING_LENGTH = 4;
+	static constexpr idx_t SEPARATOR_LENGTH = IS_JSON ? 1 : 2;
 
 	auto input_jsons = source.Values<VectorListType<string_t>>();
 	auto result_data = FlatVector::Writer<string_t>(result, count);
@@ -308,7 +314,7 @@ static bool CastJSONListToVarchar(Vector &source, Vector &result, idx_t count, C
 		bool seen_value = false;
 		for (auto child : entry.GetChildValues()) {
 			if (seen_value) {
-				len += 2;
+				len += SEPARATOR_LENGTH;
 			}
 			if (child.IsValid()) {
 				len += child.GetValue().GetSize();
@@ -328,7 +334,9 @@ static bool CastJSONListToVarchar(Vector &source, Vector &result, idx_t count, C
 		for (auto child : entry.GetChildValues()) {
 			if (seen_value) {
 				*ptr++ = ',';
-				*ptr++ = ' ';
+				if (!IS_JSON) {
+					*ptr++ = ' ';
+				}
 			}
 			if (child.IsValid()) {
 				auto &input_json = child.GetValue();
@@ -427,12 +435,11 @@ void JSONFunctions::RegisterSimpleCastFunctions(ExtensionLoader &loader) {
 	// JSON[] to VARCHAR (this needs a special case otherwise the cast will escape quotes)
 	const auto json_list_to_varchar_cost =
 	    CastFunctionSet::ImplicitCastCost(db, LogicalType::LIST(LogicalType::JSON()), LogicalTypeId::VARCHAR) - 1;
-	loader.RegisterCastFunction(LogicalType::LIST(LogicalType::JSON()), LogicalTypeId::VARCHAR, CastJSONListToVarchar,
+	loader.RegisterCastFunction(LogicalType::LIST(LogicalType::JSON()), LogicalTypeId::VARCHAR, CastJSONList<false>,
 	                            json_list_to_varchar_cost);
 
 	// JSON[] to JSON is allowed implicitly
-	loader.RegisterCastFunction(LogicalType::LIST(LogicalType::JSON()), LogicalType::JSON(), CastJSONListToVarchar,
-	                            100);
+	loader.RegisterCastFunction(LogicalType::LIST(LogicalType::JSON()), LogicalType::JSON(), CastJSONList<true>, 100);
 
 	// VARCHAR to JSON[] (also needs a special case otherwise we get a VARCHAR -> VARCHAR[] cast first)
 	const auto varchar_to_json_list_cost =

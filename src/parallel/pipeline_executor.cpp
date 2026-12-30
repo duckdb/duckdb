@@ -1,11 +1,12 @@
 #include "duckdb/parallel/pipeline_executor.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/main/client_context.hpp"
 
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parallel/progress_verifier.hpp"
 
 #ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE

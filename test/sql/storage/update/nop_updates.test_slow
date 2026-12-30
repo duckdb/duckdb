@@ -21,10 +21,9 @@ true
 statement ok
 CHECKPOINT
 
-# snapshot the data-segment block pointers - no-op updates must not move any segment
-statement ok
-CREATE TABLE segments_before AS
-SELECT row_group_id, column_id, segment_id, block_id, block_offset FROM pragma_storage_info('integers');
+# snapshot the data-segment block pointers - no-op updates must not move, drop or add any segment
+query IIIII nosort segments
+SELECT row_group_id, column_id, segment_id, block_id, block_offset FROM pragma_storage_info('integers') ORDER BY ALL;
 
 loop i 0 2
 
@@ -41,14 +40,8 @@ true
 statement ok
 CHECKPOINT
 
-query I
-SELECT count(*) FROM (
-	SELECT row_group_id, column_id, segment_id, block_id, block_offset FROM pragma_storage_info('integers')
-	EXCEPT
-	SELECT * FROM segments_before
-);
-----
-0
+query IIIII nosort segments
+SELECT row_group_id, column_id, segment_id, block_id, block_offset FROM pragma_storage_info('integers') ORDER BY ALL;
 
 # ALMOST nop update
 statement ok

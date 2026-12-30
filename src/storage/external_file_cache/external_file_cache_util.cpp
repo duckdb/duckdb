@@ -12,7 +12,7 @@
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/file_system.hpp"
 
 namespace duckdb {
 

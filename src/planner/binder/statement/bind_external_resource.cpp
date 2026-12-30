@@ -3,7 +3,7 @@
 #include "duckdb/parser/statement/external_resource_statement.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/planner/operator/logical_external_resource.hpp"
 
 namespace duckdb {

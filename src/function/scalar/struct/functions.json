@@ -25,7 +25,7 @@
         "name": "row",
         "parameters": "any,...",
         "description": "Create an unnamed STRUCT (tuple) containing the argument values.",
-        "example": "row(i, i % 4, i / 4)",
+        "example": "row(1, 'a', 2.5)",
         "type": "scalar_function"
     },
     {

@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/column_index.hpp"
@@ -35,6 +36,7 @@
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

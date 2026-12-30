@@ -297,3 +297,77 @@ from a;
 endloop
 
 endloop
+
+# DESC on a column other than the first argument does not change the fraction
+statement ok
+CREATE TABLE quantile_order(x INT, y INT)
+
+statement ok
+INSERT INTO quantile_order VALUES (1, 100), (2, 200), (3, 300), (4, 400)
+
+query I
+SELECT quantile_disc(x, 0.25 ORDER BY y DESC) FROM quantile_order
+----
+1
+
+query I
+SELECT quantile_disc(x, 0.25 ORDER BY y ASC) FROM quantile_order
+----
+1
+
+# DESC on the first argument still reverses the fraction
+query I
+SELECT quantile_disc(x, 0.25 ORDER BY x DESC) FROM quantile_order
+----
+4
+
+query I
+SELECT quantile_disc(0.25 ORDER BY x DESC) FROM quantile_order
+----
+4
+
+query I
+SELECT quantile_disc(x, 0.25 ORDER BY quantile_order.x DESC) FROM quantile_order
+----
+4
+
+# Equivalent ways of writing the input still reverse the fraction
+statement ok
+CREATE TABLE qr(x INTEGER, y INTEGER)
+
+statement ok
+INSERT INTO qr VALUES (1, 10), (2, 40), (3, 20), (4, 30)
+
+statement ok
+CREATE MACRO ident(v) AS v
+
+query I
+SELECT quantile_disc(x, 0.25 ORDER BY CAST(x AS INTEGER) DESC) FROM qr
+----
+4
+
+query I
+SELECT quantile_disc(x, 0.25 ORDER BY ident(x) DESC) FROM qr
+----
+4
+
+query I
+SELECT (SELECT quantile_disc(x, 0.25 ORDER BY qr.x DESC)) FROM qr
+----
+4
+
+query I
+SELECT quantile_disc(s, 0.25 ORDER BY s COLLATE nocase DESC) FROM (VALUES ('a'), ('b'), ('c'), ('d')) t(s)
+----
+d
+
+query I
+SELECT quantile_disc((SELECT x), 0.25 ORDER BY (SELECT x) DESC) FROM qr
+----
+4
+
+# A real conversion of the input is a different expression, so DESC is ignored
+query I
+SELECT quantile_disc(x, 0.25 ORDER BY x::BIGINT DESC) FROM quantile_order
+----
+1

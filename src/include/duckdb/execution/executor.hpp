@@ -25,7 +25,6 @@ class BufferedData;
 class ClientContext;
 class DataChunk;
 class PhysicalOperator;
-class PipelineExecutor;
 class ProgressVerifier;
 class OperatorState;
 class QueryProfiler;
@@ -189,7 +188,6 @@ private:
 	static void VerifyScheduledEventsInternal(const idx_t i, const vector<reference<Event>> &vertices,
 	                                          vector<bool> &visited, vector<bool> &recursion_stack);
 
-	bool NextExecutor();
 	//! Interrupt the execution of the pipelines of this executor after an error
 	void InterruptPipelines();
 	//! Interrupt them from a task, where an exception would end the process
@@ -198,7 +196,7 @@ private:
 	QueryResultState IdleState();
 	//! Cancel all tasks and throw the recorded error
 	void FailExecution();
-	//! Advance to the next executor, or record and return FINISHED
+	//! Finalize execution and record and return FINISHED
 	QueryResultState FinishExecution();
 
 	shared_ptr<Pipeline> CreateChildPipeline(Pipeline &current, PhysicalOperator &op);
@@ -218,16 +216,10 @@ private:
 	vector<reference<TaskExecutor>> task_executors;
 	//! All pipelines of the query plan
 	vector<shared_ptr<Pipeline>> pipelines;
-	//! The root pipelines of the query
-	vector<shared_ptr<Pipeline>> root_pipelines;
 	//! The recursive CTE's in this query plan
 	vector<reference<PhysicalOperator>> recursive_ctes;
 	//! The operators of the pipelines of this query
 	vector<reference<PhysicalOperator>> stateful_operators;
-	//! The pipeline executor for the root pipeline
-	unique_ptr<PipelineExecutor> root_executor;
-	//! The current root pipeline index
-	idx_t root_pipeline_idx;
 	//! The producer of this query
 	unique_ptr<ProducerToken> producer;
 	//! List of events

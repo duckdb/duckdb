@@ -3,6 +3,7 @@
 #include "result_wait_helpers.hpp"
 
 #include "duckdb/execution/executor.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/main/buffered_data/buffered_data.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/query_result_stream.hpp"
@@ -137,7 +138,7 @@ TEST_CASE("The client thread runs the tasks of a task executor of its query", "[
 }
 
 TEST_CASE("A stream with a blocked result collector drains while task executors run", "[api][task_executor]") {
-	const auto row_count = MinValue<idx_t>(500000, 4096 * STANDARD_VECTOR_SIZE);
+	const auto row_count = MinValue<idx_t>(131073, 4096 * STANDARD_VECTOR_SIZE);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));

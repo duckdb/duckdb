@@ -9,6 +9,7 @@
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/logging/file_system_logger.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/transaction/transaction_context.hpp"

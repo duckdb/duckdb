@@ -43,7 +43,7 @@
     {
       "reason": "External file cache cannot persist across database restarts when force_restart is enabled.",
       "paths": [
-        "test/sql/json/table/read_json.test",
+        "test/sql/json/table/read_json_remote.test_slow",
         "test/sql/storage/external_file_cache/external_file_cache_validate.test",
         "test/sql/storage/external_file_cache/external_file_cache_parquet.test_slow",
         "test/sql/storage/external_file_cache/external_file_cache_block_size.test",
@@ -108,7 +108,7 @@
         "test/sql/storage/prefetch/async_native_scan_pool.test",
         "test/sql/storage/prefetch/async_native_scan_read_ahead.test",
         "test/sql/storage/prefetch/scan_affinity_execution_order.test",
-        "test/sql/storage/prefetch/prefetch_run_size_cap.test",
+        "test/sql/storage/prefetch/prefetch_run_size_cap.test_slow",
         "test/sql/progress/test_verify_progress.test",
         "test/parquet/parquet_schema_time_of_day_cast.test"
       ]

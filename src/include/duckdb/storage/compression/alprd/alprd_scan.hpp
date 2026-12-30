@@ -43,40 +43,26 @@ public:
 		index = 0;
 	}
 
+	EXACT_TYPE *GetDecodedValues() {
+		if (!decoded_values) {
+			decoded_values = make_unsafe_uniq_array_uninitialized<EXACT_TYPE>(AlpRDConstants::ALP_VECTOR_SIZE);
+		}
+		return decoded_values.get();
+	}
+
 	// Scan of the data itself
 	template <bool SKIP = false>
 	void Scan(uint8_t *dest, idx_t count) {
 		if (!SKIP) {
-			memcpy(dest, (void *)(decoded_values + index), sizeof(T) * count);
+			D_ASSERT(decoded_values);
+			memcpy(dest, decoded_values.get() + index, sizeof(T) * count);
 		}
 		index += count;
 	}
 
-	template <bool SKIP>
-	void LoadValues(EXACT_TYPE *values_buffer, idx_t count) {
-		if (SKIP) {
-			return;
-		}
-		values_buffer[0] = (EXACT_TYPE)0;
-		alp::AlpRDDecompression<T>::Decompress(const_data_ptr_cast(left_encoded), const_data_ptr_cast(right_encoded),
-		                                       left_parts_dict, values_buffer, count, exceptions_count, exceptions,
-		                                       exceptions_positions, left_bit_width, right_bit_width);
-	}
-
 public:
-	idx_t index;
-	//! The element types below provide maximum packed capacity and alignment for bit unpacking.
-	AlpRDConstants::DICTIONARY_ELEMENT_TYPE left_encoded[AlpRDConstants::ALP_VECTOR_SIZE];
-	EXACT_TYPE right_encoded[AlpRDConstants::ALP_VECTOR_SIZE];
-
-	EXACT_TYPE decoded_values[AlpRDConstants::ALP_VECTOR_SIZE];
-	//! Exception values read from the segment after validating exceptions_count <= vector_size.
-	AlpRDConstants::EXCEPTION_TYPE exceptions[AlpRDConstants::ALP_VECTOR_SIZE];
-	//! Exception positions read from the segment and validated as exceptions_positions[i] < vector_size.
-	AlpRDConstants::EXCEPTION_POSITION_TYPE exceptions_positions[AlpRDConstants::ALP_VECTOR_SIZE];
-	//! Exception count or UNCOMPRESSED_MODE_SENTINEL read from the segment.
-	//! Compressed-vector counts are validated as exceptions_count <= vector_size.
-	AlpRDConstants::EXCEPTIONS_COUNT_TYPE exceptions_count;
+	idx_t index = 0;
+	unsafe_unique_array<EXACT_TYPE> decoded_values;
 	//! Right bit width read from the segment, validated as right_bit_width <= MAX_RIGHT_BIT_WIDTH.
 	AlpRDConstants::BIT_WIDTH_TYPE right_bit_width;
 	//! Left bit width read from the segment, validated as left_bit_width <= AlpRDConstants::MAX_DICTIONARY_BIT_WIDTH.
@@ -206,7 +192,7 @@ public:
 				return;
 			} else {
 				// Even if SKIP is given, the vector size is not big enough to be able to fully skip the entire vector
-				LoadVector<false>(vector_state.decoded_values);
+				LoadVector<false>(vector_state.GetDecodedValues());
 			}
 		}
 		vector_state.template Scan<SKIP>((uint8_t *)values, vector_size);
@@ -230,9 +216,9 @@ public:
 		idx_t vector_size = MinValue((idx_t)AlpRDConstants::ALP_VECTOR_SIZE, (count - total_value_count));
 
 		// Load the vector data
-		vector_state.exceptions_count = vector_reader.template Read<AlpRDConstants::EXCEPTIONS_COUNT_TYPE>();
+		auto exceptions_count = vector_reader.template Read<AlpRDConstants::EXCEPTIONS_COUNT_TYPE>();
 
-		const bool uncompressed_mode = vector_state.exceptions_count == AlpRDConstants::UNCOMPRESSED_MODE_SENTINEL;
+		const bool uncompressed_mode = exceptions_count == AlpRDConstants::UNCOMPRESSED_MODE_SENTINEL;
 		if (uncompressed_mode) {
 			const idx_t value_buffer_copy_size = sizeof(T) * vector_size;
 			if (!SKIP) {
@@ -244,32 +230,39 @@ public:
 			return;
 		}
 
-		if (vector_state.exceptions_count > vector_size) {
-			ThrowAlpRDExceptionCountOutOfRange(vector_state.exceptions_count, vector_size);
+		if (exceptions_count > vector_size) {
+			ThrowAlpRDExceptionCountOutOfRange(exceptions_count, vector_size);
 		}
 
 		auto left_bp_size = BitpackingPrimitives::GetRequiredSize(vector_size, vector_state.left_bit_width);
 		auto right_bp_size = BitpackingPrimitives::GetRequiredSize(vector_size, vector_state.right_bit_width);
-		vector_reader.ReadBytesIntoArray(vector_state.left_encoded, left_bp_size);
-		vector_reader.ReadBytesIntoArray(vector_state.right_encoded, right_bp_size);
+		auto left_encoded = vector_reader.ReadBytes(left_bp_size);
+		auto right_encoded = vector_reader.ReadBytes(right_bp_size);
 
-		if (vector_state.exceptions_count > 0) {
-			//! Load the exceptions
-			vector_reader.ReadIntoArray(vector_state.exceptions, vector_state.exceptions_count);
-
-			//! Load the exceptions_positions
-			vector_reader.ReadIntoArray(vector_state.exceptions_positions, vector_state.exceptions_count);
+		const_data_ptr_t exceptions = nullptr;
+		const_data_ptr_t exceptions_positions = nullptr;
+		if (exceptions_count > 0) {
+			exceptions = vector_reader.ReadBytes(exceptions_count * sizeof(AlpRDConstants::EXCEPTION_TYPE)).data();
+			exceptions_positions =
+			    vector_reader.ReadBytes(exceptions_count * sizeof(AlpRDConstants::EXCEPTION_POSITION_TYPE)).data();
 
 			//! The exception positions index into the decoded vector, so they must stay within its bounds
-			for (idx_t i = 0; i < vector_state.exceptions_count; i++) {
-				if (vector_state.exceptions_positions[i] >= vector_size) {
-					ThrowAlpRDExceptionPositionOutOfRange(vector_state.exceptions_positions[i], vector_size);
+			for (idx_t i = 0; i < exceptions_count; i++) {
+				auto pos = Load<AlpRDConstants::EXCEPTION_POSITION_TYPE>(
+				    exceptions_positions + i * sizeof(AlpRDConstants::EXCEPTION_POSITION_TYPE));
+				if (pos >= vector_size) {
+					ThrowAlpRDExceptionPositionOutOfRange(pos, vector_size);
 				}
 			}
 		}
 
 		// Decode all the vector values to the specified 'value_buffer'
-		vector_state.template LoadValues<SKIP>(value_buffer, vector_size);
+		if (!SKIP) {
+			alp::AlpRDDecompression<T>::Decompress(left_encoded.data(), right_encoded.data(),
+			                                       vector_state.left_parts_dict, value_buffer, vector_size,
+			                                       exceptions_count, exceptions, exceptions_positions,
+			                                       vector_state.left_bit_width, vector_state.right_bit_width);
+		}
 	}
 
 public:

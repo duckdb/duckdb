@@ -99,8 +99,7 @@ void BaseCSVData::Finalize() {
 			const char escape = options.dialect_options.state_machine_options.escape.GetValue();
 			// Allow nullstr to be escape character + some non-special character, e.g., "\N" (MySQL default).
 			// In this case, only unquoted occurrences of the nullstr will be recognized as null values.
-			if (options.dialect_options.state_machine_options.strict_mode == false && null_str.size() == 2 &&
-			    null_str[0] == escape && null_str[1] != '\0') {
+			if (null_str.size() == 2 && null_str[0] == escape && null_str[1] != '\0') {
 				continue;
 			}
 			SubstringDetection(escape, null_str, "ESCAPE", "NULL");
@@ -207,7 +206,7 @@ static void CSVListCopyOptions(ClientContext &context, CopyOptionsInput &input) 
 	copy_options["prefix"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
 	copy_options["suffix"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
 
-	copy_options["new_line"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
+	copy_options["new_line"] = CopyOption(LogicalType::ANY, CopyOptionMode::READ_WRITE);
 	copy_options["date_format"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
 	copy_options["dateformat"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
 	copy_options["timestamp_format"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
@@ -223,7 +222,11 @@ static void CSVListCopyOptions(ClientContext &context, CopyOptionsInput &input) 
 	copy_options["nullstr"] = CopyOption(LogicalType::ANY, CopyOptionMode::READ_WRITE);
 	copy_options["null"] = CopyOption(LogicalType::ANY, CopyOptionMode::READ_WRITE);
 	copy_options["compression"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
-	copy_options["strict_mode"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::READ_WRITE);
+	copy_options["escape_mode"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
+	copy_options["embedded_quotes"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
+	copy_options["unterminated_quote"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
+	copy_options["column_count_mismatch"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
+	copy_options["unescaped_quote"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
 }
 
 //===--------------------------------------------------------------------===//
@@ -265,6 +268,9 @@ struct GlobalWriteCSVData : public GlobalFunctionData {
 	             compressed_writer ? static_cast<WriteStream &>(*compressed_writer) : *file_writer) {
 	}
 
+	//! Set when RETURN_STATS is requested; filled in at finalize
+	optional_ptr<CopyFunctionFileStatistics> written_stats;
+
 	CSVWriter &GetWriter() {
 		return writer;
 	}
@@ -274,6 +280,11 @@ struct GlobalWriteCSVData : public GlobalFunctionData {
 			return writer.BytesWritten();
 		}
 		return writer.FileSize();
+	}
+
+	//! Bytes handed to the file (compressed bytes for a compressed file); valid after Close
+	idx_t TotalBytesWritten() const {
+		return file_writer->GetTotalWritten();
 	}
 
 	unique_ptr<CSVWriterState> GetLocalState(ClientContext &context, const idx_t flush_size) {
@@ -394,6 +405,10 @@ void WriteCSVFinalize(ClientContext &context, const FunctionData &bind_data, Glo
 		writer.WriteRawString(writer.writer_options.newline);
 	}
 	global_state.Close();
+	if (global_state.written_stats) {
+		global_state.written_stats->row_count = writer.RowsWritten();
+		global_state.written_stats->file_size_bytes = global_state.TotalBytesWritten();
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -463,6 +478,14 @@ idx_t WriteCSVFileSizeBytes(GlobalFunctionData &gstate) {
 	return global_state.FileSize();
 }
 
+//===--------------------------------------------------------------------===//
+// Written Statistics
+//===--------------------------------------------------------------------===//
+static void WriteCSVGetWrittenStatistics(ClientContext &context, const FunctionData &bind_data,
+                                         GlobalFunctionData &gstate, CopyFunctionFileStatistics &statistics) {
+	gstate.Cast<GlobalWriteCSVData>().written_stats = statistics;
+}
+
 void CSVCopyFunction::RegisterFunction(BuiltinFunctions &set) {
 	CopyFunction info("csv");
 	info.copy_to_bind = WriteCSVBind;
@@ -477,6 +500,7 @@ void CSVCopyFunction::RegisterFunction(BuiltinFunctions &set) {
 	info.prepare_batch = WriteCSVPrepareBatch;
 	info.flush_batch = WriteCSVFlushBatch;
 	info.file_size_bytes = WriteCSVFileSizeBytes;
+	info.copy_to_get_written_statistics = WriteCSVGetWrittenStatistics;
 
 	info.copy_from_bind = TableFunctionMultiFileWrapper::MultiFileBindCopy;
 	info.copy_from_function = ReadCSVTableFunction::GetFunction();

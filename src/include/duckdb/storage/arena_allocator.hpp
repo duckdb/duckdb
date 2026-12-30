@@ -69,13 +69,22 @@ public:
 	DUCKDB_API explicit ArenaAllocator(Allocator &allocator, idx_t initial_capacity = ARENA_ALLOCATOR_INITIAL_CAPACITY);
 	DUCKDB_API ~ArenaAllocator();
 
-	data_ptr_t Allocate(idx_t len) {
+	//! Ensures at least `len` contiguous bytes are available at the head without advancing the cursor.
+	data_ptr_t Reserve(idx_t len) {
 		D_ASSERT(!head || head->current_position <= head->maximum_size);
-		if (!head || head->current_position + len > head->maximum_size) {
+		if (DUCKDB_UNLIKELY(!head || head->current_position + len > head->maximum_size)) {
 			AllocateNewBlock(len);
 		}
 		D_ASSERT(head->current_position + len <= head->maximum_size);
-		auto result = head->data.get() + head->current_position;
+		return head->data.get() + head->current_position;
+	}
+	//! Advances the head cursor by `len` bytes after writing into a Reserve()d buffer.
+	void AdvanceHead(idx_t len) {
+		D_ASSERT(head && head->current_position + len <= head->maximum_size);
+		head->current_position += len;
+	}
+	data_ptr_t Allocate(idx_t len) {
+		auto result = Reserve(len);
 		head->current_position += len;
 		return result;
 	}

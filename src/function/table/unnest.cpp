@@ -1,3 +1,5 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/range.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
@@ -5,6 +7,7 @@
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/execution/operator/projection/physical_unnest.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
