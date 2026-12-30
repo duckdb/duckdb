@@ -161,7 +161,7 @@ private:
 	//! Checks if candidate still produces good values for the next chunk
 	bool RefineCandidateNextChunk(ColumnCountScanner &candidate, const bool same_columns) const;
 
-	//! If a guessed comment starts where a given text column has its value
+	//! If a guessed comment stands where it can be a part of a value in a given text column
 	bool GuessedCommentTakesText(const ColumnCountResult &result, const bool first_chunk) const;
 
 	//! If a guessed comment takes a line of the sample that has the given columns without it, or text of another line

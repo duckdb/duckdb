@@ -113,6 +113,10 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 }
 
 void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) {
+	if (result.comment && result.state_machine.options.columns_set) {
+		// The last byte of a buffer is still part of the same comment
+		return;
+	}
 	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
 	    !result.states.IsDelimiterBytes()) {
 		result.cur_line_starts_as_comment = true;

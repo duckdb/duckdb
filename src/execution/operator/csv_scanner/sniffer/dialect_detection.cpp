@@ -239,10 +239,16 @@ bool CSVSniffer::GuessedCommentTakesText(const ColumnCountResult &result, const 
 	bool is_header = first_chunk && header.IsSetByUser() && header.GetValue();
 	for (idx_t i = 0; i < result.result_position; i++) {
 		auto &row = result.column_counts[i];
-		if (row.is_comment && !row.comment_starts_value) {
+		if (row.is_comment && row.comment_starts_value) {
+			// The scan leaves out a line whose comment stands behind a delimiter and spaces
+			return true;
+		}
+		if (row.is_comment) {
 			continue;
 		}
-		if (!is_header && row.comment_starts_value && row.number_of_columns <= set_columns.Size()) {
+		// A comment behind text can be a part of the text
+		if (!is_header && (row.comment_starts_value || row.is_mid_comment) &&
+		    row.number_of_columns <= set_columns.Size()) {
 			auto &type = (*set_columns.types)[row.number_of_columns - 1];
 			if (!type.IsNumeric() && !type.IsTemporal() && type.id() != LogicalTypeId::BOOLEAN) {
 				return true;
