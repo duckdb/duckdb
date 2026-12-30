@@ -1,0 +1,81 @@
+# name: test/optimizer/semi_anti_join_extremum.test
+# description: SEMI / ANTI join on one inequality only needs the MIN / MAX of its right side
+# group: [optimizer]
+
+statement ok
+CREATE TABLE l AS SELECT * FROM (VALUES (1), (3), (5), (NULL)) t(a);
+
+statement ok
+CREATE TABLE r AS SELECT * FROM (VALUES (1), (3), (NULL)) t(b);
+
+statement ok
+CREATE TABLE empty_r (b INTEGER);
+
+query II
+EXPLAIN SELECT * FROM l ANTI JOIN r ON l.a < r.b
+----
+physical_plan	<REGEX>:.*max\(.*
+
+query I
+SELECT a FROM l SEMI JOIN r ON l.a < r.b ORDER BY a
+----
+1
+
+query I
+SELECT a FROM l SEMI JOIN r ON l.a <= r.b ORDER BY a
+----
+1
+3
+
+query I
+SELECT a FROM l SEMI JOIN r ON l.a > r.b ORDER BY a
+----
+3
+5
+
+query I
+SELECT a FROM l SEMI JOIN r ON l.a >= r.b ORDER BY a
+----
+1
+3
+5
+
+query I
+SELECT a FROM l ANTI JOIN r ON l.a < r.b ORDER BY a NULLS LAST
+----
+3
+5
+NULL
+
+query I
+SELECT a FROM l ANTI JOIN r ON l.a > r.b ORDER BY a NULLS LAST
+----
+1
+NULL
+
+query I
+SELECT count(*) FROM l SEMI JOIN empty_r ON l.a < empty_r.b
+----
+0
+
+query I
+SELECT count(*) FROM l ANTI JOIN empty_r ON l.a < empty_r.b
+----
+4
+
+# NaN is the largest DOUBLE for both the comparison and MAX
+query I
+SELECT a FROM (VALUES (1.0::DOUBLE), ('inf'), ('nan')) l(a)
+SEMI JOIN (VALUES ('nan'::DOUBLE), (0.0)) r(b) ON l.a < r.b ORDER BY a
+----
+1.0
+inf
+
+# a UNION with a NULL member must not be reduced
+statement ok
+CREATE TABLE u AS SELECT union_value(k := v) x FROM (VALUES (1), (NULL), (3)) t(v);
+
+query I
+SELECT x FROM u SEMI JOIN u r ON u.x < r.x
+----
+1

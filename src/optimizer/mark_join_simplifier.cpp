@@ -2,10 +2,14 @@
 
 #include "duckdb/common/assert.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
+#include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/function/function_binder.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -15,6 +19,7 @@
 #include "duckdb/planner/expression_nullability.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/joinside.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -574,6 +579,49 @@ bool MarkJoinSimplifier::TrySimplifyDisjunction(unique_ptr<LogicalOperator> &op,
 	return false;
 }
 
+//! A SEMI / ANTI join on one inequality only needs the MAX (for < and <=) or MIN (for > and >=) of its right side
+static void ReduceInequalityBuildSide(Optimizer &optimizer, LogicalComparisonJoin &join) {
+	if ((join.join_type != JoinType::SEMI && join.join_type != JoinType::ANTI) || join.conditions.size() != 1 ||
+	    !join.conditions[0].IsComparison()) {
+		return;
+	}
+	auto &condition = join.conditions[0];
+	const auto comparison = condition.GetComparisonType();
+	const bool is_max =
+	    comparison == ExpressionType::COMPARE_LESSTHAN || comparison == ExpressionType::COMPARE_LESSTHANOREQUALTO;
+	const bool is_min =
+	    comparison == ExpressionType::COMPARE_GREATERTHAN || comparison == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+	// other types can order differently in MIN/MAX than in a comparison (collations, nested NULLs)
+	const auto type = condition.GetRHS().GetReturnType();
+	const bool supported_type = type.IsNumeric() || type.id() == LogicalTypeId::DATE ||
+	                            type.id() == LogicalTypeId::TIMESTAMP || type.id() == LogicalTypeId::TIMESTAMP_TZ;
+	// the right side is already reduced
+	const bool is_ungrouped_aggregate = join.children[1]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+	                                    join.children[1]->Cast<LogicalAggregate>().groups.empty();
+	if ((!is_max && !is_min) || !supported_type || is_ungrouped_aggregate || condition.GetRHS().IsVolatile() ||
+	    condition.GetRHS().CanThrow() || condition.GetLHS().CanThrow()) {
+		// an empty right side becomes one NULL row, which would start evaluating a left side that can throw
+		return;
+	}
+
+	vector<unique_ptr<Expression>> arguments;
+	arguments.push_back(condition.GetRHS().Copy());
+	FunctionBinder function_binder(optimizer.context);
+	auto extremum = function_binder.BindAggregateFunction(
+	    GetBuiltinAggregateFunction(optimizer.context, is_max ? MaxFun::Name : MinFun::Name, {type}),
+	    std::move(arguments));
+
+	vector<unique_ptr<Expression>> aggregates;
+	aggregates.push_back(std::move(extremum));
+	const auto group_index = optimizer.binder.GenerateTableIndex();
+	const auto aggregate_index = optimizer.binder.GenerateTableIndex();
+	auto aggregate = make_uniq<LogicalAggregate>(group_index, aggregate_index, std::move(aggregates));
+	aggregate->AddChild(std::move(join.children[1]));
+	join.children[1] = std::move(aggregate);
+	condition.RightReference() =
+	    make_uniq<BoundColumnRefExpression>(type, ColumnBinding(aggregate_index, ProjectionIndex(0)));
+}
+
 class MarkJoinSimplifier::RewriteState : public LayoutPreservingRewriter {
 public:
 	RewriteState(MarkJoinSimplifier &simplifier_p, LogicalOperator &plan, bool constant_input_only_p)
@@ -591,6 +639,8 @@ private:
 		ancestors.pop_back();
 		if (constant_input_only) {
 			simplifier.TrySimplifyConstantInput(op, replacements);
+		} else if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			ReduceInequalityBuildSide(simplifier.optimizer, op->Cast<LogicalComparisonJoin>());
 		} else if (op->type == LogicalOperatorType::LOGICAL_FILTER &&
 		           (simplifier.TrySimplify(op, nullability, replacements) ||
 		            simplifier.TrySimplifyDisjunction(op, nullability, ancestors, replacements))) {
