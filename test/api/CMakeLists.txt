@@ -95,6 +95,7 @@ set(TEST_API_OBJECTS
     test_row_id_deduplicator.cpp
     test_dbdir.cpp
     test_detach_held_reference.cpp
+    test_release_during_detach.cpp
     test_pending_with_parameters.cpp
     test_parse_statement_iterator.cpp
     test_dialect_extension.cpp

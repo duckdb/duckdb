@@ -22,6 +22,7 @@ namespace duckdb {
 
 // Forward declaration.
 class BlockManager;
+struct BlockManagerLifetime;
 class BufferHandle;
 class BufferManager;
 class DatabaseInstance;
@@ -322,6 +323,8 @@ public:
 private:
 	//! The block manager, which loads the block.
 	BlockManager &block_manager;
+	//! The block manager's lifetime state: the destructor locks it before calling the manager.
+	const shared_ptr<BlockManagerLifetime> block_manager_lifetime;
 
 	//! The block allocation size, which is determined by the block manager creating the block.
 	//! For non-temporary block managers the block_alloc_size corresponds to the memory_usage.
