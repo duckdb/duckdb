@@ -335,7 +335,7 @@ void LogicalOperator::Verify(ClientContext &context) {
 		stream.Rewind();
 
 		bound_parameter_map_t parameters;
-		// the result is not compared with the original, as they can differ:
+		// functions are rebuilt when they are read back, so the result can differ from the original
 		// https://github.com/duckdb/duckdb/issues/31016
 		BinaryDeserializer::Deserialize<Expression>(stream, context, parameters);
 	}
