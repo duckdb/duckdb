@@ -1,4 +1,4 @@
-# name: test/sql/storage/test_eviction_queue_dead_nodes_underflow.test
+# name: test/sql/storage/test_eviction_queue_dead_nodes_underflow.test_slow
 # description: Focused repro for eviction queue dead-node counter underflow
 # group: [storage]
 

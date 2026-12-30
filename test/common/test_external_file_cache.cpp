@@ -990,7 +990,8 @@ TEST_CASE("Concurrent SET and Read do not corrupt data or cache state", "[extern
 	constexpr idx_t SETTER_COUNT = 2;
 	constexpr array<idx_t, 3> BLOCK_SIZES = {4096, 8192, 16384};
 
-	atomic<bool> stop {false};
+	const idx_t iterations = 32;
+	atomic<idx_t> setters_running {SETTER_COUNT};
 	atomic<idx_t> mismatches {0};
 
 	struct ReadFixture {
@@ -1005,6 +1006,18 @@ TEST_CASE("Concurrent SET and Read do not corrupt data or cache state", "[extern
 	    {0, FILE_SIZE},
 	}};
 
+	std::mutex start_mutex;
+	std::condition_variable start_cv;
+	idx_t ready = 0;
+	auto wait_for_workers = [&]() {
+		std::unique_lock<std::mutex> lock(start_mutex);
+		ready++;
+		if (ready == READER_COUNT + SETTER_COUNT) {
+			start_cv.notify_all();
+		}
+		start_cv.wait(lock, [&]() { return ready == READER_COUNT + SETTER_COUNT; });
+	};
+
 	vector<std::thread> threads;
 	threads.reserve(READER_COUNT + SETTER_COUNT);
 
@@ -1012,13 +1025,12 @@ TEST_CASE("Concurrent SET and Read do not corrupt data or cache state", "[extern
 		threads.emplace_back([&, r]() {
 			auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
 			                           FileFlags::FILE_FLAGS_READ);
-			idx_t i = r;
-			while (!stop.load()) {
+			wait_for_workers();
+			for (idx_t i = r; i < r + iterations || setters_running.load() > 0; i++) {
 				const auto &fx = FIXTURES[i % FIXTURES.size()];
 				if (ReadFull(*handle, fx.len, fx.off) != content.substr(fx.off, fx.len)) {
 					mismatches.fetch_add(1);
 				}
-				i++;
 			}
 		});
 	}
@@ -1026,18 +1038,15 @@ TEST_CASE("Concurrent SET and Read do not corrupt data or cache state", "[extern
 	for (idx_t s = 0; s < SETTER_COUNT; s++) {
 		threads.emplace_back([&, s]() {
 			Connection con(db);
-			idx_t i = s;
-			while (!stop.load()) {
+			wait_for_workers();
+			for (idx_t i = s; i < s + iterations; i++) {
 				const idx_t bs = BLOCK_SIZES[i % BLOCK_SIZES.size()];
 				con.Query(StringUtil::Format("SET external_file_cache_local_max_block_size=%llu", bs));
-				i++;
 			}
+			setters_running--;
 		});
 	}
 
-	// Run the set and read for a while.
-	std::this_thread::sleep_for(std::chrono::milliseconds(500));
-	stop.store(true);
 	for (auto &t : threads) {
 		t.join();
 	}

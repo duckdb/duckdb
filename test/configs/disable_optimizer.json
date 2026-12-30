@@ -147,13 +147,14 @@
         "test/sql/storage/prefetch/async_native_scan_read_ahead_pruning.test",
         "test/sql/optimizer/test_rowid_vector_pruning.test",
         "test/sql/optimizer/test_rowid_vector_pruning_prefetch.test",
-        "test/sql/storage/read_duckdb/read_duckdb_schema_filter_pushdown.test"
+        "test/sql/storage/read_duckdb/read_duckdb_schema_filter_pushdown.test",
+        "test/sql/storage/read_duckdb/read_duckdb_schema_filter_pushdown_index.test_slow"
       ]
     },
     {
       "reason": "Fetching only the selected rows requires filter pushdown from optimizer.",
       "paths": [
-        "test/sql/storage/overflow_strings/blob_row_fetch.test"
+        "test/sql/storage/overflow_strings/blob_row_fetch.test_slow"
       ]
     },
     {
@@ -218,6 +219,7 @@
         "test/sql/optimizer/plan/test_filter_pushdown_large.test",
         "test/optimizer/joins/denominator_cardinality_estimation.test",
         "test/sql/update/update_unordered_row_ids.test",
+        "test/sql/update/update_unordered_row_ids_scale.test_slow",
         "test/optimizer/joins/unnest_list_aggregate_estimate.test"
       ]
     },

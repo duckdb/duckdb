@@ -1,4 +1,4 @@
-# name: test/sql/storage/overflow_strings/blob_row_fetch.test
+# name: test/sql/storage/overflow_strings/blob_row_fetch.test_slow
 # description: Selective lookups on overflow string columns fetch only the selected rows
 # group: [overflow_strings]
 

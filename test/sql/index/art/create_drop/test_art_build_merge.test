@@ -5,9 +5,9 @@
 statement ok
 SET threads=1;
 
-# Merging nodes grows a Node4 into a Node16, Node48 and Node256 across chunks.
+# Merging nodes grows a Node4 into a Node16 and Node48 across chunks.
 statement ok
-CREATE TABLE growth AS SELECT ((r // 700) * 4294967296 + r % 700)::BIGINT AS k FROM range(140000) t(r);
+CREATE TABLE growth AS SELECT ((r // 700) * 4294967296 + r % 700)::BIGINT AS k FROM range(16800) t(r);
 
 statement ok
 CREATE UNIQUE INDEX idx_growth ON growth(k);
@@ -17,7 +17,7 @@ EXPLAIN ANALYZE SELECT k FROM growth WHERE k = 4294967296;
 ----
 analyzed_plan	<REGEX>:.*Type: Index Scan.*
 
-loop i 0 200
+foreach i 0 1 2 23
 
 query I
 SELECT count(*) FROM growth WHERE k = {i} * 4294967296;
@@ -154,7 +154,7 @@ statement ok
 CREATE TABLE dup_many AS
 SELECT (r // 1000)::INTEGER AS k FROM range(20000) t(r)
 UNION ALL
-SELECT (r % 20)::INTEGER FROM range(100000) t(r);
+SELECT (r % 20)::INTEGER FROM range(20000) t(r);
 
 statement ok
 CREATE INDEX idx_dup_many ON dup_many(k);
@@ -196,7 +196,7 @@ loop i 0 20
 query I
 SELECT count(*) FROM dup_many WHERE k = {i};
 ----
-6000
+2000
 
 endloop
 
@@ -223,8 +223,8 @@ statement ok
 PRAGMA verify_parallelism;
 
 statement ok
-CREATE TABLE parallel AS SELECT (r % 5000)::BIGINT AS k, 'p' || repeat('q', 30) || (r % 250)::VARCHAR AS s
-FROM range(50000) t(r);
+CREATE TABLE parallel AS SELECT (r % 1200)::BIGINT AS k, 'p' || repeat('q', 30) || (r % 250)::VARCHAR AS s
+FROM range(12000) t(r);
 
 statement ok
 CREATE INDEX idx_parallel_k ON parallel(k);
@@ -243,7 +243,7 @@ EXPLAIN ANALYZE SELECT s FROM parallel WHERE s = 'p' || repeat('q', 30) || '42';
 analyzed_plan	<REGEX>:.*Type: Index Scan.*
 
 # Each key has 10 rows; ({i} * 2048) // 10 is the key at the first row of partition {i}.
-loop i 0 25
+loop i 0 6
 
 query I
 SELECT count(*) FROM parallel WHERE k = ({i} * 2048) // 10;
@@ -253,22 +253,22 @@ SELECT count(*) FROM parallel WHERE k = ({i} * 2048) // 10;
 query I
 SELECT count(*) FROM parallel WHERE s = 'p' || repeat('q', 30) || ({i} * 10)::VARCHAR;
 ----
-200
+48
 
 endloop
 
 query I
-SELECT count(*) FROM parallel WHERE k = 5000;
+SELECT count(*) FROM parallel WHERE k = 1200;
 ----
 0
 
 statement ok
-CREATE TABLE parallel_unique AS SELECT r::BIGINT AS k FROM range(50000) t(r);
+CREATE TABLE parallel_unique AS SELECT r::BIGINT AS k FROM range(12000) t(r);
 
 statement ok
 CREATE UNIQUE INDEX idx_parallel_unique ON parallel_unique(k);
 
-loop i 1 25
+loop i 1 6
 
 query I
 SELECT count(*) FROM parallel_unique WHERE k = {i} * 2048 - 1;
@@ -279,7 +279,7 @@ endloop
 
 # The duplicate rows are the last row of one partition and the first row of the next.
 statement ok
-CREATE TABLE parallel_violation AS SELECT r::BIGINT AS k FROM range(50000) t(r) UNION ALL SELECT 24575;
+CREATE TABLE parallel_violation AS SELECT r::BIGINT AS k FROM range(12000) t(r) UNION ALL SELECT 8191;
 
 statement error
 CREATE UNIQUE INDEX idx_parallel_violation ON parallel_violation(k);

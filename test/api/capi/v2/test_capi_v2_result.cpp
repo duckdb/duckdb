@@ -1193,10 +1193,10 @@ TEST_CASE("V2: an expanded statement abandoned at any step applies all or nothin
 	}
 	// Latched, so the assertion count does not depend on how many steps the statement takes
 	bool all_or_nothing = true;
+	EnvFixture fx;
+	ExecSQL(fx.conn, "SET threads=1");
 	bool finished = false;
 	for (idx_t steps = 0; !finished; steps++) {
-		EnvFixture fx;
-		ExecSQL(fx.conn, "SET threads=1");
 		ExecSQL(fx.conn, "CREATE TABLE t AS SELECT range i FROM range(10)");
 		if (explicit_transaction) {
 			ExecSQL(fx.conn, "BEGIN");
@@ -1230,6 +1230,7 @@ TEST_CASE("V2: an expanded statement abandoned at any step applies all or nothin
 		} else if (finished) {
 			all_or_nothing = false;
 		}
+		ExecSQL(fx.conn, "DROP TABLE t");
 	}
 	REQUIRE(all_or_nothing);
 }

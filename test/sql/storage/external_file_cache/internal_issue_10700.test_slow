@@ -1,4 +1,4 @@
-# name: test/sql/storage/external_file_cache/internal_issue_10700.test
+# name: test/sql/storage/external_file_cache/internal_issue_10700.test_slow
 # description: Internal issue 10700 - Reloading spilled external cache blocks preserves their buffer type
 # group: [external_file_cache]
 

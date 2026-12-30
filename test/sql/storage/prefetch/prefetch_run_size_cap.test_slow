@@ -1,4 +1,4 @@
-# name: test/sql/storage/prefetch/prefetch_run_size_cap.test
+# name: test/sql/storage/prefetch/prefetch_run_size_cap.test_slow
 # description: A large contiguous assignment splits into size-capped prefetch runs instead of one giant read
 # group: [prefetch]
 

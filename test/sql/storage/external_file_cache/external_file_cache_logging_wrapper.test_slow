@@ -1,4 +1,4 @@
-# name: test/sql/storage/external_file_cache/external_file_cache_logging_wrapper.test
+# name: test/sql/storage/external_file_cache/external_file_cache_logging_wrapper.test_slow
 # description: Cache events of reads through the caching file system wrapper are attributed to the query
 # group: [external_file_cache]
 

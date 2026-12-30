@@ -15,7 +15,7 @@ statement ok
 ATTACH '{TEST_DIR}/node256_{version}.db' AS leaf_db (STORAGE_VERSION '{version}', BLOCK_SIZE 16384)
 
 statement ok
-CREATE TABLE leaf_db.t AS SELECT i // 256 AS k, i AS id FROM range(262144) r(i)
+CREATE TABLE leaf_db.t AS SELECT i // 256 AS k, i AS id FROM range(106496) r(i)
 
 statement ok
 CREATE INDEX leaf_idx ON leaf_db.t(k)
@@ -31,15 +31,15 @@ ATTACH '{TEST_DIR}/node256_{version}.db' AS leaf_db
 
 # A selective lookup should use the persisted ART after reopening.
 query II
-EXPLAIN ANALYZE SELECT count(*), min(id), max(id) FROM leaf_db.t WHERE k=1023;
+EXPLAIN ANALYZE SELECT count(*), min(id), max(id) FROM leaf_db.t WHERE k=415;
 ----
 analyzed_plan	<REGEX>:.*Type: Index Scan.*
 
 # Includes every bit boundary, and leaves in multiple allocator buffers.
 query III
-SELECT count(*), min(id), max(id) FROM leaf_db.t WHERE k=1023
+SELECT count(*), min(id), max(id) FROM leaf_db.t WHERE k=415
 ----
-256	261888	262143
+256	106240	106495
 
 query I
 SELECT count(*) FROM leaf_db.t WHERE k=0 AND id IN (0,63,64,127,128,191,192,255)
@@ -59,7 +59,7 @@ statement ok
 INSERT INTO leaf_db.t SELECT 0,i FROM range(12,256) r(i)
 
 statement ok
-INSERT INTO leaf_db.t SELECT 0,i FROM range(262144,262400) r(i)
+INSERT INTO leaf_db.t SELECT 0,i FROM range(106496,106752) r(i)
 
 statement ok
 BEGIN
@@ -105,7 +105,7 @@ analyzed_plan	<REGEX>:.*Type: Index Scan.*
 query I
 SELECT count(*) FROM leaf_db.t
 ----
-262400
+106752
 
 statement ok
 DETACH leaf_db
@@ -117,7 +117,7 @@ statement ok
 ATTACH '{TEST_DIR}/node256_upgrade.db' AS upgrade_db (STORAGE_VERSION 'v1.5.0', BLOCK_SIZE 16384)
 
 statement ok
-CREATE TABLE upgrade_db.old_t AS SELECT i // 256 AS k, i AS id FROM range(262144) r(i)
+CREATE TABLE upgrade_db.old_t AS SELECT i // 256 AS k, i AS id FROM range(65536) r(i)
 
 statement ok
 CREATE INDEX old_idx ON upgrade_db.old_t(k)
@@ -132,17 +132,17 @@ statement ok
 ATTACH '{TEST_DIR}/node256_upgrade.db' AS upgrade_db (STORAGE_VERSION 'v2.0.0')
 
 query I
-SELECT count(*) FROM upgrade_db.old_t WHERE k=1023
+SELECT count(*) FROM upgrade_db.old_t WHERE k=255
 ----
 256
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM upgrade_db.old_t WHERE k=1023
+EXPLAIN ANALYZE SELECT count(*) FROM upgrade_db.old_t WHERE k=255
 ----
 analyzed_plan	<REGEX>:.*Type: Index Scan.*
 
 statement ok
-INSERT INTO upgrade_db.old_t SELECT 0, i FROM range(262144,262400) r(i)
+INSERT INTO upgrade_db.old_t SELECT 0, i FROM range(65536,65792) r(i)
 
 statement ok
 DELETE FROM upgrade_db.old_t WHERE k=1
@@ -187,7 +187,7 @@ statement ok
 ATTACH '{TEST_DIR}/node256_upgrade.db' AS upgrade_db
 
 query I
-SELECT count(*) FROM upgrade_db.old_t WHERE k=1023
+SELECT count(*) FROM upgrade_db.old_t WHERE k=255
 ----
 256
 

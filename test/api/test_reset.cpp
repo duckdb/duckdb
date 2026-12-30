@@ -254,12 +254,9 @@ void RequireValueEqual(const string &option_name, const Value &left, const Value
 }
 
 Value GetValueForSetting(Connection &con, const string &name, const LogicalType &type) {
-	string new_value;
-	auto result = con.Query(StringUtil::Format("SELECT value FROM duckdb_settings() WHERE name = %s", SQLString(name)));
-	for (auto &row : *result) {
-		new_value = row.GetValue<string>(0);
-	}
-	return Value(new_value).CastAs(*con.context, type);
+	Value value;
+	REQUIRE(bool(con.context->TryGetCurrentSetting(Identifier(name), value)));
+	return value.CastAs(*con.context, type);
 }
 
 //! New options should be added to the value_map in GetValueForOption

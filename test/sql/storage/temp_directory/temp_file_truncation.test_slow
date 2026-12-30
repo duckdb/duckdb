@@ -1,4 +1,4 @@
-# name: test/sql/storage/temp_directory/temp_file_truncation.test
+# name: test/sql/storage/temp_directory/temp_file_truncation.test_slow
 # description: When tail blocks are freed the temp file must end after the highest live block, leaving no extra block on disk
 # group: [temp_directory]
 

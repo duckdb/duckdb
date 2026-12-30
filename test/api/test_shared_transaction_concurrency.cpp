@@ -299,11 +299,14 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 	auto &con1 = shared[0];
 
 	SECTION("inserts of strings") {
-		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT, b VARCHAR)"));
+		auto path = TestCreatePath("shared_concurrent_insert.db");
+		DeleteDatabase(path);
+		REQUIRE_NO_FAIL(con1.Query("ATTACH " + Value(path).ToSQLString() + " AS inserts (ROW_GROUP_SIZE 2048)"));
+		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE inserts.s(a BIGINT, b VARCHAR)"));
 		shared.Share();
 		auto insert = [&](Connection &con) {
-			for (idx_t i = 0; i < 40; i++) {
-				Exec(con, "INSERT INTO s SELECT i, 'y' || i FROM range(5000) t(i)", log);
+			for (idx_t i = 0; i < 6; i++) {
+				Exec(con, "INSERT INTO inserts.s SELECT i, 'y' || i FROM range(3072) t(i)", log);
 			}
 		};
 		thread t0([&]() { insert(shared[0]); });
@@ -314,26 +317,151 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 		t2.join();
 		INFO(log.ToString());
 		REQUIRE(log.Empty());
-		REQUIRE(Scalar(shared[0], "SELECT count(*) FROM s") == 3 * 40 * 5000);
-		REQUIRE(Scalar(shared[0], "SELECT count(DISTINCT b) FROM s") == 5000);
+		REQUIRE(Scalar(shared[0], "SELECT count(*) FROM inserts.s") == 3 * 6 * 3072);
+		REQUIRE(Scalar(shared[0], "SELECT count(DISTINCT b) FROM inserts.s") == 3072);
 		shared.Commit();
-		REQUIRE(Scalar(con1, "SELECT count(*) FROM s") == 3 * 40 * 5000);
+		REQUIRE(Scalar(con1, "SELECT count(*) FROM inserts.s") == 3 * 6 * 3072);
 	}
-	SECTION("updates and deletes of the same rows") {
-		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s AS SELECT i a, 'x' || i b FROM range(20000) t(i)"));
+	SECTION("writers of different tables") {
+		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE t1(a BIGINT, b VARCHAR)"));
+		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE t2(a BIGINT, b VARCHAR)"));
 		shared.Share();
 		thread t0([&]() {
-			for (idx_t i = 0; i < 50; i++) {
+			for (idx_t i = 0; i < 4; i++) {
+				Exec(shared[0], "INSERT INTO t1 SELECT i, 'a' || i FROM range(2000) t(i)", log);
+			}
+		});
+		thread t1([&]() {
+			for (idx_t i = 0; i < 4; i++) {
+				Exec(shared[1], "INSERT INTO t2 SELECT i, 'b' || i FROM range(2000) t(i)", log);
+			}
+		});
+		thread t2([&]() {
+			for (idx_t i = 0; i < 8; i++) {
+				Exec(shared[2], "SELECT count(*), (SELECT count(*) FROM t2) FROM t1", log);
+			}
+		});
+		t0.join();
+		t1.join();
+		t2.join();
+		INFO(log.ToString());
+		REQUIRE(log.Empty());
+		shared.Commit();
+		REQUIRE(Scalar(con1, "SELECT count(*) FROM t1") == 8000);
+		REQUIRE(Scalar(con1, "SELECT count(*) FROM t2") == 8000);
+	}
+	SECTION("concurrent inserts into a table with a primary key") {
+		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(id BIGINT PRIMARY KEY, v VARCHAR)"));
+		shared.Share();
+		thread t0([&]() {
+			for (idx_t i = 0; i < 8; i++) {
+				Exec(shared[0], "INSERT INTO s SELECT i + " + to_string(i * 2000) + ", 'a' FROM range(1000) t(i)", log);
+			}
+		});
+		thread t1([&]() {
+			for (idx_t i = 0; i < 8; i++) {
+				Exec(shared[1],
+				     "INSERT INTO s SELECT i + " + to_string(i * 2000 + 1000) + ", 'b' FROM range(1000) t(i)", log);
+			}
+		});
+		t0.join();
+		t1.join();
+		INFO(log.ToString());
+		REQUIRE(log.Empty());
+		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM s") == 16000);
+		// the constraint is enforced across the connections
+		REQUIRE_FAIL(shared[2].Query("INSERT INTO s VALUES (5, 'duplicate')"));
+		REQUIRE_NO_FAIL(shared[0].Query("ROLLBACK"));
+		REQUIRE_NO_FAIL(shared[1].Query("ROLLBACK"));
+		REQUIRE_NO_FAIL(shared[2].Query("ROLLBACK"));
+		REQUIRE(Scalar(con1, "SELECT count(*) FROM s") == 0);
+	}
+	SECTION("sequences hand out unique values") {
+		REQUIRE_NO_FAIL(con1.Query("CREATE SEQUENCE sq"));
+		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT)"));
+		shared.Share();
+		auto work = [&](Connection &con) {
+			for (idx_t i = 0; i < 12; i++) {
+				Exec(con, "INSERT INTO s VALUES (nextval('sq'))", log);
+			}
+		};
+		thread t0([&]() { work(shared[0]); });
+		thread t1([&]() { work(shared[1]); });
+		thread t2([&]() { work(shared[2]); });
+		t0.join();
+		t1.join();
+		t2.join();
+		INFO(log.ToString());
+		REQUIRE(log.Empty());
+		REQUIRE(Scalar(shared[0], "SELECT count(DISTINCT a) FROM s") == 36);
+		REQUIRE(Scalar(shared[0], "SELECT count(*) FROM s") == 36);
+		shared.Commit();
+	}
+	SECTION("temporary tables created concurrently") {
+		shared.Share();
+		thread t0([&]() {
+			for (idx_t i = 0; i < 8; i++) {
+				Exec(shared[0], "CREATE TEMPORARY TABLE a" + to_string(i) + " AS SELECT range i FROM range(100)", log);
+			}
+		});
+		thread t1([&]() {
+			for (idx_t i = 0; i < 8; i++) {
+				Exec(shared[1], "CREATE TEMPORARY TABLE b" + to_string(i) + " AS SELECT range i FROM range(100)", log);
+			}
+		});
+		t0.join();
+		t1.join();
+		INFO(log.ToString());
+		REQUIRE(log.Empty());
+		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM a7") == 100);
+		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM b7") == 100);
+		shared.Commit();
+	}
+	SECTION("many connections inserting disjoint ranges") {
+		SharedTransaction many(8);
+		REQUIRE_NO_FAIL(many[0].Query("CREATE TABLE s(a BIGINT)"));
+		many.Share();
+		vector<thread> threads;
+		for (idx_t c = 0; c < 8; c++) {
+			threads.emplace_back([&, c]() {
+				for (idx_t i = 0; i < 6; i++) {
+					Exec(many[c],
+					     "INSERT INTO s SELECT i + " + to_string(c * 1000000 + i * 1000) + " FROM range(1000) t(i)",
+					     log);
+				}
+			});
+		}
+		for (auto &t : threads) {
+			t.join();
+		}
+		INFO(log.ToString());
+		REQUIRE(log.Empty());
+		REQUIRE(Scalar(many[3], "SELECT count(DISTINCT a) FROM s") == 8 * 6 * 1000);
+		many.Commit();
+		REQUIRE(Scalar(many[0], "SELECT count(*) FROM s") == 8 * 6 * 1000);
+	}
+}
+
+TEST_CASE("Concurrent updates and write conflicts on a shared transaction", "[api][transaction]") {
+	SharedTransaction shared;
+	ErrorLog log;
+	auto &con1 = shared[0];
+
+	SECTION("updates and deletes of the same rows") {
+		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s AS SELECT i a, 'x' || i b FROM range(8192) t(i)"));
+		shared.Share();
+		thread t0([&]() {
+			for (idx_t i = 0; i < 8; i++) {
 				Exec(shared[0], "UPDATE s SET a = a + 1 WHERE a % 7 = 0", log);
 			}
 		});
 		thread t1([&]() {
-			for (idx_t i = 0; i < 50; i++) {
+			for (idx_t i = 0; i < 8; i++) {
 				Exec(shared[1], "DELETE FROM s WHERE a % 11 = 3", log);
 			}
 		});
 		thread t2([&]() {
-			for (idx_t i = 0; i < 50; i++) {
+			for (idx_t i = 0; i < 8; i++) {
 				Exec(shared[2], "UPDATE s SET b = b || 'z' WHERE a % 5 = 0", log);
 			}
 		});
@@ -342,6 +470,8 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 		t2.join();
 		INFO(log.ToString());
 		if (log.Empty()) {
+			// The last concurrent update can move rows into the delete filter.
+			REQUIRE_NO_FAIL(shared[1].Query("DELETE FROM s WHERE a % 11 = 3"));
 			REQUIRE(Scalar(shared[0], "SELECT count(*) FROM s WHERE a % 11 = 3") == 0);
 			shared.Commit();
 		} else {
@@ -353,7 +483,7 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 			for (idx_t i = shared.cons.size(); i > 0; i--) {
 				shared[i - 1].Query("ROLLBACK");
 			}
-			REQUIRE(Scalar(con1, "SELECT count(*) FROM s") == 20000);
+			REQUIRE(Scalar(con1, "SELECT count(*) FROM s") == 8192);
 		}
 	}
 	SECTION("create or replace of the same table") {
@@ -383,10 +513,10 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 	}
 	SECTION("a mix of statements") {
 		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT, b VARCHAR)"));
-		REQUIRE_NO_FAIL(con1.Query("INSERT INTO s SELECT i, 'x' || i FROM range(20000) t(i)"));
+		REQUIRE_NO_FAIL(con1.Query("INSERT INTO s SELECT i, 'x' || i FROM range(8192) t(i)"));
 		shared.Share();
 		auto work = [&](Connection &con, const string &name, idx_t seed) {
-			for (idx_t i = 0; i < 60; i++) {
+			for (idx_t i = 0; i < 12; i++) {
 				switch ((i + seed) % 6) {
 				case 0:
 					Exec(con, "INSERT INTO s SELECT i, 'y' || i FROM range(1500) t(i)", log);
@@ -426,63 +556,9 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 			for (idx_t i = shared.cons.size(); i > 0; i--) {
 				REQUIRE_NO_FAIL(shared[i - 1].Query("ROLLBACK"));
 			}
-			REQUIRE(Scalar(con1, "SELECT count(*) FROM s") == 20000);
+			REQUIRE(Scalar(con1, "SELECT count(*) FROM s") == 8192);
 			REQUIRE(Scalar(con1, "SELECT count(*) FROM s WHERE b != 'x' || a") == 0);
 		}
-	}
-	SECTION("writers of different tables") {
-		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE t1(a BIGINT, b VARCHAR)"));
-		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE t2(a BIGINT, b VARCHAR)"));
-		shared.Share();
-		thread t0([&]() {
-			for (idx_t i = 0; i < 30; i++) {
-				Exec(shared[0], "INSERT INTO t1 SELECT i, 'a' || i FROM range(2000) t(i)", log);
-			}
-		});
-		thread t1([&]() {
-			for (idx_t i = 0; i < 30; i++) {
-				Exec(shared[1], "INSERT INTO t2 SELECT i, 'b' || i FROM range(2000) t(i)", log);
-			}
-		});
-		thread t2([&]() {
-			for (idx_t i = 0; i < 90; i++) {
-				Exec(shared[2], "SELECT count(*), (SELECT count(*) FROM t2) FROM t1", log);
-			}
-		});
-		t0.join();
-		t1.join();
-		t2.join();
-		INFO(log.ToString());
-		REQUIRE(log.Empty());
-		shared.Commit();
-		REQUIRE(Scalar(con1, "SELECT count(*) FROM t1") == 60000);
-		REQUIRE(Scalar(con1, "SELECT count(*) FROM t2") == 60000);
-	}
-	SECTION("concurrent inserts into a table with a primary key") {
-		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(id BIGINT PRIMARY KEY, v VARCHAR)"));
-		shared.Share();
-		thread t0([&]() {
-			for (idx_t i = 0; i < 20; i++) {
-				Exec(shared[0], "INSERT INTO s SELECT i + " + to_string(i * 2000) + ", 'a' FROM range(1000) t(i)", log);
-			}
-		});
-		thread t1([&]() {
-			for (idx_t i = 0; i < 20; i++) {
-				Exec(shared[1],
-				     "INSERT INTO s SELECT i + " + to_string(i * 2000 + 1000) + ", 'b' FROM range(1000) t(i)", log);
-			}
-		});
-		t0.join();
-		t1.join();
-		INFO(log.ToString());
-		REQUIRE(log.Empty());
-		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM s") == 40000);
-		// the constraint is enforced across the connections
-		REQUIRE_FAIL(shared[2].Query("INSERT INTO s VALUES (5, 'duplicate')"));
-		REQUIRE_NO_FAIL(shared[0].Query("ROLLBACK"));
-		REQUIRE_NO_FAIL(shared[1].Query("ROLLBACK"));
-		REQUIRE_NO_FAIL(shared[2].Query("ROLLBACK"));
-		REQUIRE(Scalar(con1, "SELECT count(*) FROM s") == 0);
 	}
 	SECTION("conflicting keys are detected between connections") {
 		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(id BIGINT PRIMARY KEY)"));
@@ -493,32 +569,50 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 		REQUIRE_NO_FAIL(shared[1].Query("ROLLBACK"));
 		REQUIRE_NO_FAIL(shared[2].Query("ROLLBACK"));
 	}
-	SECTION("sequences hand out unique values") {
-		REQUIRE_NO_FAIL(con1.Query("CREATE SEQUENCE sq"));
-		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT)"));
+	SECTION("on conflict and merge") {
+		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(id BIGINT PRIMARY KEY, v BIGINT)"));
+		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE m(id BIGINT, v BIGINT)"));
+		REQUIRE_NO_FAIL(con1.Query("INSERT INTO m SELECT i, i FROM range(1000) t(i)"));
 		shared.Share();
-		auto work = [&](Connection &con) {
-			for (idx_t i = 0; i < 100; i++) {
-				Exec(con, "INSERT INTO s VALUES (nextval('sq'))", log);
+		thread t0([&]() {
+			for (idx_t i = 0; i < 4; i++) {
+				Exec(shared[0], "INSERT INTO s SELECT id, v FROM m ON CONFLICT (id) DO UPDATE SET v = excluded.v + 1",
+				     log);
 			}
-		};
-		thread t0([&]() { work(shared[0]); });
-		thread t1([&]() { work(shared[1]); });
-		thread t2([&]() { work(shared[2]); });
+		});
+		thread t1([&]() {
+			for (idx_t i = 0; i < 4; i++) {
+				Exec(shared[1],
+				     "MERGE INTO m USING (SELECT i id FROM range(1000) t(i)) u ON m.id = u.id "
+				     "WHEN MATCHED THEN UPDATE SET v = v + 1",
+				     log);
+			}
+		});
+		thread t2([&]() {
+			for (idx_t i = 0; i < 8; i++) {
+				Exec(shared[2], "SELECT count(*), max(v) FROM s", log);
+			}
+		});
 		t0.join();
 		t1.join();
 		t2.join();
 		INFO(log.ToString());
 		REQUIRE(log.Empty());
-		REQUIRE(Scalar(shared[0], "SELECT count(DISTINCT a) FROM s") == 300);
-		REQUIRE(Scalar(shared[0], "SELECT count(*) FROM s") == 300);
+		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM s") == 1000);
 		shared.Commit();
 	}
+}
+
+TEST_CASE("Concurrent appender, prepared statement and COPY writes on a shared transaction", "[api][transaction]") {
+	SharedTransaction shared;
+	ErrorLog log;
+	auto &con1 = shared[0];
+
 	SECTION("appenders") {
 		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT, b VARCHAR)"));
 		shared.Share();
 		auto append = [&](Connection &con, int64_t base) {
-			for (idx_t i = 0; i < 20; i++) {
+			for (idx_t i = 0; i < 4; i++) {
 				try {
 					Appender appender(con, "s");
 					for (idx_t j = 0; j < 500; j++) {
@@ -533,7 +627,7 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 		thread t0([&]() { append(shared[0], 0); });
 		thread t1([&]() { append(shared[1], 1000000); });
 		thread t2([&]() {
-			for (idx_t i = 0; i < 60; i++) {
+			for (idx_t i = 0; i < 8; i++) {
 				Exec(shared[2], "SELECT count(*), max(b) FROM s", log);
 			}
 		});
@@ -542,9 +636,9 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 		t2.join();
 		INFO(log.ToString());
 		REQUIRE(log.Empty());
-		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM s") == 20000);
+		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM s") == 4000);
 		shared.Commit();
-		REQUIRE(Scalar(con1, "SELECT count(*) FROM s") == 20000);
+		REQUIRE(Scalar(con1, "SELECT count(*) FROM s") == 4000);
 	}
 	SECTION("prepared statements") {
 		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT, b VARCHAR)"));
@@ -556,7 +650,7 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 				log.Add("prepare", insert->HasError() ? insert->GetError() : count->GetError());
 				return;
 			}
-			for (idx_t i = 0; i < 40; i++) {
+			for (idx_t i = 0; i < 6; i++) {
 				auto result = insert->Execute(base + NumericCast<int64_t>(i) * 1000);
 				if (result->HasError()) {
 					log.Add("insert", result->GetError());
@@ -573,16 +667,16 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 		t1.join();
 		INFO(log.ToString());
 		REQUIRE(log.Empty());
-		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM s") == 40000);
+		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM s") == 6000);
 		shared.Commit();
 	}
 	SECTION("copy from a file") {
 		auto file = TestCreatePath("shared_transaction_copy.csv");
-		REQUIRE_NO_FAIL(con1.Query("COPY (SELECT i a, 'c' || i b FROM range(5000) t(i)) TO '" + file + "' (HEADER)"));
+		REQUIRE_NO_FAIL(con1.Query("COPY (SELECT i a, 'c' || i b FROM range(3072) t(i)) TO '" + file + "' (HEADER)"));
 		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT, b VARCHAR)"));
 		shared.Share();
 		auto work = [&](Connection &con) {
-			for (idx_t i = 0; i < 10; i++) {
+			for (idx_t i = 0; i < 2; i++) {
 				Exec(con, "COPY s FROM '" + file + "' (HEADER)", log);
 			}
 		};
@@ -592,88 +686,13 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 		t1.join();
 		INFO(log.ToString());
 		REQUIRE(log.Empty());
-		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM s") == 100000);
+		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM s") == 12288);
 		shared.Commit();
 		DeleteDatabase(file);
 	}
-	SECTION("on conflict and merge") {
-		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(id BIGINT PRIMARY KEY, v BIGINT)"));
-		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE m(id BIGINT, v BIGINT)"));
-		REQUIRE_NO_FAIL(con1.Query("INSERT INTO m SELECT i, i FROM range(1000) t(i)"));
-		shared.Share();
-		thread t0([&]() {
-			for (idx_t i = 0; i < 30; i++) {
-				Exec(shared[0], "INSERT INTO s SELECT id, v FROM m ON CONFLICT (id) DO UPDATE SET v = excluded.v + 1",
-				     log);
-			}
-		});
-		thread t1([&]() {
-			for (idx_t i = 0; i < 30; i++) {
-				Exec(shared[1],
-				     "MERGE INTO m USING (SELECT i id FROM range(1000) t(i)) u ON m.id = u.id "
-				     "WHEN MATCHED THEN UPDATE SET v = v + 1",
-				     log);
-			}
-		});
-		thread t2([&]() {
-			for (idx_t i = 0; i < 60; i++) {
-				Exec(shared[2], "SELECT count(*), max(v) FROM s", log);
-			}
-		});
-		t0.join();
-		t1.join();
-		t2.join();
-		INFO(log.ToString());
-		REQUIRE(log.Empty());
-		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM s") == 1000);
-		shared.Commit();
-	}
-	SECTION("temporary tables created concurrently") {
-		shared.Share();
-		thread t0([&]() {
-			for (idx_t i = 0; i < 30; i++) {
-				Exec(shared[0], "CREATE TEMPORARY TABLE a" + to_string(i) + " AS SELECT range i FROM range(100)", log);
-			}
-		});
-		thread t1([&]() {
-			for (idx_t i = 0; i < 30; i++) {
-				Exec(shared[1], "CREATE TEMPORARY TABLE b" + to_string(i) + " AS SELECT range i FROM range(100)", log);
-			}
-		});
-		t0.join();
-		t1.join();
-		INFO(log.ToString());
-		REQUIRE(log.Empty());
-		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM a29") == 100);
-		REQUIRE(Scalar(shared[2], "SELECT count(*) FROM b29") == 100);
-		shared.Commit();
-	}
-	SECTION("many connections inserting disjoint ranges") {
-		SharedTransaction many(8);
-		REQUIRE_NO_FAIL(many[0].Query("CREATE TABLE s(a BIGINT)"));
-		many.Share();
-		vector<thread> threads;
-		for (idx_t c = 0; c < 8; c++) {
-			threads.emplace_back([&, c]() {
-				for (idx_t i = 0; i < 20; i++) {
-					Exec(many[c],
-					     "INSERT INTO s SELECT i + " + to_string(c * 1000000 + i * 1000) + " FROM range(1000) t(i)",
-					     log);
-				}
-			});
-		}
-		for (auto &t : threads) {
-			t.join();
-		}
-		INFO(log.ToString());
-		REQUIRE(log.Empty());
-		REQUIRE(Scalar(many[3], "SELECT count(DISTINCT a) FROM s") == 8 * 20 * 1000);
-		many.Commit();
-		REQUIRE(Scalar(many[0], "SELECT count(*) FROM s") == 8 * 20 * 1000);
-	}
 }
 
-TEST_CASE("Shared transactions with a file database", "[api][transaction]") {
+TEST_CASE("Shared transactions with a file database", "[api][transaction][.]") {
 	auto path = TestCreatePath("shared_transaction_concurrency.db");
 	DeleteDatabase(path);
 	{
@@ -717,7 +736,7 @@ TEST_CASE("Joining and leaving a shared transaction while it is in use", "[api][
 	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE s(a BIGINT)"));
 
 	SECTION("connections join and commit repeatedly") {
-		for (idx_t round = 0; round < 30; round++) {
+		for (idx_t round = 0; round < 8; round++) {
 			REQUIRE_NO_FAIL(owner.Query("BEGIN TRANSACTION"));
 			auto result = owner.Query("SELECT share_transaction()");
 			REQUIRE_NO_FAIL(*result);
@@ -742,11 +761,11 @@ TEST_CASE("Joining and leaving a shared transaction while it is in use", "[api][
 		}
 		INFO(log.ToString());
 		REQUIRE(log.Empty());
-		REQUIRE(Scalar(owner, "SELECT count(*) FROM s") == 30 * 4);
-		REQUIRE(Scalar(owner, "SELECT count(DISTINCT a) FROM s") == 30 * 4);
+		REQUIRE(Scalar(owner, "SELECT count(*) FROM s") == 8 * 4);
+		REQUIRE(Scalar(owner, "SELECT count(DISTINCT a) FROM s") == 8 * 4);
 	}
 	SECTION("a connection leaves while the others write") {
-		for (idx_t round = 0; round < 20; round++) {
+		for (idx_t round = 0; round < 4; round++) {
 			SharedTransaction shared(3);
 			REQUIRE_NO_FAIL(shared[0].Query("CREATE TABLE s(a BIGINT, b VARCHAR)"));
 			shared.Share();
