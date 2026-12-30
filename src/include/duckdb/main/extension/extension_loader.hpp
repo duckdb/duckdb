@@ -9,6 +9,8 @@
 #pragma once
 
 #include "duckdb/common/constants.hpp"
+// extensions throw BinderException from code that only includes this header: function_set.hpp used to bring it in
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/scalar_function_set.hpp"
 #include "duckdb/function/aggregate_function_set.hpp"

@@ -1,0 +1,10 @@
+diff --git a/src/storage/quack_catalog.cpp b/src/storage/quack_catalog.cpp
+index 30c783e..bfbb0eb 100644
+--- a/src/storage/quack_catalog.cpp
++++ b/src/storage/quack_catalog.cpp
+@@ -1,4 +1,5 @@
+ #include "duckdb/common/exception.hpp"
++#include "duckdb/common/exception/binder_exception.hpp"
+ #include "duckdb/main/connection.hpp"
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/main/database_manager.hpp"
