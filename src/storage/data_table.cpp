@@ -1220,6 +1220,16 @@ OptimisticDataWriter &DataTable::GetOptimisticWriter(ClientContext &context) {
 	return local_storage.GetOptimisticWriter(context.GetContext(), *this);
 }
 
+void DataTable::MergeOptimisticWriter(ClientContext &context, OptimisticDataWriter &writer) {
+	auto &local_storage = LocalStorage::Get(context, db);
+	local_storage.MergeOptimisticWriter(context.GetContext(), *this, writer);
+}
+
+void DataTable::FlushOptimisticWriter(ClientContext &context) {
+	auto &local_storage = LocalStorage::Get(context, db);
+	local_storage.FlushOptimisticWriter(context.GetContext(), *this);
+}
+
 void DataTable::LocalMerge(ClientContext &context, DuckTableEntry &table_entry, OptimisticWriteCollection &collection) {
 	auto &local_storage = LocalStorage::Get(context, db);
 	local_storage.LocalMerge(context.GetContext(), *this, table_entry, collection);

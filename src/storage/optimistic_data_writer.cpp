@@ -220,6 +220,18 @@ void OptimisticDataWriter::Merge(Context &context, OptimisticDataWriter &other) 
 	Merge(context, other.partial_manager);
 }
 
+void OptimisticDataWriter::MergeUnflushed(OptimisticDataWriter &other) {
+	if (!other.partial_manager) {
+		return;
+	}
+	if (!partial_manager) {
+		partial_manager = std::move(other.partial_manager);
+		return;
+	}
+	partial_manager->MergeUnflushed(*other.partial_manager);
+	other.partial_manager.reset();
+}
+
 void OptimisticDataWriter::FinalFlush(Context &context) {
 	if (partial_manager) {
 		partial_manager->FlushPartialBlocks(context);

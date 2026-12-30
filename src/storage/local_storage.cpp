@@ -350,6 +350,25 @@ OptimisticDataWriter &LocalTableStorage::GetOptimisticWriter() {
 	return optimistic_writer;
 }
 
+void LocalTableStorage::MergeOptimisticWriter(Context &context, OptimisticDataWriter &writer) {
+	// flushing a partial block replaces the block of segments that scans of the primary collection can have open:
+	// flush only while no scan holds the flush lock, otherwise keep the blocks unflushed
+	auto flush_key = flush_lock.TryGetExclusiveLock();
+	if (flush_key) {
+		optimistic_writer.Merge(context, writer);
+	} else {
+		optimistic_writer.MergeUnflushed(writer);
+	}
+}
+
+void LocalTableStorage::FlushOptimisticWriter(Context &context) {
+	// skip the flush while a scan uses the primary collection; the blocks are flushed at the latest on commit
+	auto flush_key = flush_lock.TryGetExclusiveLock();
+	if (flush_key) {
+		optimistic_writer.FinalFlush(context);
+	}
+}
+
 void LocalTableStorage::Rollback() {
 	optimistic_writer.Rollback();
 
@@ -711,6 +730,18 @@ OptimisticDataWriter &LocalStorage::GetOptimisticWriter(Context &context, DataTa
 	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
 	auto &storage = *storage_ptr;
 	return storage.GetOptimisticWriter();
+}
+
+void LocalStorage::MergeOptimisticWriter(Context &context, DataTable &table, OptimisticDataWriter &writer) {
+	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
+	auto &storage = *storage_ptr;
+	storage.MergeOptimisticWriter(context, writer);
+}
+
+void LocalStorage::FlushOptimisticWriter(Context &context, DataTable &table) {
+	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
+	auto &storage = *storage_ptr;
+	storage.FlushOptimisticWriter(context);
 }
 
 bool LocalStorage::ChangesMade() noexcept {

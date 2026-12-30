@@ -53,6 +53,8 @@ public:
 	//! Merge the partially written blocks from one optimistic writer into another
 	void Merge(Context &context, OptimisticDataWriter &other);
 	void Merge(Context &context, unique_ptr<PartialBlockManager> &other_manager);
+	//! Take over the partially written blocks of another writer without flushing any of them
+	void MergeUnflushed(OptimisticDataWriter &other);
 	//! Rollback
 	void Rollback();
 

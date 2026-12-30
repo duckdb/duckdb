@@ -297,6 +297,23 @@ void PartialBlockManager::Merge(Context &context, PartialBlockManager &other) {
 	other.partially_filled_blocks.clear();
 }
 
+void PartialBlockManager::MergeUnflushed(PartialBlockManager &other) {
+	if (&other == this) {
+		throw InternalException("Cannot merge into itself");
+	}
+	if (&block_manager != &other.block_manager || partial_block_type != other.partial_block_type) {
+		throw InternalException("Cannot merge partial block managers with different block managers or block types");
+	}
+
+	for (auto &entry : other.partially_filled_blocks) {
+		if (!entry.second) {
+			throw InternalException("Empty partially filled block found");
+		}
+		partially_filled_blocks.insert(make_pair(entry.second->AvailableSpace(), std::move(entry.second)));
+	}
+	other.partially_filled_blocks.clear();
+}
+
 void PartialBlockManager::ClearBlocks() {
 	unique_lock<mutex> lock(partial_block_lock);
 	partially_filled_blocks.clear();

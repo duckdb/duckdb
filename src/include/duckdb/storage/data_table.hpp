@@ -163,6 +163,12 @@ public:
 	void ResetOptimisticCollection(ClientContext &context, const PhysicalIndex collection_index);
 	//! Returns the optimistic writer of the corresponding local table.
 	OptimisticDataWriter &GetOptimisticWriter(ClientContext &context);
+	//! Merges the partially written blocks of a statement's writer into the optimistic writer of the local table.
+	//! Blocks are only flushed while no scan uses the local row groups; the rest is flushed at the latest on commit.
+	void MergeOptimisticWriter(ClientContext &context, OptimisticDataWriter &writer);
+	//! Flushes the partially written blocks of the optimistic writer of the local table, unless a scan uses the
+	//! local row groups; the remaining blocks are flushed at the latest on commit.
+	void FlushOptimisticWriter(ClientContext &context);
 
 	unique_ptr<TableDeleteState> InitializeDelete(TableCatalogEntry &table, ClientContext &context,
 	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints);
