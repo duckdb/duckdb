@@ -83,12 +83,14 @@ SQLLogicTestRunner::SQLLogicTestRunner(string dbpath)
 
 SQLLogicTestRunner::~SQLLogicTestRunner() {
 	config.reset();
-	// connections hold a reference to their database, so they go first, mirroring LoadDatabase;
-	// the member destruction order would run after this body, with db already gone
+	// connections hold a reference to their database, so they go first, mirroring LoadDatabase.
+	// The main database goes before the named ones: a test may end with the main connection still
+	// attached to a server that lives in a named database, and tearing that server down first
+	// deadlocks the client's final disconnect.
 	con.reset();
+	db.reset();
 	named_connection_map.clear();
 	named_db.clear();
-	db.reset();
 	// Post-test DB cleanup, gated by --database-destroy (on-success aware). Skipping here on
 	// retain/failure keeps loaded DBs inside a retained temp dir (e.g. test_zero_initialize.py,
 	// which diffs the generated DB files after the process exits).
