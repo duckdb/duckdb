@@ -282,8 +282,8 @@ bool MetadataManager::ShouldCompactAllMetadata() {
 		disk_blocks++;
 		used_sub_blocks += METADATA_BLOCK_COUNT - free_count;
 	}
-	if (disk_blocks < 2) {
-		// a single metadata block cannot shrink further
+	if (disk_blocks < 3) {
+		// steady-state metadata reuse needs two blocks (reused chains plus the checkpoint's rewritten chains)
 		return false;
 	}
 	// mostly free: the metadata occupies at most a quarter of its blocks, so the rewrite cost is

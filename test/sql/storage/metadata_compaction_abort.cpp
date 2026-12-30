@@ -47,8 +47,8 @@ TEST_CASE("An aborted compacting checkpoint must leave the referenced metadata b
 			for (idx_t row_idx = 0; row_idx < result->RowCount(); row_idx++) {
 				metadata_block_ids.push_back(result->Collection().GetValue(0, row_idx).GetValue<idx_t>());
 			}
-			// the metadata must be spread over at least two mostly-free blocks, so a checkpoint compacts it
-			REQUIRE(metadata_block_ids.size() >= 2);
+			// the metadata must be spread over at least three mostly-free blocks, so a checkpoint compacts it
+			REQUIRE(metadata_block_ids.size() >= 3);
 			auto usage = con.Query("SELECT sum(total_blocks - free_blocks) * 4 <= sum(total_blocks) "
 			                       "FROM pragma_metadata_info()");
 			REQUIRE_FALSE(usage->HasError());

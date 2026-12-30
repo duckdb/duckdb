@@ -1,0 +1,106 @@
+# name: test/sql/storage/metadata/metadata_compaction_steady_state.test
+# description: Steady-state hot/cold checkpoints must not trigger metadata compaction at two blocks
+# group: [metadata]
+
+require block_size 262144
+
+require skip_reload
+
+load {TEST_DIR}/metadata_compaction_steady_state.db
+
+statement ok
+SET checkpoint_threshold = '999999GB';
+
+statement ok
+CREATE TABLE cold AS SELECT range i, range + 1 c1, range + 2 c2 FROM range(10000);
+
+statement ok
+DELETE FROM cold WHERE i % 1000 = 7;
+
+statement ok
+CREATE TABLE hot (k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO hot VALUES (1, 0);
+
+statement ok
+CHECKPOINT;
+
+# reopen so the cold table's columns and delete chain are unloaded on disk
+restart
+
+statement ok
+SET checkpoint_threshold = '999999GB';
+
+# both tables fit in a single metadata block
+statement ok
+CREATE TEMPORARY TABLE cold_block AS SELECT DISTINCT block_id FROM pragma_metadata_info();
+
+query I
+SELECT count(*) FROM cold_block;
+----
+1
+
+# repeated checkpoints of the hot table stay at two mostly-free metadata blocks (cold + hot)
+# without rewriting the cold table's metadata block
+loop i 0 8
+
+statement ok
+UPDATE hot SET v = v + 1 WHERE k = 1;
+
+statement ok
+CHECKPOINT;
+
+query III
+SELECT count(*), count(c.block_id), sum(m.total_blocks - m.free_blocks) * 4 <= sum(m.total_blocks)
+FROM pragma_metadata_info() m
+LEFT JOIN cold_block c ON m.block_id = c.block_id;
+----
+2	1	true
+
+endloop
+
+# pinning a third mostly-free block crosses the compaction threshold on the next checkpoint
+statement ok
+CREATE TABLE t_extra (a INTEGER);
+
+statement ok
+INSERT INTO t_extra VALUES (1);
+
+statement ok
+CHECKPOINT;
+
+query I
+SELECT count(*) FROM pragma_metadata_info();
+----
+3
+
+statement ok
+UPDATE hot SET v = v + 1 WHERE k = 1;
+
+statement ok
+CHECKPOINT;
+
+query II
+SELECT count(*), count(c.block_id)
+FROM pragma_metadata_info() m
+LEFT JOIN cold_block c ON m.block_id = c.block_id;
+----
+1	0
+
+restart
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE i % 1000 = 7) FROM cold;
+----
+9990	49949930	0
+
+query I
+SELECT v FROM hot WHERE k = 1;
+----
+9
+
+query I
+SELECT a FROM t_extra;
+----
+1
