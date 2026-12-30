@@ -1,0 +1,60 @@
+# name: test/sql/copy/csv/test_trailing_delimiter_given_columns.test
+# description: Rows with a delimiter at their end are read with given columns, also next to comments
+# group: [csv]
+
+# one column behind a comment
+statement ok
+COPY (SELECT unnest(['# note', 'x,', 'y,'])) TO '{TEST_DIR}/trailing_one.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement ok
+CREATE TABLE names(name VARCHAR);
+
+statement ok
+COPY names FROM '{TEST_DIR}/trailing_one.csv' (HEADER false, COMMENT '#');
+
+query I
+FROM names;
+----
+x
+y
+
+query I
+FROM read_csv('{TEST_DIR}/trailing_one.csv', header = false, columns = {'name': 'VARCHAR'}, comment = '#', ignore_errors = true);
+----
+x
+y
+
+# the first line is a row, no header
+statement ok
+COPY (SELECT unnest(['# note', '2024-01-01,', '2024-01-02,'])) TO '{TEST_DIR}/trailing_date.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+query I
+FROM read_csv('{TEST_DIR}/trailing_date.csv', columns = {'d': 'DATE'}, comment = '#');
+----
+2024-01-01
+2024-01-02
+
+# several columns, no row is skipped for the comment
+statement ok
+COPY (SELECT unnest(['# note', '"x",1,', '"7",2,', '"8",3,'])) TO '{TEST_DIR}/trailing_two.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+foreach options comment='#' comment='#',ignore_errors=true
+
+query II
+FROM read_csv('{TEST_DIR}/trailing_two.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, {options});
+----
+x	1
+7	2
+8	3
+
+endloop
+
+# the comment is no line to skip without given columns either
+statement ok
+COPY (SELECT unnest(['# note', '"h1",h2', '"x",1', '2,3'])) TO '{TEST_DIR}/comment_header.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+query II
+SELECT h1, h2 FROM read_csv('{TEST_DIR}/comment_header.csv', comment = '#');
+----
+x	1
+2	3

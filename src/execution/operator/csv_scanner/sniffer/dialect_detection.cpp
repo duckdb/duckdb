@@ -454,7 +454,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// For our columns to match, we either don't have them manually set, or they match in value with the sniffed value
 	const bool columns_match_set =
 	    num_cols == set_columns.Size() ||
-	    (num_cols == set_columns.Size() + 1 && sniffed_column_counts[0].last_value_always_empty) ||
+	    (num_cols == set_columns.Size() + 1 && sniffed_column_counts[first_row].last_value_always_empty) ||
 	    !set_columns.IsSet();
 
 	max_columns_found_error = num_cols > max_columns_found_error ? num_cols : max_columns_found_error;
@@ -499,7 +499,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 						}
 						sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
 					} else if (!options.null_padding.GetValue()) {
-						sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
+						sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 					}
 					sniffing_state_machine.dialect_options.num_cols = num_cols;
 					lines_sniffed = sniffed_column_counts.result_position;
