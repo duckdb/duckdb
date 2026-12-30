@@ -61,6 +61,33 @@ public:
 	}
 
 	static bool TryMultiply(hugeint_t lhs, hugeint_t rhs, hugeint_t &result);
+	// Portable 32-bit implementation of TryMultiply, used where there is no 128-bit integer type.
+	static bool TryMultiplyPortable(hugeint_t lhs, hugeint_t rhs, hugeint_t &result);
+
+	// Same result as TryMultiply, but inlined so hot loops (e.g. product()) avoid the function call.
+	inline static bool TryMultiplyInline(hugeint_t lhs, hugeint_t rhs, hugeint_t &result) {
+#if ((__GNUC__ >= 5) || defined(__clang__)) && defined(__SIZEOF_INT128__)
+		// multiply the magnitudes as unsigned 128-bit, then check the signed range
+		const auto left = static_cast<__uint128_t>(static_cast<uint64_t>(lhs.upper)) << 64 | lhs.lower;
+		const auto right = static_cast<__uint128_t>(static_cast<uint64_t>(rhs.upper)) << 64 | rhs.lower;
+		const bool left_negative = lhs.upper < 0;
+		const bool right_negative = rhs.upper < 0;
+		const __uint128_t left_abs = left_negative ? -left : left;
+		const __uint128_t right_abs = right_negative ? -right : right;
+		const bool negative = left_negative != right_negative;
+		// the magnitude 2^127 fits only with a negative sign, as the minimum
+		const __uint128_t max_magnitude = (static_cast<__uint128_t>(1) << 127) - (negative ? 0 : 1);
+		__uint128_t magnitude;
+		if (__builtin_mul_overflow(left_abs, right_abs, &magnitude) || magnitude > max_magnitude) {
+			return false;
+		}
+		const __uint128_t bits = negative ? -magnitude : magnitude;
+		result = hugeint_t(static_cast<int64_t>(static_cast<uint64_t>(bits >> 64)), static_cast<uint64_t>(bits));
+		return true;
+#else
+		return TryMultiplyPortable(lhs, rhs, result);
+#endif
+	}
 
 	template <bool CHECK_OVERFLOW = true>
 	inline static hugeint_t Multiply(hugeint_t lhs, hugeint_t rhs) {

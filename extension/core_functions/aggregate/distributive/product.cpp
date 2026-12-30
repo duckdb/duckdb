@@ -79,31 +79,12 @@ struct ProductHugeintFunction : public ClusteredStateCopy {
 		if (state.overflow) {
 			return;
 		}
-#if ((__GNUC__ >= 5) || defined(__clang__)) && defined(__SIZEOF_INT128__)
-		// fast path: multiply magnitudes as unsigned 128-bit, then check the signed range
-		const auto left = static_cast<__uint128_t>(static_cast<uint64_t>(state.val.upper)) << 64 | state.val.lower;
-		const auto right = static_cast<__uint128_t>(static_cast<uint64_t>(value.upper)) << 64 | value.lower;
-		const bool left_negative = state.val.upper < 0;
-		const bool right_negative = value.upper < 0;
-		const __uint128_t left_abs = left_negative ? -left : left;
-		const __uint128_t right_abs = right_negative ? -right : right;
-		const bool negative = left_negative != right_negative;
-		__uint128_t magnitude;
-		const __uint128_t max_magnitude = (static_cast<__uint128_t>(1) << 127) - (negative ? 0 : 1);
-		if (__builtin_mul_overflow(left_abs, right_abs, &magnitude) || magnitude > max_magnitude) {
-			state.overflow = true;
-			return;
-		}
-		const __uint128_t bits = negative ? -magnitude : magnitude;
-		state.val = hugeint_t(static_cast<int64_t>(static_cast<uint64_t>(bits >> 64)), static_cast<uint64_t>(bits));
-#else
 		hugeint_t result;
-		if (!Hugeint::TryMultiply(state.val, value, result)) {
+		if (!Hugeint::TryMultiplyInline(state.val, value, result)) {
 			state.overflow = true;
 			return;
 		}
 		state.val = result;
-#endif
 	}
 
 	template <class STATE>
