@@ -1,0 +1,25 @@
+# name: test/issues/general/test_24936_large_page.test_slow
+# description: Issue 24936 - value count mismatch when writing DELTA_BINARY_PACKED for NULLs nested in a LIST
+# group: [general]
+
+require parquet
+
+# a large element at the page boundary must not blow up the page size estimate
+statement ok
+SET memory_limit='4GB';
+
+statement ok
+CREATE TABLE big AS
+SELECT list(s ORDER BY i) AS l FROM (
+    SELECT i, CASE WHEN i < 204799 THEN lpad(i::VARCHAR, 508, '0')
+                   WHEN i = 204799 THEN repeat('B', 1000000)
+                   ELSE 'y' END AS s
+    FROM range(224800) r(i));
+
+statement ok
+COPY big TO '{TEST_DIR}/24936_big.parquet' (FORMAT PARQUET);
+
+query I
+SELECT count(*) FROM big JOIN '{TEST_DIR}/24936_big.parquet' p ON (big.l = p.l);
+----
+1

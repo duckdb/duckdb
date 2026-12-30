@@ -1,0 +1,12 @@
+# name: test/sql/types/enum/test_5983_scale.test_slow
+# description: Test ENUM blowup
+# group: [enum]
+
+require tpch
+
+load {TEST_DIR}/test_enum_blowup.db
+
+statement ok
+CALL DBGEN(sf=0.01);
+
+include test/sql/types/enum/test_5983.test_template

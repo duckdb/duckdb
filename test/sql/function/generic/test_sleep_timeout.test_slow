@@ -1,0 +1,12 @@
+# name: test/sql/function/generic/test_sleep_timeout.test_slow
+# description: Test sleep_ms function
+# group: [generic]
+
+# A sleep is cut short by max_execution_time, also when it is the only thing the query does
+statement ok
+SET max_execution_time = 200
+
+statement error
+SELECT pg_sleep(10)
+----
+Query exceeded maximum execution time

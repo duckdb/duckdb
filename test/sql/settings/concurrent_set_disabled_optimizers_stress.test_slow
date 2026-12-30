@@ -1,0 +1,24 @@
+# name: test/sql/settings/concurrent_set_disabled_optimizers_stress.test_slow
+# description: Change disabled_optimizers while other connections plan queries
+# group: [settings]
+
+statement ok
+CREATE TABLE m AS SELECT range i, range % 100 g FROM range(1000);
+
+concurrentloop i 0 6
+
+loop j 0 50
+
+include test/sql/settings/concurrent_set_disabled_optimizers.test_template
+
+endloop
+
+endloop
+
+statement ok
+RESET GLOBAL disabled_optimizers
+
+query I
+SELECT current_setting('disabled_optimizers')
+----
+(empty)

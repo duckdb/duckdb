@@ -203,6 +203,7 @@
         "test/sql/types/geo/geometry_shred.test",
         "test/sql/types/geo/geometry_shred_types.test",
         "test/sql/types/geo/geometry_shred_empty.test",
+        "test/sql/types/geo/geometry_shred_empty_dimensions.test_slow",
         "test/sql/types/geo/geometry_shred_limit.test",
         "test/sql/types/geo/geometry_shred_checkpoint.test",
         "test/sql/window/test_window_constant_allocator.test",
@@ -365,7 +366,8 @@
     {
       "reason": "Without optimizer cardinality estimates the probe consumer is kept materialized by cost, so no cycle demotion occurs.",
       "paths": [
-        "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"      ]
+        "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"
+      ]
     },
     {
       "reason": "Relies on STRUCT projection pushdown; without it the whole column is cast, including fields the query does not use.",
