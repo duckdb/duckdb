@@ -188,7 +188,8 @@ string QualifyTableCallback(ClientContext &context, const string &name) {
 	if (!entry) {
 		return string();
 	}
-	return QualifiedName(entry->ParentCatalog().GetName(), entry->ParentSchema().name, entry->name).ToString();
+	// Qualified through the schema, so a function in a nested schema keeps every parent schema in its name.
+	return entry->ParentSchema().GetQualifiedName(entry->name).ToString();
 }
 
 Value TeardownValue(ClientContext &context, const ExternalResource &instance) {

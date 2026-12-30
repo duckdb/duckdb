@@ -1,0 +1,114 @@
+# name: test/sql/attach/external_resource_nested_schema.test
+# description: Callback names in nested schemas keep every parent schema
+# group: [attach]
+
+statement ok
+ATTACH ':memory:' AS nestdb;
+
+statement ok
+USE nestdb;
+
+statement ok
+CREATE SCHEMA a;
+
+statement ok
+CREATE SCHEMA a.b;
+
+statement ok
+CREATE SCHEMA b;
+
+# Two destroy functions: the type's, in the nested schema a.b, and an unrelated one in the top-level
+# schema b. Each bumps its own sequence, so the sequences prove which one ran.
+statement ok
+CREATE SEQUENCE nested_calls;
+
+statement ok
+CREATE SEQUENCE top_level_calls;
+
+statement ok
+CREATE MACRO a.b.p_create(p) AS TABLE SELECT MAP {'id': 'x'} AS handle;
+
+statement ok
+CREATE MACRO a.b.p_status(h) AS TABLE SELECT 'ready' AS state, MAP {'uri': ':memory:', 'attached_db_type': 'duckdb'} AS result;
+
+statement ok
+CREATE MACRO a.b.p_destroy(h) AS TABLE SELECT nextval('nested_calls') AS n;
+
+statement ok
+CREATE MACRO b.p_destroy(h) AS TABLE SELECT nextval('top_level_calls') AS n;
+
+statement ok
+CALL register_external_resource_type('n@ns', kind := 'catalog', create_function := 'nestdb.a.b.p_create',
+    status_function := 'nestdb.a.b.p_status', destroy_function := 'nestdb.a.b.p_destroy');
+
+statement ok
+CREATE EXTERNAL RESOURCE 'n@ns' AS r;
+
+query TTTT
+DESTROY EXTERNAL RESOURCE r;
+----
+destroyed	r	n@ns	{id=x}
+
+# The nested destroy function ran, not the top-level one of the same name.
+query TI rowsort
+SELECT sequence_name, last_value FROM duckdb_sequences() WHERE sequence_name LIKE '%_calls';
+----
+nested_calls	1
+top_level_calls	NULL
+
+# A lazy registration derives its deleter from the type at DESTROY: same resolution, same function.
+statement ok
+REGISTER EXTERNAL RESOURCE 'n@ns' AS r2 FROM MAP {'id': 'y'};
+
+query TTTT
+DESTROY EXTERNAL RESOURCE r2;
+----
+destroyed	r2	n@ns	{id=y}
+
+query TI rowsort
+SELECT sequence_name, last_value FROM duckdb_sequences() WHERE sequence_name LIKE '%_calls';
+----
+nested_calls	2
+top_level_calls	NULL
+
+# A list function in a nested schema: discovery runs it, not a top-level function of the same name.
+statement ok
+CREATE MACRO a.b.p_list(opts) AS TABLE SELECT MAP {'id': 'n1'} AS handle, 'nested-item' AS name, 'ref-n' AS reference, 'ready' AS state;
+
+statement ok
+CREATE MACRO b.p_list(opts) AS TABLE SELECT MAP {'id': 't1'} AS handle, 'top-item' AS name, 'ref-t' AS reference, 'ready' AS state;
+
+statement ok
+CALL register_external_resource_type('l@ns', kind := 'catalog', create_function := 'noop_create', list_function := 'nestdb.a.b.p_list');
+
+query T
+SELECT name FROM (SHOW ALL EXTERNAL RESOURCES WITH TYPE 'l@ns');
+----
+nested-item
+
+# A caller-given deleter with a full nested name tears down with that function, not its top-level namesake.
+statement ok
+CREATE SEQUENCE deleter_nested_calls;
+
+statement ok
+CREATE SEQUENCE deleter_top_level_calls;
+
+statement ok
+CREATE MACRO a.b.c_destroy(h) AS TABLE SELECT nextval('deleter_nested_calls') AS n;
+
+statement ok
+CREATE MACRO b.c_destroy(h) AS TABLE SELECT nextval('deleter_top_level_calls') AS n;
+
+statement ok
+CALL register_external_resource('d@ns', 'rd', MAP {'id': 'd1'}, deleter_function := 'nestdb.a.b.c_destroy');
+
+query TTTT
+DESTROY EXTERNAL RESOURCE rd;
+----
+destroyed	rd	d@ns	{id=d1}
+
+query TI rowsort
+SELECT sequence_name, last_value FROM duckdb_sequences() WHERE sequence_name LIKE 'deleter_%';
+----
+deleter_nested_calls	1
+deleter_top_level_calls	NULL
