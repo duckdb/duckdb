@@ -42,6 +42,17 @@ static void CheckQuery(Connection &connection, const string &sql) {
 	}
 }
 
+static void CheckSum(Connection &connection, const string &sql) {
+	auto result = connection.Query(sql);
+	if (result->HasError()) {
+		throw std::runtime_error(result->GetError());
+	}
+	if (result->RowCount() != 1 || result->ColumnCount() != 1 ||
+	    result->Collection().GetValue(0, 0) != Value::HUGEINT(4999950000)) {
+		throw std::runtime_error("Scan returned an incorrect sum: " + sql);
+	}
+}
+
 struct CompletionTask : BaseExecutorTask {
 	CompletionTask(TaskExecutor &executor, atomic<bool> &done) : BaseExecutorTask(executor), done(done) {
 	}
@@ -82,10 +93,6 @@ int main() {
 			if (allowed == 0 && scheduler.NumberOfAsyncThreads() != 0) {
 				throw std::runtime_error("Unavailable async workers must report zero");
 			}
-			CheckQuery(con, "SELECT sum(i) FROM '" + parquet + "'");
-			CheckQuery(con, "SELECT sum(i) FROM read_csv('" + csv + "')");
-			CheckQuery(con, "SET storage_block_prefetch='always_prefetch'");
-			CheckQuery(con, "SELECT sum(i) FROM t");
 			if (allowed == 1) {
 				TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
 				atomic<bool> done {false};
@@ -100,6 +107,10 @@ int main() {
 					throw std::runtime_error("The resident worker must survive failed expansion");
 				}
 			}
+			CheckSum(con, "SELECT sum(i) FROM '" + parquet + "'");
+			CheckSum(con, "SELECT sum(i) FROM read_csv('" + csv + "')");
+			CheckQuery(con, "SET storage_block_prefetch='always_prefetch'");
+			CheckSum(con, "SELECT sum(i) FROM t");
 			thread_budget = -1;
 		}
 	} catch (const std::exception &ex) {

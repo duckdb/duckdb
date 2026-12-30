@@ -133,38 +133,41 @@ void TaskSchedulerPool::StartThreads(TaskScheduler &scheduler) {
 	if (started.load()) {
 		return;
 	}
-	// A resizing thread may be joining this worker. It will leave a resident worker to retry expansion.
+	// A resizing thread may be joining this worker; let it retry expansion after releasing the lock.
+	start_requested = true;
 	unique_lock<mutex> guard(startup_lock, std::try_to_lock);
 	if (!guard.owns_lock() || started.load()) {
 		return;
 	}
 #ifndef DUCKDB_NO_THREADS
 	LaunchThreads(scheduler, requested_thread_count.load(), {});
-	current_thread_count = threads.size();
 #endif
 	started = true;
+#ifndef DUCKDB_NO_THREADS
+	UpdateThreadCount(0);
+#endif
 }
 
 void TaskSchedulerPool::RelaunchThreads(TaskScheduler &scheduler, bool destroy) {
+	bool threads_changed;
 	{
 		lock_guard<mutex> guard(startup_lock);
-		RelaunchThreadsInternal(scheduler, destroy);
+		threads_changed = RelaunchThreadsInternal(scheduler, destroy);
 	}
-	// Idle reclamation can submit work while holding its flush lock.
-	if (!destroy) {
+	if (!destroy && start_requested.load()) {
+		StartThreads(scheduler);
+	}
+	if (!destroy && threads_changed) {
 		BlockAllocator::Get(db).FlushAll();
 	}
 }
 
-void TaskSchedulerPool::RelaunchThreadsInternal(TaskScheduler &scheduler, bool destroy) {
+bool TaskSchedulerPool::RelaunchThreadsInternal(TaskScheduler &scheduler, bool destroy) {
 #ifndef DUCKDB_NO_THREADS
 	auto &config = DBConfig::GetConfig(db);
 	auto new_thread_count = destroy ? 0 : requested_thread_count.load();
 	if (!started.load() && new_thread_count > 0) {
 		new_thread_count = 1;
-	}
-	if (pool_type == TaskSchedulerType::ASYNC && async_cpu_mask.empty() && new_thread_count > 0) {
-		async_cpu_mask = GetProcessCPUMask();
 	}
 
 	idx_t external_threads = 0;
@@ -176,10 +179,8 @@ void TaskSchedulerPool::RelaunchThreadsInternal(TaskScheduler &scheduler, bool d
 	}
 
 	if (threads.size() == new_thread_count) {
-		current_thread_count = !started.load() && !threads.empty()
-		                           ? requested_thread_count.load()
-		                           : threads.size() + (pool_type == TaskSchedulerType::REGULAR ? external_threads : 0);
-		return;
+		UpdateThreadCount(external_threads);
+		return false;
 	}
 	// allocate what the new workers need before stopping the running ones: if this fails, the old pool and its thread
 	// count stay as they were
@@ -192,6 +193,7 @@ void TaskSchedulerPool::RelaunchThreadsInternal(TaskScheduler &scheduler, bool d
 	// we are changing the number of threads: clear all threads first
 	// we do this even when increasing the number of threads to make sure that all threads follow the current
 	// affinity mask
+	const bool stopped_threads = !threads.empty();
 	for (idx_t i = 0; i < threads.size(); i++) {
 		*markers[i] = false;
 	}
@@ -204,13 +206,20 @@ void TaskSchedulerPool::RelaunchThreadsInternal(TaskScheduler &scheduler, bool d
 	threads.clear();
 	markers.clear();
 	LaunchThreads(scheduler, new_thread_count, available_cpus);
-	current_thread_count = !started.load() && !threads.empty()
-	                           ? requested_thread_count.load()
-	                           : threads.size() + (pool_type == TaskSchedulerType::REGULAR ? external_threads : 0);
+	UpdateThreadCount(external_threads);
+	return stopped_threads || !threads.empty();
+#else
+	return false;
 #endif
 }
 
 #ifndef DUCKDB_NO_THREADS
+void TaskSchedulerPool::UpdateThreadCount(idx_t external_threads) {
+	current_thread_count = !started.load() && !threads.empty()
+	                           ? requested_thread_count.load()
+	                           : threads.size() + (pool_type == TaskSchedulerType::REGULAR ? external_threads : 0);
+}
+
 void TaskSchedulerPool::LaunchThreads(TaskScheduler &scheduler, idx_t count, const vector<int32_t> &available_cpus) {
 	threads.reserve(count);
 	markers.reserve(count);
@@ -220,21 +229,8 @@ void TaskSchedulerPool::LaunchThreads(TaskScheduler &scheduler, idx_t count, con
 			auto marker = make_uniq<atomic<bool>>(true);
 			auto thread_wrapper = make_uniq<TaskSchedulerThread>();
 			const auto cpu = i < available_cpus.size() ? optional_idx(available_cpus[i]) : optional_idx();
-			auto marker_ptr = marker.get();
 			thread_wrapper->internal_thread =
-			    make_uniq<thread>([this, &scheduler, marker_ptr, cpu, affinity = async_cpu_mask] {
-#if defined(__GLIBC__)
-				    if (pool_type == TaskSchedulerType::ASYNC && !affinity.empty()) {
-					    cpu_set_t mask;
-					    CPU_ZERO(&mask);
-					    for (auto id : affinity) {
-						    CPU_SET(id, &mask);
-					    }
-					    sched_setaffinity(0, sizeof(mask), &mask);
-				    }
-#endif
-				    scheduler.ExecuteForever(marker_ptr, pool_type, cpu);
-			    });
+			    make_uniq<thread>(&TaskScheduler::ExecuteForever, &scheduler, marker.get(), pool_type, cpu);
 			threads.push_back(std::move(thread_wrapper));
 			markers.push_back(std::move(marker));
 		} catch (const std::exception &) {

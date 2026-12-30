@@ -4,12 +4,23 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/parallel/task_scheduler_pool.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/storage/block_allocator.hpp"
+#include "duckdb/storage/block_allocator/query_activity.hpp"
 
 #include <chrono>
 #include <thread>
 
 using namespace duckdb;
+
+namespace duckdb {
+struct TaskSchedulerTestHelper {
+	static mutex &AsyncStartupLock(TaskScheduler &scheduler) {
+		return scheduler.pools[static_cast<uint8_t>(TaskSchedulerType::ASYNC)]->startup_lock;
+	}
+};
+} // namespace duckdb
 
 //! Yields after every step until stopped, like a long-running query under scheduler_process_partial
 struct EndlessTask : BaseExecutorTask {
@@ -68,6 +79,15 @@ TEST_CASE("An older query is not starved by newer queries", "[scheduler]") {
 }
 
 #ifndef DUCKDB_NO_THREADS
+template <class CONDITION>
+static bool WaitForScheduler(CONDITION condition) {
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (!condition() && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return condition();
+}
+
 TEST_CASE("Async scheduler runs work on first use and after enabling workers", "[scheduler]") {
 	DBConfig config;
 	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
@@ -124,9 +144,15 @@ struct AsyncParallelTask : BaseExecutorTask {
 };
 
 TEST_CASE("Async query tasks expand the resident worker pool", "[scheduler]") {
+	idx_t async_threads = 2;
+	SECTION("A resident worker expands on its first query task") {
+	}
+	SECTION("Enabling workers expands for already queued tasks") {
+		async_threads = 0;
+	}
 	DBConfig config;
 	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
-	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(async_threads));
 	DuckDB db(nullptr, &config);
 	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
 	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
@@ -135,12 +161,71 @@ TEST_CASE("Async query tasks expand the resident worker pool", "[scheduler]") {
 	for (idx_t i = 0; i < 2; i++) {
 		executor.ScheduleTask(make_uniq<AsyncParallelTask>(executor, running, overlapped));
 	}
+	if (async_threads == 0) {
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET async_threads=2"));
+	}
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
 	while (overlapped < 2 && std::chrono::steady_clock::now() < deadline) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
 	CHECK(overlapped == 2);
 	executor.WorkOnTasks();
+}
+
+TEST_CASE("An expansion request survives a concurrent settings change", "[scheduler]") {
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
+	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
+	atomic<idx_t> running {0};
+	atomic<idx_t> overlapped {0};
+	{
+		lock_guard<mutex> guard(TaskSchedulerTestHelper::AsyncStartupLock(scheduler));
+		for (idx_t i = 0; i < 2; i++) {
+			executor.ScheduleTask(make_uniq<AsyncParallelTask>(executor, running, overlapped));
+		}
+		// The resident worker must try expansion while resizing owns the lock.
+		CHECK(WaitForScheduler([&] { return running == 1; }));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=3"));
+	CHECK(WaitForScheduler([&] { return overlapped == 2; }));
+	executor.WorkOnTasks();
+}
+
+TEST_CASE("Unchanged scheduler workers preserve cached allocations", "[scheduler][block_allocator]") {
+	Allocator fallback;
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(4));
+	config.block_allocator = make_uniq<BlockAllocator>(fallback, 256 * 1024, 0);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto &allocator = BlockAllocator::Get(*db.instance);
+	BlockAllocatorQueryActivity activity(allocator);
+	constexpr idx_t SIZE = 512 * 1024;
+	auto pointer = allocator.AllocateData(SIZE);
+	allocator.FreeData(pointer, SIZE);
+	REQUIRE(allocator.GetCachedMemory() >= SIZE);
+	SECTION("Repeating the regular thread count") {
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		CHECK(allocator.GetCachedMemory() >= SIZE);
+	}
+	SECTION("Repeating the async thread count") {
+		REQUIRE_NO_FAIL(con.Query("SET async_threads=4"));
+		CHECK(allocator.GetCachedMemory() >= SIZE);
+	}
+	SECTION("Changing capacity without starting workers") {
+		REQUIRE_NO_FAIL(con.Query("SET async_threads=6"));
+		CHECK(allocator.GetCachedMemory() >= SIZE);
+	}
+	SECTION("Starting a regular worker releases cached backing") {
+		REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+		CHECK(allocator.GetCachedMemory() < SIZE);
+	}
 }
 
 TEST_CASE("The resident async worker reclaims idle memory without query work", "[scheduler][block_allocator]") {
@@ -213,19 +298,34 @@ struct ObserveCPUIdTask : BaseExecutorTask {
 } // namespace
 
 namespace {
-static idx_t ProcessThreadCount() {
+static set<string> ProcessThreads() {
 	auto directory = opendir("/proc/self/task");
 	if (!directory) {
 		throw IOException("Cannot read /proc/self/task");
 	}
-	idx_t count = 0;
+	set<string> threads;
 	while (auto entry = readdir(directory)) {
 		if (entry->d_name[0] != '.') {
-			count++;
+			threads.insert(entry->d_name);
 		}
 	}
 	closedir(directory);
-	return count;
+	return threads;
+}
+
+//! Joined threads can remain visible briefly; only count threads created after the snapshot.
+static set<string> NewThreads(const set<string> &before) {
+	set<string> threads;
+	for (auto &id : ProcessThreads()) {
+		if (before.count(id) == 0) {
+			threads.insert(id);
+		}
+	}
+	return threads;
+}
+
+static idx_t NewThreadCount(const set<string> &before) {
+	return NewThreads(before).size();
 }
 
 struct MaintenanceTask : Task {
@@ -239,52 +339,72 @@ struct MaintenanceTask : Task {
 	atomic<bool> done {false};
 };
 
-struct ObserveAsyncAffinityTask : BaseExecutorTask {
-	ObserveAsyncAffinityTask(TaskExecutor &executor, atomic<idx_t> &observed, atomic<idx_t> &restricted)
-	    : BaseExecutorTask(executor), observed(observed), restricted(restricted) {
+struct SchedulerGateTask : Task {
+	explicit SchedulerGateTask(bool maintenance) : maintenance(maintenance) {
 	}
-	void ExecuteTask() override {
-		cpu_set_t mask;
-		CPU_ZERO(&mask);
-		if (pthread_getaffinity_np(pthread_self(), sizeof(mask), &mask) != 0 || CPU_COUNT(&mask) < 2) {
-			restricted++;
+	TaskExecutionResult Execute(TaskExecutionMode) override {
+		started = true;
+		while (!release) {
+			std::this_thread::yield();
 		}
-		observed++;
+		return TaskExecutionResult::TASK_FINISHED;
 	}
-	atomic<idx_t> &observed;
-	atomic<idx_t> &restricted;
+	bool IsMaintenanceTask() const override {
+		return maintenance;
+	}
+	const bool maintenance;
+	atomic<bool> started {false};
+	atomic<bool> release {false};
 };
+
+struct SchedulerGate {
+	SchedulerGate(TaskScheduler &scheduler, TaskSchedulerType type, bool maintenance)
+	    : producer(scheduler.CreateProducer()), task(make_shared_ptr<SchedulerGateTask>(maintenance)) {
+		scheduler.ScheduleTask(*producer, task, type);
+	}
+	~SchedulerGate() {
+		task->release = true;
+	}
+	unique_ptr<ProducerToken> producer;
+	shared_ptr<SchedulerGateTask> task;
+};
+
+struct AffinityObservationTask : Task {
+	TaskExecutionResult Execute(TaskExecutionMode) override {
+		CPU_ZERO(&mask);
+		result = pthread_getaffinity_np(pthread_self(), sizeof(mask), &mask);
+		done = true;
+		return TaskExecutionResult::TASK_FINISHED;
+	}
+	cpu_set_t mask;
+	int32_t result = -1;
+	atomic<bool> done {false};
+};
+
 } // namespace
 
 TEST_CASE("Async maintenance keeps one worker until first query work", "[scheduler]") {
-	const auto before = ProcessThreadCount();
+	const auto before = ProcessThreads();
 	DBConfig config;
 	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
 	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(4));
 	DuckDB db(nullptr, &config);
 	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
-	CHECK(ProcessThreadCount() == before + 1);
+	CHECK(NewThreadCount(before) == 1);
 	auto producer = scheduler.CreateProducer();
 	auto maintenance = make_shared_ptr<MaintenanceTask>();
 	scheduler.ScheduleTask(*producer, maintenance, TaskSchedulerType::ASYNC);
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-	while (!maintenance->done && std::chrono::steady_clock::now() < deadline) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
-	CHECK(maintenance->done);
-	CHECK(ProcessThreadCount() == before + 1);
+	CHECK(WaitForScheduler([&] { return maintenance->done.load(); }));
+	CHECK(NewThreadCount(before) == 1);
 	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
 	atomic<bool> done {false};
 	executor.ScheduleTask(make_uniq<ShortTask>(executor, done));
-	while (!done && std::chrono::steady_clock::now() < deadline) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
-	CHECK(done);
-	CHECK(ProcessThreadCount() == before + 4);
+	CHECK(WaitForScheduler([&] { return done.load(); }));
+	CHECK(NewThreadCount(before) == 4);
 	executor.WorkOnTasks();
 }
 
-TEST_CASE("First async submission from a pinned worker preserves opening affinity", "[scheduler][scheduler_cpu]") {
+TEST_CASE("Pinned regular workers do not expand the async pool", "[scheduler][scheduler_cpu]") {
 	CPUIdTestAffinity affinity;
 	if (!affinity.valid || CPU_COUNT(&affinity.original) < 2) {
 		return;
@@ -295,36 +415,70 @@ TEST_CASE("First async submission from a pinned worker preserves opening affinit
 	Settings::Set<PinThreadsSetting>(config, SetScope::GLOBAL, Value("on"));
 	DuckDB db(nullptr, &config);
 	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
-	TaskExecutor async_executor(scheduler, TaskSchedulerType::ASYNC);
-	TaskExecutor regular_executor(scheduler);
-	atomic<idx_t> observed {0};
-	atomic<idx_t> restricted {0};
-	struct SubmitTask : BaseExecutorTask {
-		SubmitTask(TaskExecutor &regular, TaskExecutor &async, atomic<idx_t> &observed, atomic<idx_t> &restricted)
-		    : BaseExecutorTask(regular), async(async), observed(observed), restricted(restricted) {
-		}
-		void ExecuteTask() override {
-			for (idx_t i = 0; i < 16; i++) {
-				async.ScheduleTask(make_uniq<ObserveAsyncAffinityTask>(async, observed, restricted));
-			}
-			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-			while (observed < 16 && std::chrono::steady_clock::now() < deadline) {
-				std::this_thread::yield();
-			}
-		}
-		TaskExecutor &async;
-		atomic<idx_t> &observed;
-		atomic<idx_t> &restricted;
-	};
-	regular_executor.ScheduleTask(make_uniq<SubmitTask>(regular_executor, async_executor, observed, restricted));
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-	while (observed < 16 && std::chrono::steady_clock::now() < deadline) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	SchedulerGate regular(scheduler, TaskSchedulerType::REGULAR, false);
+	REQUIRE(WaitForScheduler([&] { return regular.task->started.load(); }));
+	SchedulerGate async(scheduler, TaskSchedulerType::ASYNC, true);
+	REQUIRE(WaitForScheduler([&] { return async.task->started.load(); }));
+	const auto before = ProcessThreads();
+	auto producer = scheduler.CreateProducer();
+	auto task = make_shared_ptr<AffinityObservationTask>();
+	scheduler.ScheduleTask(*producer, task, TaskSchedulerType::ASYNC);
+	regular.task->release = true;
+	REQUIRE(WaitForScheduler([&] { return task->done.load(); }));
+	CHECK(task->result == 0);
+	CHECK(CPU_COUNT(&task->mask) == 1);
+	CHECK(NewThreadCount(before) == 0);
+}
+
+TEST_CASE("Async expansion inherits CPU limits applied after opening", "[scheduler][scheduler_cpu]") {
+	CPUIdTestAffinity affinity;
+	if (!affinity.valid || CPU_COUNT(&affinity.original) < 2) {
+		return;
 	}
-	CHECK(observed == 16);
-	regular_executor.WorkOnTasks();
-	async_executor.WorkOnTasks();
-	CHECK(restricted == 0);
+	const auto before_open = ProcessThreads();
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(4));
+	DuckDB db(nullptr, &config);
+	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
+	SchedulerGate regular(scheduler, TaskSchedulerType::REGULAR, false);
+	REQUIRE(WaitForScheduler([&] { return regular.task->started.load(); }));
+	SchedulerGate async(scheduler, TaskSchedulerType::ASYNC, true);
+	REQUIRE(WaitForScheduler([&] { return async.task->started.load(); }));
+	idx_t cpu = 0;
+	while (!CPU_ISSET(cpu, &affinity.original)) {
+		cpu++;
+	}
+	cpu_set_t limited;
+	CPU_ZERO(&limited);
+	CPU_SET(cpu, &limited);
+	for (auto &id : NewThreads(before_open)) {
+		REQUIRE(sched_setaffinity(static_cast<pid_t>(std::stoll(id)), sizeof(limited), &limited) == 0);
+	}
+	REQUIRE(CPUIdTestAffinity::Pin(cpu) == 0);
+	const auto before_expansion = ProcessThreads();
+	auto producer = scheduler.CreateProducer();
+	auto task = make_shared_ptr<AffinityObservationTask>();
+	scheduler.ScheduleTask(*producer, task, TaskSchedulerType::ASYNC);
+	async.task->release = true;
+	REQUIRE(WaitForScheduler([&] { return task->done.load(); }));
+	vector<unique_ptr<SchedulerGate>> gates;
+	for (idx_t i = 0; i < 4; i++) {
+		gates.push_back(make_uniq<SchedulerGate>(scheduler, TaskSchedulerType::ASYNC, true));
+	}
+	// Every async worker must finish its startup before we inspect the inherited masks.
+	for (auto &gate : gates) {
+		REQUIRE(WaitForScheduler([&] { return gate->task->started.load(); }));
+	}
+	const auto workers = NewThreads(before_expansion);
+	REQUIRE(workers.size() == 3);
+	for (auto &id : workers) {
+		cpu_set_t mask;
+		CPU_ZERO(&mask);
+		REQUIRE(sched_getaffinity(static_cast<pid_t>(std::stoll(id)), sizeof(mask), &mask) == 0);
+		CHECK(CPU_COUNT(&mask) == 1);
+		CHECK(CPU_ISSET(cpu, &mask));
+	}
 }
 
 TEST_CASE("Scheduler CPU estimates follow pinning and unpinned worker migration", "[scheduler][scheduler_cpu]") {

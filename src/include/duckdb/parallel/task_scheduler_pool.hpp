@@ -38,9 +38,11 @@ public:
 #endif
 
 private:
-	void RelaunchThreadsInternal(TaskScheduler &scheduler, bool destroy);
+	friend struct TaskSchedulerTestHelper;
+	bool RelaunchThreadsInternal(TaskScheduler &scheduler, bool destroy);
 #ifndef DUCKDB_NO_THREADS
 	void LaunchThreads(TaskScheduler &scheduler, idx_t count, const vector<int32_t> &available_cpus);
+	void UpdateThreadCount(idx_t external_threads);
 #endif
 
 	DatabaseInstance &db;
@@ -50,6 +52,8 @@ private:
 	mutex startup_lock;
 	//! Whether non-maintenance work has activated the full pool.
 	atomic<bool> started;
+	//! Remembers expansion requested while a settings change holds the startup lock.
+	atomic<bool> start_requested {false};
 	//! The active background threads of the task scheduler
 	vector<unique_ptr<TaskSchedulerThread>> threads;
 	//! Markers used by the various threads, if the markers are set to "false" the thread execution is stopped
@@ -59,8 +63,6 @@ private:
 	//! Configured capacity while a resident worker runs, and the actual count after expansion.
 	atomic<idx_t> current_thread_count;
 #ifndef DUCKDB_NO_THREADS
-	//! Preserve the opening thread affinity when workers expand from a pinned query worker.
-	vector<int32_t> async_cpu_mask;
 	//! Semaphore to signal threads in this pool to wake up and execute a task
 	unique_ptr<LightWeightSemaphoreWrapper> semaphore;
 #endif

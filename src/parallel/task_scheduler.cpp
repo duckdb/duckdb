@@ -141,9 +141,6 @@ struct TaskScheduler::WorkerTask {
 bool TaskScheduler::TryDequeueTask(TaskSchedulerQueue &queue, ConsumerToken &consumer, WorkerTask &worker_task) {
 	if (queue.Dequeue(consumer, worker_task.task)) {
 		worker_task.queue = queue;
-		if (queue.GetPoolType() == TaskSchedulerType::ASYNC && !worker_task.task->IsMaintenanceTask()) {
-			GetPool(TaskSchedulerType::ASYNC).StartThreads(*this);
-		}
 		return true;
 	}
 
@@ -178,7 +175,7 @@ void TaskScheduler::ProcessTask(const DBConfig &config, WorkerTask &worker_task)
 		break;
 	case TaskExecutionResult::TASK_NOT_FINISHED:
 		// task is not finished - reschedule immediately
-		// Scheduling can only throw before enqueueing, so a retry never enqueues the task twice.
+		// neither the queue nor the signal throws once the task is enqueued, so a retry never enqueues it twice
 		ScheduleTask(*task->token, task, worker_task.queue->GetPoolType());
 		break;
 	case TaskExecutionResult::TASK_BLOCKED:
@@ -286,8 +283,9 @@ void TaskScheduler::ExecuteForever(atomic<bool> *marker, const TaskSchedulerType
 							break;
 						}
 					}
-				} else {
-					TryDequeueTask(GetQueue(pool_type), *consumer, worker_task);
+				} else if (TryDequeueTask(GetQueue(pool_type), *consumer, worker_task) &&
+				           !worker_task.task->IsMaintenanceTask()) {
+					pool.StartThreads(*this);
 				}
 				if (worker_task.task) {
 					flush_pending = ran_task = true;

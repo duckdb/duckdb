@@ -22,8 +22,7 @@ TEST_CASE("Async scans survive unavailable threads and failed pool expansion", "
 	executable += "test/scheduler_thread_creation";
 	INFO(executable);
 
-	auto parent = std::to_string(getpid());
-	char *arguments[] = {&executable[0], &parent[0], nullptr};
+	char *arguments[] = {&executable[0], nullptr};
 	pid_t pid = 0;
 	auto spawn_result = posix_spawn(&pid, executable.c_str(), nullptr, nullptr, arguments, environ);
 	CAPTURE(spawn_result);
