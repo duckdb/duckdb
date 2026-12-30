@@ -10,7 +10,7 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"

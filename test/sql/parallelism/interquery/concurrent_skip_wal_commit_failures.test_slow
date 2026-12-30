@@ -1,0 +1,88 @@
+# name: test/sql/parallelism/interquery/concurrent_skip_wal_commit_failures.test_slow
+# description: Readers see all or nothing of commits that checkpoint instead of writing the WAL, also when they fail
+# group: [interquery]
+
+require skip_reload
+
+load {TEST_DIR}/concurrent_skip_wal_commit_failures.db
+
+statement ok
+SET checkpoint_on_shutdown = false;
+
+statement ok
+CREATE TABLE keys(k INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE rows(i INTEGER);
+
+statement ok
+SET GLOBAL checkpoint_threshold = '1KB';
+
+statement ok
+SET GLOBAL auto_checkpoint_skip_wal_threshold = 1024;
+
+# a commit that writes the WAL instead of checkpointing aborts
+statement ok
+SET debug_checkpoint_abort = 'before_wal_flush';
+
+# thread 0 commits, thread 1 flips the forced commit failure, threads 2 to 4 read
+concurrentloop threadid 0 5
+
+loop i 0 1000
+
+onlyif threadid=1
+statement ok
+SET GLOBAL debug_force_commit_failure = true
+
+onlyif threadid=1
+statement ok
+SET GLOBAL debug_force_commit_failure = false
+
+endloop
+
+loop i 0 20
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+INSERT INTO rows SELECT range FROM range(2000)
+
+onlyif threadid=0
+statement ok
+INSERT INTO keys VALUES ({i})
+
+onlyif threadid=0
+statement maybe
+COMMIT
+----
+Forced commit failure
+
+endloop
+
+loop i 0 200
+
+onlyif threadid>=2
+query I
+SELECT (SELECT COUNT(*) FROM rows) = 2000 * (SELECT COUNT(*) FROM keys)
+----
+true
+
+endloop
+
+endloop
+
+statement ok
+SET GLOBAL debug_force_commit_failure = false
+
+statement ok
+SET debug_checkpoint_abort = 'none';
+
+restart
+
+query I
+SELECT (SELECT COUNT(*) FROM rows) = 2000 * (SELECT COUNT(*) FROM keys)
+----
+true

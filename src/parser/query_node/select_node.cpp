@@ -1,4 +1,5 @@
 #include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/parser/expression_util.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
@@ -110,7 +111,7 @@ string SelectNode::ToString() const {
 		result += ")";
 	}
 
-	return result + ResultModifiersToString();
+	return ResultModifiersToString(result);
 }
 
 bool SelectNode::Equals(const QueryNode *other_p) const {

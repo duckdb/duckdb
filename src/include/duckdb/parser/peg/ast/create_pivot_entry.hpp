@@ -9,6 +9,8 @@ struct CreatePivotEntry {
 	unique_ptr<ParsedExpression> column;
 	unique_ptr<QueryNode> subquery;
 	bool has_parameters;
+	//! The WITH clauses enclosing the PIVOT, outermost first
+	vector<CommonTableExpressionMap> cte_scopes;
 };
 
 } // namespace duckdb

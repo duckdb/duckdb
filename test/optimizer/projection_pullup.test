@@ -101,7 +101,7 @@ JOIN (VALUES (1, 10), (2, 5), (3, 4)) AS v2(i, j) ON v1.i = v2.i;
 logical_opt	<!REGEX>:.*AGGREGATION.*JOIN.*PROJECTION.*
 
 query II
-EXPLAIN SELECT DISTINCT a FROM (SELECT a, b FROM (SELECT i AS a, i AS b FROM range(10) t(i)) t1) t2;
+EXPLAIN SELECT DISTINCT a FROM (SELECT a, b FROM (SELECT i AS a, i AS b FROM unnest([1, 1, 2]) t(i)) t1) t2;
 ----
 logical_opt	<REGEX>:.*AGGREGATE.*PROJECTION.*
 

@@ -4,14 +4,12 @@
 
 require json
 
-# writing zstd files goes through the parquet extension
-require parquet
-
-require no_extension_autoloading "FIXME: Autoloading on zstd compression (parquet) not yet there"
-
-# a single gzip member and zstd frames without a content size are decoded in order
+# a single gzip member (as the gzip CLI writes it) is decoded in order
 statement ok
-COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(400000) t(i)) TO '{TEST_DIR}/single.json.gz' (COMPRESSION gzip)
+COPY (
+	SELECT system.compression.gzip_compress(string_agg(to_json({'i': i, 'h': md5(i::VARCHAR)})::VARCHAR || chr(10), '' ORDER BY i)::BLOB)
+	FROM range(400000) t(i)
+) TO '{TEST_DIR}/single.json.gz' (FORMAT BLOB, COMPRESSION none)
 
 # zstd frames that store their content size are decoded in parallel
 statement ok
@@ -19,6 +17,10 @@ COPY (
 	SELECT system.compression.zstd_compress(string_agg(to_json({'i': i, 'h': md5(i::VARCHAR)})::VARCHAR || chr(10), '' ORDER BY i)::BLOB)
 	FROM range(400000) t(i) GROUP BY i // 10000 ORDER BY i // 10000
 ) TO '{TEST_DIR}/frames.zst.bin' (FORMAT BLOB, COMPRESSION none)
+
+# as COPY writes them: BGZF members, and zstd frames of 1MB
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(400000) t(i)) TO '{TEST_DIR}/copy.json.gz'
 
 statement ok
 COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(400000) t(i)) TO '{TEST_DIR}/single.json.zst' (COMPRESSION zstd)
@@ -57,6 +59,11 @@ SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_
 
 query III
 SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_json('{TEST_DIR}/single.json.zst', columns={'i': 'BIGINT', 'h': 'VARCHAR'}, format='newline_delimited', records=true, auto_detect=false)
+----
+400000	79999800000	0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_json('{TEST_DIR}/copy.json.gz')
 ----
 400000	79999800000	0
 

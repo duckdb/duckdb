@@ -23,6 +23,10 @@ struct MultiFileRowsProbe {
 	idx_t named_fixed = 0;
 	bool rows_found = false;
 	int64_t rows = -1;
+	idx_t expected_count = 0;
+	std::string expected_name;
+	DUCKDB_V2_LOGICAL_TYPE_ID expected_type = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
+	bool expected_out_of_bounds_fails = false;
 };
 MultiFileRowsProbe multi_file_rows_probe;
 
@@ -50,6 +54,31 @@ void MultiFileRowsBindCb(duckdb_v2_function_bind_info_handle info, duckdb_v2_tab
 	    duckdb_v2_function_bind_get_arg_index(info, rows_ident.data(), rows_ident.size(), &rows_index,
 	                                          &multi_file_rows_probe.rows_found, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
+	}
+	if (duckdb_v2_table_function_bind_get_expected_column_count(result, &multi_file_rows_probe.expected_count, err) !=
+	    DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	if (multi_file_rows_probe.expected_count > 0) {
+		const char *expected_name = nullptr;
+		idx_t expected_name_length = 0;
+		duckdb_v2_logical_type_handle expected_type = nullptr;
+		if (duckdb_v2_table_function_bind_get_expected_column_name(result, 0, &expected_name, &expected_name_length,
+		                                                           err) != DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_table_function_bind_get_expected_column_type(result, 0, &expected_type, err) !=
+		        DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		multi_file_rows_probe.expected_name = std::string(expected_name, expected_name_length);
+		auto type_rc = duckdb_v2_logical_type_get_id(expected_type, &multi_file_rows_probe.expected_type, err);
+		duckdb_v2_logical_type_destroy(&expected_type);
+		if (type_rc != DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		duckdb_v2_logical_type_handle none = nullptr;
+		multi_file_rows_probe.expected_out_of_bounds_fails =
+		    duckdb_v2_table_function_bind_get_expected_column_type(result, multi_file_rows_probe.expected_count, &none,
+		                                                           nullptr) != DUCKDB_V2_ERROR_NONE;
 	}
 	int64_t rows = 0;
 	if (multi_file_rows_probe.rows_found) {
@@ -233,6 +262,8 @@ TEST_CASE("V2 multi-file function: named-only parameters reach the wrapped funct
 	REQUIRE(multi_file_rows_probe.rows == 3);
 	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM " + call + ", rows => 5)") == 25);
 	REQUIRE(multi_file_rows_probe.rows == 5);
+	// A call that is not a COPY FROM expects no columns.
+	REQUIRE(multi_file_rows_probe.expected_count == 0);
 
 	// Omitted, the parameter carries its default.
 	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM " + call + ")") == 4);
@@ -295,6 +326,66 @@ TEST_CASE("V2 multi-file function: named-only parameters clashing with multi-fil
 	}
 	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM read_mf_count('" + path + "', rows := 3)") == 9);
 	REQUIRE(multi_file_rows_probe.rows == 3);
+}
+
+// ===========================================================================
+// A copy function reads COPY FROM through a table function, which has to produce the columns of the target table.
+// ===========================================================================
+
+TEST_CASE("V2 multi-file function: COPY FROM through a multi-file function", "[capi_v2][multi_file_function]") {
+	EnvFixture fx;
+	RegisterRowsFile(fx, "mf_copy_file", "rows");
+	std::string message;
+	auto rc = RegisterMultiFile(fx, "read_mf_copy", "mf_copy_file", message);
+	INFO(message);
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
+
+	auto make_copy = [&](std::string_view name, std::string_view reader) {
+		duckdb_v2_copy_function_handle function = nullptr;
+		REQUIRE(TestCreateCopy(fx.factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_copy_function_set_name(function, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_copy_from_set_table_function(function, reader.data(), reader.size(), nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+		auto rc = TestRegisterCopy(fx.conn, function, nullptr);
+		TestDestroyCopy(&function);
+		return rc;
+	};
+	REQUIRE(make_copy("mf_copy", "read_mf_copy") == DUCKDB_V2_ERROR_NONE);
+
+	auto path = duckdb::TestCreatePath("v2_multi_file_copy.txt");
+	{
+		std::ofstream file(path);
+		file << "contents\n";
+	}
+	ExecSQL(fx.conn, "CREATE TABLE target(v BIGINT)");
+	// The statement's options are the named parameters of the multi-file function.
+	ExecSQL(fx.conn, "COPY target FROM '" + path + "' (FORMAT mf_copy, rows 3)");
+	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM target") == 9);
+	ExecSQL(fx.conn, "COPY target FROM '" + path + "' (FORMAT mf_copy)");
+	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM target") == 13);
+	// A multi-file function binds the function it wraps with the columns of the table as well.
+	REQUIRE(multi_file_rows_probe.expected_count == 1);
+	REQUIRE(multi_file_rows_probe.expected_name == "v");
+
+	// A plain table function reads as well: it is called with the path, and has to produce the columns of the table.
+	REQUIRE(make_copy("mf_copy_plain", "mf_copy_file") == DUCKDB_V2_ERROR_NONE);
+	ExecSQL(fx.conn, "CREATE TABLE plain_target(v BIGINT)");
+	ExecSQL(fx.conn, "COPY plain_target FROM '" + path + "' (FORMAT mf_copy_plain, rows 4)");
+	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM plain_target") == 16);
+	// The bind sees the columns of the table as the ones it is expected to produce.
+	REQUIRE(multi_file_rows_probe.expected_count == 1);
+	REQUIRE(multi_file_rows_probe.expected_name == "v");
+	REQUIRE(multi_file_rows_probe.expected_type == DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
+	REQUIRE(multi_file_rows_probe.expected_out_of_bounds_fails);
+	REQUIRE(RunSql(fx.conn, "COPY plain_target FROM '" + path + "' (FORMAT mf_copy_plain, no_such_option 1)") ==
+	        DUCKDB_V2_ERROR_QUERY_BINDER);
+	// The columns it produces have to be those of the table.
+	ExecSQL(fx.conn, "CREATE TABLE text_target(v VARCHAR)");
+	REQUIRE(RunSql(fx.conn, "COPY text_target FROM '" + path + "' (FORMAT mf_copy_plain)") ==
+	        DUCKDB_V2_ERROR_QUERY_BINDER);
+
+	// A table function that does not exist is refused at registration.
+	REQUIRE(make_copy("mf_copy_missing", "no_such_reader") != DUCKDB_V2_ERROR_NONE);
 }
 
 } // namespace test_capi_v2

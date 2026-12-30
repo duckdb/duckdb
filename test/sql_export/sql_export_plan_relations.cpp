@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "sql_export_test_helpers.hpp"
 #include "catch.hpp"

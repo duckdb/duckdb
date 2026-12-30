@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
 
@@ -26,6 +27,7 @@
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <cmath>
 

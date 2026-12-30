@@ -58,7 +58,11 @@ MangledEntryName::MangledEntryName(const CatalogEntryInfo &info) {
 }
 
 MangledDependencyName::MangledDependencyName(const MangledEntryName &from, const MangledEntryName &to) {
-	this->name = Identifier(from.name + '\0' + to.name);
+	// the two names are joined by two null bytes. A mangled entry name is a list of non-empty parts joined by single
+	// null bytes, so it never holds two null bytes in a row and the key gives back both names. With a single null
+	// byte two different pairs can share a key when schema paths are nested, e.g. ("Sequence\0a\0s",
+	// "Table\0Table\0q\0t") and ("Sequence\0a\0s\0Table", "Table\0q\0t")
+	this->name = Identifier(from.name + string(2, '\0') + to.name);
 #ifdef DEBUG
 	auto count_nulls = [](const Identifier &id) {
 		idx_t count = 0;
@@ -67,8 +71,8 @@ MangledDependencyName::MangledDependencyName(const MangledEntryName &from, const
 		}
 		return count;
 	};
-	// the two mangled entry names (each Type\0[Schema\0...]Name) joined by a separator null byte
-	AssertMangledName(this->name.GetIdentifierName(), count_nulls(from.name) + count_nulls(to.name) + 1);
+	// the two mangled entry names (each Type\0[Schema\0...]Name) joined by the two separator null bytes
+	AssertMangledName(this->name.GetIdentifierName(), count_nulls(from.name) + count_nulls(to.name) + 2);
 #endif
 }
 
@@ -257,6 +261,8 @@ static string CatalogEntryInfoToString(const CatalogEntryInfo &entry) {
 void DependencyManager::CreateDependency(CatalogTransaction transaction, DependencyInfo &info) {
 	auto subject_entry = LookupEntry(transaction, info.subject.entry);
 	info.subject.oid = subject_entry ? subject_entry->oid : optional_idx();
+	auto dependent_entry = LookupEntry(transaction, info.dependent.entry);
+	info.dependent.oid = dependent_entry ? dependent_entry->oid : optional_idx();
 	if (!subject_entry) {
 		// a connection that shares the transaction dropped or renamed the entry in the meantime
 		throw TransactionException("Catalog write-write conflict: could not locate entry '%s'",
@@ -571,6 +577,36 @@ void DependencyManager::VerifyExistence(CatalogTransaction transaction, CatalogT
 		throw DependencyException("Could not commit creation of dependency, subject %s has been deleted",
 		                          object.SourceInfo().name);
 	}
+	// The subject can also be gone without a deleted entry in its place, when its schema was dropped (and possibly
+	// created again). It is not found now, but it was there for the transaction that created the dependency.
+	if (!lookup_result.result && !LookupEntry(transaction, info) && LookupEntry(snapshot_transaction, info)) {
+		throw DependencyException("Could not commit creation of dependency, subject %s has been deleted", name);
+	}
+	if (subject.flags.IsOwnership()) {
+		// The rules of an ownership link were checked when the statement ran. Check the owned entry and the rules
+		// again, against everything that has been committed since.
+		auto owner = LookupEntry(transaction, object.SourceInfo());
+		auto owned_entry = LookupEntry(transaction, object.EntryInfo());
+		if (owner && !owned_entry) {
+			throw DependencyException("Could not commit creation of dependency, subject %s has been deleted",
+			                          object.EntryInfo().name);
+		}
+		// An entry found by name may replace the one the link was created against
+		auto &owner_oid = object.Dependent().oid;
+		if (owner && owner_oid.IsValid() && owner->oid != owner_oid.GetIndex()) {
+			throw DependencyException("Could not commit creation of dependency, subject %s was dropped and "
+			                          "re-created by another transaction",
+			                          object.SourceInfo().name);
+		}
+		if (owned_entry && subject.oid.IsValid() && owned_entry->oid != subject.oid.GetIndex()) {
+			throw DependencyException("Could not commit creation of dependency, subject %s was dropped and "
+			                          "re-created by another transaction",
+			                          object.EntryInfo().name);
+		}
+		if (owner && owned_entry) {
+			VerifyOwnership(transaction, *owner, *owned_entry);
+		}
+	}
 	// The subject still exists by name - check if it is the same object the dependency was created against
 	if (!subject.flags.IsOwnership() && subject.oid.IsValid() && lookup_result.result &&
 	    lookup_result.result->oid != subject.oid.GetIndex()) {
@@ -735,6 +771,26 @@ void DependencyManager::ReorderEntries(catalog_entry_vector_t &entries, CatalogT
 	entries = reordered;
 }
 
+// Returns whether this alter is permitted when other catalog entries depend on the target object.
+static bool AlterAllowsDependents(const AlterInfo &alter_info) {
+	switch (alter_info.type) {
+	case AlterType::ALTER_TABLE:
+		switch (alter_info.Cast<AlterTableInfo>().alter_table_type) {
+		case AlterTableType::FOREIGN_KEY_CONSTRAINT:
+		case AlterTableType::ADD_COLUMN:
+		case AlterTableType::SET_DEFAULT:
+			return true;
+		default:
+			return false;
+		}
+	case AlterType::SET_COLUMN_COMMENT:
+	case AlterType::SET_COMMENT:
+		return true;
+	default:
+		return false;
+	}
+}
+
 void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry &old_obj, CatalogEntry &new_obj,
                                     AlterInfo &alter_info) {
 	if (IsSystemEntry(new_obj)) {
@@ -745,64 +801,55 @@ void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry
 
 	const auto old_info = GetLookupProperties(old_obj);
 	const auto new_info = GetLookupProperties(new_obj);
+	const bool identity_changed = !(old_info == new_info);
+	const bool allows_dependents = AlterAllowsDependents(alter_info);
 
 	vector<DependencyInfo> dependencies;
-	// Other entries that depend on us
-	ScanDependents(transaction, old_info, [&](DependencyEntry &dep) {
-		// It makes no sense to have a schema depend on anything
-		D_ASSERT(dep.EntryInfo().type != CatalogType::SCHEMA_ENTRY);
+	if (identity_changed || !allows_dependents) {
+		const bool renames_owning_table =
+		    alter_info.type == AlterType::ALTER_TABLE &&
+		    alter_info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::RENAME_TABLE;
+		// Other entries that depend on us
+		ScanDependents(transaction, old_info, [&](DependencyEntry &dep) {
+			// It makes no sense to have a schema depend on anything
+			D_ASSERT(dep.EntryInfo().type != CatalogType::SCHEMA_ENTRY);
 
-		bool disallow_alter = true;
-		switch (alter_info.type) {
-		case AlterType::ALTER_TABLE: {
-			auto &alter_table = alter_info.Cast<AlterTableInfo>();
-			switch (alter_table.alter_table_type) {
-			case AlterTableType::FOREIGN_KEY_CONSTRAINT: {
-				// These alters are made as part of a CREATE or DROP table statement when a foreign key column is
-				// present either adding or removing a reference to the referenced primary key table
-				disallow_alter = false;
-				break;
-			}
-			case AlterTableType::ADD_COLUMN:
-			case AlterTableType::SET_DEFAULT: {
-				disallow_alter = false;
-				break;
-			}
-			default:
-				break;
-			}
-			break;
-		}
-		case AlterType::SET_COLUMN_COMMENT:
-		case AlterType::SET_COMMENT: {
-			disallow_alter = false;
-			break;
-		}
-		default:
-			break;
-		}
-
-		bool renames_owning_table = alter_info.type == AlterType::ALTER_TABLE &&
-		                            alter_info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::RENAME_TABLE;
-		if (dep.EntryInfo().type == CatalogType::TRIGGER_ENTRY && !dep.Dependent().flags.IsAlterBlocking() &&
-		    !renames_owning_table) {
 			// a trigger does not prevent altering the table it is defined on unless its body reads from it too
 			// or the table is being renamed (its stored identity is keyed on the table's name)
-			disallow_alter = false;
-		}
-		if (disallow_alter) {
-			throw DependencyException("Cannot alter entry %s because there are entries that "
-			                          "depend on it.",
-			                          old_obj.name);
-		}
+			const bool exempt_trigger = dep.EntryInfo().type == CatalogType::TRIGGER_ENTRY &&
+			                            !dep.Dependent().flags.IsAlterBlocking() && !renames_owning_table;
+			if (!allows_dependents && !exempt_trigger) {
+				throw DependencyException("Cannot alter entry %s because there are entries that "
+				                          "depend on it.",
+				                          old_obj.name);
+			}
+			if (identity_changed) {
+				auto dep_info = DependencyInfo::FromDependent(dep);
+				dep_info.subject.entry = new_info;
+				dependencies.emplace_back(dep_info);
+			}
+		});
+	}
 
-		auto dep_info = DependencyInfo::FromDependent(dep);
-		dep_info.subject.entry = new_info;
-		dependencies.emplace_back(dep_info);
-	});
+	bool has_new_dependencies = alter_info.new_dependencies.get();
+	if (!identity_changed) {
+		if (has_new_dependencies) {
+			// Only outgoing non-ownership dependencies changed; keep incoming and ownership edges intact
+			vector<DependencyInfo> to_remove;
+			ScanSubjects(transaction, old_info, [&](DependencyEntry &dep) {
+				if (!dep.Subject().flags.IsOwnership()) {
+					to_remove.push_back(DependencyInfo::FromSubject(dep));
+				}
+			});
+			for (auto &dep : to_remove) {
+				RemoveDependency(transaction, dep);
+			}
+			CreateDependencies(transaction, new_obj, *alter_info.new_dependencies);
+		}
+		return;
+	}
 
 	// Keep old dependencies
-	bool has_new_dependencies = alter_info.new_dependencies.get();
 	ScanSubjects(transaction, old_info, [&](DependencyEntry &dep) {
 		if (has_new_dependencies && !dep.Subject().flags.IsOwnership()) {
 			// The alter provided updated dependencies - skip old non-ownership subject dependencies
@@ -819,11 +866,7 @@ void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry
 		dependencies.emplace_back(dep_info);
 	});
 
-	if (has_new_dependencies || !(old_obj.name == new_obj.name)) {
-		// The dependencies have changed (e.g. SET DEFAULT) or the name has changed
-		// We need to recreate the dependency links
-		CleanupDependencies(transaction, old_obj);
-	}
+	CleanupDependencies(transaction, old_obj);
 
 	if (has_new_dependencies) {
 		// Add the new dependencies
@@ -868,6 +911,20 @@ void DependencyManager::AddOwnership(CatalogTransaction transaction, CatalogEntr
 	if (IsSystemEntry(entry) || IsSystemEntry(owner)) {
 		return;
 	}
+	VerifyOwnership(transaction, owner, entry);
+
+	DependencyInfo info {
+	    /*dependent = */ DependencyDependent {GetLookupProperties(owner), DependencyDependentFlags().SetOwnedBy()},
+	    /*subject = */ DependencySubject {GetLookupProperties(entry), DependencySubjectFlags().SetOwnership(),
+	                                      optional_idx()}};
+	CreateDependency(transaction, info);
+}
+
+void DependencyManager::VerifyOwnership(CatalogTransaction transaction, CatalogEntry &owner, CatalogEntry &entry) {
+	// An entry cannot own itself
+	if (&owner == &entry) {
+		throw DependencyException("%s can not become its own owner. Cannot have circular dependencies", entry.name);
+	}
 
 	// If the owner is already owned by something else, throw an error
 	const auto owner_info = GetLookupProperties(owner);
@@ -910,12 +967,6 @@ void DependencyManager::AddOwnership(CatalogTransaction transaction, CatalogEntr
 			throw DependencyException("%s is already owned by %s", entry.name, dep.name);
 		}
 	});
-
-	DependencyInfo info {
-	    /*dependent = */ DependencyDependent {GetLookupProperties(owner), DependencyDependentFlags().SetOwnedBy()},
-	    /*subject = */ DependencySubject {GetLookupProperties(entry), DependencySubjectFlags().SetOwnership(),
-	                                      optional_idx()}};
-	CreateDependency(transaction, info);
 }
 
 static string FormatString(const MangledEntryName &mangled) {

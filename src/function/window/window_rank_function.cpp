@@ -1,3 +1,4 @@
+#include "duckdb/function/window_function_input.hpp"
 #include "duckdb/function/window/window_executor.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
 #include "duckdb/function/window/window_token_tree.hpp"
@@ -5,7 +6,7 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/function/window/ranking_functions.hpp"
 #include "duckdb/function/window_function.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 
 namespace duckdb {
 
@@ -233,7 +234,7 @@ void WindowRankExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 			auto peer_begin = FlatVector::GetData<const idx_t>(bounds.data[PEER_BEGIN]);
 			for (idx_t i = 0; i < count; ++i, ++row_idx) {
 				//	Clamp peer to the frame
-				const auto frame_peer_begin = MaxValue(frame_begin[i], peer_begin[i]);
+				const auto frame_peer_begin = MaxValue(frame_begin[i], MinValue(peer_begin[i], frame_end[i]));
 				rdata.WriteValue(UnsafeNumericCast<int64_t>((frame_peer_begin - frame_begin[i]) + 1));
 			}
 		}
@@ -457,7 +458,7 @@ void WindowPercentRankExecutor::GetData(ExecutionContext &context, DataChunk &ev
 			for (idx_t i = 0; i < count; ++i, ++row_idx) {
 				const auto begin = frame_begin[i];
 				const auto end = MaxValue(frame_end[i], begin);
-				const auto frame_peer_begin = MaxValue(begin, peer_begin[i]);
+				const auto frame_peer_begin = MaxValue(begin, MinValue(peer_begin[i], end));
 				lpeer.rank = (frame_peer_begin - begin) + 1;
 				rdata.WriteValue(PercentRank(begin, end, lpeer.rank));
 			}

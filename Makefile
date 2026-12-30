@@ -169,9 +169,6 @@ endif
 ifeq (${BUILD_BENCHMARK}, 1)
 	CMAKE_VARS:=${CMAKE_VARS} -DBUILD_BENCHMARKS=1
 endif
-ifeq (${BUILD_AUTOCOMPLETE}, 1)
-	BUILD_EXTENSIONS:=${BUILD_EXTENSIONS};autocomplete
-endif
 ifeq (${BUILD_ICU}, 1)
 	BUILD_EXTENSIONS:=${BUILD_EXTENSIONS};icu
 endif
@@ -339,12 +336,6 @@ ifeq (${DISABLE_POINTER_SALT}, 1)
 endif
 ifeq (${HASH_ZERO}, 1)
 	CMAKE_VARS:=${CMAKE_VARS} -DHASH_ZERO=1
-endif
-ifeq (${LATEST_STORAGE}, 1)
-	CMAKE_VARS:=${CMAKE_VARS} -DLATEST_STORAGE=1
-endif
-ifeq (${BLOCK_VERIFICATION}, 1)
-	CMAKE_VARS:=${CMAKE_VARS} -DBLOCK_VERIFICATION=1
 endif
 ifneq (${DISABLE_CPP_UNITTESTS}, )
 	CMAKE_VARS:=${CMAKE_VARS} -DENABLE_UNITTEST_CPP_TESTS=0
@@ -1080,4 +1071,4 @@ cleanup-vcpkg:
 	rm -rf vcpkg
 
 test-utils:
-	make release EXTENSION_CONFIGS='.github/config/extensions/httpfs.cmake;.github/config/extensions/test-utils.cmake;.github/config/extensions/inet.cmake' STATICALLY_LINK_EXTENSIONS='core_functions;parquet;json;icu;tpcds;tpch;autocomplete;httpfs;inet;test_utils' DUCKDB_EXTENSIONS='tpcds;icu;autocomplete;tpch;json'
+	make release EXTENSION_CONFIGS='.github/config/extensions/httpfs.cmake;.github/config/extensions/test-utils.cmake;.github/config/extensions/inet.cmake' STATICALLY_LINK_EXTENSIONS='core_functions;parquet;json;icu;tpcds;tpch;httpfs;inet;test_utils' DUCKDB_EXTENSIONS='tpcds;icu;tpch;json'

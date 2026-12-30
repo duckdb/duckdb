@@ -15,7 +15,9 @@ SeqSetIncrement <- 'INCREMENT' 'BY'? Expression
 SeqSetMinMax <- SeqMinOrMax Expression
 SeqNoMinMax <- 'NO' SeqMinOrMax
 SeqStartWith <- 'START' 'WITH'? Expression
-SeqOwnedBy <- 'OWNED' 'BY' QualifiedName
+SeqOwnedBy <- 'OWNED' 'BY' QualifiedOwnerName
+QualifiedOwnerName <- CatalogReservedSchemaIdentifier / SchemaReservedIdentifier / UnqualifiedOwnerName
+UnqualifiedOwnerName <- Identifier
 
 SeqMinOrMax <- MinValue / MaxValue
 MinValue <- 'MINVALUE'

@@ -14,22 +14,22 @@ INSERT INTO test VALUES (1, 1);
 statement ok
 ALTER TABLE test ADD PRIMARY KEY (j);
 
-statement ok
-INSERT INTO test VALUES (2, 1);
-
 # Throw a constraint violation on the transaction-local storage.
 
 statement error
-COMMIT
+INSERT INTO test VALUES (2, 1);
 ----
-<REGEX>:TransactionContext Error.*Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "1".*
+<REGEX>:.*Constraint Error.*duplicate key "1".*
+
+statement ok
+ROLLBACK
 
 # Inserting duplicate values must work after rolling back.
 
 statement ok
 INSERT INTO test VALUES (1, 1), (2, 1), (2, NULL);
 
-# Invalidate the transaction with a constraint violation.
+# Invalidate the transaction with a constraint violation among the rows written before the key.
 
 statement ok
 CREATE TABLE other (i INTEGER, j INTEGER);
@@ -40,15 +40,18 @@ BEGIN TRANSACTION
 statement ok
 INSERT INTO other VALUES (1, 1), (2, 1);
 
-statement ok
-ALTER TABLE other ADD PRIMARY KEY (j);
-
 statement error
-COMMIT
+ALTER TABLE other ADD PRIMARY KEY (j);
 ----
-<REGEX>:TransactionContext Error.*Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "1".*
+<REGEX>:.*Constraint Error.*duplicate key "1".*
+
+statement ok
+ROLLBACK
 
 # Inserting duplicate values must work after rolling back.
 
 statement ok
 INSERT INTO test VALUES (1, 1), (2, 1), (2, NULL);
+
+statement ok
+INSERT INTO other VALUES (1, 1), (2, 1);

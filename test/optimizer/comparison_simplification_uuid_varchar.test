@@ -1,0 +1,151 @@
+# name: test/optimizer/comparison_simplification_uuid_varchar.test
+# description: Range comparisons of a UUID cast to uncollated VARCHAR drop the cast for canonical lowercase UUID constants
+# group: [optimizer]
+
+statement ok
+CREATE TABLE u AS SELECT * FROM (VALUES
+	('00000000-0000-0000-0000-000000000000'::UUID),
+	('00000000-0000-0000-0000-000000000009'::UUID),
+	('00000000-0000-0000-0000-0000000000a0'::UUID),
+	('00000000-0000-0000-0000-0000000000a5'::UUID),
+	('7fffffff-ffff-ffff-ffff-ffffffffffff'::UUID),
+	('80000000-0000-0000-0000-000000000000'::UUID),
+	('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::UUID),
+	('ffffffff-ffff-ffff-ffff-ffffffffffff'::UUID),
+	(NULL::UUID)
+) v(u);
+
+# canonical lowercase UUID constants drop the cast and push the filter into the scan
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u WHERE u::VARCHAR >= '80000000-0000-0000-0000-000000000000';
+----
+analyzed_plan	<REGEX>:.*Filters:.*u >= '80000000-0000-0000-0000-000000000000'::UUID.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u WHERE u::VARCHAR >= '80000000-0000-0000-0000-000000000000';
+----
+analyzed_plan	<!REGEX>:.*CAST.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u WHERE u::VARCHAR < '80000000-0000-0000-0000-000000000000';
+----
+analyzed_plan	<!REGEX>:.*CAST.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u WHERE '80000000-0000-0000-0000-000000000000' <= u::VARCHAR;
+----
+analyzed_plan	<!REGEX>:.*CAST.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u WHERE TRY_CAST(u AS VARCHAR) > '7fffffff-ffff-ffff-ffff-ffffffffffff';
+----
+analyzed_plan	<!REGEX>:.*CAST.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u
+WHERE u::VARCHAR >= '00000000-0000-0000-0000-0000000000a0' AND u::VARCHAR <= '80000000-0000-0000-0000-000000000000';
+----
+analyzed_plan	<!REGEX>:.*CAST.*
+
+# correctness across the signed INT128 boundary (7fff... / 8000...), endpoints, and NULLs
+query IIIIIIIII
+SELECT
+	count(*) FILTER (WHERE u::VARCHAR < '80000000-0000-0000-0000-000000000000'),
+	count(*) FILTER (WHERE u::VARCHAR <= '80000000-0000-0000-0000-000000000000'),
+	count(*) FILTER (WHERE u::VARCHAR > '80000000-0000-0000-0000-000000000000'),
+	count(*) FILTER (WHERE u::VARCHAR >= '80000000-0000-0000-0000-000000000000'),
+	count(*) FILTER (WHERE '7fffffff-ffff-ffff-ffff-ffffffffffff' < u::VARCHAR),
+	count(*) FILTER (WHERE '7fffffff-ffff-ffff-ffff-ffffffffffff' >= u::VARCHAR),
+	count(*) FILTER (WHERE u::VARCHAR >= '00000000-0000-0000-0000-000000000000'),
+	count(*) FILTER (WHERE u::VARCHAR > 'ffffffff-ffff-ffff-ffff-ffffffffffff'),
+	count(*) FILTER (WHERE TRY_CAST(u AS VARCHAR) <= '00000000-0000-0000-0000-0000000000a0')
+FROM u;
+----
+5	6	2	3	3	5	8	0	3
+
+# pushed-down range filter in WHERE
+query I
+SELECT u FROM u
+WHERE u::VARCHAR >= '00000000-0000-0000-0000-0000000000a0' AND u::VARCHAR <= '80000000-0000-0000-0000-000000000000'
+ORDER BY u;
+----
+00000000-0000-0000-0000-0000000000a0
+00000000-0000-0000-0000-0000000000a5
+7fffffff-ffff-ffff-ffff-ffffffffffff
+80000000-0000-0000-0000-000000000000
+
+# non-canonical UUID strings (uppercase hex, prefixes, braces, hyphenless) must keep the cast
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u WHERE u::VARCHAR < '00000000-0000-0000-0000-0000000000A5';
+----
+analyzed_plan	<REGEX>:.*CAST.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u WHERE u::VARCHAR >= 'a';
+----
+analyzed_plan	<REGEX>:.*CAST.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u WHERE u::VARCHAR < '{80000000-0000-0000-0000-000000000000}';
+----
+analyzed_plan	<REGEX>:.*CAST.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u WHERE u::VARCHAR < '000000000000000000000000000000a5';
+----
+analyzed_plan	<REGEX>:.*CAST.*
+
+# uppercase hex parses to the lowercase UUID, but ASCII 'A' < 'a' so ...00a0 is NOT < ...00A5
+query IIIIII
+SELECT
+	count(*) FILTER (WHERE u::VARCHAR < '00000000-0000-0000-0000-0000000000A5'),
+	count(*) FILTER (WHERE u::VARCHAR <= '00000000-0000-0000-0000-0000000000A5'),
+	count(*) FILTER (WHERE u::VARCHAR > '00000000-0000-0000-0000-0000000000A5'),
+	count(*) FILTER (WHERE u::VARCHAR >= '00000000-0000-0000-0000-0000000000A5'),
+	count(*) FILTER (WHERE '00000000-0000-0000-0000-0000000000A5' < u::VARCHAR),
+	count(*) FILTER (WHERE '00000000-0000-0000-0000-0000000000A5' >= u::VARCHAR)
+FROM u;
+----
+2	2	6	6	6	2
+
+query III
+SELECT
+	count(*) FILTER (WHERE u::VARCHAR >= 'a'),
+	count(*) FILTER (WHERE u::VARCHAR < '{80000000-0000-0000-0000-000000000000}'),
+	count(*) FILTER (WHERE u::VARCHAR < '000000000000000000000000000000a5')
+FROM u;
+----
+2	8	4
+
+# collated VARCHAR (explicit and default_collation) must keep the cast
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u WHERE u::VARCHAR COLLATE nocase >= '80000000-0000-0000-0000-000000000000';
+----
+analyzed_plan	<REGEX>:.*CAST.*
+
+query II
+SELECT
+	count(*) FILTER (WHERE u::VARCHAR COLLATE nocase < '00000000-0000-0000-0000-0000000000A5'),
+	count(*) FILTER (WHERE u::VARCHAR COLLATE nocase >= '00000000-0000-0000-0000-0000000000A5')
+FROM u;
+----
+3	5
+
+statement ok
+SET default_collation = 'nocase';
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u WHERE u::VARCHAR >= '80000000-0000-0000-0000-000000000000';
+----
+analyzed_plan	<REGEX>:.*CAST.*
+
+query II
+SELECT
+	count(*) FILTER (WHERE u::VARCHAR < '00000000-0000-0000-0000-0000000000A5'),
+	count(*) FILTER (WHERE u::VARCHAR >= '00000000-0000-0000-0000-0000000000A5')
+FROM u;
+----
+3	5
+
+statement ok
+RESET default_collation;

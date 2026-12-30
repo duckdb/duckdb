@@ -234,3 +234,63 @@ query TTT
 SELECT DISTINCT typeof(m), typeof(m2), typeof(c) FROM p.s.t
 ----
 ENUM('nested')	ENUM('nested')	ENUM('nested')
+
+# nested schemas of the same name in different parent schemas are different paths
+statement ok
+CREATE SCHEMA p2;
+
+statement ok
+CREATE SCHEMA p2.s;
+
+statement ok
+CREATE VIEW p.s.v_const AS SELECT 1 AS x;
+
+statement ok
+CREATE VIEW p2.s.v_const AS SELECT 2 AS x;
+
+statement ok
+SET schema = 'p.s';
+
+statement ok
+PREPARE q_parent AS SELECT x FROM v_const;
+
+statement ok
+SET schema = 'p2.s';
+
+query I
+EXECUTE q_parent;
+----
+2
+
+# nested schema x.y of the default database and schema y of database x render the same
+statement ok
+CREATE SCHEMA x;
+
+statement ok
+CREATE SCHEMA x.y;
+
+statement ok
+CREATE VIEW x.y.v AS SELECT 1 AS i;
+
+statement ok
+SET schema = 'x.y';
+
+statement ok
+PREPARE q_nested AS SELECT i FROM v;
+
+statement ok
+ATTACH ':memory:' AS x;
+
+statement ok
+CREATE SCHEMA x.y;
+
+statement ok
+CREATE VIEW x.y.v AS SELECT 2 AS i;
+
+statement ok
+SET schema = 'x.y';
+
+query I
+EXECUTE q_nested;
+----
+2

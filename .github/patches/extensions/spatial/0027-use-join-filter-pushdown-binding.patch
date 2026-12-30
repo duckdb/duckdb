@@ -1,0 +1,15 @@
+diff --git a/src/spatial/operators/spatial_join_optimizer.cpp b/src/spatial/operators/spatial_join_optimizer.cpp
+index 90986a9..d3d690e 100644
+--- a/src/spatial/operators/spatial_join_optimizer.cpp
++++ b/src/spatial/operators/spatial_join_optimizer.cpp
+@@ -183,8 +183,8 @@ static void SetupFilterPushdown(LogicalSpatialJoin &join) {
+ 	}
+ 
+ 	// Reuse the core traversal to find the LogicalGet(s) the probe column maps to (through projections, filters, etc.)
+-	vector<JoinFilterPushdownColumn> columns;
+-	JoinFilterPushdownColumn column;
++	vector<JoinFilterPushdownBinding> columns;
++	JoinFilterPushdownBinding column;
+ 	column.probe_column_index = probe_binding;
+ 	columns.push_back(std::move(column));
+ 

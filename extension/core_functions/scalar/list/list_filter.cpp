@@ -1,3 +1,5 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "core_functions/scalar/list_functions.hpp"
 
 #include "duckdb/function/lambda_functions.hpp"
@@ -40,7 +42,7 @@ static LogicalType ListFilterBindLambda(ClientContext &context, const vector<Log
 
 ScalarFunction ListFilterFun::GetFunction() {
 	ScalarFunction fun({}, LogicalType::LIST(LogicalType::ANY), LambdaFunctions::ListFilterFunction, ListFilterBind,
-	                   nullptr, nullptr);
+	                   LambdaFunctions::ListLambdaStats);
 	fun.GetSignature()
 	    .AddParameter("list", LogicalType::LIST(LogicalType::ANY))
 	    .AddParameter("lambda", LogicalType::LAMBDA);

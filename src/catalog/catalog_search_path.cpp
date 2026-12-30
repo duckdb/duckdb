@@ -1,4 +1,5 @@
 #include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/default/default_schemas.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
@@ -64,6 +65,11 @@ string CatalogSearchEntry::WriteOptionallyQuoted(const Identifier &input) {
 		}
 	}
 	return name;
+}
+
+bool CatalogSearchEntry::operator==(const CatalogSearchEntry &other) const {
+	return catalog == other.catalog && schema == other.schema &&
+	       default_schema_precedence == other.default_schema_precedence && parent_schemas == other.parent_schemas;
 }
 
 string CatalogSearchEntry::ListToString(const vector<CatalogSearchEntry> &input) {

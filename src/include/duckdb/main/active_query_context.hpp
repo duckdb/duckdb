@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/enums/result_lifetime.hpp"
 #include "duckdb/common/progress_bar/progress_bar.hpp"
@@ -55,6 +56,8 @@ public:
 	bool outside_local_transaction = false;
 	//! Whether the registered states saw the begin of the running statement and not yet its end
 	bool statement_began = false;
+	//! The writes of the statement that is running, which stay in the transaction when the statement fails
+	atomic<idx_t> writes {0};
 
 public:
 	void SetOpenResult(BaseQueryResult &result) {

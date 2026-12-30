@@ -8,7 +8,8 @@
 
 #pragma once
 
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 #include "duckdb/common/arrow/arrow_wrapper.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -17,6 +18,7 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/function/built_in_functions.hpp"
 #include "duckdb/function/table/arrow/arrow_duck_schema.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "catch.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/vector.hpp"
@@ -40,11 +41,13 @@ TEST_CASE("Sealing an oversized bloom filter folds it without losing membership"
 
 	BloomFilter filter;
 	filter.Initialize(context, ESTIMATED_COUNT);
+	const auto initial_bitmap_size = filter.GetBitmapSize();
 	InsertKeyRange(filter, 0, ACTUAL_COUNT);
 	filter.Seal(context);
 
 	REQUIRE(filter.IsSealed());
 	REQUIRE(filter.IsUseful());
+	REQUIRE(filter.GetBitmapSize() < initial_bitmap_size);
 
 	// a bloom filter can produce false positives but never false negatives
 	REQUIRE(CountKeyRange(filter, 0, ACTUAL_COUNT) == ACTUAL_COUNT);

@@ -1,9 +1,23 @@
 [
     {
         "name": "histogram",
-        "parameters": "arg,bins",
-        "description": "Returns a LIST of STRUCTs with the fields bucket and count.",
-        "example": "histogram(A)",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "arg"}
+                ],
+                "description": "Returns a MAP with each distinct value of `arg` and the number of times it occurs.",
+                "example": "histogram(l_shipmode)"
+            },
+            {
+                "parameters": [
+                    {"name": "arg"},
+                    {"name": "bins"}
+                ],
+                "description": "Returns a MAP with the number of values of `arg` per bin: each value is counted in the smallest of the `bins` it does not exceed; values above every bin are counted in an extra bin if the type has one (see `is_histogram_other_bin`).",
+                "example": "histogram(p_size, [10, 20, 30, 40])"
+            }
+        ],
         "type": "aggregate_function_set",
         "extra_functions": ["static AggregateFunction GetHistogramUnorderedMap(LogicalType &type);", "static AggregateFunction BinnedHistogramFunction();"]
     },
@@ -11,14 +25,14 @@
         "name": "histogram_exact",
         "parameters": "arg,bins",
         "description": "Returns a LIST of STRUCTs with the fields bucket and count matching the buckets exactly.",
-        "example": "histogram_exact(A, [0, 1, 2])",
+        "example": "histogram_exact(l_returnflag, ['A', 'N', 'R'])",
         "type": "aggregate_function"
     },
     {
         "name": "list",
         "parameters": "arg",
         "description": "Returns a LIST containing all the values of a column.",
-        "example": "list(A)",
+        "example": "list(n_name)",
         "type": "aggregate_function",
         "aliases": ["array_agg"]
     }

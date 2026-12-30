@@ -273,6 +273,9 @@ def generate_subclass_equals(entry):
         lines.append(f'\tauto &other_p = other.Cast<{class_name}>();')
         for member in comparable:
             lines.extend(generate_member_comparison(member, indent='\t'))
+    if class_name == 'FunctionExpression':
+        # a call inlined from the catalog binds differently from the same call in the query
+        lines.extend(['\tif (catalog_owned != other_p.catalog_owned) {', '\t\treturn false;', '\t}'])
     lines.append('\treturn true;')
     lines.append('}')
     return lines
@@ -380,6 +383,8 @@ def generate_subclass_copy(entry):
 
     if class_name == 'FunctionExpression' or class_name == 'WindowExpression':
         lines.append('\tcopy->is_legacy_function_call = is_legacy_function_call;')
+    if class_name == 'FunctionExpression':
+        lines.append('\tcopy->catalog_owned = catalog_owned;')
 
     for member in entry.get('members', []):
         if member_should_be_copied(member):

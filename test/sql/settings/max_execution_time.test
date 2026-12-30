@@ -154,7 +154,7 @@ statement ok
 SET max_execution_time=50
 
 statement error
-SELECT DISTINCT i FROM range(50000000) t(i)
+SELECT DISTINCT i % 25000000 FROM range(50000000) t(i)
 ----
 Query exceeded maximum execution time
 
@@ -217,6 +217,18 @@ query I
 SELECT 42;
 ----
 42
+
+statement ok
+SET max_execution_time=0;
+
+# a COMMIT doesn't disable the deadline of the statements after it in the same query string
+statement ok
+SET max_execution_time=500;
+
+statement error
+BEGIN; COMMIT; SELECT sleep_ms(3000);
+----
+Query exceeded maximum execution time
 
 statement ok
 SET max_execution_time=0;

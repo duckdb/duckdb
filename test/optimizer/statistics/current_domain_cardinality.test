@@ -86,8 +86,7 @@ ANALYZE current_domain_union_left;
 statement ok
 ANALYZE current_domain_union_right;
 
-# Set-operation domains combine by ordinal. Unknown arm overlap uses the largest
-# arm domain, without establishing that the inputs are disjoint.
+# The two integral ranges are disjoint. Grouping sees all twenty distinct keys.
 query II
 EXPLAIN SELECT k, count(*)
 FROM (
@@ -97,7 +96,43 @@ FROM (
 ) unioned
 GROUP BY k;
 ----
-physical_plan	<REGEX>:(?s).*PERFECT_HASH_GROUP_BY[^~]*~10 rows.*
+physical_plan	<REGEX>:(?s).*PERFECT_HASH_GROUP_BY[^~]*~20 rows.*
+
+# A UNION with disjoint arms in arbitrary order adds each distinct count.
+statement ok
+CREATE TABLE current_domain_union_third AS SELECT (range + 30)::INTEGER k FROM range(10);
+
+statement ok
+ANALYZE current_domain_union_third;
+
+query II
+EXPLAIN SELECT k, count(*) FROM (
+	FROM current_domain_union_right UNION ALL FROM current_domain_union_third UNION ALL FROM current_domain_union_left
+) u GROUP BY k;
+----
+physical_plan	<REGEX>:(?s).*PERFECT_HASH_GROUP_BY[^~]*~30 rows.*
+
+# A sparse arm spanning two disjoint populations preserves their distinct values.
+statement ok
+CREATE TABLE current_domain_union_bridge AS SELECT * FROM (VALUES (0), (18)) t(k);
+
+statement ok
+ANALYZE current_domain_union_bridge;
+
+query II
+EXPLAIN SELECT k, count(*) FROM (
+	FROM current_domain_union_left UNION ALL FROM current_domain_union_bridge UNION ALL FROM current_domain_union_right
+) u GROUP BY k;
+----
+physical_plan	<REGEX>:(?s).*PERFECT_HASH_GROUP_BY[^~]*~20 rows.*
+
+# Of two overlapping arms, the one with more distinct values can be combined with the third.
+query II
+EXPLAIN SELECT k, count(*) FROM (
+	FROM current_domain_union_bridge UNION ALL FROM current_domain_union_right UNION ALL FROM current_domain_union_third
+) u GROUP BY k;
+----
+physical_plan	<REGEX>:(?s).*PERFECT_HASH_GROUP_BY[^~]*~20 rows.*
 
 # Volatile zero-argument expressions are not constant singleton domains.
 statement ok

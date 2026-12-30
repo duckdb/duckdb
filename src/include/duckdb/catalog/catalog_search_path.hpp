@@ -55,6 +55,7 @@ public:
 	string SchemaToString() const;
 
 	string ToString() const;
+	bool operator==(const CatalogSearchEntry &other) const;
 	static string ListToString(const vector<CatalogSearchEntry> &input);
 	static CatalogSearchEntry Parse(const string &input);
 	static vector<CatalogSearchEntry> ParseList(const string &input);
@@ -90,6 +91,10 @@ public:
 		return set_paths;
 	}
 	DUCKDB_API const CatalogSearchEntry &GetDefault() const;
+	//! All paths in search order, including the ones that are always searched
+	const vector<CatalogSearchEntry> &GetPaths() const {
+		return paths;
+	}
 	//! FIXME: this method is deprecated
 	DUCKDB_API Identifier GetDefaultSchema(const Identifier &catalog) const;
 	//! Returns nullopt if the catalog exists but has no default schema

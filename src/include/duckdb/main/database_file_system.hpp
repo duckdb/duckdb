@@ -10,6 +10,7 @@
 
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/database.hpp"

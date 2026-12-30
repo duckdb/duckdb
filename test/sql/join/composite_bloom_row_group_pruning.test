@@ -52,10 +52,10 @@ statement ok
 PRAGMA disable_profiling;
 
 # The optimizer installs this runtime filter. Plans restored by the serializer lack it, and
-# in the hash-collision build every tuple hits the bitmap. Otherwise we read 48 probe groups and one build group.
+# in the hash-collision build every tuple hits the bitmap. Otherwise we read 32 probe groups and one build group.
 query I
 SELECT current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer')
-    OR hash(1)=hash(2) OR regexp_extract(content, '"total_row_groups_scanned": ([0-9]+)', 1)='49'
+    OR hash(1)=hash(2) OR regexp_extract(content, '"total_row_groups_scanned": ([0-9]+)', 1)='33'
 FROM read_text('{TEST_DIR}/composite_bloom_groups.json');
 ----
 true

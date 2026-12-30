@@ -17,7 +17,7 @@ ORDER BY id;
 33	3	3	1.584963
 44	0	0	0.0
 
-# Existing NULL-on-empty and count semantics must remain unchanged.
+# countif counts (0 on empty input) while sum keeps its NULL-on-empty semantics.
 query III
 WITH outer_t(k) AS (VALUES (1), (2)),
      inner_t(k, v) AS (VALUES (1, 10))
@@ -28,7 +28,7 @@ FROM outer_t
 ORDER BY k;
 ----
 1	1	10
-2	NULL	NULL
+2	0	NULL
 
 # State-export aggregates retain their bound state type and empty result.
 query II

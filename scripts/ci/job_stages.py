@@ -174,7 +174,8 @@ def configure_extension_groups(
     for group in groups:
         config = {"config": f"duckdb/.github/config/{EXTENSION_GROUP_CONFIGS[group]}"}
         if group in MAIN_EXTENSION_GROUPS:
-            config.update(extra_toolchains="unixodbc;parser_tools", opt_in_archs=opt_in_archs, toolchain="main")
+            extra_toolchains = "parser_tools" if group == "core" else "unixodbc;parser_tools"
+            config.update(extra_toolchains=extra_toolchains, opt_in_archs=opt_in_archs, toolchain="main")
             if group not in expanded_groups:
                 config.update(default_exclude_archs=LINUX_AMD64_ONLY_EXCLUDE_ARCHS, opt_in_archs="")
         else:
@@ -269,7 +270,6 @@ def compatibility_release_config(*, runner: str, arch: str, optimized_release: b
         "extension_config": "linux_release_extensions.cmake" if is_amd64 else "bundled_extensions.cmake",
         "vcpkg_cache_suffix": "" if is_amd64 else "linux-cli-arm64-glibc",
         "build_jemalloc": "1",
-        "use_ccache": True,
         "ccache_key": f"linux-cli-{arch}-glibc",
         "save_vcpkg_cache": True,
         "lto": "",
@@ -297,14 +297,11 @@ def optimized_release_config(*, runner: str, arch: str) -> dict[str, object]:
         "extension_config": "linux_release_extensions.cmake" if is_amd64 else "bundled_extensions.cmake",
         "vcpkg_cache_suffix": "" if is_amd64 else "linux-cli-arm64-glibc",
         "build_jemalloc": "1",
-        "use_ccache": False,
-        "ccache_key": "",
+        "ccache_key": f"linux-cli-thinlto-{arch}-glibc",
         "save_vcpkg_cache": False,
         "lto": "thin",
         "lto_jobs": "8",
-        "extra_cmake_variables": (
-            "-DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER= " "-DNATIVE_LTO_STATIC_LIBRARIES=1"
-        ),
+        "extra_cmake_variables": "-DNATIVE_LTO_STATIC_LIBRARIES=1",
         "is_compatibility_build": False,
         "is_canonical_build": True,
         "publish_static": True,

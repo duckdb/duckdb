@@ -191,6 +191,8 @@ struct JSONReaderScanState {
 	idx_t prev_buffer_remainder = 0;
 	idx_t prev_buffer_offset = 0;
 	idx_t lines_or_objects_in_buffer = 0;
+	//! Size of the last array value while its following delimiter is pending
+	optional_idx pending_array_value_size;
 	//! Whether this is the first time scanning this buffer
 	bool is_first_scan = false;
 	//! Whether this is the last batch of the file
@@ -266,6 +268,8 @@ public:
 	               const idx_t remaining);
 	bool ParseNextChunk(JSONReaderScanState &scan_state);
 	idx_t Scan(JSONReaderScanState &scan_state);
+	//! Whether unread input remains after the last scanned batch, without parsing any further rows
+	bool HasMoreInput(JSONReaderScanState &scan_state);
 	bool ReadNextBuffer(JSONReaderScanState &scan_state);
 	bool PrepareBufferForRead(JSONReaderScanState &scan_state);
 

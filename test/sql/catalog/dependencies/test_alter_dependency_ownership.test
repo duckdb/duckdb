@@ -536,3 +536,52 @@ statement error
 SELECT nextval('sequence4');
 ----
 Catalog Error: Sequence with name sequence4 does not exist!
+
+##TEST: In-place ALTERs preserve ownership and incoming edges while updating outgoing dependencies
+statement ok
+CREATE SEQUENCE sequence1;
+
+statement ok
+CREATE SEQUENCE sequence2;
+
+statement ok
+CREATE TABLE tablename (id integer PRIMARY KEY, colname integer DEFAULT nextval('sequence2'));
+
+statement ok
+ALTER SEQUENCE sequence1 OWNED BY tablename;
+
+statement ok
+CREATE TABLE child_table (pid integer, FOREIGN KEY (pid) REFERENCES tablename(id));
+
+statement ok
+COMMENT ON TABLE tablename IS 'owned table';
+
+statement ok
+COMMENT ON COLUMN tablename.colname IS 'owned col';
+
+statement ok
+ALTER TABLE tablename ALTER COLUMN colname DROP DEFAULT;
+
+statement ok
+DROP SEQUENCE sequence2;
+
+statement error
+DROP SEQUENCE sequence1;
+----
+table "tablename" depends on sequence "sequence1".
+
+statement error
+ALTER TABLE tablename RENAME TO other_tablename;
+----
+Cannot alter entry "tablename" because there are entries that depend on it.
+
+statement ok
+DROP TABLE child_table;
+
+statement ok
+DROP TABLE tablename;
+
+statement error
+SELECT nextval('sequence1');
+----
+Catalog Error: Sequence with name sequence1 does not exist!

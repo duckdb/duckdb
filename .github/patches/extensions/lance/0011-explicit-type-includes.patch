@@ -1,0 +1,27 @@
+diff --git a/src/lance_index.cpp b/src/lance_index.cpp
+--- a/src/lance_index.cpp
++++ b/src/lance_index.cpp
+@@ -1,4 +1,5 @@
+ #include "duckdb/execution/physical_plan_generator.hpp"
++#include "duckdb/execution/index/index_type_set.hpp"
+ #include "lance_parser.hpp"
+ #include "duckdb.hpp"
+ #include "duckdb/catalog/catalog.hpp"
+diff --git a/src/lance_resolver.cpp b/src/lance_resolver.cpp
+--- a/src/lance_resolver.cpp
++++ b/src/lance_resolver.cpp
+@@ -1,4 +1,5 @@
+ #include "lance_resolver.hpp"
++#include "duckdb/common/exception/binder_exception.hpp"
+
+ #include "duckdb/catalog/catalog.hpp"
+ #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+diff --git a/src/lance_storage.cpp b/src/lance_storage.cpp
+--- a/src/lance_storage.cpp
++++ b/src/lance_storage.cpp
+@@ -1,4 +1,5 @@
+ #include "duckdb/storage/storage_extension.hpp"
++#include "duckdb/catalog/similar_catalog_entry.hpp"
+
+ #include "duckdb/catalog/catalog.hpp"
+ #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"

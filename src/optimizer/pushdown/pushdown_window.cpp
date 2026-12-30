@@ -196,6 +196,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownWindow(unique_ptr<LogicalOpe
 			return FinishPushdown(std::move(op));
 		}
 		column_binding_set_t partition_bindings;
+		expression_set_t partition_funcs;
 		// 2. Get the binding information of the partitions of the window expression
 		for (auto &partition_expr : partitions) {
 			switch (partition_expr->GetExpressionType()) {
@@ -212,7 +213,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownWindow(unique_ptr<LogicalOpe
 				if (partition_expr->IsConsistent()) {
 					auto &partition_func = partition_expr->Cast<BoundFunctionExpression>();
 					auto &children = partition_func.GetChildren();
-					if (children.size() == 1) {
+					// Count each function once per window (insert().second is true only on a new insert).
+					if (children.size() == 1 && partition_funcs.insert(partition_func).second) {
 						window_partition_funcs[partition_func]++;
 					}
 				}

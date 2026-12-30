@@ -9,7 +9,7 @@
 #pragma once
 
 #include "duckdb/parser/parsed_data/create_function_info.hpp"
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/window_function_set.hpp"
 
 namespace duckdb {
 

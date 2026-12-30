@@ -11,7 +11,7 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/window_function_decl.hpp"
 
 namespace duckdb {
 
@@ -19,7 +19,7 @@ struct RowNumberFun {
 	static constexpr const char *Name = "row_number";
 	static constexpr const char *Parameters = "";
 	static constexpr const char *Description = "The row number in a window partition";
-	static constexpr const char *Example = "ROW_NUMBER() OVER (PARTITION BY client ORDER BY date)";
+	static constexpr const char *Example = "row_number() OVER (PARTITION BY o_custkey ORDER BY o_orderdate)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();
@@ -29,7 +29,7 @@ struct NtileFun {
 	static constexpr const char *Name = "ntile";
 	static constexpr const char *Parameters = "num_buckets";
 	static constexpr const char *Description = "The row bucket in a window partition for a given bucket count";
-	static constexpr const char *Example = "NTILE(12) OVER (PARTITION BY client ORDER BY month)";
+	static constexpr const char *Example = "ntile(4) OVER (ORDER BY c_acctbal)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();

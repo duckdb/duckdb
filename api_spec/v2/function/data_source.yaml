@@ -9,8 +9,7 @@ handles:
       operator source it sets up the state of the scan, hands out the work to the scanning threads, and produces the
       batches of rows, without knowing how the call that scans it was bound. It is configured with the setter functions
       (e.g. `[[data_source_set_exec_callback]]`), and made the scan of a table function with
-      `[[table_function_set_data_source]]`, which any number of table functions can do. The COPY FROM side of a copy
-      function scans with a data source in the same way (`copy_from_set_data_source`).
+      `[[table_function_set_data_source]]`, which any number of table functions can do.
 
       The callbacks of a data source run when a scan executes, and receive the handles of the scan (e.g.
       `[[data_source_exec_info]]`). The "bind data" they can read is the bind data of the call or statement that scans

@@ -68,9 +68,6 @@
 #include "shell_progress_bar.hpp"
 #include "shell_prompt.hpp"
 #include "highlighting.hpp"
-#ifdef SHELL_INLINE_AUTOCOMPLETE
-#include "autocomplete_extension.hpp"
-#endif
 #include "shell_extension.hpp"
 #include <ctype.h>
 #include <algorithm>
@@ -666,7 +663,6 @@ static int hexDigitValue(char c) {
 ** Interpret zArg as an integer value, possibly with suffixes.
 */
 int64_t ShellState::StringToInt(const string &arg) {
-	int64_t v = 0;
 	static const struct {
 		const char *zSuffix;
 		int iMult;
@@ -684,26 +680,39 @@ int64_t ShellState::StringToInt(const string &arg) {
 	} else if (zArg[0] == '+') {
 		zArg++;
 	}
+	// the magnitude, which also holds that of the minimum of int64_t
+	uint64_t magnitude = 0;
+	const uint64_t limit =
+	    isNeg ? uint64_t(duckdb::NumericLimits<int64_t>::Maximum()) + 1 : duckdb::NumericLimits<int64_t>::Maximum();
+	auto append_digit = [&](uint64_t base, uint64_t digit) {
+		if (magnitude > (limit - digit) / base) {
+			throw duckdb::InvalidInputException("The number \"%s\" is out of range", arg);
+		}
+		magnitude = magnitude * base + digit;
+	};
 	if (zArg[0] == '0' && zArg[1] == 'x') {
 		int x;
 		zArg += 2;
 		while ((x = hexDigitValue(zArg[0])) >= 0) {
-			v = (v << 4) + x;
+			append_digit(16, uint64_t(x));
 			zArg++;
 		}
 	} else {
 		while (IsDigit(zArg[0])) {
-			v = v * 10 + zArg[0] - '0';
+			append_digit(10, uint64_t(zArg[0] - '0'));
 			zArg++;
 		}
 	}
 	for (i = 0; i < ArraySize(aMult); i++) {
 		if (StringUtil::CIEquals(aMult[i].zSuffix, zArg)) {
-			v *= aMult[i].iMult;
+			append_digit(uint64_t(aMult[i].iMult), 0);
 			break;
 		}
 	}
-	return isNeg ? -v : v;
+	if (isNeg) {
+		return magnitude == limit ? duckdb::NumericLimits<int64_t>::Minimum() : -int64_t(magnitude);
+	}
+	return int64_t(magnitude);
 }
 
 string ShellState::ModeToString(RenderMode mode) {
@@ -1344,9 +1353,6 @@ void ShellState::OpenDB(ShellOpenFlags flags) {
 			// no terminal to draw a progress bar on - print periodic progress lines to stderr instead
 			client_config.display_create_func = CreateAgentProgressBar;
 		}
-#ifdef SHELL_INLINE_AUTOCOMPLETE
-		db->LoadStaticExtension<duckdb::AutocompleteExtension>();
-#endif
 		db->LoadStaticExtension<duckdb::ShellExtension>();
 		// bare expressions / table names as statements - only in the CLI, so it is opt-in grammar
 		// appended rather than SET, so grammar extensions that activated themselves on this connection stay active
@@ -2510,12 +2516,13 @@ MetadataResult ShellState::DisplayManual(const vector<string> &args) {
 
 	// each part is used directly as a case-insensitive LIKE pattern: a plain word matches exactly,
 	// while wildcards ("%abs") are honored. A pattern may resolve to several distinct functions - each
-	// is rendered as its own manual entry
+	// is rendered as its own manual entry. Copy functions (COPY ... (FORMAT x)) have no SQL signature to
+	// document and are left out
 	auto prepared = con.Prepare(R"(
 SELECT function_name, function_type, return_type, parameters, parameter_types, varargs, description, examples,
        database_name, schema_name
 FROM duckdb_functions()
-WHERE database_name ILIKE ? AND schema_name ILIKE ? AND function_name ILIKE ?
+WHERE database_name ILIKE ? AND schema_name ILIKE ? AND function_name ILIKE ? AND function_type <> 'copy'
 ORDER BY function_name, function_type, database_name, schema_name, length(parameter_types), parameter_types)");
 	if (prepared->HasError()) {
 		PrintDatabaseError(prepared->GetError());
@@ -2551,7 +2558,7 @@ ORDER BY function_name, function_type, database_name, schema_name, length(parame
 SELECT name FROM (
   SELECT min(function_name) AS name, max(jaro_winkler_similarity(lower(function_name), lower(?))) AS score
   FROM duckdb_functions()
-  WHERE database_name ILIKE ? AND schema_name ILIKE ?
+  WHERE database_name ILIKE ? AND schema_name ILIKE ? AND function_type <> 'copy'
   GROUP BY lower(function_name)
 )
 WHERE score >= 0.7
@@ -2796,6 +2803,7 @@ MetadataResult ShellState::ToggleTimer(ShellState &state, const vector<string> &
 	if (args.size() < 2 || args.size() > 3) {
 		return MetadataResult::PRINT_USAGE;
 	}
+	auto enable_timer = state.StringToBool(args[1]);
 	if (args.size() == 3) {
 		auto digits = ShellState::StringToInt(args[2]);
 		if (digits < 0 || digits > 9) {
@@ -2804,7 +2812,7 @@ MetadataResult ShellState::ToggleTimer(ShellState &state, const vector<string> &
 		}
 		timerDigits = static_cast<int>(digits);
 	}
-	enableTimer = state.StringToBool(args[1]);
+	enableTimer = enable_timer;
 	if (enableTimer && !HAS_TIMER) {
 		state.PrintF(PrintOutput::STDERR, "Error: timer not available on this system.\n");
 		enableTimer = false;
@@ -3715,7 +3723,9 @@ void ShellState::DetectDarkLightMode() {
 		return;
 	}
 	if (!stdout_is_console) {
-		// not printing to console - don't auto-detect
+		// not printing to console - don't auto-detect, messages on the console use the mixed palette
+		highlight_mode = HighlightMode::MIXED_MODE;
+		highlight.ToggleMode(HighlightMode::MIXED_MODE);
 		return;
 	}
 	// detect terminal colors
@@ -3730,6 +3740,7 @@ void ShellState::DetectDarkLightMode() {
 		highlight.ToggleMode(HighlightMode::LIGHT_MODE);
 	} else {
 		highlight_mode = HighlightMode::MIXED_MODE;
+		highlight.ToggleMode(HighlightMode::MIXED_MODE);
 	}
 #endif
 }

@@ -72,10 +72,15 @@ CSVWriter::CSVWriter(WriteStream &stream, vector<Identifier> name_list, bool sha
 }
 
 CSVWriter::CSVWriter(const CSVReaderOptions &options_p, AsyncFileWriter &file_writer_p, bool shared)
+    : CSVWriter(options_p, file_writer_p, file_writer_p, shared) {
+}
+
+CSVWriter::CSVWriter(const CSVReaderOptions &options_p, AsyncFileWriter &file_writer_p, WriteStream &stream,
+                     bool shared)
     : options(options_p), writer_options(options.dialect_options.state_machine_options.delimiter.GetValue(),
                                          options.dialect_options.state_machine_options.quote.GetValue(),
                                          options.write_newline, GetWriteCommentChar(options)),
-      async_file_writer(file_writer_p), write_stream(file_writer_p), should_initialize(true), shared(shared) {
+      async_file_writer(file_writer_p), write_stream(stream), should_initialize(true), shared(shared) {
 	if (!shared) {
 		global_write_state = make_uniq<CSVWriterState>();
 	}
@@ -116,6 +121,7 @@ void CSVWriter::Initialize(bool force) {
 
 void CSVWriter::WriteChunk(DataChunk &input, CSVWriterState &local_state) {
 	WriteChunk(input, *local_state.stream, options, local_state.written_anything, writer_options);
+	local_state.rows_buffered += input.size();
 
 	if (!local_state.require_manual_flush && local_state.stream->GetPosition() >= local_state.flush_size) {
 		Flush(local_state);
@@ -210,6 +216,7 @@ void CSVWriter::FlushInternal(CSVWriterState &local_state) {
 
 	written_anything = true;
 	bytes_written += local_state.stream->GetPosition();
+	rows_written += local_state.rows_buffered;
 	write_stream.WriteData(local_state.stream->GetData(), local_state.stream->GetPosition());
 
 	local_state.Reset();
@@ -222,6 +229,7 @@ void CSVWriter::ResetInternal(optional_ptr<CSVWriterState> local_state) {
 
 	written_anything = false;
 	bytes_written = 0;
+	rows_written = 0;
 }
 
 idx_t CSVWriter::BytesWritten() {
@@ -230,6 +238,14 @@ idx_t CSVWriter::BytesWritten() {
 		return bytes_written;
 	}
 	return bytes_written;
+}
+
+idx_t CSVWriter::RowsWritten() {
+	if (shared) {
+		lock_guard<mutex> flock(lock);
+		return rows_written;
+	}
+	return rows_written;
 }
 
 static idx_t GetFileSize(unique_ptr<BufferedFileWriter> &file_writer, idx_t &bytes_written) {

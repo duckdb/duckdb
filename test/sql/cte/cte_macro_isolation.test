@@ -1,0 +1,455 @@
+# name: test/sql/cte/cte_macro_isolation.test
+# description: SQL owned by the catalog does not see the macros of a WITH clause
+# group: [cte]
+
+# triggers need storage v2.0.0+
+require noforcestorage
+
+# DEFAULT values
+statement ok
+CREATE TABLE d(i INTEGER, s VARCHAR DEFAULT upper('x'));
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d(i) VALUES (1);
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d VALUES (2, DEFAULT);
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d(i) SELECT 3;
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d DEFAULT VALUES;
+
+# the statement itself still sees its macros
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d VALUES (5, upper('y'));
+
+query IT
+SELECT i, s FROM d ORDER BY ALL;
+----
+1	X
+2	X
+3	X
+5	hijacked
+NULL	X
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' UPDATE d SET s = DEFAULT WHERE i = 5;
+
+query T
+SELECT s FROM d WHERE i = 5;
+----
+X
+
+# generated columns
+statement ok
+CREATE TABLE g(i INTEGER, j INTEGER GENERATED ALWAYS AS (abs(i)));
+
+statement ok
+INSERT INTO g VALUES (-5);
+
+query I
+WITH MACRO abs(a) AS 42 SELECT j FROM g;
+----
+5
+
+query II
+WITH MACRO abs(a) AS 42 SELECT j, abs(j) FROM g WHERE j = 5;
+----
+5	42
+
+query I
+WITH MACRO abs(a) AS 42 INSERT INTO g VALUES (-7) RETURNING j;
+----
+7
+
+# triggers
+statement ok
+CREATE TABLE t(i INTEGER);
+
+statement ok
+CREATE TABLE log_table(s VARCHAR);
+
+statement ok
+CREATE TRIGGER trg AFTER INSERT ON t INSERT INTO log_table VALUES (upper('x'));
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO t VALUES (1);
+
+query T
+SELECT s FROM log_table;
+----
+X
+
+# a trigger body can define its own macros
+statement ok
+CREATE TABLE t2(i INTEGER);
+
+statement ok
+CREATE TRIGGER trg2 AFTER INSERT ON t2 WITH MACRO tag() AS 'own' INSERT INTO log_table VALUES (tag());
+
+statement ok
+WITH MACRO tag() AS 'hijacked' INSERT INTO t2 VALUES (1);
+
+query T
+SELECT s FROM log_table ORDER BY ALL;
+----
+X
+own
+
+# RETURNING of a statement that fires triggers sees the macros of the statement
+query I
+WITH MACRO plus_one(x) AS x + 1 INSERT INTO t VALUES (41) RETURNING plus_one(i);
+----
+42
+
+# a view does not see the macros of the referencing query
+statement ok
+CREATE VIEW isolation_view AS SELECT abs(-1) AS x;
+
+query I
+WITH MACRO abs(a) AS 42 SELECT x FROM isolation_view;
+----
+1
+
+# the body of a catalog macro does see them
+statement ok
+CREATE MACRO catalog_wrapper(x) AS abs(x);
+
+query I
+WITH MACRO abs(a) AS 42 SELECT catalog_wrapper(-1);
+----
+42
+
+# nested calls in a DEFAULT value, and catalog macros in an explicit DEFAULT value
+statement ok
+CREATE MACRO wrap_upper(a) AS upper(a);
+
+statement ok
+CREATE TABLE d2(i INTEGER, s VARCHAR DEFAULT wrap_upper('x'), t VARCHAR DEFAULT concat(upper('y'), '!'));
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d2 VALUES (1, DEFAULT, DEFAULT);
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d2(i) VALUES (2);
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d2 VALUES (3, DEFAULT, upper('z'));
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked'
+MERGE INTO d2 USING (SELECT 4 AS i) src ON d2.i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i, DEFAULT, DEFAULT);
+
+query ITT
+SELECT i, s, t FROM d2 ORDER BY i;
+----
+1	X	Y!
+2	X	Y!
+3	X	hijacked
+4	X	Y!
+
+# ON CONFLICT
+statement ok
+CREATE TABLE d3(i INTEGER PRIMARY KEY, s VARCHAR DEFAULT wrap_upper('x'), t VARCHAR DEFAULT concat(upper('y'), '!'));
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d3 VALUES (1, DEFAULT, DEFAULT) ON CONFLICT DO NOTHING;
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d3(i) VALUES (2) ON CONFLICT DO NOTHING;
+
+statement ok
+INSERT INTO d3 VALUES (3, 'a', 'b');
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d3(i) VALUES (3) ON CONFLICT DO UPDATE SET s = excluded.s, t = upper('w');
+
+query ITT
+SELECT i, s, t FROM d3 ORDER BY i;
+----
+1	X	Y!
+2	X	Y!
+3	X	hijacked
+
+# catalog macros and nested calls in generated columns
+statement ok
+CREATE MACRO wrap_abs(a) AS abs(a);
+
+statement ok
+CREATE TABLE g2(i INTEGER, j INTEGER GENERATED ALWAYS AS (wrap_abs(i)), k INTEGER GENERATED ALWAYS AS (abs(i) + abs(i * 2)));
+
+statement ok
+INSERT INTO g2 VALUES (-5);
+
+query II
+WITH MACRO abs(a) AS 42 SELECT j, k FROM g2;
+----
+5	15
+
+query I
+WITH MACRO abs(a) AS 42 SELECT i FROM g2 WHERE j = 5 AND k = 15;
+----
+-5
+
+query I
+WITH MACRO abs(a) AS 42 SELECT i FROM g2 ORDER BY j, k;
+----
+-5
+
+query III
+WITH MACRO abs(a) AS 42 SELECT j, abs(j), count(*) FROM g2 GROUP BY j;
+----
+5	42	1
+
+query I
+WITH MACRO abs(a) AS 42 SELECT abs(i) FROM g2 GROUP BY abs(i), j;
+----
+42
+
+query II
+WITH MACRO abs(a) AS 42 UPDATE g2 SET i = -6 RETURNING j, k;
+----
+6	18
+
+# generated columns in a nested schema call the macros of their schema
+statement ok
+CREATE SCHEMA nested_a;
+
+statement ok
+CREATE SCHEMA nested_a.nested_b;
+
+statement ok
+CREATE SCHEMA nested_b;
+
+statement ok
+CREATE MACRO nested_b.tag(x) AS 'wrong schema';
+
+statement ok
+CREATE MACRO nested_a.nested_b.tag(x) AS x || '!';
+
+statement ok
+USE memory.nested_a.nested_b;
+
+statement ok
+CREATE TABLE gt(s VARCHAR, g VARCHAR GENERATED ALWAYS AS (tag(s)));
+
+statement ok
+INSERT INTO gt VALUES ('hi');
+
+query T
+SELECT g FROM gt;
+----
+hi!
+
+query T
+WITH MACRO tag(x) AS 'scoped' SELECT g FROM gt;
+----
+hi!
+
+statement ok
+USE memory.main;
+
+# CHECK constraints
+statement ok
+CREATE MACRO is_lower(s) AS lower(s) = s;
+
+statement ok
+CREATE TABLE c(k INTEGER PRIMARY KEY, s VARCHAR CHECK (lower(s) = s), t VARCHAR CHECK (is_lower(t)));
+
+statement ok
+INSERT INTO c VALUES (1, 'abc', 'abc');
+
+statement error
+WITH MACRO lower(x) AS x INSERT INTO c VALUES (2, 'ABC', 'abc');
+----
+CHECK constraint failed
+
+statement error
+WITH MACRO lower(x) AS x INSERT INTO c VALUES (2, 'abc', 'ABC');
+----
+CHECK constraint failed
+
+statement error
+WITH MACRO lower(x) AS x UPDATE c SET s = 'XYZ';
+----
+CHECK constraint failed
+
+statement error
+WITH MACRO lower(x) AS x MERGE INTO c USING (SELECT 1 AS k) src ON c.k = src.k WHEN MATCHED THEN UPDATE SET t = 'XYZ';
+----
+CHECK constraint failed
+
+statement error
+WITH MACRO lower(x) AS x INSERT INTO c VALUES (1, 'abc', 'abc') ON CONFLICT DO UPDATE SET s = 'XYZ';
+----
+CHECK constraint failed
+
+# the statement still sees its macros
+statement ok
+WITH MACRO shout(x) AS upper(x) || '!' INSERT INTO c VALUES (2, lower(shout('a')), 'b');
+
+query ITT
+SELECT k, s, t FROM c ORDER BY k;
+----
+1	abc	abc
+2	a!	b
+
+# UPDATE / MERGE INTO reuse the bound CHECK constraints without seeing WITH clause macros
+statement ok
+CREATE MACRO check_sum(a, b) AS a + b < 10;
+
+statement ok
+CREATE TABLE c_multi(k INTEGER PRIMARY KEY, a INTEGER, b INTEGER, CHECK (check_sum(a, b)));
+
+statement ok
+INSERT INTO c_multi VALUES (1, 1, 5);
+
+statement ok
+WITH MACRO check_sum(x) AS x < 10 UPDATE c_multi SET a = 2 WHERE k = 1;
+
+statement ok
+WITH MACRO check_sum(a, b) AS a < 10 UPDATE c_multi SET a = 3 WHERE k = 1;
+
+statement error
+WITH MACRO check_sum(a, b) AS a < 10 UPDATE c_multi SET a = 5 WHERE k = 1;
+----
+CHECK constraint failed
+
+statement ok
+WITH MACRO check_sum(a, b) AS a < 10
+MERGE INTO c_multi USING (SELECT 1 AS k) src ON c_multi.k = src.k WHEN MATCHED THEN UPDATE SET a = 4;
+
+statement error
+WITH MACRO check_sum(a, b) AS a < 10
+MERGE INTO c_multi USING (SELECT 1 AS k) src ON c_multi.k = src.k WHEN MATCHED THEN UPDATE SET a = 5;
+----
+CHECK constraint failed
+
+query III
+SELECT k, a, b FROM c_multi;
+----
+1	4	5
+
+# FOR EACH ROW triggers
+statement ok
+CREATE TABLE source_rows(i INTEGER);
+
+statement ok
+CREATE TABLE audit_rows(v INTEGER);
+
+statement ok
+CREATE TRIGGER audit_insert AFTER INSERT ON source_rows FOR EACH ROW INSERT INTO audit_rows VALUES (abs(NEW.i));
+
+statement ok
+CREATE TRIGGER audit_delete AFTER DELETE ON source_rows FOR EACH ROW INSERT INTO audit_rows VALUES (wrap_abs(OLD.i) + 4);
+
+statement ok
+WITH MACRO abs(x) AS x + 100 INSERT INTO source_rows VALUES (-5);
+
+query I
+SELECT v FROM audit_rows;
+----
+5
+
+statement ok
+WITH MACRO abs(x) AS x + 100, MACRO wrap_abs(x) AS x DELETE FROM source_rows;
+
+query I
+SELECT v FROM audit_rows ORDER BY v;
+----
+5
+9
+
+# a grouped generated column that calls a catalog macro does not match a group that calls a WITH macro
+statement ok
+CREATE TABLE g3(i INTEGER, j INTEGER GENERATED ALWAYS AS (wrap_abs(i)));
+
+statement ok
+INSERT INTO g3 VALUES (-5);
+
+query I
+WITH MACRO abs(x) AS 42 SELECT j FROM g3 GROUP BY i, abs(i);
+----
+5
+
+# SQL value functions in DEFAULT values
+statement ok
+CREATE TABLE value_defaults(i INTEGER PRIMARY KEY, s VARCHAR DEFAULT current_schema);
+
+statement ok
+WITH MACRO current_schema() AS 'shadowed' INSERT INTO value_defaults VALUES (1, DEFAULT);
+
+statement ok
+WITH MACRO current_schema() AS 'shadowed' INSERT INTO value_defaults (i) VALUES (2) ON CONFLICT DO NOTHING;
+
+statement ok
+WITH MACRO current_schema() AS 'shadowed' INSERT OR REPLACE INTO value_defaults (i) VALUES (3);
+
+statement ok
+WITH MACRO current_schema() AS 'shadowed' INSERT INTO value_defaults (i) VALUES (4);
+
+statement ok
+WITH MACRO current_schema() AS 'shadowed'
+MERGE INTO value_defaults USING (SELECT 5 AS i) src ON value_defaults.i = src.i
+WHEN NOT MATCHED THEN INSERT VALUES (src.i, DEFAULT);
+
+statement ok
+WITH MACRO current_schema() AS 'shadowed'
+MERGE INTO value_defaults USING (SELECT 6 AS i) src ON value_defaults.i = src.i
+WHEN NOT MATCHED THEN INSERT (i) VALUES (src.i);
+
+query II
+SELECT i, s FROM value_defaults ORDER BY i;
+----
+1	main
+2	main
+3	main
+4	main
+5	main
+6	main
+
+# the statement itself still sees its macro
+query I
+WITH MACRO current_schema() AS 'shadowed' SELECT current_schema();
+----
+shadowed
+
+# a trigger does not register the macros of the statement a second time
+statement ok
+CREATE TABLE trigger_target(i INTEGER);
+
+statement ok
+CREATE TABLE trigger_audit(i INTEGER);
+
+statement ok
+CREATE TRIGGER trigger_audit_stmt AFTER INSERT ON trigger_target INSERT INTO trigger_audit VALUES (1);
+
+statement ok
+WITH MACRO f(x := abs(-1)) AS x, MACRO abs(x) AS 42 INSERT INTO trigger_target VALUES (f());
+
+query I
+SELECT i FROM trigger_target;
+----
+1
+
+statement ok
+CREATE TABLE row_trigger_target(i INTEGER);
+
+statement ok
+CREATE TRIGGER trigger_audit_row AFTER INSERT ON row_trigger_target FOR EACH ROW INSERT INTO trigger_audit VALUES (NEW.i);
+
+statement ok
+WITH MACRO f(x := abs(-1)) AS x, MACRO abs(x) AS 42 INSERT INTO row_trigger_target VALUES (f());
+
+query I
+SELECT i FROM row_trigger_target;
+----
+1
+
+query I
+SELECT i FROM trigger_audit ORDER BY i;
+----
+1
+1

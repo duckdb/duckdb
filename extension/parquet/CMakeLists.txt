@@ -37,8 +37,7 @@ set(PARQUET_EXTENSION_FILES
     parquet_column_schema.cpp
     parquet_geometry.cpp
     parquet_int96.cpp
-    serialize_parquet.cpp
-    zstd_file_system.cpp)
+    serialize_parquet.cpp)
 
 if(NOT CLANG_TIDY)
   # the generated thrift code has statics we do not control

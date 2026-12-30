@@ -7,7 +7,7 @@ handles:
     description: |
       An owned opaque handle to a custom copy function being built: an output format for `COPY ... TO`, an input format
       for `COPY ... FROM`, or both. Created with `[[copy_function_create]]`, configured with the setter functions (e.g.
-      `[[copy_function_set_name]]`, `[[copy_to_set_batch_callback]]`, `[[copy_from_set_data_source]]`, etc.), made
+      `[[copy_function_set_name]]`, `[[copy_to_set_batch_callback]]`, `[[copy_from_set_table_function]]`, etc.), made
       available with `[[connection_register_copy_function]]` or `[[extension_register_copy_function]]`, and destroyed
       with `[[copy_function_destroy]]`.
 
@@ -52,13 +52,6 @@ handles:
       A borrowed opaque handle to the arguments supplied to a copy function when a `COPY ... TO` statement reports
       statistics about the files it wrote (e.g. with `RETURN_STATS`). The "statistics" callback receives this handle and
       uses it to report the statistics of one written file.
-
-  copy_from_bind_info:
-    description: |
-      A borrowed opaque handle to the arguments supplied to a copy function during the query preparation "bind" phase of
-      a `COPY ... FROM` statement. The "bind" callback receives this handle and can use it to e.g. read the path of the
-      file to read, inspect the names and types of the columns the target table expects, read the statement's options,
-      hint at the number of rows the read will produce and initialize some constant state.
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Callbacks
@@ -173,20 +166,6 @@ callbacks:
         description: Borrowed error info handle to use to report errors that occur during the callback.
     return_type: void
 
-  copy_from_bind_callback:
-    parameters:
-      info:
-        type: copy_from_bind_info
-        description: Borrowed opaque handle providing access to the information available to the callback.
-      context:
-        type: context
-        description: Borrowed handle to the context of the query currently executing the callback.
-      err:
-        type: error_info
-        indirection: 1
-        description: Borrowed error info handle to use to report errors that occur during the callback.
-    return_type: void
-
 #-----------------------------------------------------------------------------------------------------------------------
 # Functions
 #-----------------------------------------------------------------------------------------------------------------------
@@ -203,7 +182,7 @@ functions:
       A copy function implements a file format for `COPY`: once registered, SQL reaches it with
       `COPY ... TO 'path' (FORMAT name)` and `COPY table FROM 'path' (FORMAT name)`. The function starts out empty:
       configure it with the setter functions (e.g. `[[copy_function_set_name]]`, the `copy_to_set_*` callbacks for
-      writing, the `copy_from_set_*` callbacks for reading, or both), then make it available with
+      writing, `[[copy_from_set_table_function]]` for reading, or both), then make it available with
       `[[connection_register_copy_function]]` or `[[extension_register_copy_function]]`. The caller owns the returned
       handle and must destroy it with `[[copy_function_destroy]]`, also after registration.
 
@@ -1139,213 +1118,33 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   # COPY FROM Callbacks
   #---------------------------------------------------------------------------------------------------------------------
-  copy_from_set_data_source:
+  copy_from_set_table_function:
     lifecycle:
-      - ["unstable", "v2.1.0", "2026-11-26"]
+      - ["unstable", "v2.1.0", "2026-12-17"]
     description: |
-      Makes the scan of the COPY FROM side of the copy function the given data source.
+      Makes the `COPY ... FROM` side of the copy function read through the given table function.
 
-      A copy function takes care of everything that is decided when a `COPY ... FROM` statement is bound - the bind
-      callback receives the file path, the options and the columns to copy into - and scans with a data source: the
-      callbacks that set up the scan at execution time and produce its rows. The data source produces the columns the
-      bind callback receives: those of the statement's column list, so `COPY target(b) FROM ...` produces one column, or
-      every column of the target table when the statement has none. The callbacks of the data source read the bind data
-      the bind callback sets, and the user data of the data source or, if it has none or its pointer is null, the user
-      data of the copy function. A data source with an exec callback must be set before the function is registered. The
-      function keeps a copy of the data source as it is when this is called, so the same data source can be given to any
-      number of functions, and changing it afterwards does not change them.
+      The statement calls the table function with the path of the file as its argument and the options of the statement
+      as its named parameters (a bare option means `true`, and an option takes a single value). The columns come from
+      the target table instead of the file: they are passed to the bind of the function as the columns it is expected to
+      produce, which it can ignore if it produces them anyway, but has to produce exactly: `COPY target(b) FROM ...`
+      expects one column, or every column of the target table when the statement has none. A multi-file function reads
+      every file of a glob with those columns, without determining a schema from them. The table function is looked up
+      when the copy function is registered, and must have been registered before it, on the database the copy function
+      is registered on.
     parameters:
       function:
         type: copy_function
-        description: The copy function to set the data source of.
-      data_source:
-        type: data_source
-        description: The data source to scan with. Borrowed; it can be destroyed after this call.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  copy_from_set_bind_callback:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
-    description: |
-      Sets the bind callback of the `COPY ... FROM` side.
-
-      The bind callback is invoked during query planning for each `COPY ... FROM` statement that uses the function. It
-      can read the path of the file to read and the statement's options, inspect the names and types of the columns the
-      target table expects, hint at the number of rows the read will produce, and set "bind data" that is shared with
-      the other `COPY ... FROM` callbacks. The columns are fixed by the target table: the function must produce them as
-      they are. A bind callback must be set for the `COPY ... FROM` side to be registered.
-    parameters:
-      function:
-        type: copy_function
-        description: The function to set the callback of.
-      callback:
-        type: copy_from_bind_callback
-        description: The callback to set.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  #---------------------------------------------------------------------------------------------------------------------
-  # COPY FROM Bind Callback Functions
-  #---------------------------------------------------------------------------------------------------------------------
-  copy_from_bind_get_user_data:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
-    description: Retrieves the user data set via `[[copy_function_set_user_data]]`.
-    parameters:
-      info:
-        type: copy_from_bind_info
-        description: The bind info handle.
-      data:
-        type: void
-        indirection: 2
-        kind: OUT
-        description: Receives the user data pointer, or null if none was set.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  copy_from_bind_set_bind_data:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
-    description: |
-      Sets the function's "bind data" from the bind callback.
-
-      The bind data is stored with the bound statement and retrievable from the other callbacks of the same side. The
-      opaque handle bundles the pointer with an optional destructor, invoked when the bind data is no longer needed, and
-      an optional equality callback used when comparing two bound statements; without one, pointer equality is used.
-    parameters:
-      info:
-        type: copy_from_bind_info
-        description: The bind info handle.
-      data:
-        type: opaque
-        indirection: 1
-        description: Opaque handle bundling the bind data pointer plus optional destructor and equality callbacks.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  copy_from_bind_get_file_path:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
-    description: |
-      Retrieves the path the `COPY ... FROM` statement reads from, as written in the statement.
-
-      The engine does not expand globs or check that the file exists; both are left to the function. The path is
-      borrowed and valid only for the duration of the callback.
-    parameters:
-      info:
-        type: copy_from_bind_info
-        description: The bind info handle.
-      path:
-        type: char
-        indirection: 2
-        const: true
-        kind: OUT_BORROW
-        description: Receives a borrowed pointer to the file path. Valid only for the duration of the callback.
-      path_length:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the length of `*path` in bytes. `*path` is not guaranteed to be null-terminated.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  copy_from_bind_get_column_count:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
-    description: |
-      Returns the number of columns the target table expects, i.e. the columns every batch the exec callback produces
-      must carry, in this order.
-
-      Valid indices for `[[copy_from_bind_get_column_type]]` and `[[copy_from_bind_get_column_name]]` are `[0, count)`.
-    parameters:
-      info:
-        type: copy_from_bind_info
-        description: The bind info handle.
-      count:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the number of columns.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  copy_from_bind_get_column_type:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
-    description: |
-      Retrieves the type of the column at the given index.
-
-      Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
-      `[[logical_type_destroy]]`.
-    parameters:
-      info:
-        type: copy_from_bind_info
-        description: The bind info handle.
-      index:
-        type: idx
-        description: The index of the column to get the type of.
-      type:
-        type: logical_type
-        indirection: 1
-        kind: OUT
-        description: Receives the column type. Owned by the caller; destroy via `[[logical_type_destroy]]`.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  copy_from_bind_get_column_name:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
-    description: |
-      Retrieves the name of the column at the given index.
-
-      Fails if the index is out of bounds. The name is borrowed and valid only for the duration of the callback.
-    parameters:
-      info:
-        type: copy_from_bind_info
-        description: The bind info handle.
-      index:
-        type: idx
-        description: The index of the column to get the name of.
+        description: The copy function to set the `COPY ... FROM` side of.
       name:
         type: char
-        indirection: 2
+        indirection: 1
         const: true
-        kind: OUT_BORROW
-        description: Receives a borrowed pointer to the column name. Valid only for the duration of the callback.
+        kind: IN
+        description: The name of the table function. Borrowed and copied.
       name_length:
         type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
+        description: The length of `name` in bytes. `name` need not be null-terminated.
       err:
         type: error_info
         indirection: 1
@@ -1353,132 +1152,6 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
-  copy_from_bind_get_option_count:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
-    description: |
-      Returns the number of options the `COPY` statement passed to the function.
-
-      Every option other than `FORMAT` is included. Valid indices for `[[copy_from_bind_get_option_name]]` and
-      `[[copy_from_bind_get_option_value]]` are `[0, count)`. The options are ordered by name.
-    parameters:
-      info:
-        type: copy_from_bind_info
-        description: The bind info handle.
-      count:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the number of options.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  copy_from_bind_get_option_name:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
-    description: |
-      Retrieves the name of the option at the given index.
-
-      Option names are SQL identifiers, matched case-insensitively. Fails if the index is out of bounds. The name is
-      borrowed and valid only for the duration of the callback.
-    parameters:
-      info:
-        type: copy_from_bind_info
-        description: The bind info handle.
-      index:
-        type: idx
-        description: The index of the option to get the name of.
-      name:
-        type: char
-        indirection: 2
-        const: true
-        kind: OUT_BORROW
-        description: Receives a borrowed pointer to the option name. Valid only for the duration of the callback.
-      name_length:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  copy_from_bind_get_option_value:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
-    description: |
-      Retrieves the value of the option at the given index.
-
-      - An option written with a single value (e.g. `DELIM ','`) yields that value.
-      - An option written as a bare name (e.g. `HEADER`) yields the BOOLEAN `true`.
-      - An option written with a parenthesized list (e.g. `KEYS (a, b)`) yields a tuple: an unnamed STRUCT with one
-        field per element, in order.
-
-      Fails if the index is out of bounds. The returned value is owned by the caller and must be destroyed via
-      `[[value_destroy]]`.
-    parameters:
-      info:
-        type: copy_from_bind_info
-        description: The bind info handle.
-      index:
-        type: idx
-        description: The index of the option.
-      value:
-        type: value
-        indirection: 1
-        kind: OUT
-        description: Receives the option's value. Owned by the caller; destroy via `[[value_destroy]]`.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  copy_from_bind_set_cardinality:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-09-03"]
-    description: |
-      Reports the estimated number of rows the read will produce.
-
-      The estimate is a hint for the optimizer, not a limit: producing a different number of rows is not an error.
-      Without it, the optimizer falls back on its own defaults.
-    parameters:
-      info:
-        type: copy_from_bind_info
-        description: The bind info handle.
-      cardinality:
-        type: idx
-        description: The estimated number of rows.
-      is_exact:
-        type: bool
-        description: Whether the estimate is exact, which also makes it an upper bound on the row count.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  #---------------------------------------------------------------------------------------------------------------------
-  # COPY FROM Global Init Callback Functions
-  #---------------------------------------------------------------------------------------------------------------------
-  #---------------------------------------------------------------------------------------------------------------------
-  # COPY FROM Local Init Callback Functions
-  #---------------------------------------------------------------------------------------------------------------------
-  #---------------------------------------------------------------------------------------------------------------------
-  # COPY FROM Exec Callback Functions
-  #---------------------------------------------------------------------------------------------------------------------
-  #---------------------------------------------------------------------------------------------------------------------
-  # COPY FROM Progress Callback Functions
-  #---------------------------------------------------------------------------------------------------------------------
   #---------------------------------------------------------------------------------------------------------------------
   # Register
   #---------------------------------------------------------------------------------------------------------------------
@@ -1491,11 +1164,11 @@ functions:
       The function is registered on the connection's database, visible to every connection, in the connection's
       transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits,
       and a rollback undoes it. Registration requires a name and at least one configured side: a `COPY ... TO` side
-      needs its batch and flush callbacks, a `COPY ... FROM` side needs its bind callback and a data source with an exec
-      callback, set via `[[copy_from_set_data_source]]`. A statement in a direction the function does not implement
-      fails with an error. The copy function must have been created through a factory of the same database. The caller
-      still owns the handle after registration and must destroy it with `[[copy_function_destroy]]`, which does not
-      affect the registered function.
+      needs its batch and flush callbacks, a `COPY ... FROM` side needs the table function it reads through, set via
+      `[[copy_from_set_table_function]]`. A statement in a direction the function does not implement fails with an
+      error. The copy function must have been created through a factory of the same database. The caller still owns the
+      handle after registration and must destroy it with `[[copy_function_destroy]]`, which does not affect the
+      registered function.
     role: method
     belongs_to: connection
     parameters:
@@ -1519,11 +1192,11 @@ functions:
 
       The function is registered on the loading extension's database and attributed to the extension. Use this from the
       extension's load callback. Registration requires a name and at least one configured side: a `COPY ... TO` side
-      needs its batch and flush callbacks, a `COPY ... FROM` side needs its bind callback and a data source with an exec
-      callback, set via `[[copy_from_set_data_source]]`. A statement in a direction the function does not implement
-      fails with an error. The copy function must have been created through a factory of the same database. The caller
-      still owns the handle after registration and must destroy it with `[[copy_function_destroy]]`, which does not
-      affect the registered function.
+      needs its batch and flush callbacks, a `COPY ... FROM` side needs the table function it reads through, set via
+      `[[copy_from_set_table_function]]`. A statement in a direction the function does not implement fails with an
+      error. The copy function must have been created through a factory of the same database. The caller still owns the
+      handle after registration and must destroy it with `[[copy_function_destroy]]`, which does not affect the
+      registered function.
     role: method
     belongs_to: extension
     parameters:

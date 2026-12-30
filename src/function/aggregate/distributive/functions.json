@@ -2,22 +2,36 @@
     {
         "name": "count_star",
         "parameters": "",
-        "description": "",
-        "example": "",
+        "description": "Returns the number of rows in a group, including rows with NULL values. Same as `count(*)`.",
+        "example": "count_star()",
         "type": "aggregate_function"
     },
     {
         "name": "count",
-        "parameters": "arg",
-        "description": "Returns the number of non-NULL values in arg.",
-        "example": "count(A)",
+        "variants": [
+            {
+                "parameters": [],
+                "description": "Returns the number of rows in a group, same as `count(*)`.",
+                "examples": [
+                    "count()",
+                    "count(*)"
+                ]
+            },
+            {
+                "parameters": [
+                    {"name": "arg"}
+                ],
+                "description": "Returns the number of non-NULL values in `arg`.",
+                "example": "count(o_orderkey)"
+            }
+        ],
         "type": "aggregate_function_set"
     },
     {
         "name": "first",
         "parameters": "arg",
         "description": "Returns the first value (NULL or non-NULL) from arg. This function is affected by ordering.",
-        "example": "first(A)",
+        "example": "first(n_name)",
         "type": "aggregate_function_set",
         "aliases": ["arbitrary"]
     },
@@ -25,35 +39,63 @@
         "name": "last",
         "parameters": "arg",
         "description": "Returns the last value of a column. This function is affected by ordering.",
-        "example": "last(A)",
+        "example": "last(n_name)",
         "type": "aggregate_function_set"
     },
     {
         "name": "any_value",
         "parameters": "arg",
         "description": "Returns the first non-NULL value from arg. This function is affected by ordering.",
-        "example": "",
+        "example": "any_value(n_name)",
         "type": "aggregate_function_set"
     },
     {
         "name": "min",
-        "parameters": "arg,n",
-        "description": "Returns the minimum value present in arg.",
-        "example": "min(A)",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "arg"}
+                ],
+                "description": "Returns the minimum value present in `arg`.",
+                "example": "min(ps_supplycost)"
+            },
+            {
+                "parameters": [
+                    {"name": "arg"},
+                    {"name": "n"}
+                ],
+                "description": "Returns a list of the `n` smallest values present in `arg`, smallest first.",
+                "example": "min(ps_supplycost, 3)"
+            }
+        ],
         "type": "aggregate_function_set"
     },
     {
         "name": "max",
-        "parameters": "arg,n",
-        "description": "Returns the maximum value present in arg.",
-        "example": "max(A)",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "arg"}
+                ],
+                "description": "Returns the maximum value present in `arg`.",
+                "example": "max(ps_supplycost)"
+            },
+            {
+                "parameters": [
+                    {"name": "arg"},
+                    {"name": "n"}
+                ],
+                "description": "Returns a list of the `n` largest values present in `arg`, largest first.",
+                "example": "max(ps_supplycost, 3)"
+            }
+        ],
         "type": "aggregate_function_set"
     },
     {
         "name": "decimal_average",
         "parameters": "arg",
         "description": "Computes the average of a DECIMAL column using exact integer arithmetic with banker's rounding. Returns a DECIMAL with the same width and scale as the input.",
-        "example": "decimal_average(col::DECIMAL(18,2))",
+        "example": "decimal_average(c_acctbal)",
         "type": "aggregate_function_set",
         "struct": "DecimalAverageFun"
     },

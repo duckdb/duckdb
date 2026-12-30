@@ -1,4 +1,5 @@
 #include "duckdb/main/statement_iterator.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/query_profiler.hpp"

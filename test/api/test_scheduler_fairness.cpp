@@ -1,5 +1,5 @@
 #include "catch.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/execution.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parallel/task_executor.hpp"

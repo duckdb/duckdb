@@ -1,0 +1,159 @@
+# name: test/sql/function/list/lambdas/lambda_window_reference.test
+# description: Window functions inside lambda bodies that reference the lambda parameters
+# group: [lambdas]
+
+statement ok
+CREATE TABLE t AS SELECT range i, [range, range + 1] l FROM range(3);
+
+# every part of a window function is computed over the rows of the query
+statement error
+SELECT list_transform([1, 2], lambda x: sum(x) OVER ()) FROM t;
+----
+window functions cannot reference lambda parameters
+
+statement error
+SELECT list_transform([1, 2], lambda x: lag(x) OVER (ORDER BY i)) FROM t;
+----
+window functions cannot reference lambda parameters
+
+statement error
+SELECT list_transform([1, 2], lambda x: row_number() OVER (PARTITION BY x)) FROM t;
+----
+window functions cannot reference lambda parameters
+
+statement error
+SELECT list_transform([1, 2], lambda x: row_number() OVER (ORDER BY x)) FROM t;
+----
+window functions cannot reference lambda parameters
+
+statement error
+SELECT list_transform([1, 2], lambda x: sum(i) OVER (ORDER BY i ROWS BETWEEN x PRECEDING AND CURRENT ROW)) FROM t;
+----
+window functions cannot reference lambda parameters
+
+statement error
+SELECT list_transform([1, 2], lambda x: sum(i) OVER (ORDER BY i ROWS BETWEEN CURRENT ROW AND x FOLLOWING)) FROM t;
+----
+window functions cannot reference lambda parameters
+
+statement error
+SELECT list_transform([1, 2], lambda x: count(*) FILTER (WHERE i > x) OVER ()) FROM t;
+----
+window functions cannot reference lambda parameters
+
+# a FILTER that stays a FILTER, the one of count(*) is rewritten into an argument
+statement error
+SELECT list_transform([1, 2], lambda x: sum(i) FILTER (WHERE i > x) OVER ()) FROM t;
+----
+window functions cannot reference lambda parameters
+
+statement error
+SELECT list_transform([1, 2], lambda x: list(i ORDER BY x) OVER ()) FROM t;
+----
+window functions cannot reference lambda parameters
+
+statement error
+SELECT list_transform([{'a': 1}], lambda x: sum(x.a) OVER ()) FROM t;
+----
+window functions cannot reference lambda parameters
+
+statement error
+SELECT [sum(x) OVER () FOR x IN [1, 2]] FROM t;
+----
+window functions cannot reference lambda parameters
+
+# the parameter of an outer lambda
+statement error
+SELECT list_transform([1, 2], lambda x: list_transform([3], lambda y: sum(x) OVER ())) FROM t;
+----
+window functions cannot reference lambda parameters
+
+# a lambda inside the window function reads the parameter of the lambda around it
+statement error
+SELECT list_transform([1, 2], lambda x: sum(list_transform(l, lambda y: y + x)[1]) OVER ()) FROM t;
+----
+window functions cannot reference lambda parameters
+
+# in the other clauses that take a window function
+statement error
+SELECT i FROM t QUALIFY list_transform([1, 2], lambda x: row_number() OVER (ORDER BY x)) = [1, 1];
+----
+window functions cannot reference lambda parameters
+
+statement error
+SELECT i FROM t ORDER BY list_transform([1, 2], lambda x: sum(x) OVER ());
+----
+window functions cannot reference lambda parameters
+
+statement error
+SELECT list_transform([1, 2], lambda x: sum(x) OVER w) FROM t WINDOW w AS (ORDER BY i);
+----
+window functions cannot reference lambda parameters
+
+# a view or a prepared statement over such a query is refused where it is created
+statement error
+CREATE VIEW refused_view AS SELECT list_transform([1, 2], lambda x: sum(x) OVER ()) AS r FROM t;
+----
+window functions cannot reference lambda parameters
+
+statement error
+PREPARE refused_statement AS SELECT list_transform([1, 2], lambda x: sum(x) OVER ()) FROM t;
+----
+window functions cannot reference lambda parameters
+
+# a macro that is called as a window function
+statement ok
+CREATE MACRO sum_in_lambda(v) AS list_transform([v], lambda e: sum(e));
+
+statement error
+SELECT sum_in_lambda(1) OVER ();
+----
+window functions cannot reference lambda parameters
+
+# an aggregate inside the window function names itself
+statement error
+SELECT list_transform([1, 2], lambda x: sum(sum(x)) OVER ()) FROM t;
+----
+aggregate functions cannot reference lambda parameters
+
+# after that aggregate the window function names itself again
+statement error
+SELECT list_transform([1, 2], lambda x: sum(sum(i) + x) OVER ()) FROM t;
+----
+window functions cannot reference lambda parameters
+
+# window functions that do not reference the lambda parameters are computed over the rows of the query
+query I
+SELECT list_transform([1, 2], lambda x: sum(i) OVER () + x) FROM t;
+----
+[4, 5]
+[4, 5]
+[4, 5]
+
+query I
+SELECT list_transform([1, 2], lambda x: x + row_number() OVER (ORDER BY i)) FROM t ORDER BY i;
+----
+[2, 3]
+[3, 4]
+[4, 5]
+
+query I
+SELECT list_transform([1, 2], lambda x: sum(i) FILTER (WHERE i <> 1) OVER (ORDER BY i ROWS BETWEEN CURRENT ROW AND i FOLLOWING) + x) FROM t ORDER BY i;
+----
+[1, 2]
+[3, 4]
+[3, 4]
+
+# lambdas inside the arguments of a window function are fine
+query I
+SELECT sum(list_reduce(l, lambda x, y: x + y)) OVER (ORDER BY i) FROM t ORDER BY i;
+----
+1
+4
+9
+
+# after a refused window function the parameters are readable again
+query I
+SELECT list_transform([1, 2], lambda x: x + 1);
+----
+[2, 3]

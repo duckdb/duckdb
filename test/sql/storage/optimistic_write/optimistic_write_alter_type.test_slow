@@ -82,12 +82,13 @@ SELECT SUM(a) FROM test
 ----
 500000500000
 
-# Ensure that the total blocks don't exceed the total blocks after the first iteration
-# by more than 1.2.
+# Ensure that the total blocks don't exceed the total blocks after the first iteration by more
+# than 1.2, plus a small allowance for relocated metadata, whose block count alternates between
+# checkpoints.
 
 query I
 SELECT CASE WHEN {i} = 0 THEN True
-	WHEN current.total_blocks <= total_blocks_tbl.total_blocks * 1.2 THEN True
+	WHEN current.total_blocks <= total_blocks_tbl.total_blocks * 1.2 + 6 THEN True
 	ELSE False END
 FROM pragma_database_size() AS current, total_blocks_tbl;
 ----

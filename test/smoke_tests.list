@@ -23,10 +23,10 @@ V2 arrow: a multi-column round-trip preserves rows
 V2 arrow: nested values survive a round-trip
 V2 cast: registration refusals
 V2 cast: round-trip between a custom type and VARCHAR
-V2 copy: COPY FROM on a connection
 V2 copy: COPY TO on a connection
 V2 copy: callback errors propagate to the result
 V2 copy: registration refusals
+V2 multi-file function: COPY FROM through a multi-file function
 V2 scalar: register on connection and execute
 V2 scalar: registration refusals
 V2 scalar: resolve types callback resolves ANY return and data flows

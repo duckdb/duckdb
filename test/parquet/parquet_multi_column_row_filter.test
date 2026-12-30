@@ -1,0 +1,254 @@
+# name: test/parquet/parquet_multi_column_row_filter.test
+# description: Evaluate column comparisons on the values returned by each Parquet file
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (SELECT i AS payload, IF(i%17=0, NULL, i%23+IF(i%4=0,1,-1)) AS b,
+             IF(i%13=0, NULL, i%23) AS a, i%29 AS c FROM range(20000) t(i))
+TO '{TEST_DIR}/comparisons.parquet' (ROW_GROUP_SIZE 2048);
+
+query II
+EXPLAIN SELECT payload FROM read_parquet('{TEST_DIR}/comparisons.parquet') WHERE a < b;
+----
+physical_plan	<REGEX>:[\s\S]*Filters:[\s\S]*a < b[\s\S]*
+
+statement ok
+SET debug_verify_stats=true;
+
+loop n 1 5
+
+statement ok
+SET threads={n};
+
+query II
+SELECT count(*), sum(payload) FROM read_parquet('{TEST_DIR}/comparisons.parquet') WHERE a < b;
+----
+4343	43420992
+
+# a is also filtered by the unary decoder. b is shared by two comparisons.
+query II
+SELECT count(*), sum(payload) FROM read_parquet('{TEST_DIR}/comparisons.parquet') WHERE a < b AND a > 2 AND c > b;
+----
+1891	18882732
+
+query II
+SELECT count(*), sum(payload) FROM read_parquet('{TEST_DIR}/comparisons.parquet') WHERE a IS DISTINCT FROM b;
+----
+19909	199085005
+
+endloop
+
+statement ok
+COPY (SELECT 'aa'::BLOB a, 'z'::BLOB b UNION ALL SELECT 'bb'::BLOB,'a'::BLOB) TO '{TEST_DIR}/strings.parquet';
+
+query I
+SELECT octet_length(a) FROM read_parquet('{TEST_DIR}/strings.parquet') WHERE a < b;
+----
+2
+
+statement ok
+COPY (SELECT x::FLOAT AS f, 0::FLOAT AS f_zero, x AS d, 0::DOUBLE AS d_zero,
+             i % 2 = 0 AS even, i % 3 = 0 AS third
+      FROM (SELECT i, IF(i < 2048, 'NaN'::DOUBLE, '-0.0'::DOUBLE) AS x FROM range(4096) t(i)))
+TO '{TEST_DIR}/float_and_boolean.parquet' (ROW_GROUP_SIZE 2048);
+
+foreach col f d
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/float_and_boolean.parquet') WHERE {col} > {col}_zero;
+----
+2048
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/float_and_boolean.parquet') WHERE {col} = {col}_zero;
+----
+2048
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/float_and_boolean.parquet') WHERE {col} < {col}_zero;
+----
+0
+
+endloop
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/float_and_boolean.parquet') WHERE even < third;
+----
+683
+
+statement ok
+COPY (SELECT 9::INTEGER payload, 1::INTEGER a, 2::INTEGER b)
+TO '{TEST_DIR}/first.parquet';
+
+statement ok
+COPY (SELECT '10'::VARCHAR b, 15::INTEGER payload, '2'::VARCHAR a)
+TO '{TEST_DIR}/second.parquet';
+
+# Compare integers after converting the second file. Its columns are in a different order.
+query I
+SELECT payload FROM read_parquet(['{TEST_DIR}/first.parquet','{TEST_DIR}/second.parquet']) WHERE a < b ORDER BY payload;
+----
+9
+15
+
+# Both files read the columns directly. Each contains a rejected row, and their column orders differ.
+statement ok
+COPY (SELECT * FROM (VALUES (21,1,2), (22,3,2)) t(payload,a,b)) TO '{TEST_DIR}/direct_first.parquet';
+
+statement ok
+COPY (SELECT * FROM (VALUES (2,23,1), (2,24,3)) t(b,payload,a)) TO '{TEST_DIR}/direct_second.parquet';
+
+query I
+SELECT payload FROM read_parquet(['{TEST_DIR}/direct_first.parquet','{TEST_DIR}/direct_second.parquet'])
+WHERE a < b ORDER BY payload;
+----
+21
+23
+
+statement ok
+COPY (SELECT 'bad' AS payload, 10::INTEGER a, 1::INTEGER b) TO '{TEST_DIR}/bad_payload.parquet';
+
+# These checks rely on the optimizer pushing the comparison into the scan.
+statement ok
+SET debug_disable_optimizer=false;
+
+# The comparison rejects the second file's row before the payload cast.
+query I
+SELECT payload FROM read_parquet(['{TEST_DIR}/first.parquet','{TEST_DIR}/bad_payload.parquet']) WHERE a < b;
+----
+9
+
+statement error
+SELECT payload FROM read_parquet(['{TEST_DIR}/first.parquet','{TEST_DIR}/bad_payload.parquet']) WHERE a > b;
+----
+failed to cast column "payload" from type VARCHAR to INTEGER
+
+statement ok
+COPY (SELECT 17::INTEGER payload, 42::INTEGER a) TO '{TEST_DIR}/missing.parquet';
+
+query I
+SELECT payload FROM read_parquet(['{TEST_DIR}/first.parquet','{TEST_DIR}/missing.parquet'], union_by_name=true)
+WHERE a IS DISTINCT FROM b ORDER BY payload;
+----
+9
+17
+
+# Filtering on a and b can skip a string payload, just as a single-column filter can.
+statement ok
+COPY (SELECT i AS a, i AS b, IF(i=129, from_hex('ff'), 'ok'::BLOB) AS payload
+      FROM range(4096) t(i)) TO '{TEST_DIR}/strict_payload.parquet'
+      (ROW_GROUP_SIZE 2048, DICTIONARY_SIZE_LIMIT 0);
+
+query II
+EXPLAIN SELECT payload FROM read_parquet('{TEST_DIR}/strict_payload.parquet', binary_as_string=true) WHERE a < b;
+----
+physical_plan	<REGEX>:[\s\S]*Filters:[\s\S]*a < b[\s\S]*
+
+query T
+SELECT payload FROM read_parquet('{TEST_DIR}/strict_payload.parquet', binary_as_string=true) WHERE a < b;
+----
+
+statement ok
+COPY (SELECT i//2048 AS a, 1-i//2048 AS b, IF(i=2050, from_hex('ff'), 'ok'::BLOB) AS payload
+      FROM range(4096) t(i)) TO '{TEST_DIR}/strict_aggregate.parquet'
+      (ROW_GROUP_SIZE 2048, DICTIONARY_SIZE_LIMIT 0);
+
+query II
+SELECT count(*), sum(length(payload)) FROM read_parquet('{TEST_DIR}/strict_aggregate.parquet', binary_as_string=true)
+WHERE a < b;
+----
+2048	4096
+
+# A matching row still goes through the strict UTF-8 decoder.
+statement error
+SELECT sum(length(payload)) FROM read_parquet('{TEST_DIR}/strict_aggregate.parquet', binary_as_string=true) WHERE a > b;
+----
+not valid UTF8
+
+# Keep the scan and its in-memory prefetch log in the same transaction when the runner forces restarts.
+statement ok
+BEGIN;
+
+statement ok
+SET threads=1;
+
+statement ok
+SET read_ahead_depth=1;
+
+statement ok
+SET enable_external_file_cache=false;
+
+# The first two groups reject every row. The third needs its payload.
+statement ok
+COPY (SELECT i a, i+IF(i<4096,-1,1) b,
+             repeat(md5(i::VARCHAR)||md5((i+1)::VARCHAR)||md5((i+2)::VARCHAR),2)::BLOB payload
+      FROM range(6144) t(i)) TO '{TEST_DIR}/filter_reads.parquet'
+      (ROW_GROUP_SIZE 2048, COMPRESSION 'uncompressed', DICTIONARY_SIZE_LIMIT 0);
+
+statement ok
+CREATE TEMP TABLE payload_ranges AS
+SELECT row_group_id, data_page_offset AS start_pos, data_page_offset + total_compressed_size AS end_pos
+FROM parquet_metadata('{TEST_DIR}/filter_reads.parquet') WHERE path_in_schema = 'payload';
+
+statement ok
+CALL enable_logging(['ParquetPrefetch', 'FileSystem'], storage='memory');
+
+query I
+SELECT sum(octet_length(payload)) FROM read_parquet('{TEST_DIR}/filter_reads.parquet') WHERE a < b;
+----
+393216
+
+# Together a and b exceed the first group's prefetch budget. After that group rejects every row,
+# the next group prefetches the filter columns first.
+query IITT
+SELECT row_group_id, fully_filtered, strategy, list_sort(minimal_filters) FROM duckdb_logs_parsed('ParquetPrefetch')
+WHERE file_path LIKE '%filter_reads.parquet' ORDER BY row_group_id;
+----
+0	true	whole_group	[a, b]
+1	true	prefetch_filters	[a, b]
+2	false	prefetch_filters	[a, b]
+
+query II
+SELECT row_group_id, count(r.pos) > 0
+FROM payload_ranges p LEFT JOIN duckdb_logs_parsed('FileSystem') r
+  ON r.op = 'READ' AND r.path LIKE '%filter_reads.parquet'
+ AND r.pos < p.end_pos AND r.pos + r.bytes > p.start_pos
+WHERE row_group_id IN (1, 2)
+GROUP BY row_group_id ORDER BY row_group_id;
+----
+1	false
+2	true
+
+# Each group contains 0 and 8. Its min/max overlaps the range, but the unary filter rejects every row.
+statement ok
+COPY (SELECT i a, 4096-i b, 8*(i%2) gate FROM range(4096) t(i))
+TO '{TEST_DIR}/short_circuit.parquet' (ROW_GROUP_SIZE 2048, DICTIONARY_SIZE_LIMIT 0);
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/short_circuit.parquet') WHERE gate BETWEEN 3 AND 5 AND a < b;
+----
+0
+
+query IT
+SELECT row_group_id, minimal_filters FROM duckdb_logs_parsed('ParquetPrefetch')
+WHERE file_path LIKE '%short_circuit.parquet' ORDER BY row_group_id;
+----
+0	[gate]
+1	[gate]
+
+statement ok
+COMMIT;
+
+# The logical names and types match the physical schema, but the field IDs swap a and b.
+statement ok
+COPY (SELECT IF(i<2048,0,1)::BIGINT a, IF(i<2048,1,0)::BIGINT b FROM range(3072) t(i))
+TO '{TEST_DIR}/field_ids.parquet' (ROW_GROUP_SIZE 2048, FIELD_IDS {a:2,b:1});
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/field_ids.parquet', maximum_files_for_stats=1,
+    schema=MAP{1:{name:'a',type:'BIGINT',default_value:NULL},2:{name:'b',type:'BIGINT',default_value:NULL}})
+WHERE a < b;
+----
+1024

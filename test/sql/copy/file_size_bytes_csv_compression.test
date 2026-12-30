@@ -9,14 +9,15 @@ SET threads=1;
 statement ok
 COPY (SELECT repeat('x', 200) AS payload FROM range(100_000))
 TO '{TEST_DIR}/file_size_bytes_csv_gzip'
-(FORMAT CSV, COMPRESSION GZIP, FILE_SIZE_BYTES '1kb');
+(FORMAT CSV, COMPRESSION GZIP, FILE_SIZE_BYTES '16kb');
 
 query I
 SELECT count(*) FROM read_csv_auto('{TEST_DIR}/file_size_bytes_csv_gzip/*.csv.gz');
 ----
 100000
 
+# the 20MB of CSV compress into frames of about 100 bytes each, which add up to 123KB in total
 query I
-SELECT count(*) < 10 FROM glob('{TEST_DIR}/file_size_bytes_csv_gzip/*.csv.gz');
+SELECT count(*) BETWEEN 2 AND 10 FROM glob('{TEST_DIR}/file_size_bytes_csv_gzip/*.csv.gz');
 ----
 true

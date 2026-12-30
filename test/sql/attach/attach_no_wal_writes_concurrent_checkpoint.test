@@ -1,0 +1,78 @@
+# name: test/sql/attach/attach_no_wal_writes_concurrent_checkpoint.test
+# description: A NO_WAL_WRITES commit that lands while an automatic checkpoint runs must survive DETACH
+# group: [attach]
+
+require noforcestorage
+
+require skip_reload
+
+# With alternative verification the checkpoint on shutdown is disabled.
+require no_alternative_verify
+
+statement ok
+ATTACH '{TEST_DIR}/no_wal_writes_concurrent_checkpoint.db' AS db (RECOVERY_MODE NO_WAL_WRITES);
+
+statement ok
+CREATE TABLE db.tbl (i INTEGER);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+SET wal_autocheckpoint = '5KB';
+
+# the checkpoint sleeps before it scans the catalog
+statement ok
+SET debug_checkpoint_sleep_ms = 1500;
+
+concurrentloop threadid 0 2
+
+# thread 1 has an open transaction when the checkpoint starts, and commits while the checkpoint is running
+onlyif threadid=1
+statement ok
+BEGIN;
+
+onlyif threadid=1
+statement ok
+INSERT INTO db.tbl VALUES (-1);
+
+# thread 0 commits enough rows to trigger an automatic checkpoint
+onlyif threadid=0
+sleep 300 millisecond
+
+onlyif threadid=0
+statement ok
+INSERT INTO db.tbl SELECT range FROM range(3000);
+
+onlyif threadid=1
+sleep 900 millisecond
+
+onlyif threadid=1
+statement ok
+COMMIT;
+
+endloop
+
+statement ok
+SET debug_checkpoint_sleep_ms = 0;
+
+query I
+SELECT COUNT(*) FROM db.tbl;
+----
+3001
+
+# the checkpoint of the DETACH persists the rows that were committed during the automatic checkpoint
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/no_wal_writes_concurrent_checkpoint.db' AS db;
+
+query I
+SELECT COUNT(*) FROM db.tbl;
+----
+3001
+
+statement ok
+DETACH db;

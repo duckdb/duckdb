@@ -1,0 +1,154 @@
+# name: test/sql/sql_export/collated_keys_plan.test
+# description: The text SQL export writes for a collated group, DISTINCT ON or partition key binds to the key of the plan
+# group: [sql_export]
+
+statement ok
+CREATE TABLE words(s VARCHAR COLLATE nocase, a VARCHAR COLLATE noaccent, b VARCHAR COLLATE "C", p VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO words VALUES ('a', 'e', 'a', 'a', 1), ('A', 'é', 'A', 'A', 2), ('b', 'E', 'b', 'b', 3), ('B', 'e', 'B', 'B', 4), (NULL, NULL, NULL, NULL, 5), ('b', 'é', 'b', 'b', 6);
+
+statement ok
+SET explain_output='all';
+
+# The plan groups by the key of the collation and keeps the spelling with one first().
+query II
+EXPLAIN SELECT s, count(*) AS n FROM words GROUP BY s;
+----
+logical_plan	<REGEX>:[\s\S]*__collated_group[\s\S]*
+logical_opt	<REGEX>:[\s\S]*__collated_group[\s\S]*
+physical_plan	<REGEX>:[\s\S]*__collated_group[\s\S]*
+
+# The key is stated under the binary collation: one aggregate over one projection
+query II
+EXPLAIN (SQL) SELECT s, count(*) AS n FROM words GROUP BY s;
+----
+sql	<REGEX>:SELECT\s+CAST\("system"\.main\."first"\(r2\.c0\) AS VARCHAR\) COLLATE nocase AS s,\s+"system"\.main\.count_star\(\) AS n\s+FROM \(\s+SELECT r0\.column0 AS c0, "system"\.collations\.nocase\(r0\.column0\) COLLATE nocase AS c1\s+FROM \S+\.main\.words AS r0\([^)]*\)\s+\) AS r2\(c0, c1\)\s+GROUP BY r2\.c1 COLLATE C
+
+# Bound again, that text groups by the key the projection computed. It pushes no key function and adds no first().
+query II
+EXPLAIN SELECT CAST("system".main."first"(r2.c0) AS VARCHAR) COLLATE nocase AS s, "system".main.count_star() AS n FROM (SELECT r0.column0 AS c0, "system".collations.nocase(r0.column0) COLLATE nocase AS c1 FROM words AS r0(column0, column1, column2, column3, column4)) AS r2(c0, c1) GROUP BY r2.c1 COLLATE C;
+----
+logical_plan	<!REGEX>:[\s\S]*__collated_group[\s\S]*
+logical_opt	<!REGEX>:[\s\S]*__collated_group[\s\S]*
+physical_plan	<!REGEX>:[\s\S]*__collated_group[\s\S]*
+
+# every key of the GROUP BY
+query II
+EXPLAIN (SQL) SELECT s, a, count(*) AS n FROM words GROUP BY s, a;
+----
+sql	<REGEX>:[\s\S]*GROUP BY r2\.c2 COLLATE C, r2\.c3 COLLATE C
+
+query II
+EXPLAIN (SQL) SELECT p COLLATE "nocase.noaccent" AS k, count(*) AS n FROM words GROUP BY 1;
+----
+sql	<REGEX>:[\s\S]*GROUP BY r2\.c1 COLLATE C
+
+# A key that is the output of the aggregate keeps the type the plan holds for it
+query II
+EXPLAIN (SQL) SELECT count(DISTINCT s) AS n FROM words;
+----
+sql	<REGEX>:[\s\S]*SELECT r2\.c1 COLLATE C COLLATE nocase AS c0\s[\s\S]*GROUP BY r2\.c1 COLLATE C\s[\s\S]*
+
+query II
+EXPLAIN SELECT "system".main.count(r3.c0) AS n FROM (SELECT r2.c1 COLLATE C COLLATE nocase AS c0 FROM (SELECT r0.column0 AS c0, "system".collations.nocase(r0.column0) COLLATE nocase AS c1 FROM words AS r0(column0, column1, column2, column3, column4)) AS r2(c0, c1) GROUP BY r2.c1 COLLATE C) AS r3(c0);
+----
+logical_plan	<!REGEX>:[\s\S]*__collated_group[\s\S]*
+logical_opt	<!REGEX>:[\s\S]*__collated_group[\s\S]*
+physical_plan	<!REGEX>:[\s\S]*__collated_group[\s\S]*
+
+query T
+SELECT typeof(c0) FROM (SELECT r2.c1 COLLATE C COLLATE nocase AS c0 FROM (SELECT r0.column0 AS c0, "system".collations.nocase(r0.column0) COLLATE nocase AS c1 FROM words AS r0(column0, column1, column2, column3, column4)) AS r2(c0, c1) GROUP BY r2.c1 COLLATE C) LIMIT 1;
+----
+VARCHAR('nocase')
+
+# A group over a collated column that is no key function is written as before: the duplicate elimination of a delim
+# join, and a volatile group of GROUP BY ALL, which the binder pushes no collation into
+query II
+EXPLAIN (SQL) SELECT (SELECT s) AS k, count(*) AS n FROM words GROUP BY ALL;
+----
+sql	<REGEX>:[\s\S]*FROM __duckdb_delim_\d+ AS r\d+\(c0\)\s+GROUP BY r\d+\.c0\s[\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT upper(s) || CAST(floor(random()) AS INTEGER) AS k, count(*) AS n FROM words GROUP BY ALL;
+----
+sql	<!REGEX>:[\s\S]*GROUP BY[^\n]*COLLATE C(\s[\s\S]*)?
+
+# DISTINCT ON
+query II
+EXPLAIN (SQL) SELECT DISTINCT ON (s) s, v FROM words;
+----
+sql	<REGEX>:[\s\S]*DISTINCT ON \("system"\.collations\.nocase\(r2\.c0\) COLLATE nocase COLLATE C\) "system"\.collations\.nocase\(r2\.c0\) COLLATE nocase AS c0,[\s\S]*
+
+query II
+EXPLAIN SELECT r3.c1 AS s, r3.c2 AS v FROM (SELECT DISTINCT ON ("system".collations.nocase(r2.c0) COLLATE nocase COLLATE C) "system".collations.nocase(r2.c0) COLLATE nocase AS c0, r2.c0 AS c1, r2.c1 AS c2 FROM (SELECT r0.column0 AS c0, r0.column4 AS c1 FROM words AS r0(column0, column1, column2, column3, column4)) AS r2(c0, c1)) AS r3(c0, c1, c2);
+----
+logical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+logical_opt	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+
+# window partitions
+query II
+EXPLAIN (SQL) SELECT v, row_number() OVER (PARTITION BY s ORDER BY v) AS rn FROM words;
+----
+sql	<REGEX>:[\s\S]*PARTITION BY "system"\.collations\.nocase\(r0\.column0\) COLLATE nocase COLLATE C\s+ORDER BY r0\.column4 ASC NULLS LAST[\s\S]*
+
+query II
+EXPLAIN SELECT r0.column4 AS v, "system".main.row_number() OVER (PARTITION BY "system".collations.nocase(r0.column0) COLLATE nocase COLLATE C ORDER BY r0.column4 ASC NULLS LAST) AS rn FROM words AS r0(column0, column1, column2, column3, column4);
+----
+logical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+logical_opt	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+
+# A key under a binary collation or without a collation is written as before
+query II
+EXPLAIN (SQL) SELECT b, count(*) AS n FROM words GROUP BY b;
+----
+sql	<REGEX>:[\s\S]*GROUP BY r0\.column2(\n[\s\S]*)?
+
+query II
+EXPLAIN (SQL) SELECT p, count(*) AS n FROM words GROUP BY p;
+----
+sql	<!REGEX>:[\s\S]*COLLATE[\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT DISTINCT ON (b, p) b, p, v FROM words;
+----
+sql	<REGEX>:[\s\S]*DISTINCT ON \(r3\.c0, r3\.c1\) [\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT v, row_number() OVER (PARTITION BY b, p ORDER BY v) AS rn FROM words;
+----
+sql	<REGEX>:[\s\S]*PARTITION BY r0\.column2, r0\.column3\s[\s\S]*
+
+# Composition: a COLLATE item that a parent reads more than once stays in the projection that states it, over a column
+# reference and over a computed expression
+query II
+EXPLAIN (SQL) SELECT k, k FROM (SELECT p COLLATE nocase AS k FROM words);
+----
+sql	<REGEX>:SELECT r2\.c0 AS k, r2\.c0 AS k\s+FROM \(\s+SELECT r0\.column3 COLLATE nocase AS c0\s+FROM \S+\.main\.words AS r0\([^)]*\)\s+\) AS r2\(c0\)
+
+query II
+EXPLAIN (SQL) SELECT k, k FROM (SELECT upper(p) COLLATE nocase AS k FROM words);
+----
+sql	<REGEX>:SELECT r2\.c0 AS k, r2\.c0 AS k\s+FROM \(\s+SELECT "system"\.main\.upper\(r0\.column3\) COLLATE nocase AS c0\s+FROM \S+\.main\.words AS r0\([^)]*\)\s+\) AS r2\(c0\)
+
+# Without the rewrites of the optimizer grouping sets reach the text: the sets and GROUPING() name the same key
+statement ok
+PRAGMA disable_optimizer;
+
+query II
+EXPLAIN (SQL) SELECT s, GROUPING(s) AS g, count(*) AS n FROM words GROUP BY ROLLUP (s);
+----
+sql	<REGEX>:[\s\S]*r2\.c1 COLLATE C COLLATE nocase AS c0,[\s\S]*GROUPING\(r2\.c1 COLLATE C\) AS c3[\s\S]*GROUP BY GROUPING SETS \(\(\), \(r2\.c1 COLLATE C\)\)[\s\S]*
+
+# A COLLATE item no parent reads: over a column reference it is dropped, over anything else it stays
+query II
+EXPLAIN (SQL) SELECT v FROM (SELECT p COLLATE nocase AS k, v FROM words);
+----
+sql	<REGEX>:SELECT r0\.column4 AS v\s+FROM \S+\.main\.words AS r0\([^)]*\)
+
+query II
+EXPLAIN (SQL) SELECT v FROM (SELECT upper(p) COLLATE nocase AS k, v FROM words);
+----
+sql	<REGEX>:SELECT r2\.c1 AS v\s+FROM \(\s+SELECT "system"\.main\.upper\(r0\.column3\) COLLATE nocase AS c0, r0\.column4 AS c1\s+FROM \S+\.main\.words AS r0\([^)]*\)\s+\) AS r2\(c0, c1\)

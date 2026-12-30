@@ -1,7 +1,10 @@
 #include "duckdb/main/appender.hpp"
+#include "duckdb/function/cast/default_casts.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
@@ -40,9 +43,7 @@ BaseAppender::BaseAppender(Allocator &allocator, const AppenderType type_p)
 
 BaseAppender::BaseAppender(Allocator &allocator_p, vector<LogicalType> types_p, const AppenderType type_p,
                            const idx_t flush_count_p)
-    : allocator(allocator_p), types(std::move(types_p)), collection(make_uniq<ColumnDataCollection>(allocator, types)),
-      column(0), appender_type(type_p), flush_count(flush_count_p) {
-	InitializeChunk();
+    : allocator(allocator_p), types(std::move(types_p)), column(0), appender_type(type_p), flush_count(flush_count_p) {
 }
 
 BaseAppender::~BaseAppender() {
@@ -70,7 +71,10 @@ const vector<LogicalType> &BaseAppender::GetActiveTypes() const {
 
 void BaseAppender::InitializeChunk() {
 	chunk.Destroy();
-	chunk.Initialize(allocator, GetActiveTypes());
+	// Build into a temporary chunk so a partial failure leaves chunk empty.
+	DataChunk new_chunk;
+	new_chunk.Initialize(allocator, GetActiveTypes());
+	chunk.Move(new_chunk);
 }
 
 void BaseAppender::BeginRow() {
@@ -78,7 +82,7 @@ void BaseAppender::BeginRow() {
 
 void BaseAppender::EndRow() {
 	// Ensure that all columns have been appended to.
-	if (column != chunk.ColumnCount()) {
+	if (column != GetActiveTypes().size()) {
 		throw InvalidInputException("Call to EndRow before all columns have been appended to!");
 	}
 	column = 0;
@@ -123,8 +127,11 @@ void BaseAppender::AppendDecimalValueInternal(Vector &col, SRC input) {
 
 template <class T>
 void BaseAppender::AppendValueInternal(T input) {
-	if (column >= GetActiveTypes().size()) {
-		InvalidInputException::Throw("Too many appends for chunk!");
+	if (column >= chunk.ColumnCount()) {
+		if (column >= GetActiveTypes().size()) {
+			InvalidInputException::Throw("Too many appends for chunk!");
+		}
+		InitializeChunk();
 	}
 	auto &col = chunk.data[column];
 	switch (col.GetType().id()) {
@@ -320,7 +327,10 @@ void BaseAppender::Append(interval_t value) {
 template <>
 void BaseAppender::Append(Value value) { // NOLINT: template stuff
 	if (column >= chunk.ColumnCount()) {
-		InvalidInputException::Throw("Too many appends for chunk!");
+		if (column >= GetActiveTypes().size()) {
+			InvalidInputException::Throw("Too many appends for chunk!");
+		}
+		InitializeChunk();
 	}
 	AppendValue(value);
 }
@@ -329,16 +339,17 @@ void duckdb::BaseAppender::Append(DataChunk &target, const Value &value, idx_t c
 	if (col >= target.ColumnCount()) {
 		InvalidInputException::Throw("Too many appends for chunk!");
 	}
-	if (value.type() == target.GetTypes()[col]) {
+	auto &target_type = target.data[col].GetType();
+	if (value.type() == target_type) {
 		target.data[col].SetValue(row, value);
 	} else {
 		string error_msg;
-		auto new_value = value.DefaultTryCastAs(target.GetTypes()[col], &error_msg);
+		auto new_value = value.DefaultTryCastAs(target_type, &error_msg);
 		if (new_value) {
 			target.data[col].SetValue(row, *new_value);
 		} else {
-			throw InvalidInputException("type mismatch in Append, expected %s, got %s for column %d",
-			                            target.GetTypes()[col], value.type(), col);
+			throw InvalidInputException("type mismatch in Append, expected %s, got %s for column %d", target_type,
+			                            value.type(), col);
 		}
 	}
 }
@@ -346,7 +357,10 @@ void duckdb::BaseAppender::Append(DataChunk &target, const Value &value, idx_t c
 template <>
 void BaseAppender::Append(std::nullptr_t value) {
 	if (column >= chunk.ColumnCount()) {
-		InvalidInputException::Throw("Too many appends for chunk!");
+		if (column >= GetActiveTypes().size()) {
+			InvalidInputException::Throw("Too many appends for chunk!");
+		}
+		InitializeChunk();
 	}
 	auto &col = chunk.data[column++];
 	FlatVector::SetNull(col, chunk.size(), true);
@@ -358,22 +372,31 @@ void BaseAppender::AppendValue(const Value &value) {
 }
 
 void BaseAppender::AppendDataChunk(DataChunk &chunk_p) {
-	auto chunk_types = chunk_p.GetTypes();
 	auto &appender_types = GetActiveTypes();
+	auto count = chunk_p.ColumnCount();
+	if (count != appender_types.size()) {
+		throw InvalidInputException("incorrect column count in AppendDataChunk, expected %d, got %d",
+		                            appender_types.size(), count);
+	}
+
+	bool types_match = true;
+	for (idx_t i = 0; i < count; i++) {
+		if (chunk_p.data[i].GetType() != appender_types[i]) {
+			types_match = false;
+			break;
+		}
+	}
 
 	// Early-out, if types match.
-	if (chunk_types == appender_types) {
+	if (types_match) {
+		if (!collection) {
+			collection = make_uniq<ColumnDataCollection>(allocator, appender_types);
+		}
 		collection->Append(chunk_p);
 		if (ShouldFlush()) {
 			Flush();
 		}
 		return;
-	}
-
-	auto count = chunk_p.ColumnCount();
-	if (count != appender_types.size()) {
-		throw InvalidInputException("incorrect column count in AppendDataChunk, expected %d, got %d",
-		                            appender_types.size(), count);
 	}
 
 	// We try to cast the chunk.
@@ -397,6 +420,9 @@ void BaseAppender::AppendDataChunk(DataChunk &chunk_p) {
 		}
 	}
 
+	if (!collection) {
+		collection = make_uniq<ColumnDataCollection>(allocator, appender_types);
+	}
 	collection->Append(cast_chunk);
 	if (ShouldFlush()) {
 		Flush();
@@ -408,6 +434,9 @@ void BaseAppender::FlushChunk() {
 		return;
 	}
 	chunk.SetChildCardinality(chunk.size());
+	if (!collection) {
+		collection = make_uniq<ColumnDataCollection>(allocator, GetActiveTypes());
+	}
 	collection->Append(chunk);
 	chunk.Reset();
 	if (ShouldFlush()) {
@@ -422,7 +451,7 @@ void BaseAppender::Flush() {
 	}
 
 	FlushChunk();
-	if (collection->Count() == 0) {
+	if (!collection || collection->Count() == 0) {
 		return;
 	}
 
@@ -537,6 +566,7 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 			continue;
 		}
 		types.push_back(column.Type());
+		physical_to_logical.push_back(column.Logical());
 		defaults.push_back(column.HasDefaultValue() ? &column.DefaultValue() : nullptr);
 	}
 	auto &context_ref = *con.context;
@@ -545,19 +575,19 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 		for (idx_t i = 0; i < types.size(); i++) {
 			auto &type = types[i];
 			auto &expr = defaults[i];
+			auto logical_idx = physical_to_logical[i];
 
 			if (!expr) {
 				// The default value is NULL.
-				default_values[i] = Value(type);
+				default_values[logical_idx] = Value(type);
 				continue;
 			}
 
-			auto default_copy = expr->Copy();
-			D_ASSERT(!default_copy->HasParameter());
+			D_ASSERT(!expr->HasParameter());
 
 			ConstantBinder default_binder(*binder, context_ref, "DEFAULT value");
 			default_binder.target_type = type;
-			auto bound_default = default_binder.Bind(default_copy);
+			auto bound_default = default_binder.Bind(*expr);
 
 			if (!bound_default->IsFoldable()) {
 				// Not supported yet.
@@ -568,13 +598,10 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 			auto eval_success = ExpressionExecutor::TryEvaluateScalar(context_ref, *bound_default, result_value);
 			// Insert the default Value.
 			if (eval_success) {
-				default_values[i] = result_value;
+				default_values[logical_idx] = result_value;
 			}
 		}
 	});
-
-	InitializeChunk();
-	collection = make_uniq<ColumnDataCollection>(allocator, GetActiveTypes());
 }
 
 Appender::Appender(Connection &con, const Identifier &schema_name, const Identifier &table_name,
@@ -650,18 +677,15 @@ void duckdb::Appender::AppendDefault(DataChunk &chunk, idx_t col, idx_t row) {
 }
 
 Value Appender::GetDefaultValue(idx_t column) {
-	auto index = column;
-
-	if (!column_ids.empty()) {
-		if (column >= column_ids.size()) {
-			throw InvalidInputException("Column index out of bounds");
-		}
-		index = column_ids[column].index;
+	auto &active_column_ids = column_ids.empty() ? physical_to_logical : column_ids;
+	if (column >= active_column_ids.size()) {
+		throw InvalidInputException("Column index out of bounds");
 	}
 
-	auto it = default_values.find(index);
+	auto logical_idx = active_column_ids[column];
+	auto it = default_values.find(logical_idx);
 	if (it == default_values.end()) {
-		auto &name = description->columns[index].Name();
+		auto &name = description->columns[logical_idx.index].Name();
 		throw NotImplementedException(
 		    "AppendDefault is not supported for column %s: not a foldable default expressions.", name);
 	}
@@ -699,8 +723,8 @@ void Appender::AddColumn(const Identifier &name) {
 		throw InvalidInputException("the column must exist in the table");
 	}
 
-	InitializeChunk();
-	collection = make_uniq<ColumnDataCollection>(allocator, GetActiveTypes());
+	chunk.Destroy();
+	collection.reset();
 }
 
 void Appender::ClearColumns() {
@@ -708,8 +732,8 @@ void Appender::ClearColumns() {
 	column_ids.clear();
 	active_types.clear();
 
-	InitializeChunk();
-	collection = make_uniq<ColumnDataCollection>(allocator, GetActiveTypes());
+	chunk.Destroy();
+	collection.reset();
 }
 
 //===--------------------------------------------------------------------===//
@@ -720,14 +744,19 @@ QueryAppender::QueryAppender(Connection &con, string query_p, vector<LogicalType
     : BaseAppender(Allocator::DefaultAllocator(), AppenderType::LOGICAL), context(con.context),
       query(std::move(query_p)), names(std::move(names_p)), table_name(std::move(table_name_p)) {
 	types = std::move(types_p);
-	InitializeChunk();
-	collection = make_uniq<ColumnDataCollection>(allocator, GetActiveTypes());
+	for (auto &type : types) {
+		if (!type.HasPhysicalType()) {
+			throw InvalidInputException("Cannot create an appender with a column of type %s",
+			                            EnumUtil::ToString(type.id()));
+		}
+	}
 	flush_memory_threshold = (flush_memory_threshold_p == DConstants::INVALID_INDEX)
 	                             ? optional_idx::Invalid()
 	                             : optional_idx(flush_memory_threshold_p);
 }
 
 QueryAppender::~QueryAppender() {
+	Destructor();
 }
 
 void QueryAppender::FlushInternal(ColumnDataCollection &collection) {
@@ -787,10 +816,14 @@ bool BaseAppender::ShouldFlushChunk() const {
 		return false;
 	}
 
-	return (collection->AllocationSize() >= flush_memory_threshold.GetIndex());
+	idx_t allocation_size = collection ? collection->AllocationSize() : 0;
+	return allocation_size >= flush_memory_threshold.GetIndex();
 }
 
 bool BaseAppender::ShouldFlush() const {
+	if (!collection) {
+		return false;
+	}
 	if (collection->Count() >= flush_count) {
 		return true;
 	}

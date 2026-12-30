@@ -48,6 +48,16 @@ EXPLAIN SELECT * FROM t WHERE NOT (a IS NOT DISTINCT FROM 2);
 ----
 logical_opt	<REGEX>:.*a IS DISTINCT FROM 2.*
 
+query II
+EXPLAIN SELECT * FROM t WHERE NOT (a IS NULL);
+----
+logical_opt	<REGEX>:.*a IS NOT NULL.*
+
+query II
+EXPLAIN SELECT * FROM t WHERE NOT (a IS NOT NULL);
+----
+logical_opt	<REGEX>:.*a IS NULL.*
+
 query I rowsort
 SELECT * FROM t WHERE NOT (a > 2)
 ----
@@ -59,3 +69,13 @@ SELECT * FROM t WHERE NOT (a = 1) ORDER BY a
 ----
 2
 3
+
+query III
+SELECT a, NOT (a IS NULL), NOT (a IS NOT NULL)
+FROM t
+ORDER BY a NULLS LAST;
+----
+1	true	false
+2	true	false
+3	true	false
+NULL	false	true

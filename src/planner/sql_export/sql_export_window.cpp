@@ -200,7 +200,8 @@ BoundExpressionSQLExportState::ExportWindowFunction(const BoundWindowExpression 
 	window->SetQualifiedName(*name);
 	idx_t ordinal = 0;
 	for (idx_t i = 0; i < expression.Partitions().size(); i++) {
-		window->PartitionsMutable().push_back(std::move(children[ordinal++]));
+		window->PartitionsMutable().push_back(
+		    SQLExportHelpers::KeyExpression(*expression.Partitions()[i], std::move(children[ordinal++])));
 	}
 	// Some functions read the ORDER BY values (the argument ordering if there is one, else the window ordering)
 	auto &window_function = expression.WindowFunction();

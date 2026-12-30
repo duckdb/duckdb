@@ -419,3 +419,20 @@ PRAGMA disable_verify_parallelism;
 
 statement ok
 RESET threads;
+
+# Issue #30230: USING SAMPLE pushed into LogicalGet skips rows in storage, so
+# RowNumberRewriter must not replace ROW_NUMBER() OVER () with the virtual
+# row_number column.
+statement ok
+CREATE TABLE rn_sampled AS SELECT i FROM range(200000) r(i);
+
+query II
+EXPLAIN SELECT row_number() OVER () AS rn FROM rn_sampled USING SAMPLE 10% (system, 1);
+----
+physical_plan	<REGEX>:.*WINDOW.*
+
+query III
+SELECT min(rn) = 1, max(rn) = count(*), count(DISTINCT rn) = count(*)
+FROM (SELECT row_number() OVER () AS rn FROM rn_sampled USING SAMPLE 10% (system, 1));
+----
+true	true	true

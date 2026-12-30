@@ -4,6 +4,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
+#include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -79,11 +80,11 @@ unique_ptr<LogicalAggregate> CreateRuntimeFilterGroup(idx_t index, unique_ptr<Lo
 }
 
 bool LegacyRuntimeFilterTargets(LogicalAggregate &aggregate, bool cross_secure_views = false) {
-	JoinFilterPushdownColumn column;
-	if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(*aggregate.groups[0], column)) {
+	JoinFilterPushdownBinding column;
+	if (!column.Pushdown(*aggregate.groups[0])) {
 		return false;
 	}
-	vector<JoinFilterPushdownColumn> columns;
+	vector<JoinFilterPushdownBinding> columns;
 	columns.push_back(std::move(column));
 	vector<PushdownFilterTarget> targets;
 	JoinFilterPushdownOptimizer::GetPushdownFilterTargets(*aggregate.children[0], columns, targets,
@@ -118,9 +119,11 @@ TEST_CASE("Runtime filter input preserves the original bound cast", "[api][runti
 	BoundCastInfo cast(RuntimeFilterOffsetCast, make_uniq<RuntimeFilterCastData>(7));
 	cast.SetStability(FunctionStability::CONSISTENT);
 	auto expression = BoundCastExpression::Create(std::move(reference), LogicalType::BIGINT, std::move(cast));
-	JoinFilterPushdownColumn column;
-	REQUIRE(JoinFilterPushdownUtil::PushdownJoinFilterExpression(*expression, column));
-	column.storage_type = LogicalType::INTEGER;
+	JoinFilterPushdownBinding binding;
+	REQUIRE(binding.Pushdown(*expression));
+	auto target = binding.BindTarget(LogicalType::INTEGER);
+	REQUIRE(target);
+	auto &column = *target;
 	REQUIRE(RuntimeFilterCastUtil::RequiresRuntimeFilterExpressionReconstruction(column, LogicalType::BIGINT));
 	REQUIRE_FALSE(RuntimeFilterCastUtil::PreservesStorageOrdering(column));
 	REQUIRE(RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(column));
@@ -130,6 +133,67 @@ TEST_CASE("Runtime filter input preserves the original bound cast", "[api][runti
 	BoundConstantExpression value(Value::INTEGER(10));
 	ExpressionFilter::ReplaceExpressionRecursive(input, value);
 	REQUIRE(ExpressionExecutor::EvaluateScalar(*con.context, *input) == Value::BIGINT(17));
+}
+
+TEST_CASE("Runtime filters bind only complete compression round trips", "[api][runtime_filter_input]") {
+	auto column_ref = [](LogicalType type, idx_t table) -> unique_ptr<Expression> {
+		return make_uniq<BoundColumnRefExpression>(type, ColumnBinding(TableIndex(table), ProjectionIndex(0)));
+	};
+	auto codec = [](const ScalarFunction &function, unique_ptr<Expression> input,
+	                int32_t minimum) -> unique_ptr<Expression> {
+		BoundScalarFunction bound(function);
+		vector<unique_ptr<Expression>> args;
+		args.push_back(std::move(input));
+		if (bound.GetArguments().size() == 2) {
+			args.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(minimum)));
+		}
+		return make_uniq<BoundFunctionExpression>(std::move(bound), std::move(args), nullptr);
+	};
+	for (bool string_key : {false, true}) {
+		CAPTURE(string_key);
+		auto type = string_key ? LogicalType::VARCHAR : LogicalType::INTEGER;
+		auto width = LogicalType::USMALLINT;
+		auto compress =
+		    string_key ? CMStringCompressFun::GetFunction(width) : CMIntegralCompressFun::GetFunction(type, width);
+		auto decompress =
+		    string_key ? CMStringDecompressFun::GetFunction(width) : CMIntegralDecompressFun::GetFunction(width, type);
+		auto encoded = codec(compress, column_ref(type, 1), 100000);
+		auto decoded = codec(decompress, column_ref(width, 2), 100000);
+		JoinFilterPushdownBinding binding;
+		REQUIRE(binding.Pushdown(*decoded));
+		REQUIRE_FALSE(binding.BindTarget(width));
+		auto alias = column_ref(width, 3);
+		REQUIRE(binding.Pushdown(*alias));
+		if (!string_key) {
+			auto different_offset = binding.Copy();
+			REQUIRE(different_offset.Pushdown(*codec(compress, column_ref(type, 1), 99999)));
+			REQUIRE_FALSE(different_offset.BindTarget(type));
+		}
+		auto other_width = LogicalType::UTINYINT;
+		auto other = string_key ? CMStringCompressFun::GetFunction(other_width)
+		                        : CMIntegralCompressFun::GetFunction(type, other_width);
+		REQUIRE_FALSE(binding.Pushdown(*codec(other, column_ref(type, 1), 100000)));
+		REQUIRE(binding.Pushdown(*encoded));
+		auto result = binding.BindTarget(type);
+		REQUIRE(result);
+		REQUIRE(result->probe_column_index == ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+		REQUIRE(result->input_expression->GetExpressionClass() == ExpressionClass::BOUND_REF);
+		REQUIRE(result->input_expression->GetReturnType() == type);
+
+		JoinFilterPushdownBinding nested;
+		REQUIRE(nested.Pushdown(*codec(decompress, encoded->Copy(), 100000)));
+		result = nested.BindTarget(type);
+		REQUIRE(result);
+		REQUIRE(result->input_expression->GetExpressionClass() == ExpressionClass::BOUND_REF);
+
+		JoinFilterPushdownBinding reversed;
+		REQUIRE(reversed.Pushdown(*codec(compress, decoded->Copy(), 100000)));
+		REQUIRE_FALSE(reversed.BindTarget(width));
+
+		JoinFilterPushdownBinding isolated;
+		REQUIRE(isolated.Pushdown(*encoded));
+		REQUIRE_FALSE(isolated.BindTarget(type));
+	}
 }
 
 TEST_CASE("Runtime filter target cache reuses nested aggregate answers", "[api][runtime_filter_input]") {

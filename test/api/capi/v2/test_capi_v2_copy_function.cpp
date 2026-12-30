@@ -79,22 +79,6 @@ DUCKDB_V2_ERROR RunFailingCopy(duckdb_v2_connection_handle conn, const std::stri
 	return rc;
 }
 
-// Runs a query producing a single BIGINT cell.
-int64_t CopyQueryI64(duckdb_v2_connection_handle conn, const std::string &sql) {
-	duckdb_v2_result_handle result = nullptr;
-	REQUIRE(Query(conn, sql.c_str(), &result) == DUCKDB_V2_ERROR_NONE);
-	auto chunk = StepChunk(result);
-	REQUIRE(chunk != nullptr);
-	duckdb_v2_vector_handle vec = nullptr;
-	duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, nullptr);
-	duckdb_v2_vector_view view {};
-	duckdb_v2_vector_get_view(vec, &view, nullptr);
-	auto out = static_cast<const int64_t *>(view.data)[SelAt(view.sel, 0)];
-	duckdb_v2_data_chunk_destroy(&chunk);
-	duckdb_v2_result_destroy(&result);
-	return out;
-}
-
 // The physical plan of sql, as JSON.
 std::string ExplainPlan(duckdb_v2_connection_handle conn, const std::string &sql) {
 	duckdb_v2_result_handle result = nullptr;
@@ -505,309 +489,6 @@ void ZeroToBatchSize(duckdb_v2_copy_to_batch_size_info_handle info, duckdb_v2_co
 	duckdb_v2_copy_to_batch_size_set_target(info, 0, NULL);
 }
 
-// ---------------------------------------------------------------------------
-// The COPY FROM probe: a reader producing (a BIGINT, b INTEGER) rows with a = i
-// and b = 2 * i for i in [0, rows), where `rows` comes from the ROWS option.
-// ---------------------------------------------------------------------------
-
-enum FromPhase { FROM_BIND = 0, FROM_INIT_GLOBAL, FROM_INIT_LOCAL, FROM_EXEC, FROM_PROGRESS, FROM_PHASE_COUNT };
-
-int reader_bind_marker = 0;
-int reader_local_marker = 0;
-
-struct ReaderGlobal {
-	std::atomic<int64_t> position {0};
-	int64_t rows = 0;
-};
-
-struct CopyFromProbe {
-	std::atomic<void *> user_data[FROM_PHASE_COUNT];
-	std::atomic<void *> bind_data[FROM_PHASE_COUNT];
-	std::atomic<void *> global_state[FROM_PHASE_COUNT];
-	std::atomic<void *> local_state_in_exec;
-	std::atomic<idx_t> calls[FROM_PHASE_COUNT];
-	std::atomic<int> bind_data_destroys;
-	std::atomic<int> global_state_destroys;
-	std::atomic<int> local_state_destroys;
-
-	// Written by the bind callback only.
-	std::string file_path;
-	idx_t column_count = 0;
-	std::string column_names[2];
-	DUCKDB_V2_LOGICAL_TYPE_ID column_types[2] = {DUCKDB_V2_LOGICAL_TYPE_ID_INVALID, DUCKDB_V2_LOGICAL_TYPE_ID_INVALID};
-	std::string options;
-	int32_t rows = 0;
-
-	void Reset() {
-		for (int phase = 0; phase < FROM_PHASE_COUNT; phase++) {
-			user_data[phase] = nullptr;
-			bind_data[phase] = nullptr;
-			global_state[phase] = nullptr;
-			calls[phase] = 0;
-		}
-		local_state_in_exec = nullptr;
-		bind_data_destroys = 0;
-		global_state_destroys = 0;
-		local_state_destroys = 0;
-		file_path.clear();
-		column_count = 0;
-		column_names[0].clear();
-		column_names[1].clear();
-		column_types[0] = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
-		column_types[1] = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
-		options.clear();
-		rows = 0;
-	}
-} copy_from_probe;
-
-void DestroyReaderBindData(void *) {
-	copy_from_probe.bind_data_destroys++;
-}
-void DestroyReaderGlobal(void *ptr) {
-	copy_from_probe.global_state_destroys++;
-	delete static_cast<ReaderGlobal *>(ptr);
-}
-void DestroyReaderLocal(void *) {
-	copy_from_probe.local_state_destroys++;
-}
-
-void ProbeFromBind(duckdb_v2_copy_from_bind_info_handle info, duckdb_v2_context_handle,
-                   duckdb_v2_error_info_handle *err) {
-	copy_from_probe.calls[FROM_BIND]++;
-	void *user_data = nullptr;
-	const char *path = nullptr;
-	idx_t path_length = 0;
-	if (duckdb_v2_copy_from_bind_get_user_data(info, &user_data, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_copy_from_bind_get_file_path(info, &path, &path_length, err) != DUCKDB_V2_ERROR_NONE) {
-		return;
-	}
-	copy_from_probe.user_data[FROM_BIND] = user_data;
-	copy_from_probe.file_path = std::string(path, path_length);
-
-	if (duckdb_v2_copy_from_bind_get_column_count(info, &copy_from_probe.column_count, err) != DUCKDB_V2_ERROR_NONE) {
-		return;
-	}
-	for (idx_t i = 0; i < copy_from_probe.column_count && i < 2; i++) {
-		const char *name = nullptr;
-		idx_t name_length = 0;
-		if (duckdb_v2_copy_from_bind_get_column_name(info, i, &name, &name_length, err) != DUCKDB_V2_ERROR_NONE) {
-			return;
-		}
-		copy_from_probe.column_names[i] = std::string(name, name_length);
-		duckdb_v2_logical_type_handle type = nullptr;
-		if (duckdb_v2_copy_from_bind_get_column_type(info, i, &type, err) != DUCKDB_V2_ERROR_NONE) {
-			return;
-		}
-		auto rc = duckdb_v2_logical_type_get_id(type, &copy_from_probe.column_types[i], err);
-		duckdb_v2_logical_type_destroy(&type);
-		if (rc != DUCKDB_V2_ERROR_NONE) {
-			return;
-		}
-	}
-
-	// The ROWS option decides how many rows to produce; everything else is latched as text.
-	idx_t option_count = 0;
-	if (duckdb_v2_copy_from_bind_get_option_count(info, &option_count, err) != DUCKDB_V2_ERROR_NONE) {
-		return;
-	}
-	for (idx_t i = 0; i < option_count; i++) {
-		const char *name = nullptr;
-		idx_t name_length = 0;
-		duckdb_v2_value_handle value = nullptr;
-		if (duckdb_v2_copy_from_bind_get_option_name(info, i, &name, &name_length, err) != DUCKDB_V2_ERROR_NONE ||
-		    duckdb_v2_copy_from_bind_get_option_value(info, i, &value, err) != DUCKDB_V2_ERROR_NONE) {
-			return;
-		}
-		auto lower = Lower(std::string(name, name_length));
-		copy_from_probe.options += lower + "=" + RenderOption(value) + "\n";
-		auto rc = DUCKDB_V2_ERROR_NONE;
-		if (lower == "rows") {
-			rc = duckdb_v2_value_get_int(value, &copy_from_probe.rows, err);
-		}
-		duckdb_v2_value_destroy(&value);
-		if (rc != DUCKDB_V2_ERROR_NONE) {
-			return;
-		}
-	}
-
-	duckdb_v2_copy_from_bind_set_cardinality(info, static_cast<idx_t>(copy_from_probe.rows), true, err);
-	duckdb_v2_opaque bind_data = {&reader_bind_marker, DestroyReaderBindData, nullptr};
-	duckdb_v2_copy_from_bind_set_bind_data(info, &bind_data, err);
-}
-
-void ProbeFromInitGlobal(duckdb_v2_data_source_init_global_info_handle info, duckdb_v2_context_handle,
-                         duckdb_v2_error_info_handle *err) {
-	copy_from_probe.calls[FROM_INIT_GLOBAL]++;
-	void *user_data = nullptr;
-	void *bind_data = nullptr;
-	if (duckdb_v2_data_source_init_global_get_user_data(info, &user_data, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_data_source_init_global_get_bind_data(info, &bind_data, err) != DUCKDB_V2_ERROR_NONE) {
-		return;
-	}
-	copy_from_probe.user_data[FROM_INIT_GLOBAL] = user_data;
-	copy_from_probe.bind_data[FROM_INIT_GLOBAL] = bind_data;
-
-	auto global = new ReaderGlobal();
-	global->rows = copy_from_probe.rows;
-	duckdb_v2_opaque state = {global, DestroyReaderGlobal, nullptr};
-	if (duckdb_v2_data_source_init_global_set_global_state(info, &state, err) != DUCKDB_V2_ERROR_NONE) {
-		return;
-	}
-	duckdb_v2_data_source_init_global_set_max_threads(info, 2, err);
-}
-
-void ProbeFromInitLocal(duckdb_v2_data_source_init_local_info_handle info, duckdb_v2_context_handle,
-                        duckdb_v2_error_info_handle *err) {
-	copy_from_probe.calls[FROM_INIT_LOCAL]++;
-	void *user_data = nullptr;
-	void *bind_data = nullptr;
-	void *global_state = nullptr;
-	if (duckdb_v2_data_source_init_local_get_user_data(info, &user_data, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_data_source_init_local_get_bind_data(info, &bind_data, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_data_source_init_local_get_global_state(info, &global_state, err) != DUCKDB_V2_ERROR_NONE) {
-		return;
-	}
-	copy_from_probe.user_data[FROM_INIT_LOCAL] = user_data;
-	copy_from_probe.bind_data[FROM_INIT_LOCAL] = bind_data;
-	copy_from_probe.global_state[FROM_INIT_LOCAL] = global_state;
-
-	duckdb_v2_opaque state = {&reader_local_marker, DestroyReaderLocal, nullptr};
-	duckdb_v2_data_source_init_local_set_local_state(info, &state, err);
-}
-
-// How many rows a batch produces: within the smallest vector size the build can be configured with.
-constexpr int64_t READER_BATCH_ROWS = 2;
-
-void ProbeFromExec(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_context_handle,
-                   duckdb_v2_error_info_handle *err) {
-	copy_from_probe.calls[FROM_EXEC]++;
-	void *user_data = nullptr;
-	void *bind_data = nullptr;
-	void *global_ptr = nullptr;
-	void *local_state = nullptr;
-	duckdb_v2_data_chunk_handle chunk = nullptr;
-	if (duckdb_v2_data_source_exec_get_user_data(info, &user_data, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_data_source_exec_get_bind_data(info, &bind_data, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_data_source_exec_get_global_state(info, &global_ptr, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_data_source_exec_get_local_state(info, &local_state, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_data_source_exec_get_output_chunk(info, &chunk, err) != DUCKDB_V2_ERROR_NONE) {
-		return;
-	}
-	copy_from_probe.user_data[FROM_EXEC] = user_data;
-	copy_from_probe.bind_data[FROM_EXEC] = bind_data;
-	copy_from_probe.global_state[FROM_EXEC] = global_ptr;
-	copy_from_probe.local_state_in_exec = local_state;
-	auto &global = *static_cast<ReaderGlobal *>(global_ptr);
-
-	duckdb_v2_vector_handle a = nullptr;
-	duckdb_v2_vector_handle b = nullptr;
-	void *raw_a = nullptr;
-	void *raw_b = nullptr;
-	if (duckdb_v2_data_chunk_get_vector(chunk, 0, &a, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_data_chunk_get_vector(chunk, 1, &b, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vector_get_data_mutable(a, &raw_a, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_vector_get_data_mutable(b, &raw_b, err) != DUCKDB_V2_ERROR_NONE) {
-		return;
-	}
-
-	// Claim the next slice of rows from the shared position; several threads may be reading.
-	const auto start = global.position.fetch_add(READER_BATCH_ROWS);
-	auto produced = global.rows - start;
-	if (produced > READER_BATCH_ROWS) {
-		produced = READER_BATCH_ROWS;
-	}
-	if (produced < 0) {
-		produced = 0;
-	}
-	auto *out_a = static_cast<int64_t *>(raw_a);
-	auto *out_b = static_cast<int32_t *>(raw_b);
-	for (int64_t i = 0; i < produced; i++) {
-		out_a[i] = start + i;
-		out_b[i] = static_cast<int32_t>(2 * (start + i));
-	}
-
-	// The first vector's size is the batch's row count; 0 ends the read.
-	duckdb_v2_vector_set_size(a, static_cast<idx_t>(produced), err);
-}
-
-void ProbeFromProgress(duckdb_v2_data_source_progress_info_handle info, duckdb_v2_context_handle,
-                       duckdb_v2_error_info_handle *err) {
-	copy_from_probe.calls[FROM_PROGRESS]++;
-	void *user_data = nullptr;
-	void *bind_data = nullptr;
-	void *global_state = nullptr;
-	if (duckdb_v2_data_source_progress_get_user_data(info, &user_data, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_data_source_progress_get_bind_data(info, &bind_data, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_data_source_progress_get_global_state(info, &global_state, err) != DUCKDB_V2_ERROR_NONE) {
-		return;
-	}
-	copy_from_probe.user_data[FROM_PROGRESS] = user_data;
-	copy_from_probe.bind_data[FROM_PROGRESS] = bind_data;
-	copy_from_probe.global_state[FROM_PROGRESS] = global_state;
-	duckdb_v2_data_source_progress_set_progress(info, 0.5, err);
-}
-
-// Registers the COPY FROM probe under the given name, with every callback and user data set, and destroys the
-// handle.
-void RegisterProbeCopyFrom(duckdb_v2_connection_handle conn, std::string_view name = "probe_reader") {
-	auto function = MakeCopy(conn, name);
-	duckdb_v2_opaque user_data = {&copy_user_marker, DestroyUserData, nullptr};
-	REQUIRE(duckdb_v2_copy_function_set_user_data(function, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_copy_from_set_bind_callback(function, ProbeFromBind, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_data_source_set_init_global_callback(TestCopySourceOf(function), ProbeFromInitGlobal, nullptr) ==
-	        DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_data_source_set_init_local_callback(TestCopySourceOf(function), ProbeFromInitLocal, nullptr) ==
-	        DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_data_source_set_exec_callback(TestCopySourceOf(function), ProbeFromExec, nullptr) ==
-	        DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_data_source_set_progress_callback(TestCopySourceOf(function), ProbeFromProgress, nullptr) ==
-	        DUCKDB_V2_ERROR_NONE);
-
-	REQUIRE(TestRegisterCopy(conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(TestDestroyCopy(&function) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(function == nullptr);
-}
-
-void FromNoopBind(duckdb_v2_copy_from_bind_info_handle, duckdb_v2_context_handle, duckdb_v2_error_info_handle *) {
-}
-void FromNoopExec(duckdb_v2_data_source_exec_info_handle, duckdb_v2_context_handle, duckdb_v2_error_info_handle *) {
-}
-void FailingFromBind(duckdb_v2_copy_from_bind_info_handle, duckdb_v2_context_handle, duckdb_v2_error_info_handle *err) {
-	duckdb_v2_error_info_set_code(*err, DUCKDB_V2_ERROR_IO_GENERAL);
-	std::string_view text_str = "copy from bind failed on purpose";
-	duckdb_v2_error_info_set_text(*err, text_str.data(), text_str.size());
-}
-void FailingFromExec(duckdb_v2_data_source_exec_info_handle, duckdb_v2_context_handle,
-                     duckdb_v2_error_info_handle *err) {
-	duckdb_v2_error_info_set_code(*err, DUCKDB_V2_ERROR_IO_GENERAL);
-	std::string_view text_str = "copy from exec failed on purpose";
-	duckdb_v2_error_info_set_text(*err, text_str.data(), text_str.size());
-}
-
-// The bind of a table function that declares the columns of the COPY FROM probe: a BIGINT a and an INTEGER b. The rows
-// to produce are the ones the probe was last told about.
-void SharedSourceTableBind(duckdb_v2_function_bind_info_handle info, duckdb_v2_table_function_bind_info_handle result,
-                           duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
-	duckdb_v2_factory_handle factory = nullptr;
-	duckdb_v2_context_get_factory(context, &factory, nullptr);
-	const std::pair<const char *, DUCKDB_V2_LOGICAL_TYPE_ID> columns[] = {{"a", DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT},
-	                                                                      {"b", DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER}};
-	for (auto &column : columns) {
-		duckdb_v2_logical_type_handle type = nullptr;
-		if (duckdb_v2_factory_create_type_from_id(factory, column.second, nullptr, nullptr, nullptr, 0, &type, err) !=
-		    DUCKDB_V2_ERROR_NONE) {
-			return;
-		}
-		auto rc = duckdb_v2_table_function_bind_add_result_column(result, column.first, 1, type, err);
-		duckdb_v2_logical_type_destroy(&type);
-		if (rc != DUCKDB_V2_ERROR_NONE) {
-			return;
-		}
-	}
-	duckdb_v2_opaque bind_data = {&reader_bind_marker, DestroyReaderBindData, nullptr};
-	duckdb_v2_function_bind_set_bind_data(info, &bind_data, err);
-}
-
 } // namespace
 
 // ===========================================================================
@@ -1065,111 +746,6 @@ TEST_CASE("V2 copy: COPY TO optional callbacks and empty data slots", "[capi_v2]
 }
 
 // ===========================================================================
-// COPY FROM: register on a connection and drive through COPY ... FROM.
-// ===========================================================================
-
-TEST_CASE("V2 copy: COPY FROM on a connection", "[capi_v2][copy_function]") {
-	EnvFixture fx;
-	RegisterProbeCopyFrom(fx.conn);
-	ExecSQL(fx.conn, "CREATE TABLE target(a BIGINT, b INTEGER)");
-
-	// ROWS drives the reader; TAG and FLAG are along for the ride, and a parenthesized list arrives as a tuple.
-	copy_from_probe.Reset();
-	REQUIRE(RunCopy(fx.conn, CopyFromStatement("target", "some/where.probe", "probe_reader",
-	                                           ", ROWS 5000, TAG 'x', FLAG, PAIR (1, 'two')")) == 5000);
-
-	// Bind saw the target table's columns, the path as written, and the options by name.
-	REQUIRE(copy_from_probe.calls[FROM_BIND].load() == 1);
-	REQUIRE(copy_from_probe.file_path == "some/where.probe");
-	REQUIRE(copy_from_probe.column_count == 2);
-	REQUIRE(copy_from_probe.column_names[0] == "a");
-	REQUIRE(copy_from_probe.column_names[1] == "b");
-	REQUIRE(copy_from_probe.column_types[0] == DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
-	REQUIRE(copy_from_probe.column_types[1] == DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
-	REQUIRE(copy_from_probe.options == "flag=true\npair=(1, two)\nrows=5000\ntag=x\n");
-
-	// The read ran with the requested state and produced the rows into the table.
-	REQUIRE(copy_from_probe.calls[FROM_INIT_GLOBAL].load() == 1);
-	REQUIRE(copy_from_probe.calls[FROM_INIT_LOCAL].load() >= 1);
-	REQUIRE(copy_from_probe.calls[FROM_EXEC].load() >= 1);
-	REQUIRE(CopyQueryI64(fx.conn, "SELECT count(*) FROM target") == 5000);
-	REQUIRE(CopyQueryI64(fx.conn, "SELECT sum(a) FROM target") == 5000LL * 4999 / 2);
-	REQUIRE(CopyQueryI64(fx.conn, "SELECT sum(b)::BIGINT FROM target") == 5000LL * 4999);
-
-	// The data slots reached every phase they are defined for; progress only runs when the engine asks for it.
-	for (int phase = 0; phase < FROM_PHASE_COUNT; phase++) {
-		if (copy_from_probe.calls[phase].load() > 0) {
-			REQUIRE(copy_from_probe.user_data[phase].load() == &copy_user_marker);
-		}
-	}
-	for (int phase = FROM_INIT_GLOBAL; phase < FROM_PHASE_COUNT; phase++) {
-		if (copy_from_probe.calls[phase].load() > 0) {
-			REQUIRE(copy_from_probe.bind_data[phase].load() == &reader_bind_marker);
-		}
-	}
-	REQUIRE(copy_from_probe.global_state[FROM_INIT_LOCAL].load() != nullptr);
-	REQUIRE(copy_from_probe.global_state[FROM_EXEC].load() == copy_from_probe.global_state[FROM_INIT_LOCAL].load());
-	REQUIRE(copy_from_probe.local_state_in_exec.load() == &reader_local_marker);
-
-	// The states were released with the read, the bind data with the statement.
-	REQUIRE(copy_from_probe.global_state_destroys.load() == 1);
-	REQUIRE(copy_from_probe.local_state_destroys.load() == copy_from_probe.calls[FROM_INIT_LOCAL].load());
-	REQUIRE(copy_from_probe.bind_data_destroys.load() == 1);
-
-	// A COPY FROM only function cannot be written to.
-	REQUIRE(RunFailingCopy(fx.conn, CopyToStatement("SELECT 1", "nowhere", "probe_reader")) ==
-	        DUCKDB_V2_ERROR_QUERY_NOT_IMPLEMENTED);
-}
-
-// ===========================================================================
-// One data source, two kinds of consumer.
-// ===========================================================================
-
-TEST_CASE("V2 copy: COPY FROM and a table function scan with the same data source", "[capi_v2][copy_function]") {
-	EnvFixture fx;
-	auto factory = FactoryOf(fx.conn);
-
-	duckdb_v2_data_source_handle source = nullptr;
-	REQUIRE(duckdb_v2_data_source_create(factory, &source, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_data_source_set_init_global_callback(source, ProbeFromInitGlobal, nullptr) ==
-	        DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_data_source_set_init_local_callback(source, ProbeFromInitLocal, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_data_source_set_exec_callback(source, ProbeFromExec, nullptr) == DUCKDB_V2_ERROR_NONE);
-
-	// The COPY FROM side of a copy function
-	duckdb_v2_copy_function_handle copy = nullptr;
-	REQUIRE(duckdb_v2_copy_function_create(factory, &copy, nullptr) == DUCKDB_V2_ERROR_NONE);
-	std::string_view copy_name = "shared_reader";
-	REQUIRE(duckdb_v2_copy_function_set_name(copy, copy_name.data(), copy_name.size(), nullptr) ==
-	        DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_copy_from_set_bind_callback(copy, ProbeFromBind, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_copy_from_set_data_source(copy, source, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_connection_register_copy_function(fx.conn, copy, nullptr) == DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_copy_function_destroy(&copy);
-
-	// And a table function
-	duckdb_v2_table_function_handle table = nullptr;
-	REQUIRE(duckdb_v2_table_function_create(factory, &table, nullptr) == DUCKDB_V2_ERROR_NONE);
-	std::string_view table_name = "shared_reader_table";
-	REQUIRE(duckdb_v2_table_function_set_name(table, table_name.data(), table_name.size(), nullptr) ==
-	        DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_table_function_set_bind_callback(table, SharedSourceTableBind, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_table_function_set_data_source(table, source, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_connection_register_table_function(fx.conn, table, nullptr) == DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_table_function_destroy(&table);
-	duckdb_v2_data_source_destroy(&source);
-
-	ExecSQL(fx.conn, "CREATE TABLE target(a BIGINT, b INTEGER)");
-	copy_from_probe.Reset();
-	REQUIRE(RunCopy(fx.conn, CopyFromStatement("target", "some/where.probe", "shared_reader", ", ROWS 3000")) == 3000);
-	REQUIRE(CopyQueryI64(fx.conn, "SELECT sum(a) FROM target") == 3000LL * 2999 / 2);
-
-	// The table function scans the same callbacks, with the row count the probe holds from the COPY
-	REQUIRE(CopyQueryI64(fx.conn, "SELECT count(*) FROM shared_reader_table()") == 3000);
-	REQUIRE(CopyQueryI64(fx.conn, "SELECT sum(b)::BIGINT FROM shared_reader_table()") == 3000LL * 2999);
-}
-
-// ===========================================================================
 // Errors
 // ===========================================================================
 
@@ -1200,19 +776,6 @@ TEST_CASE("V2 copy: callback errors propagate to the result", "[capi_v2][copy_fu
 	register_to("to_batch_size_zero", nullptr, ZeroToBatchSize, ToNoopBatch);
 	register_to("to_batch_size_empty", nullptr, EmptyToBatchSize, ToNoopBatch);
 
-	// Registers a COPY FROM function with the given bind and exec callbacks.
-	auto register_from = [&](const char *name, duckdb_v2_copy_from_bind_callback_fn bind,
-	                         duckdb_v2_data_source_exec_callback_fn exec) {
-		auto function = MakeCopy(fx.conn, name);
-		REQUIRE(duckdb_v2_copy_from_set_bind_callback(function, bind, nullptr) == DUCKDB_V2_ERROR_NONE);
-		REQUIRE(duckdb_v2_data_source_set_exec_callback(TestCopySourceOf(function), exec, nullptr) ==
-		        DUCKDB_V2_ERROR_NONE);
-		REQUIRE(TestRegisterCopy(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
-		TestDestroyCopy(&function);
-	};
-	register_from("from_bind_fails", FailingFromBind, FromNoopExec);
-	register_from("from_exec_fails", FromNoopBind, FailingFromExec);
-
 	// The callback's code round-trips through the engine's exception machinery.
 	const auto path = duckdb::TestCreatePath("v2_copy_fails.out");
 	const std::string source = "SELECT r FROM range(10) t(r)";
@@ -1223,10 +786,6 @@ TEST_CASE("V2 copy: callback errors propagate to the result", "[capi_v2][copy_fu
 	// A batch size of 0 should fail.
 	REQUIRE(RunFailingCopy(fx.conn, CopyToStatement(source, path, "to_batch_size_zero")) ==
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(RunFailingCopy(fx.conn, CopyFromStatement("target", path, "from_bind_fails")) ==
-	        DUCKDB_V2_ERROR_IO_GENERAL);
-	REQUIRE(RunFailingCopy(fx.conn, CopyFromStatement("target", path, "from_exec_fails")) ==
-	        DUCKDB_V2_ERROR_IO_GENERAL);
 
 	// A batch size callback that sets no target does not fail.
 	REQUIRE(RunFailingCopy(fx.conn, CopyToStatement(source, path, "to_batch_size_empty")) == DUCKDB_V2_ERROR_NONE);
@@ -1266,27 +825,11 @@ TEST_CASE("V2 copy: registration refusals", "[capi_v2][copy_function]") {
 		TestDestroyCopy(&function);
 	}
 
-	// A COPY FROM side without its bind, then without its exec callback.
+	// A COPY FROM side reading through a table function that does not exist.
 	{
-		auto function = MakeCopy(fx.conn, "copy_from_no_bind");
-		REQUIRE(duckdb_v2_data_source_set_exec_callback(TestCopySourceOf(function), FromNoopExec, nullptr) ==
+		auto function = MakeCopy(fx.conn, "copy_from_missing");
+		REQUIRE(duckdb_v2_copy_from_set_table_function(function, "no_such_reader", 14, nullptr) ==
 		        DUCKDB_V2_ERROR_NONE);
-		REQUIRE(TestRegisterCopy(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-		TestDestroyCopy(&function);
-	}
-	{
-		auto function = MakeCopy(fx.conn, "copy_from_no_exec");
-		REQUIRE(duckdb_v2_copy_from_set_bind_callback(function, FromNoopBind, nullptr) == DUCKDB_V2_ERROR_NONE);
-		REQUIRE(TestRegisterCopy(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-		TestDestroyCopy(&function);
-	}
-
-	// A complete COPY TO side alongside an incomplete COPY FROM side is still refused.
-	{
-		auto function = MakeCopy(fx.conn, "copy_mixed");
-		REQUIRE(duckdb_v2_copy_to_set_batch_callback(function, ToNoopBatch, nullptr) == DUCKDB_V2_ERROR_NONE);
-		REQUIRE(duckdb_v2_copy_to_set_flush_callback(function, ToNoopFlush, nullptr) == DUCKDB_V2_ERROR_NONE);
-		REQUIRE(duckdb_v2_copy_from_set_bind_callback(function, FromNoopBind, nullptr) == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(TestRegisterCopy(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 		TestDestroyCopy(&function);
 	}
@@ -1304,8 +847,8 @@ TEST_CASE("V2 copy: null arguments and destroy null-safety", "[capi_v2][copy_fun
 	REQUIRE(duckdb_v2_copy_function_set_name(function, nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_copy_function_set_user_data(function, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_copy_to_set_batch_callback(nullptr, ToNoopBatch, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_data_source_set_exec_callback(TestCopySourceOf(nullptr), FromNoopExec, nullptr) ==
-	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_copy_from_set_table_function(nullptr, "reader", 6, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_copy_from_set_table_function(function, nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(TestRegisterCopy(fx.conn, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 
 	idx_t count = 0;
@@ -1316,7 +859,6 @@ TEST_CASE("V2 copy: null arguments and destroy null-safety", "[capi_v2][copy_fun
 	idx_t path_length = 0;
 	duckdb_v2_value_handle value = nullptr;
 	duckdb_v2_column_data_collection_handle input = nullptr;
-	duckdb_v2_data_chunk_handle chunk = nullptr;
 	void *data = nullptr;
 	REQUIRE(duckdb_v2_copy_to_bind_get_column_count(nullptr, &count, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_copy_to_bind_get_column_type(nullptr, 0, &type, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
@@ -1329,12 +871,6 @@ TEST_CASE("V2 copy: null arguments and destroy null-safety", "[capi_v2][copy_fun
 	REQUIRE(duckdb_v2_copy_to_batch_take_input(nullptr, &input, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_copy_to_flush_get_batch_data(nullptr, &data, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_copy_to_finalize_get_init_data(nullptr, &data, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_copy_from_bind_get_file_path(nullptr, &path, &path_length, nullptr) ==
-	        DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_copy_from_bind_set_cardinality(nullptr, 1, true, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_data_source_init_global_set_max_threads(nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_data_source_exec_get_output_chunk(nullptr, &chunk, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_data_source_progress_set_progress(nullptr, 0.5, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	TestDestroyCopy(&function);
 
 	REQUIRE(TestDestroyCopy(nullptr) == DUCKDB_V2_ERROR_NONE);

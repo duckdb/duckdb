@@ -98,6 +98,55 @@ TEST_CASE("Sparse DICT_FSST filtering retains strings from an already decoded di
 	con.Commit();
 }
 
+TEST_CASE("A singleton filter result keeps a plain native dictionary block pinned",
+          "[storage][compression][dict_fsst]") {
+	auto path = TestCreatePath("dict_fsst_single_match_block.db");
+	DeleteDatabase(path);
+	DuckDB db(path);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET force_compression='dict_fsst'"));
+	const string prefix = "a long dictionary value ";
+	const auto rows = MaxValue<idx_t>(16384, STANDARD_VECTOR_SIZE);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE data AS SELECT '" + prefix + "' || (i % 4)::VARCHAR AS v FROM range(" +
+	                          std::to_string(rows) + ") t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	con.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "data"))
+	        .Cast<DuckTableEntry>();
+	auto &column = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0)->GetRawColumnData(0);
+	auto node = column.GetSegmentTree().GetRootSegment();
+	REQUIRE(node);
+	auto &segment = node->GetNode();
+	auto &memory = segment.GetBlockHandle()->GetMemory();
+	auto readers_before = memory.GetReaders();
+	const Value expected(prefix + "0");
+	{
+		Vector result(LogicalType::VARCHAR);
+		{
+			ColumnScanState state(nullptr, *con.context);
+			state.current = node;
+			state.offset_in_column = node->GetRowStart();
+			segment.InitializeScan(state);
+			auto &scan = state.scan_state->Cast<dict_fsst::CompressedStringScanState>();
+			REQUIRE(scan.layout.mode == dict_fsst::DictFSSTMode::DICTIONARY);
+			auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, expected);
+			auto filter_state = TableFilterState::Initialize(*con.context, *filter);
+			SelectionVector sel;
+			idx_t count = STANDARD_VECTOR_SIZE;
+			segment.Filter(state, STANDARD_VECTOR_SIZE, result, sel, count, *filter, *filter_state);
+			REQUIRE(count > 0);
+			REQUIRE(result.GetVectorType() == VectorType::CONSTANT_VECTOR);
+			result.Slice(sel, count);
+		}
+		REQUIRE(memory.GetReaders() == readers_before + 1);
+		REQUIRE(result.GetValue(0) == expected);
+	}
+	REQUIRE(memory.GetReaders() == readers_before);
+	con.Commit();
+}
+
 static unique_ptr<ColumnSegment> MakeRLETestSegment(DuckDB &db, const CompressionFunction &function,
                                                     const vector<uint16_t> &counts, idx_t row_count) {
 	auto &buffers = BufferManager::GetBufferManager(*db.instance);

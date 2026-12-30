@@ -223,6 +223,10 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateComparison(BoundFuncti
 	if (!left_stats || !right_stats) {
 		return nullptr;
 	}
+	if (left->IsVolatile() || right->IsVolatile()) {
+		// a constant result would remove the side effects of the operands
+		return nullptr;
+	}
 	// propagate the statistics of the comparison operator
 	auto propagate_result = PropagateComparison(*left_stats, *right_stats, expr.GetExpressionType());
 	switch (propagate_result) {

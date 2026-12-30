@@ -572,9 +572,6 @@ static AdbcStatusCode ExecuteArrow(DuckDBAdbcStatementWrapper &statement, const 
 					out.schema.Reset();
 					code = duckdb_v2_arrow_result_get_schema(result, &out.schema.schema, api_error.Out());
 				}
-				if (!out.materialized.empty()) {
-					rows_changed = static_cast<idx_t>(ChangedRows(out.materialized.front()));
-				}
 			} else {
 				code = duckdb_v2_arrow_result_drain(result, &rows_changed, api_error.Out());
 			}
@@ -584,6 +581,10 @@ static AdbcStatusCode ExecuteArrow(DuckDBAdbcStatementWrapper &statement, const 
 			}
 			if (code == DUCKDB_V2_ERROR_NONE) {
 				if (result_type == DUCKDB_V2_RESULT_TYPE_CHANGED_ROWS) {
+					// Only a changed-rows result carries a count, as its single BIGINT column
+					if (!out.materialized.empty()) {
+						rows_changed = static_cast<idx_t>(ChangedRows(out.materialized.front()));
+					}
 					rows_affected = static_cast<int64_t>(rows_changed);
 				}
 				duckdb_v2_arrow_result_destroy(&result);
@@ -3579,10 +3580,10 @@ AdbcStatusCode ConnectionGetObjects(struct AdbcConnection *connection, int depth
 	if (table_type && table_type[0]) {
 		table_type_condition = " AND table_type IN (";
 		for (int i = 0; table_type[i]; ++i) {
-			if ((strcmp(table_type[i], "LOCAL TABLE") != 0) && (strcmp(table_type[i], "BASE TABLE") != 0) &&
-			    (strcmp(table_type[i], "VIEW") != 0)) {
+			if ((strcmp(table_type[i], "LOCAL TEMPORARY") != 0) && (strcmp(table_type[i], "LOCAL TABLE") != 0) &&
+			    (strcmp(table_type[i], "BASE TABLE") != 0) && (strcmp(table_type[i], "VIEW") != 0)) {
 				std::stringstream ss;
-				ss << "Table type must be \"LOCAL TABLE\", \"BASE TABLE\" or "
+				ss << "Table type must be \"LOCAL TEMPORARY\", \"LOCAL TABLE\", \"BASE TABLE\" or "
 				   << "\"VIEW\": \"" << table_type[i] << "\"";
 				SetError(error, ss.str());
 				return ADBC_STATUS_INVALID_ARGUMENT;

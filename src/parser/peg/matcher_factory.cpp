@@ -270,6 +270,7 @@ Matcher &MatcherFactory::CreateRootMatcher(const string &root_rule) {
 	LabelRule("PrefixedCustomExpression", "an expression");
 	LabelRule("BaseExpression", "an expression");
 	LabelRule("SingleExpression", "an expression");
+	LabelRule("VariableValue", "an expression");
 	LabelRule("Type", "a type");
 	//===--------------------------------------------------------------------===//
 	// END GENERATED RULE LABELS

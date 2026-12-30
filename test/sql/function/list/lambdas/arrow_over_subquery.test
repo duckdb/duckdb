@@ -1,0 +1,112 @@
+# name: test/sql/function/list/lambdas/arrow_over_subquery.test
+# description: An arrow lambda over a subquery that is no list is refused with a Binder Error
+# group: [lambdas]
+
+statement ok
+CREATE TABLE sentinel(n INTEGER);
+
+statement ok
+INSERT INTO sentinel VALUES (7);
+
+# the keyword syntax is read as a lambda only
+statement error
+SELECT list_transform((SELECT n FROM sentinel), lambda x: x);
+----
+Invalid LIST argument during lambda function binding!
+
+# an arrow is read as a lambda and then as the JSON operator, and each reading binds the subquery
+statement error
+SELECT list_transform((SELECT n FROM sentinel), x -> x);
+----
+<REGEX>:Binder Error.*failed to bind function, either.*Invalid LIST argument during lambda function binding!.*Referenced column.*
+
+statement error
+SELECT list_filter((SELECT n FROM sentinel), x -> x > n) FROM sentinel;
+----
+<REGEX>:Binder Error.*failed to bind function, either.*Invalid LIST argument during lambda function binding!.*
+
+statement error
+SELECT list_reduce((SELECT n FROM sentinel), (a, x) -> a + x);
+----
+<REGEX>:Binder Error.*failed to bind function, either.*Invalid LIST argument during lambda function binding!.*
+
+# the subquery reads a column of the enclosing query
+statement error
+SELECT list_transform((SELECT s.n + 1), x -> x) FROM sentinel AS s;
+----
+<REGEX>:Binder Error.*failed to bind function, either.*Invalid LIST argument during lambda function binding!.*
+
+query I
+SELECT n FROM sentinel;
+----
+7
+
+# invoke takes its lambda first, and a second arrow ends the lambda reading behind the subquery
+statement error
+SELECT invoke(x -> x, (SELECT n FROM sentinel), y -> y);
+----
+<REGEX>:Binder Error.*failed to bind function, either.*No function matches the given name and argument types.*Referenced column.*
+
+# lambda_syntax is deprecated, so the remaining statements opt out of warnings_as_errors
+statement ok
+SET warnings_as_errors=false;
+
+statement ok
+SET lambda_syntax='ENABLE_SINGLE_ARROW';
+
+statement ok
+CREATE TABLE fields AS SELECT [{'a': [1, 2], 'c': 5}, {'a': [3], 'c': 6}] AS l, 1 AS k UNION ALL SELECT [{'a': [5], 'c': 7}], 2;
+
+# a method call on a field of a lambda parameter holds a reference to that parameter, which cannot be copied
+query I
+SELECT k FROM fields WHERE list_transform(l, lambda e: e.a.list_transform(y -> y + 1)) = [[2, 3], [4]];
+----
+1
+
+# when the field is no list, the JSON reading binds that reference again
+statement error
+SELECT k FROM fields WHERE len(list_transform(l, lambda e: e.c.list_transform(y -> y + 1))) = 2;
+----
+<REGEX>:Binder Error.*failed to bind function, either.*Invalid LIST argument during lambda function binding!.*Referenced column.*
+
+# and the arguments behind the lambda are bound from their copies
+statement error
+SELECT k FROM fields WHERE len(list_transform(l, lambda e: e.c.list_reduce((p, q) -> p + q, (SELECT n FROM sentinel)))) = 2;
+----
+<REGEX>:Binder Error.*failed to bind function, either.*Invalid LIST argument during lambda function binding!.*Referenced column.*
+
+statement ok
+CREATE TABLE converted(n INTEGER);
+
+statement ok
+INSERT INTO converted VALUES (1);
+
+# the expression of ALTER TYPE USING is bound when the statement runs
+# the transaction is rolled back because core_functions is not loaded when a restart replays the WAL
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE converted ALTER COLUMN n TYPE INTEGER[][] USING (list_transform([{'a': [n]}], e -> e.a.list_transform(y -> y + 1)));
+
+query I
+SELECT n FROM converted;
+----
+[[2]]
+
+statement ok
+ROLLBACK;
+
+statement ok
+RESET lambda_syntax;
+
+# in a column default the statement is refused as well, and the table is as it was
+statement error
+ALTER TABLE sentinel ADD COLUMN d INTEGER[] DEFAULT (list_transform((SELECT 1), x -> x));
+----
+<REGEX>:Binder Error.*failed to bind function, either.*Invalid LIST argument during lambda function binding!.*
+
+query I
+SELECT * FROM sentinel;
+----
+7

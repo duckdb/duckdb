@@ -91,12 +91,12 @@ private:
 			return;
 		}
 		PhysicalComparisonJoin::ReorderConditions(join.conditions);
-		vector<JoinFilterPushdownColumn> columns;
+		vector<JoinFilterPushdownBinding> columns;
 		for (idx_t i = 0; i < join.conditions.size(); i++) {
 			auto &condition = join.conditions[i];
-			JoinFilterPushdownColumn column;
+			JoinFilterPushdownBinding column;
 			if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
-			    !JoinFilterPushdownUtil::PushdownJoinFilterExpression(condition.GetLHS(), column)) {
+			    !column.Pushdown(condition.GetLHS())) {
 				continue;
 			}
 			column.join_filter_idx = i;
@@ -126,8 +126,8 @@ private:
 		for (auto &column : columns) {
 			column.probe_column_index =
 			    producer.info->producer_bindings.at(column.probe_column_index.column_index.GetIndex());
-			vector<JoinFilterPushdownColumn> producer_columns;
-			producer_columns.push_back(std::move(column));
+			vector<JoinFilterPushdownBinding> producer_columns;
+			producer_columns.emplace_back(std::move(column));
 			vector<PushdownFilterTarget> scans;
 			GetPushdownFilterTargets(*producer.info->cte.children[0], producer_columns, scans);
 			for (auto &scan : scans) {

@@ -1,0 +1,15 @@
+# name: benchmark/parquet/dictionary_filter_single_match.benchmark
+# description: Aggregate a filtered string with one matching Parquet dictionary entry
+# group: [parquet]
+
+require parquet
+
+load
+COPY (SELECT CASE WHEN i % 2 = 0 THEN 'retained' ELSE 'other' END AS flag FROM range(4000000) t(i))
+TO '${BENCHMARK_DIR}/dictionary_filter_single_match.parquet' (FORMAT parquet, COMPRESSION uncompressed);
+
+run
+SELECT sum(length(flag)) FROM '${BENCHMARK_DIR}/dictionary_filter_single_match.parquet' WHERE flag = 'retained';
+
+result I
+16000000

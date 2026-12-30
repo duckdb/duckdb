@@ -20,6 +20,18 @@ void LogicalExtensionOperator::ResolveColumnBindings(ColumnBindingResolver &res,
 	bindings = GetColumnBindings();
 }
 
+idx_t LogicalExtensionOperator::EstimateCardinality(ClientContext &context) {
+	if (has_estimated_cardinality) {
+		return estimated_cardinality;
+	}
+	// The default is not stored: join ordering can still improve the estimates of the children.
+	idx_t result = children.empty() ? 1 : 0;
+	for (auto &child : children) {
+		result = MaxValue(result, child->EstimateCardinality(context));
+	}
+	return result;
+}
+
 void LogicalExtensionOperator::Serialize(Serializer &serializer) const {
 	LogicalOperator::Serialize(serializer);
 	serializer.WriteProperty(200, "extension_name", GetExtensionName());

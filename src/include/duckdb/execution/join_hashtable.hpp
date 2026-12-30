@@ -30,6 +30,7 @@
 #include "duckdb/planner/joinside.hpp"
 
 namespace duckdb {
+class ChunkHasher;
 
 class BufferManager;
 class BufferHandle;
@@ -390,6 +391,7 @@ public:
 	//! Select exact membership after all in-memory finalize tasks and filter merges have completed.
 	//! Returns true if exact membership took over and released the buckets.
 	bool TryEnableExactMembershipLookup();
+	void MarkFinalized();
 	//! Probe the HT with the given input chunk, resulting in the given result
 	void Probe(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state, ProbeState &probe_state,
 	           optional_ptr<Vector> precomputed_hashes = nullptr);
@@ -611,6 +613,7 @@ private:
 		return reinterpret_cast<atomic<ht_entry_t> *>(hash_map.get());
 	}
 
+	bool CanShareMembershipBitmap(idx_t key_idx) const;
 	void InitializeMatchFlags(const Vector &rows) const;
 	atomic<bool> &GetMatchFlag(data_ptr_t row) const;
 	idx_t SelectBuildMatches(array_ptr<const data_ptr_t> rows, idx_t &offset, array_ptr<data_ptr_t> result,
@@ -654,14 +657,22 @@ private:
 
 	//! Bitmaps published to scans. The join hash covers all equality keys.
 	//! Individual column hashes support filters on those columns in multi-key joins.
+	struct TupleBloomFilter {
+		shared_ptr<BloomFilter> bitmap;
+		vector<idx_t> projected_keys;
+
+		optional_ptr<BloomFilter> ForStoredHash() const {
+			return projected_keys.empty() ? bitmap.get() : nullptr;
+		}
+	};
 	struct ScanBloomFilters {
-		shared_ptr<BloomFilter> join_hash;
+		TupleBloomFilter tuple;
 		vector<shared_ptr<BloomFilter>> columns;
 
 		template <class FUNC>
 		void ForEach(FUNC &&func) const {
-			if (join_hash) {
-				func(*join_hash);
+			if (tuple.bitmap) {
+				func(*tuple.bitmap);
 			}
 			for (auto &filter : columns) {
 				if (filter) {
@@ -681,14 +692,14 @@ private:
 
 	//! Prefix-range filters, indexed by key column
 	vector<unique_ptr<PrefixRangeFilter>> prefix_range_filters;
-	//! An exact first-key filter is only usable for membership after finalize proves the join eligible.
-	enum class MembershipLookup { DISABLED, CANDIDATE, ENABLED };
+	//! An exact first-key bitmap can filter scans. Only eligible joins can use it in place of the hash table.
+	enum class MembershipLookup { DISABLED, EXACT_BITMAP, ENABLED };
 	MembershipLookup membership_lookup = MembershipLookup::DISABLED;
 	bool should_build_prefix_range_filter = false;
 	enum class ProbeFilterType { NONE, BF, PRF };
 	ProbeFilterType probe_filter_type = ProbeFilterType::NONE;
-	//! Uses the stored combined join hash, unlike the per-key filters published to scans.
-	unique_ptr<BloomFilter> probe_bloom_filter;
+	//! Uses the combined join hash and can share a full-key bitmap with the scan.
+	shared_ptr<BloomFilter> probe_bloom_filter;
 
 	//! Copying not allowed
 	JoinHashTable(const JoinHashTable &) = delete;
@@ -771,8 +782,8 @@ public:
 		return PointerTableCapacity(count) * sizeof(data_ptr_t);
 	}
 
-	//! Choose and configure a local probe filter before finalization. The caller excludes scan pushdown,
-	//! external joins and perfect-hash joins; the hash table owns filter construction and probe state.
+	//! Choose a local probe filter before finalizing an in-memory join. A disjunctive scan filter can pass rows
+	//! that miss this join, so the local Bloom can also use the scan arm's bitmap when it covers the full join key.
 	void InitializeProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max);
 
 	//! A single equality key has the same hash as the complete join key.
@@ -787,10 +798,11 @@ public:
 	void InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget,
 	                            bool composite = false);
 	//! Admit a full-sized tuple bitmap without reducing any existing per-key filter.
-	bool TryInitializeCompositeBloomFilter(idx_t build_count, idx_t memory_budget, idx_t reserved_memory,
-	                                       BloomFilter::Initialization initialization);
-	const shared_ptr<BloomFilter> &GetJoinHashBloomFilter() const {
-		return scan_bloom_filters.join_hash;
+	shared_ptr<BloomFilter> TryInitializeCompositeBloomFilter(const vector<idx_t> &projected_keys, idx_t build_count,
+	                                                          idx_t memory_budget, idx_t reserved_memory,
+	                                                          BloomFilter::Initialization initialization);
+	shared_ptr<BloomFilter> GetJoinHashBloomFilter() const {
+		return scan_bloom_filters.tuple.ForStoredHash() ? scan_bloom_filters.tuple.bitmap : nullptr;
 	}
 	idx_t GetScanBloomAllocationSize() const;
 	//! Requests a finalize-built bloom filter for a key column (in-memory joins only)
@@ -813,10 +825,18 @@ public:
 
 	//! Choose a bounded, exact integer bitmap for this join. A scan may subsequently adopt the filter.
 	void TryInitializeExactProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max);
-	void MarkPrefixRangeFilterPublished(idx_t key_idx);
+	//! Read a complete integer interval from the finalized build.
+	bool TryGetDenseKeyRange(Value &lower, Value &upper) const;
+	bool HasExactKeyFilter() const {
+		return membership_lookup != MembershipLookup::DISABLED;
+	}
+	//! Use an existing bitmap when available, or build a scan filter within the bit budget.
+	bool PrepareScanPrefixRangeFilter(idx_t key_idx, const Value &min, const Value &max, const uhugeint_t &span,
+	                                  idx_t max_bits);
+	optional_ptr<PrefixRangeFilter> PublishScanPrefixRangeFilter(idx_t key_idx);
 	void InitializePrefixRangeFilter(idx_t key_idx, const Value &min, const Value &max, idx_t max_bits);
 
-	optional_ptr<PrefixRangeFilter> GetPrefixRangeFilter(idx_t key_idx) {
+	optional_ptr<PrefixRangeFilter> GetPrefixRangeFilter(idx_t key_idx) const {
 		if (key_idx >= prefix_range_filters.size()) {
 			return nullptr;
 		}
@@ -876,6 +896,7 @@ private:
 		DataChunk keys;
 		Vector hashes;
 		ExpressionExecutor key_hash_executor;
+		unique_ptr<ChunkHasher> composite_hasher;
 	};
 	//! Gathers one key column of a chunk of materialized rows
 	void GatherKeyColumn(TupleDataChunkState &chunk_state, idx_t count, idx_t key_idx, Vector &result);

@@ -9,13 +9,15 @@
 #pragma once
 
 #include "duckdb/common/types.hpp"
-#include "duckdb/common/types/date.hpp"
+#include "duckdb/common/types/date_base.hpp"
 #include "duckdb/common/types/datetime.hpp"
 #include "duckdb/common/types/interval_no_normalize.hpp"
-#include "duckdb/common/types/timestamp.hpp"
-#include "duckdb/common/types/interval.hpp"
+#include "duckdb/common/types/timestamp_base.hpp"
+#include "duckdb/common/types/interval_base.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/common/types/double_na_equal.hpp"
+
+#include <type_traits>
 
 namespace duckdb {
 struct bignum_t;

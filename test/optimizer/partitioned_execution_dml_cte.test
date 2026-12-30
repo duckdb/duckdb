@@ -1,0 +1,68 @@
+# name: test/optimizer/partitioned_execution_dml_cte.test
+# description: Partitioned execution must not split on statistics that a DML CTE of the same statement invalidates
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output = 'optimized_only';
+
+# The optimizer's split size depends on the number of active threads.
+statement ok
+SET threads = 1;
+
+# This is large enough to produce two useful partitions with one thread.
+statement ok
+CREATE TABLE test AS SELECT i::INTEGER AS i, (i % 10)::TINYINT AS recurring FROM range(5_000_000) t(i);
+
+# Without a DML CTE the statistics prove that "i" has no NULL, and the sort is split into ranges.
+query II
+EXPLAIN SELECT i FROM test ORDER BY i;
+----
+logical_opt	<REGEX>:.*UNION.*
+
+# With a DML CTE on the scanned table the statistics are stale by the time the scan runs: no split.
+query II
+EXPLAIN WITH upd AS (UPDATE test SET i = NULL WHERE i = -1 RETURNING i)
+SELECT i FROM test ORDER BY i;
+----
+logical_opt	<!REGEX>:.*UNION.*
+
+# ORDER BY: the row that the CTE sets to NULL must still be returned.
+statement ok
+CREATE TABLE sorted AS
+WITH upd AS (UPDATE test SET i = NULL WHERE i = 7 RETURNING i)
+SELECT i FROM test ORDER BY i;
+
+query II
+SELECT count(*), count(i) FROM sorted;
+----
+5000000	4999999
+
+query II
+SELECT count(*), count(i) FROM test;
+----
+5000000	4999999
+
+# GROUP BY: the NULL group must still be returned.
+statement ok
+CREATE TABLE test_group AS SELECT i::INTEGER AS i, (i % 10)::TINYINT AS recurring FROM range(5_000_000) t(i);
+
+query III
+WITH upd AS (UPDATE test_group SET i = NULL WHERE i = 7 RETURNING i)
+SELECT count(*), count(i), sum(c)
+FROM (SELECT i, recurring, count(*) AS c FROM test_group GROUP BY i, recurring);
+----
+5000000	4999999	5000000
+
+# Window: the NULL partition must still be returned.
+statement ok
+CREATE TABLE test_window AS SELECT i::INTEGER AS i FROM range(5_000_000) t(i);
+
+query III
+WITH upd AS (UPDATE test_window SET i = NULL WHERE i = 7 RETURNING i)
+SELECT count(*), count(i), sum(rn)
+FROM (SELECT i, row_number() OVER (PARTITION BY i) AS rn FROM test_window);
+----
+5000000	4999999	5000000

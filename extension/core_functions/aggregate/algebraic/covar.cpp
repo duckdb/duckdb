@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "core_functions/aggregate/algebraic_functions.hpp"
 #include "core_functions/aggregate/algebraic/covar.hpp"
 

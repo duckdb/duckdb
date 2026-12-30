@@ -1,3 +1,9 @@
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/common/vector_operations/binary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/function/window_function_input.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "duckdb.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
@@ -29,6 +35,7 @@
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/storage/storage_extension.hpp"
+#include "duckdb/function/copy_function.hpp"
 #include "duckdb/function/replacement_scan.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/logging/log_sink.hpp"
@@ -46,6 +53,7 @@
 #include "duckdb/parser/tableref/emptytableref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb; // NOLINT
 
@@ -1625,6 +1633,9 @@ DUCKDB_CPP_EXTENSION_ENTRY(loadable_extension_demo, loader) {
 	loader.RegisterFileSystem(make_uniq<DemoFileSystem>());
 	// Register a storage extension, so system table functions can attribute it to this extension
 	loader.RegisterStorageExtension("demo_storage", make_shared_ptr<DemoStorageExtension>());
+	// Register a copy function, so duckdb_functions() can attribute it to this extension
+	CopyFunction demo_copy_function("demo_copy");
+	loader.RegisterFunction(std::move(demo_copy_function));
 	// Register a named replacement scan, so system table functions can attribute it to this extension and a
 	// query against the name it claims shows the listed scan is the one the binder uses
 	loader.RegisterReplacementScan(ReplacementScan("demo_replacement_scan", DemoReplacementScan));

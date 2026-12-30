@@ -23,8 +23,7 @@ ANALYZE high_keys;
 statement ok
 ANALYZE facts;
 
-# Preserve the larger UNION domain instead of the small fact domain.
-# The containment estimate does not know that these two inputs are disjoint.
+# These complete native key ranges are disjoint; both populations contribute to the join domain.
 query I
 SELECT count(*) FROM (FROM low_keys UNION ALL FROM high_keys) u JOIN facts USING (k);
 ----
@@ -33,7 +32,7 @@ SELECT count(*) FROM (FROM low_keys UNION ALL FROM high_keys) u JOIN facts USING
 query II
 EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM high_keys) u JOIN facts USING (k);
 ----
-physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~10,000 rows.*
 
 # The overlap estimate does not establish uniqueness or remove grouping.
 query I
@@ -45,6 +44,47 @@ query I
 SELECT count(*) FROM (SELECT k FROM (FROM low_keys UNION ALL FROM low_keys) u GROUP BY k);
 ----
 1000
+
+# Arm order does not change a disjoint domain.
+query II
+EXPLAIN SELECT * FROM (FROM high_keys UNION ALL FROM low_keys) u JOIN facts USING (k);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~10,000 rows.*
+
+# Touching endpoints can share a key. The extent of overlap is unknown.
+statement ok
+CREATE TABLE touching_keys AS SELECT i k FROM range(999,1999) t(i);
+
+statement ok
+ANALYZE touching_keys;
+
+query II
+EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM touching_keys) u JOIN facts USING (k);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
+
+# The transaction-local insert extends low_keys into the high_keys range.
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO low_keys VALUES (1500);
+
+query II
+EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM high_keys) u JOIN facts USING (k);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,010 rows.*
+
+statement ok
+ROLLBACK;
+
+# Repeated populations overlap within each range. The low and high ranges are disjoint.
+query II
+EXPLAIN SELECT * FROM (
+	FROM high_keys UNION ALL FROM low_keys UNION ALL FROM high_keys UNION ALL FROM low_keys
+) u JOIN facts USING (k);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
 
 # Repeating a complete population adds rows, but does not add distinct values.
 query I
@@ -100,7 +140,7 @@ query II
 EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM high_keys) u
 JOIN facts ON u.k IS NOT DISTINCT FROM facts.k;
 ----
-physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~10,000 rows.*
 
 # A filtered arm no longer describes the complete population. Retain fallback estimation.
 query I
@@ -114,3 +154,34 @@ EXPLAIN SELECT * FROM (FROM low_keys WHERE k<100 UNION ALL FROM low_keys WHERE k
 JOIN facts USING (k);
 ----
 physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~4[0-9],[0-9]{3} rows.*
+
+# Two disjoint partitions contribute two groups, even when the first partition is repeated.
+statement ok
+ATTACH ':memory:' AS partitions (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE TABLE partitions.early_keys AS SELECT DATE '2023-01-01' d, TIMESTAMP '2023-01-01 00:00:00.000001' ts,
+                                  TIMESTAMPTZ_NS '2023-01-01 00:00:00.000000001+00' tz_ns,
+                                  -0.01::DECIMAL(18,2) n, -0.01::DECIMAL(50,2) w;
+
+statement ok
+CREATE TABLE partitions.late_keys AS SELECT DATE '2024-01-01' d, TIMESTAMP '2023-01-01 00:00:00.000002' ts,
+                                 TIMESTAMPTZ_NS '2023-01-01 00:00:00.000000002+00' tz_ns,
+                                 0.01::DECIMAL(18,2) n, 0.01::DECIMAL(50,2) w;
+
+statement ok
+ANALYZE partitions.early_keys;
+
+statement ok
+ANALYZE partitions.late_keys;
+
+foreach key d ts tz_ns n w
+
+query II
+EXPLAIN (FORMAT JSON) SELECT {key}, count(*) FROM (
+    FROM partitions.early_keys UNION ALL FROM partitions.late_keys UNION ALL FROM partitions.early_keys
+) u GROUP BY {key};
+----
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "2".*
+
+endloop

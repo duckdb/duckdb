@@ -5,12 +5,13 @@
 statement ok
 SET explain_output='optimized_only'
 
+# Two matches per key keep the join from being eliminated.
 query II
 explain with recursive t(x) as (
 	select 1
 	union all
 	select t.x + 1
-	from range(100000) s(v) right join t on s.v = t.x
+	from range(100000) s(v) right join t on s.v % 50000 = t.x
 	where t.x < 3
 )
 select * from t

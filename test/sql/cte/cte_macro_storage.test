@@ -1,0 +1,188 @@
+# name: test/sql/cte/cte_macro_storage.test
+# description: Storing macros defined in a WITH clause
+# group: [cte]
+
+# this test attaches databases with specific storage versions itself
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_storage_old.db' AS old_db (STORAGE_VERSION 'v2.0.0');
+
+# below v2.1.0 the definition is rejected when it is created, not when the transaction commits
+statement ok
+CREATE TABLE old_db.t2(i INTEGER);
+
+statement ok
+INSERT INTO old_db.t2 VALUES (1);
+
+statement error
+CREATE VIEW old_db.v2 AS WITH MACRO f(a) AS a SELECT f(1) AS x;
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old_db.v3 AS SELECT (WITH MACRO f(a) AS a SELECT f(1)) AS x;
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE MACRO old_db.m() AS (WITH MACRO f(a) AS a SELECT f(1));
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE MACRO old_db.tm() AS TABLE (SELECT * FROM (WITH MACRO f(a) AS a SELECT f(1) AS x));
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+query I
+SELECT count(*) FROM old_db.t2;
+----
+1
+
+statement ok
+CREATE TABLE old_db.trigger_source(i INTEGER);
+
+statement error
+CREATE TRIGGER trg AFTER INSERT ON old_db.trigger_source WITH MACRO f() AS 1 INSERT INTO old_db.t2 VALUES (f());
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+# temporary definitions are not stored
+statement ok
+CREATE TEMP VIEW temp_view AS WITH MACRO f(a) AS a SELECT f(1) AS x;
+
+query I
+SELECT x FROM temp_view;
+----
+1
+
+statement ok
+DETACH old_db;
+
+# a stored view keeps working when its database is attached under another name
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_storage_new.db' AS db1 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE db1.t AS SELECT 42 AS i;
+
+statement ok
+CREATE VIEW db1.v_cte AS WITH c AS (SELECT i FROM db1.t) SELECT i FROM c;
+
+statement ok
+CREATE VIEW db1.v_macro AS WITH MACRO m() AS TABLE (SELECT i FROM db1.t) SELECT i FROM m();
+
+statement ok
+CREATE VIEW db1.v_scalar_macro AS WITH MACRO m() AS (SELECT max(i) FROM db1.t) SELECT m() AS i;
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_storage_new.db' AS db2;
+
+query I
+SELECT i FROM db2.v_cte;
+----
+42
+
+query I
+SELECT i FROM db2.v_macro;
+----
+42
+
+query I
+SELECT i FROM db2.v_scalar_macro;
+----
+42
+
+# COPY FROM DATABASE checks the definitions it copies before it creates anything
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_copy_src.db' AS copy_src (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE copy_src.t AS SELECT 1 AS i;
+
+statement ok
+CREATE VIEW copy_src.v AS WITH MACRO f(x) AS x + 1 SELECT f(i) AS y FROM copy_src.t;
+
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_copy_dst.db' AS copy_dst (STORAGE_VERSION 'v2.0.0');
+
+statement error
+COPY FROM DATABASE copy_src TO copy_dst;
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'copy_dst';
+----
+0
+
+statement ok
+DROP VIEW copy_src.v;
+
+statement ok
+CREATE MACRO copy_src.m() AS (WITH MACRO f(a) AS a SELECT f(1));
+
+statement error
+COPY FROM DATABASE copy_src TO copy_dst;
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+statement ok
+DROP MACRO copy_src.m;
+
+statement ok
+COPY FROM DATABASE copy_src TO copy_dst;
+
+query I
+SELECT i FROM copy_dst.t;
+----
+1
+
+# copied views drop the catalog from the parameter types of their WITH macros
+statement ok
+ATTACH ':memory:' AS type_src;
+
+statement ok
+ATTACH ':memory:' AS type_dst;
+
+statement ok
+CREATE TYPE type_src.mood AS ENUM ('ok');
+
+statement ok
+CREATE VIEW type_src.v AS WITH MACRO identity_mood(x type_src.mood) AS x SELECT identity_mood('ok'::type_src.mood) AS value;
+
+statement ok
+COPY FROM DATABASE type_src TO type_dst;
+
+statement ok
+DETACH type_src;
+
+query I
+SELECT value FROM type_dst.v;
+----
+ok
+
+# and so do re-attached views
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_type_first.db' AS type_first (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TYPE type_first.mood AS ENUM ('ok');
+
+statement ok
+CREATE VIEW type_first.v AS WITH MACRO identity_mood(x type_first.mood) AS x SELECT identity_mood('ok'::type_first.mood) AS value;
+
+statement ok
+DETACH type_first;
+
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_type_first.db' AS type_second;
+
+query I
+SELECT value FROM type_second.v;
+----
+ok

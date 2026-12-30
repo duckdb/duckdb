@@ -1,0 +1,47 @@
+# name: test/sql/filter/scan_row_filter_between_column_filters.test
+# description: Check multi-column scan filtering across vectors, row groups, deletes and local rows
+# group: [filter]
+
+statement ok
+CREATE TABLE t AS
+SELECT i AS id, i::INTEGER AS a,
+       (i + CASE WHEN i % 32 = 0 AND (i // 2048) % 2 = 0 THEN 1 ELSE 0 END)::INTEGER AS b,
+       (i % 1000)::INTEGER AS c
+FROM range(300000) r(i);
+
+statement ok
+DELETE FROM t WHERE id % 7 = 3;
+
+# The a and b filters read both inputs. On alternating blocks a < b empties the selection.
+query II
+SELECT count(*), sum(id)
+FROM t
+WHERE a % 1024 <> 1000 AND b % 1024 <> 1001 AND sha256(c::VARCHAR) >= '0' AND a < b;
+----
+4031	602446176
+
+# Later row groups prove b >= 100000, leaving b unread until the multi-column filter runs.
+query II
+SELECT count(*), sum(id)
+FROM t
+WHERE a % 1024 <> 1000 AND b >= 100000 AND sha256(c::VARCHAR) >= '0' AND a < b;
+----
+2669	534603168
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t
+SELECT i, i::INTEGER, (i + (i % 64 = 0)::INTEGER)::INTEGER, (i % 1000)::INTEGER
+FROM range(300000, 310000) r(i);
+
+query II
+SELECT count(*), sum(id)
+FROM t
+WHERE a % 1024 <> 1000 AND b % 1024 <> 1001 AND sha256(c::VARCHAR) >= '0' AND a < b;
+----
+4187	650024928
+
+statement ok
+ROLLBACK;

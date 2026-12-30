@@ -1,0 +1,449 @@
+# name: test/sql/sql_export/collated_keys.test
+# description: SQL export states group, DISTINCT ON and partition keys so that they bind to the keys of the plan
+# group: [sql_export]
+
+statement ok
+CREATE TABLE words(s VARCHAR COLLATE nocase, a VARCHAR COLLATE noaccent, b VARCHAR COLLATE "C", p VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO words VALUES ('a', 'e', 'a', 'a', 1), ('A', 'é', 'A', 'A', 2), ('b', 'E', 'b', 'b', 3), ('B', 'e', 'B', 'B', 4), (NULL, NULL, NULL, NULL, 5), ('b', 'é', 'b', 'b', 6);
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+# the generated statement also goes through plan serialization
+statement ok
+SET debug_verify_serializer=true;
+
+# group keys
+query III
+SELECT lower(s), count(*), sum(v) FROM words GROUP BY s ORDER BY 1;
+----
+a	2	3
+b	3	13
+NULL	1	5
+
+query TTII
+SELECT lower(s), strip_accents(a), count(*), sum(v) FROM words GROUP BY s, a ORDER BY 1, 2;
+----
+a	e	2	3
+b	E	1	3
+b	e	2	10
+NULL	NULL	1	5
+
+query TI
+SELECT lower(s), count(*) FROM words GROUP BY s HAVING count(*) > 1 AND s = 'B' ORDER BY 1;
+----
+b	3
+
+query TI
+SELECT lower(k), n FROM (SELECT p COLLATE "nocase.noaccent" AS k, count(*) AS n FROM words GROUP BY 1) ORDER BY 1;
+----
+a	2
+b	3
+NULL	1
+
+# a key under a binary collation, and a key without one
+query TI
+SELECT b, count(*) FROM words GROUP BY b ORDER BY 1;
+----
+A	1
+B	1
+a	1
+b	2
+NULL	1
+
+query TI
+SELECT p, count(*) FROM words GROUP BY p ORDER BY 1;
+----
+A	1
+B	1
+a	1
+b	2
+NULL	1
+
+# grouping sets
+query TTIII
+SELECT lower(s), strip_accents(a), GROUPING(s), GROUPING(a), count(*) FROM words GROUP BY ROLLUP (s, a) ORDER BY 3, 4, 1, 2;
+----
+a	e	0	0	2
+b	E	0	0	1
+b	e	0	0	2
+NULL	NULL	0	0	1
+a	NULL	0	1	2
+b	NULL	0	1	3
+NULL	NULL	0	1	1
+NULL	NULL	1	1	6
+
+query TII
+SELECT lower(s), GROUPING(s), count(*) FROM words GROUP BY ROLLUP (s) ORDER BY 2, 1;
+----
+a	0	2
+b	0	3
+NULL	0	1
+NULL	1	6
+
+query TTI
+SELECT lower(s), strip_accents(a), count(*) FROM words GROUP BY GROUPING SETS ((s), (a), (s, s), ()) ORDER BY 1, 2, 3;
+----
+a	NULL	2
+a	NULL	2
+b	NULL	3
+b	NULL	3
+NULL	E	1
+NULL	e	4
+NULL	NULL	1
+NULL	NULL	1
+NULL	NULL	1
+NULL	NULL	6
+
+query TTI
+SELECT lower(s), strip_accents(a), count(*) FROM words GROUP BY CUBE (s, a) ORDER BY 1, 2, 3;
+----
+a	e	2
+a	NULL	2
+b	E	1
+b	e	2
+b	NULL	3
+NULL	E	1
+NULL	e	4
+NULL	NULL	1
+NULL	NULL	1
+NULL	NULL	1
+NULL	NULL	6
+
+# the key itself is the output of the aggregate
+query IIII
+SELECT count(DISTINCT s), count(DISTINCT a), count(DISTINCT b), count(DISTINCT p) FROM words;
+----
+2	2	4	4
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT s FROM words);
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT s, a FROM words);
+----
+4
+
+# the output of a grouped column is read under its collation again
+query I
+SELECT count(*) FROM (SELECT s AS k FROM words GROUP BY s) g JOIN words w ON g.k = w.s;
+----
+5
+
+query TI
+SELECT lower(k || 'x'), n FROM (SELECT s AS k, count(*) AS n FROM words GROUP BY s) ORDER BY 1;
+----
+ax	2
+bx	3
+NULL	1
+
+query TI
+SELECT lower(k), count(*) FROM (SELECT s AS k FROM words GROUP BY s UNION ALL SELECT s FROM words) GROUP BY k ORDER BY 1;
+----
+a	3
+b	4
+NULL	2
+
+query I
+SELECT count(*) FROM (SELECT s AS k FROM words GROUP BY s) g WHERE k = 'A' OR k IN ('B', 'c');
+----
+2
+
+# a group that is a column of a subquery joined back to its source: the join compares what the group returns
+query TI
+SELECT lower(k), n FROM (SELECT (SELECT s) AS k, count(*) AS n FROM words GROUP BY ALL) ORDER BY ALL;
+----
+a	2
+b	3
+NULL	1
+
+query ITI
+SELECT big, lower(k), n FROM (SELECT v > 2 AS big, (SELECT s) || 'x' AS k, count(*) AS n FROM words GROUP BY ALL) ORDER BY ALL;
+----
+false	ax	2
+true	bx	3
+true	NULL	1
+
+# DISTINCT ON
+query TI
+SELECT DISTINCT ON (s) lower(s), v FROM words ORDER BY s, v;
+----
+a	1
+b	3
+NULL	5
+
+query TI
+SELECT DISTINCT ON (s) lower(s), v FROM words ORDER BY s DESC, v DESC;
+----
+b	6
+a	2
+NULL	5
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (s) s, v FROM words);
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (s, a) s, a, v FROM words);
+----
+4
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (b) b, v FROM words);
+----
+5
+
+# window partitions
+query IIII
+SELECT v, count(*) OVER (PARTITION BY s), row_number() OVER (PARTITION BY s ORDER BY v), rank() OVER (PARTITION BY a ORDER BY s) FROM words ORDER BY v;
+----
+1	2	1	1
+2	2	2	1
+3	3	1	1
+4	3	2	3
+5	1	1	1
+6	3	3	3
+
+query III
+SELECT v, sum(v) OVER (PARTITION BY s, a ORDER BY v), count(*) OVER (PARTITION BY b) FROM words ORDER BY v;
+----
+1	1	1
+2	3	1
+3	3	2
+4	4	1
+5	5	1
+6	10	2
+
+query II
+SELECT v, lag(v) OVER (PARTITION BY p COLLATE "nocase.noaccent" ORDER BY v) FROM words ORDER BY v;
+----
+1	NULL
+2	1
+3	NULL
+4	3
+5	NULL
+6	4
+
+# set operations
+query I
+SELECT count(*) FROM (SELECT s FROM words UNION SELECT a FROM words);
+----
+7
+
+query I
+SELECT count(*) FROM (SELECT s FROM words INTERSECT SELECT s FROM words WHERE v > 1);
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT s FROM words EXCEPT SELECT s FROM words WHERE v = 3);
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT s FROM words INTERSECT ALL SELECT s FROM words WHERE v > 1);
+----
+5
+
+query I
+SELECT count(*) FROM (SELECT s FROM words EXCEPT ALL SELECT s FROM words WHERE v = 3);
+----
+5
+
+# join keys, IN, min and max
+query I
+SELECT count(*) FROM words x JOIN words y ON x.s = y.s;
+----
+13
+
+query I
+SELECT count(*) FROM words x LEFT JOIN words y ON x.s = y.s AND x.a = y.a;
+----
+10
+
+query I
+SELECT count(*) FROM words WHERE s IN (SELECT s FROM words WHERE v = 2);
+----
+2
+
+query I
+SELECT count(*) FROM words WHERE s NOT IN (SELECT s FROM words WHERE v = 2);
+----
+3
+
+query I
+SELECT count(*) FROM words WHERE s IN ('A', 'x');
+----
+2
+
+query TTTT
+SELECT lower(min(s)), lower(max(s)), strip_accents(min(a)), max(b) FROM words;
+----
+a	b	E	b
+
+# keys of a nested type
+query I
+SELECT count(*) FROM (SELECT [s] AS k, count(*) FROM words GROUP BY 1);
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT {'x': s, 'y': a} AS k, count(*) FROM words GROUP BY 1);
+----
+4
+
+query II
+SELECT v, count(*) OVER (PARTITION BY [s]) FROM words ORDER BY v;
+----
+1	2
+2	2
+3	3
+4	3
+5	1
+6	3
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON ([s]) s, v FROM words);
+----
+3
+
+# a COLLATE item that a parent reads more than once stays in the projection that states it
+query TTTT
+SELECT k[1:2], k[1:2], k[1], k[1] FROM (SELECT p COLLATE nocase AS k, v FROM words) ORDER BY v;
+----
+a	a	a	a
+A	A	A	A
+b	b	b	b
+B	B	B	B
+NULL	NULL	NULL	NULL
+b	b	b	b
+
+query TTT
+SELECT lower(k), k[1:1], k[1:1] FROM (SELECT DISTINCT ON (k) k FROM (SELECT s COLLATE noaccent AS k FROM words)) ORDER BY 1, 2;
+----
+a	A	A
+a	a	a
+b	B	B
+b	b	b
+NULL	NULL	NULL
+
+query TT
+SELECT k || k, upper(k) || k FROM (SELECT p COLLATE nocase AS k, v FROM words) ORDER BY v;
+----
+aa	Aa
+AA	AA
+bb	Bb
+BB	BB
+NULL	NULL
+bb	Bb
+
+# a default collation
+statement ok
+SET default_collation='nocase';
+
+query I
+SELECT count(*) FROM (SELECT p, count(*) FROM words GROUP BY p);
+----
+3
+
+query TI
+SELECT lower(s), count(*) FROM words GROUP BY s ORDER BY 1;
+----
+a	2
+b	3
+NULL	1
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (p) p, v FROM words);
+----
+3
+
+query II
+SELECT v, count(*) OVER (PARTITION BY p) FROM words ORDER BY v;
+----
+1	2
+2	2
+3	3
+4	3
+5	1
+6	3
+
+query I
+SELECT count(DISTINCT p) FROM words;
+----
+2
+
+statement ok
+RESET default_collation;
+
+# without the rewrites of the optimizer the grouping sets reach the generated statement
+statement ok
+PRAGMA disable_optimizer;
+
+query TTIII
+SELECT lower(s), strip_accents(a), GROUPING(s), GROUPING(a), count(*) FROM words GROUP BY ROLLUP (s, a) ORDER BY 3, 4, 1, 2;
+----
+a	e	0	0	2
+b	E	0	0	1
+b	e	0	0	2
+NULL	NULL	0	0	1
+a	NULL	0	1	2
+b	NULL	0	1	3
+NULL	NULL	0	1	1
+NULL	NULL	1	1	6
+
+query TTI
+SELECT lower(s), strip_accents(a), count(*) FROM words GROUP BY GROUPING SETS ((s), (a), (s, s), ()) ORDER BY 1, 2, 3;
+----
+a	NULL	2
+a	NULL	2
+b	NULL	3
+b	NULL	3
+NULL	E	1
+NULL	e	4
+NULL	NULL	1
+NULL	NULL	1
+NULL	NULL	1
+NULL	NULL	6
+
+query TI
+SELECT lower(s), count(*) FROM words GROUP BY s ORDER BY 1;
+----
+a	2
+b	3
+NULL	1
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (s) s, v FROM words);
+----
+3
+
+query II
+SELECT v, count(*) OVER (PARTITION BY s) FROM words ORDER BY v;
+----
+1	2
+2	2
+3	3
+4	3
+5	1
+6	3
+
+query I
+SELECT count(DISTINCT s) FROM words;
+----
+2
+
+query TT
+SELECT k[1:2], k[1:2] FROM (SELECT s COLLATE C AS k, v FROM words) ORDER BY v;
+----
+a	a
+A	A
+b	b
+B	B
+NULL	NULL
+b	b

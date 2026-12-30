@@ -1,3 +1,4 @@
+#include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "core_functions/scalar/string_functions.hpp"
 #include "core_functions/scalar/string_characters.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"

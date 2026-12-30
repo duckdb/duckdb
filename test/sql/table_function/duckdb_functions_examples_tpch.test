@@ -1,0 +1,50 @@
+# name: test/sql/table_function/duckdb_functions_examples_tpch.test
+# description: Examples in duckdb_functions() that refer to columns bind as SELECT <example> FROM <a TPC-H table>
+# group: [table_function]
+
+require json
+
+require tpch
+
+# the examples are only bound, so empty tables are enough
+statement ok
+CALL dbgen(sf = 0);
+
+# the verify_aggregate_state_export test configuration makes binding fail for aggregates that cannot export their state
+statement ok
+SET debug_verify_aggregate_state_export = false;
+
+# Lists every example that refers to a column and binds on none of the TPC-H tables: a column that no TPC-H table
+# has, columns of more than one table, or arguments that no overload of the function takes (the binder fills in
+# parameters with a default value). json_serialize_plan binds a statement without running it and returns an error
+# as a value, so every failing example is listed. Examples that do not parse are checked by
+# duckdb_functions_examples_parse.test.
+query III
+WITH examples AS (
+    SELECT DISTINCT function_name, unnest(examples) AS example
+    FROM duckdb_functions()
+    -- internal functions are documented separately
+    WHERE function_name NOT LIKE '\_\_%' ESCAPE '\'
+      -- debug function: its example needs a table with an ART index
+      AND function_name != 'index_key'
+      -- takes the state of an aggregate exported with EXPORT_STATE, which is out of scope
+      AND function_name NOT IN ('combine', 'combine_aggr', 'finalize')
+      -- the alias quantile does not accept the ordered-set form (quantile(0.5 ORDER BY x)) that quantile_disc accepts (#31024)
+      AND NOT (function_name = 'quantile' AND len(parameters) = 1)
+),
+-- an example that does not parse gives an error object without a COLUMN_REF, and is left out
+column_examples AS (
+    SELECT DISTINCT function_name, example
+    FROM examples, json_tree(json_serialize_sql('SELECT ' || example)::JSON) t
+    WHERE t.value->>'class' = 'COLUMN_REF'
+),
+plans AS (
+    SELECT function_name, example, json_serialize_plan('SELECT ' || example || ' FROM ' || table_name) AS plan
+    FROM column_examples, (SELECT table_name FROM duckdb_tables())
+)
+SELECT function_name, example, min(plan->>'error_message')
+FROM plans
+GROUP BY ALL
+HAVING bool_and((plan->>'error')::BOOLEAN)
+ORDER BY ALL;
+----

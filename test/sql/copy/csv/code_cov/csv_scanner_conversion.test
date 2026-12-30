@@ -122,7 +122,7 @@ FROM (
 	FROM read_csv(
 		['{TEST_DIR}/scanner_schema_1.csv', '{TEST_DIR}/scanner_schema_2.csv'],
 		null_padding = true,
-		files_to_sniff = -1
+		maximum_sample_files = -1
 	)
 )
 ORDER BY column_name
@@ -153,7 +153,7 @@ FROM read_csv(
 		'{TEST_DIR}/scanner_merge_bigint.csv'
 	],
 	header = false,
-	files_to_sniff = -1,
+	maximum_sample_files = -1,
 	auto_type_candidates = ['TINYINT', 'SMALLINT', 'INTEGER', 'BIGINT', 'VARCHAR']
 )
 LIMIT 1
@@ -173,7 +173,7 @@ SELECT typeof(column0)
 FROM read_csv(
 	['{TEST_DIR}/scanner_merge_hugeint.csv', '{TEST_DIR}/scanner_merge_bignum.csv'],
 	header = false,
-	files_to_sniff = -1,
+	maximum_sample_files = -1,
 	auto_type_candidates = ['HUGEINT', 'BIGNUM', 'VARCHAR']
 )
 LIMIT 1

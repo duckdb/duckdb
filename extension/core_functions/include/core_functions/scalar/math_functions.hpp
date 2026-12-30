@@ -11,7 +11,8 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
 
 namespace duckdb {
 
@@ -335,10 +336,10 @@ struct Log10Fun {
 
 struct LogFun {
 	static constexpr const char *Name = "log";
-	static constexpr const char *Parameters = "b,x";
-	static constexpr const char *Description = "Computes the logarithm of x to base b. b may be omitted, in which case the default 10";
-	static constexpr const char *Example = "log(2, 64)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "x\001b,x";
+	static constexpr const char *Description = "Computes the base-10 logarithm of `x`.\001Computes the logarithm of `x` to base `b`.";
+	static constexpr const char *Example = "log(100)\001log(2, 64)";
+	static constexpr const char *Categories = "\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -375,10 +376,10 @@ struct RadiansFun {
 
 struct RoundFun {
 	static constexpr const char *Name = "round";
-	static constexpr const char *Parameters = "x,precision";
-	static constexpr const char *Description = "Rounds x to s decimal places";
-	static constexpr const char *Example = "round(42.4332, 2)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "x\001x,precision";
+	static constexpr const char *Description = "Rounds `x` to the nearest whole number.\001Rounds `x` to `precision` decimal places. A negative `precision` rounds to the left of the decimal point.";
+	static constexpr const char *Example = "round(42.4332)\001round(42.4332, 2)\002round(1234.5, -2)";
+	static constexpr const char *Categories = "\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -451,10 +452,10 @@ struct TanFun {
 
 struct TruncFun {
 	static constexpr const char *Name = "trunc";
-	static constexpr const char *Parameters = "x,precision";
-	static constexpr const char *Description = "Truncates the number";
-	static constexpr const char *Example = "trunc(17.4)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "x\001x,precision";
+	static constexpr const char *Description = "Truncates `x` toward zero to a whole number.\001Truncates `x` toward zero to `precision` decimal places. A negative `precision` truncates to the left of the decimal point.";
+	static constexpr const char *Example = "trunc(17.4)\001trunc(17.4567, 2)\002trunc(1234.5, -2)";
+	static constexpr const char *Categories = "\001";
 
 	static ScalarFunctionSet GetFunctions();
 };

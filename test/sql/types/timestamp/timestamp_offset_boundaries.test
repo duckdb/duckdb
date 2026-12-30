@@ -11,3 +11,18 @@ query I
 SELECT TRY_CAST('290309-12-22 (BC) 00:00:00+23:59:59' AS TIMESTAMPTZ) IS NULL
 ----
 true
+
+# Each offset component must be valid before it is applied to the timestamp.
+query I
+SELECT count(TRY_CAST('2020-01-02T00:00:00' || suffix AS TIMESTAMPTZ))
+FROM (VALUES ('+24'), ('-2400'), ('+14:60'), ('-00:99'), ('+00:00:60')) offsets(suffix)
+----
+0
+
+query I
+SELECT count(*)
+FROM (VALUES ('+2359', '2020-01-01T00:01:00Z'),
+             ('-23:59:59', '2020-01-02T23:59:59Z')) offsets(suffix, expected)
+WHERE CAST('2020-01-02T00:00:00' || suffix AS TIMESTAMPTZ) = CAST(expected AS TIMESTAMPTZ)
+----
+2

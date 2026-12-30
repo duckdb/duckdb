@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/enums/lambda_syntax.hpp"
 #include "duckdb/common/enums/allow_parser_override.hpp"
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
@@ -97,6 +98,7 @@ OptionValueSet GetValueForOption(const string &name, const LogicalType &type) {
 	    {"max_memory", {"4.0 GiB"}},
 	    {"max_temp_directory_size", {"10.0 GiB"}},
 	    {"merge_join_threshold", {73}},
+	    {"metadata_compaction", {false}},
 	    {"nested_loop_join_threshold", {73}},
 	    {"memory_limit", {"4.0 GiB"}},
 	    {"storage_compatibility_version", {"v0.10.0"}},

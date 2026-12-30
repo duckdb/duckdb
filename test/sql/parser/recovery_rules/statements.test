@@ -198,23 +198,6 @@ SET nosuchsetting TO 200
 ----
 unrecognized configuration parameter "nosuchsetting"
 
-# SettingValueOn
-
-statement error
-PRAGMA foreign_keys = ON
-----
-ON is a keyword and not a value: a setting is switched on with true and off with false
-
-statement error
-SET nosuchsetting = ON
-----
-ON is a keyword and not a value: a setting is switched on with true and off with false
-
-statement error
-SET nosuchsetting TO ON
-----
-ON is a keyword and not a value: a setting is switched on with true and off with false
-
 # UseObjectKind
 
 statement error

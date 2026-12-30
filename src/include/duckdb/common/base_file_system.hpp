@@ -41,7 +41,6 @@ class FileSystem;
 class Logger;
 class ClientContext;
 class Context;
-class CompressedFileSystem;
 class MemoryMappedFile;
 struct MMapOptions;
 class MultiFileList;
@@ -320,9 +319,6 @@ public:
 	//! Try to obtain a measured network throughput estimate. Default: not supported (returns false).
 	//! Used for file systems
 	DUCKDB_API virtual bool TryGetNetworkThroughput(FileHandle &handle, NetworkThroughputEstimate &result);
-
-	DUCKDB_API virtual unique_ptr<FileHandle> OpenCompressedFile(Context &context, unique_ptr<FileHandle> handle,
-	                                                             bool write);
 
 	//! Whether this is a LocalFileSystem instance.
 	DUCKDB_API virtual bool IsLocalFileSystem() const;

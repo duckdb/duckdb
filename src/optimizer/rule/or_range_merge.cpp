@@ -67,11 +67,7 @@ bool HasConstant(const Expression &expr) {
 	}
 	bool found = false;
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
-		auto &lambda = expr.Cast<BoundLambdaExpression>();
-		found = HasConstant(*lambda.LambdaExpr());
-		for (auto &capture : lambda.Captures()) {
-			found = found || HasConstant(*capture);
-		}
+		found = HasConstant(*expr.Cast<BoundLambdaExpression>().LambdaExpr());
 	}
 	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { found = found || HasConstant(child); });
 	return found;

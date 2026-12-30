@@ -10,6 +10,16 @@ SELECT database_name FROM duckdb_databases() WHERE database_name = 'first';
 ----
 first
 
+# With an explicit type, no prefetched header is available for the magic byte check.
+statement ok
+DETACH first;
+
+statement ok
+ATTACH '{TEST_DIR}/first.db' (TYPE DUCKDB, IO_MODE 'DIRECT_IO');
+
+statement ok
+DETACH first;
+
 # DUCKDB type does not allow unrecognized options.
 
 statement error

@@ -1,0 +1,12 @@
+diff --git a/third_party/httplib/httplib.hpp b/third_party/httplib/httplib.hpp
+index d751113be028..0ce8e8a65123 100644
+--- a/third_party/httplib/httplib.hpp
++++ b/third_party/httplib/httplib.hpp
+@@ -6575,7 +6575,6 @@
+   for (size_t i = 0; s[i]; i++) {
+     switch (s[i]) {
+     case ' ': result += "%20"; break;
+-    case '+': result += "%2B"; break;
+     case '\'': result += "%27"; break;
+     case ',': result += "%2C"; break;
+     // case ':': result += "%3A"; break; // ok? probably...

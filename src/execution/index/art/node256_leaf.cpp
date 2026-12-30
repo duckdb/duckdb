@@ -1,5 +1,6 @@
 #include "duckdb/execution/index/art/node256_leaf.hpp"
 
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/execution/index/art/base_leaf.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
 
@@ -54,12 +55,25 @@ bool Node256Leaf::HasByte(const uint8_t byte) const {
 }
 
 idx_t Node256Leaf::GetBytes(array_ptr<uint8_t> bytes) const {
+	D_ASSERT(bytes.size() >= count);
+	constexpr idx_t ENTRY_COUNT = CAPACITY / ValidityMask::BITS_PER_VALUE;
 	idx_t ptr_idx = 0;
-	for (uint16_t i = 0; i < CAPACITY; i++) {
-		if (HasByte(UnsafeNumericCast<uint8_t>(i))) {
-			bytes[ptr_idx++] = UnsafeNumericCast<uint8_t>(i);
+	for (idx_t entry_idx = 0; entry_idx < ENTRY_COUNT; entry_idx++) {
+		auto bits = mask[entry_idx];
+		const auto base = entry_idx * ValidityMask::BITS_PER_VALUE;
+		if (bits == ValidityMask::ValidityBuffer::MAX_ENTRY) {
+			for (idx_t j = 0; j < ValidityMask::BITS_PER_VALUE; j++) {
+				bytes[ptr_idx++] = UnsafeNumericCast<uint8_t>(base + j);
+			}
+			continue;
+		}
+		while (bits != 0) {
+			const auto bit = CountZeros<validity_t>::Trailing(bits);
+			bytes[ptr_idx++] = UnsafeNumericCast<uint8_t>(base + bit);
+			bits &= bits - 1;
 		}
 	}
+	D_ASSERT(ptr_idx == count);
 	return ptr_idx;
 }
 

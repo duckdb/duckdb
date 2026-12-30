@@ -1,0 +1,67 @@
+diff --git a/src/functions/uc_checkpoint.cpp b/src/functions/uc_checkpoint.cpp
+index a27696e..d1b92c5 100644
+--- a/src/functions/uc_checkpoint.cpp
++++ b/src/functions/uc_checkpoint.cpp
+@@ -3,6 +3,7 @@
+ #include "duckdb/catalog/catalog_entry_retriever.hpp"
+ #include "duckdb/catalog/catalog_search_path.hpp"
+ #include "duckdb/common/exception.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/attached_database.hpp"
+ #include "duckdb/main/client_data.hpp"
+ #include "duckdb/main/database_manager.hpp"
+diff --git a/src/functions/uc_deletion_vector.cpp b/src/functions/uc_deletion_vector.cpp
+index e327ad0..9659540 100644
+--- a/src/functions/uc_deletion_vector.cpp
++++ b/src/functions/uc_deletion_vector.cpp
+@@ -4,6 +4,7 @@
+ #include "duckdb/common/numeric_utils.hpp"
+ #include "duckdb/common/set.hpp"
+ #include "duckdb/common/vector/flat_vector.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ 
+ #include "uc_puffin.hpp"
+ 
+diff --git a/src/functions/uc_delta_ccv2_commit.cpp b/src/functions/uc_delta_ccv2_commit.cpp
+index 7da3a95..078f3db 100644
+--- a/src/functions/uc_delta_ccv2_commit.cpp
++++ b/src/functions/uc_delta_ccv2_commit.cpp
+@@ -1,4 +1,5 @@
+ #include "functions/uc_table_functions.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "storage/uc_transaction.hpp"
+ #include "storage/unity_catalog.hpp"
+ #include "storage/uc_table_entry.hpp"
+diff --git a/src/functions/uc_plan_table_scan.cpp b/src/functions/uc_plan_table_scan.cpp
+index 9574fd5..5cbdd21 100644
+--- a/src/functions/uc_plan_table_scan.cpp
++++ b/src/functions/uc_plan_table_scan.cpp
+@@ -1,4 +1,5 @@
+ #include "functions/uc_plan_table_scan.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ 
+ #include "uc_api.hpp"
+ #include "storage/unity_catalog.hpp"
+diff --git a/src/functions/uc_table_data_path.cpp b/src/functions/uc_table_data_path.cpp
+index 2584798..c973f68 100644
+--- a/src/functions/uc_table_data_path.cpp
++++ b/src/functions/uc_table_data_path.cpp
+@@ -3,6 +3,7 @@
+ #include "storage/uc_table_entry.hpp"
+ #include "storage/uc_table_set.hpp"
+ #include "duckdb/catalog/entry_lookup_info.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ 
+ namespace duckdb {
+ 
+diff --git a/src/storage/uc_clear_cache.cpp b/src/storage/uc_clear_cache.cpp
+index 1a879bc..40806c2 100644
+--- a/src/storage/uc_clear_cache.cpp
++++ b/src/storage/uc_clear_cache.cpp
+@@ -1,5 +1,6 @@
+ #include "duckdb.hpp"
+ 
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
+ #include "duckdb/main/database_manager.hpp"
+ #include "duckdb/main/attached_database.hpp"
