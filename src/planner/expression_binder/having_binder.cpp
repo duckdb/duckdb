@@ -71,9 +71,11 @@ BindResult HavingBinder::BindColumnRef(const ParsedExpression &expr_p, idx_t dep
 
 	// Return a GROUP BY column reference expression.
 	auto return_type = expr.expression->GetReturnType();
+	const auto provisional = expr.expression->HasProvisionalType();
 	auto group_idx = ColumnBinding::PushExpression(node.groups.group_expressions, std::move(expr.expression));
 	auto column_binding = ColumnBinding(node.group_index, group_idx);
 	auto group_ref = make_uniq<BoundColumnRefExpression>(std::move(return_type), column_binding);
+	group_ref->SetProvisionalType(provisional);
 	return BindResult(std::move(group_ref));
 }
 

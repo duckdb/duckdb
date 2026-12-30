@@ -91,19 +91,21 @@ static void AddUsingBindings(UsingColumnSet &set, optional_ptr<UsingColumnSet> i
 	}
 }
 
-static void SetPrimaryBinding(UsingColumnSet &set, JoinType join_type, const BindingAlias &left_binding,
-                              const BindingAlias &right_binding) {
+UsingColumnSet::UsingColumnSet(JoinType join_type, const BindingAlias &left_binding, const BindingAlias &right_binding,
+                               optional_ptr<UsingColumnSet> left_set, optional_ptr<UsingColumnSet> right_set) {
+	AddUsingBindings(*this, left_set, left_binding);
+	AddUsingBindings(*this, right_set, right_binding);
 	switch (join_type) {
 	case JoinType::LEFT:
 	case JoinType::INNER:
 	case JoinType::SEMI:
 	case JoinType::ANTI:
-		set.primary_binding = left_binding;
+		primary_binding = left_binding;
 		break;
 	case JoinType::RIGHT:
 	case JoinType::RIGHT_SEMI:
 	case JoinType::RIGHT_ANTI:
-		set.primary_binding = right_binding;
+		primary_binding = right_binding;
 		break;
 	default:
 		break;
@@ -348,7 +350,6 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 			BindingAlias left_binding;
 			BindingAlias right_binding;
 
-			auto set = make_uniq<UsingColumnSet>();
 			auto &left_using_binding = left_using_bindings[i];
 			auto &right_using_binding = right_using_bindings[i];
 			left_binding = RetrieveUsingBinding(left_binder, left_using_binding, using_column, "left");
@@ -362,9 +363,8 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 			extra_conditions.push_back(
 			    AddCondition(context, left_binder, right_binder, left_binding, right_binding, using_column, type));
 
-			AddUsingBindings(*set, left_using_binding, left_binding);
-			AddUsingBindings(*set, right_using_binding, right_binding);
-			SetPrimaryBinding(*set, result->type, left_binding, right_binding);
+			auto set = make_uniq<UsingColumnSet>(result->type, left_binding, right_binding, left_using_binding,
+			                                     right_using_binding);
 			bind_context.TransferUsingBinding(left_binder.bind_context, left_using_binding, *set, using_column);
 			bind_context.TransferUsingBinding(right_binder.bind_context, right_using_binding, *set, using_column);
 			AddUsingBindingSet(std::move(set));

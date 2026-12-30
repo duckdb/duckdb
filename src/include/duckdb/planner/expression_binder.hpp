@@ -32,6 +32,7 @@ class Binder;
 class ClientContext;
 class ColumnQualifier;
 class QueryNode;
+class WindowExpression;
 
 class ScalarFunctionCatalogEntry;
 class AggregateFunctionCatalogEntry;
@@ -97,6 +98,9 @@ class ExpressionBinder {
 public:
 	ExpressionBinder(Binder &binder, ClientContext &context);
 	virtual ~ExpressionBinder();
+
+	//! Bind a discarded expression only to collect the tables it references.
+	static void BindForTableNames(Binder &binder, unique_ptr<ParsedExpression> expr);
 
 	virtual bool TryResolveAliasReference(const ColumnRefExpression &colref, idx_t depth, bool root_expression,
 	                                      BindResult &result) {
@@ -339,6 +343,8 @@ protected:
 
 	unique_ptr<ParsedExpression> GetSQLValueFunction(const Identifier &column_name);
 
+	template <class GET_BOUND>
+	LogicalType ResolveCommonType(const ParsedExpression &expr, ExpressionType op, idx_t count, GET_BOUND get_bound);
 	LogicalType ResolveOperatorType(ExpressionType operator_type, const ParsedExpression &op,
 	                                vector<unique_ptr<Expression>> &children);
 	LogicalType ResolveCoalesceType(ExpressionType operator_type, const ParsedExpression &op,
@@ -363,6 +369,8 @@ protected:
 	virtual BindResult BindMacro(const FunctionExpression &expr, ScalarMacroCatalogEntry &macro, idx_t depth,
 	                             optional_ptr<const WindowExpression> window = nullptr);
 	void FindAggregateExprs(ParsedExpression &expr, vector<reference<FunctionExpression>> &exprs);
+	BindResult BindWindowMacro(const WindowExpression &window, ScalarMacroCatalogEntry &macro, idx_t depth);
+	void VerifyWindowFunction(const WindowExpression &window, optional_ptr<CatalogEntry> entry);
 	//! Unfold a macro call into its body with the arguments substituted, returning the macro member that was used
 	MacroFunction &UnfoldMacroExpression(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                     optional_ptr<const WindowExpression> window, idx_t depth,
@@ -389,6 +397,9 @@ protected:
 	                               const LambdaSyntaxType syntax_type);
 
 	virtual void ThrowIfUnnestInLambda(const ColumnBinding &column_binding);
+
+private:
+	bool binding_for_table_names = false;
 };
 
 //! Makes the parameters of the lambdas around an aggregate or a window function inaccessible while it is bound.

@@ -16,6 +16,8 @@
 #include "duckdb/planner/expression_binder/where_binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 unique_ptr<ParsedExpression> ExpressionBinder::GetSQLValueFunction(const Identifier &column_name) {
@@ -78,7 +80,27 @@ unique_ptr<ParsedExpression> ExpressionBinder::QualifyColumnName(const ColumnRef
 BindResult ExpressionBinder::BindExpression(const ColumnRefExpression &col_ref_p, idx_t depth, bool root_expression) {
 	if (binder.GetBindingMode() == BindingMode::EXTRACT_NAMES ||
 	    binder.GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
-		return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
+		auto bind_column = [&](BindContext &scope) {
+			auto column = scope.GetDiscoveryColumn(col_ref_p);
+			auto result = make_uniq<BoundConstantExpression>(Value(std::move(column.type)));
+			result->SetProvisionalType(column.provisional);
+			return BindResult(std::move(result));
+		};
+		// A row trigger binds its body in a child scope. Local aliases still shadow the row.
+		auto &names = col_ref_p.ColumnNames();
+		if (names.size() == 2 && (names[0] == "new" || names[0] == "old")) {
+			for (idx_t depth_idx = 0; depth_idx < ScopeCount(); depth_idx++) {
+				auto &scope = ScopeAt(depth_idx).GetBinder().bind_context;
+				ErrorData error;
+				if (scope.GetBinding(names[0], error)) {
+					return bind_column(scope);
+				}
+			}
+		}
+		if (lambda_bindings && !col_ref_p.IsQualified()) {
+			return BindResult(make_uniq<BoundConstantExpression>(Value()));
+		}
+		return bind_column(binder.bind_context);
 	}
 
 	ErrorData error;

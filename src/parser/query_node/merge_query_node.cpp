@@ -8,6 +8,16 @@ namespace duckdb {
 MergeQueryNode::MergeQueryNode() : QueryNode(QueryNodeType::MERGE_QUERY_NODE) {
 }
 
+JoinType MergeQueryNode::GetJoinType() const {
+	// The source is the left input and the target is the right input.
+	auto keep_source = actions.count(MergeActionCondition::WHEN_NOT_MATCHED_BY_TARGET) > 0;
+	auto keep_target = actions.count(MergeActionCondition::WHEN_NOT_MATCHED_BY_SOURCE) > 0;
+	if (keep_target) {
+		return keep_source ? JoinType::OUTER : JoinType::RIGHT;
+	}
+	return keep_source ? JoinType::LEFT : JoinType::INNER;
+}
+
 string MergeQueryNode::ActionConditionToString(MergeActionCondition condition) {
 	switch (condition) {
 	case MergeActionCondition::WHEN_MATCHED:

@@ -469,6 +469,7 @@ public:
 	void AddTableName(string table_name);
 	void AddReplacementScan(const Identifier &table_name, unique_ptr<TableRef> replacement);
 	const unordered_set<string> &GetTableNames();
+	static TableColumn MergeActionColumn();
 	identifier_map_t<unique_ptr<TableRef>> &GetReplacementScans();
 	CatalogEntryRetriever &EntryRetriever() {
 		return entry_retriever;
@@ -666,6 +667,13 @@ private:
 	BoundStatement BindNode(SetOperationNode &node);
 	BoundStatement BindNode(RecursiveCTENode &node);
 	BoundStatement BindNode(QueryNode &node);
+	BoundStatement BindDMLTableNames(QueryNode &node);
+	void BindTriggerTableNames(QueryNode &node, TableCatalogEntry &table);
+	static unique_ptr<ExpressionListRef> MakeTableMetadataForNames(const TableCatalogEntry &table,
+	                                                               const Identifier &alias);
+	BoundStatement BindTableMetadataForNames(const TableCatalogEntry &table, const Identifier &alias,
+	                                         const vector<Identifier> &column_aliases = {});
+	BoundStatement BindDummyTableForNames(const Identifier &alias);
 	BoundStatement BindNode(StatementNode &node);
 	BoundStatement BindNode(InsertQueryNode &node);
 	unique_ptr<BoundStatement> TryExpandTriggers(QueryNode &node, TableCatalogEntry &table,
@@ -703,7 +711,7 @@ private:
 	unique_ptr<LogicalOperator> CreatePlan(BoundSetOperationNode &node);
 	unique_ptr<LogicalOperator> CreatePlan(BoundQueryNode &node);
 
-	void BuildUnionByNameInfo(BoundSetOperationNode &result);
+	void BuildUnionByNameInfo(BoundSetOperationNode &result, FixedColumnRanges &ranges);
 
 	BoundStatement BindJoin(Binder &parent, TableRef &ref);
 	BoundStatement Bind(BaseTableRef &ref);
@@ -776,6 +784,10 @@ private:
 	unique_ptr<LogicalOperator> CastLogicalOperatorToTypes(const vector<LogicalType> &source_types,
 	                                                       const vector<LogicalType> &target_types,
 	                                                       unique_ptr<LogicalOperator> op);
+	static void CheckSetOperationColumnCount(const BoundStatement &left, const BoundStatement &right);
+	bool BindPositionalSetOpTypes(BoundSetOperationNode &result, FixedColumnRanges &ranges);
+	unique_ptr<LogicalOperator> PlanSetOperationChild(BoundStatement &child, const vector<LogicalType> &target_types,
+	                                                  bool use_placeholder);
 
 	BindingAlias FindBinding(const Identifier &using_column, const string &join_side);
 	bool TryFindBinding(const Identifier &using_column, const string &join_side, BindingAlias &result);
@@ -784,16 +796,30 @@ private:
 	BindingAlias RetrieveUsingBinding(Binder &current_binder, optional_ptr<UsingColumnSet> current_set,
 	                                  const Identifier &column_name, const string &join_side);
 
-	void ExpandStarExpressions(vector<unique_ptr<ParsedExpression>> &select_list,
-	                           vector<unique_ptr<ParsedExpression>> &new_select_list);
-	void ExpandStarExpression(unique_ptr<ParsedExpression> expr, vector<unique_ptr<ParsedExpression>> &new_select_list);
+	bool ExpandStarExpressions(vector<unique_ptr<ParsedExpression>> &select_list,
+	                           vector<unique_ptr<ParsedExpression>> &new_select_list,
+	                           optional_ptr<vector<idx_t>> unknown_output_names = nullptr,
+	                           optional_ptr<FixedColumnRanges> fixed_column_ranges = nullptr);
+	using star_dependency_callback_t = std::function<void(unique_ptr<ParsedExpression>)>;
+	bool ExpandStarExpression(unique_ptr<ParsedExpression> expr, vector<unique_ptr<ParsedExpression>> &new_select_list,
+	                          optional_ptr<const star_dependency_callback_t> collect_dependency = nullptr,
+	                          optional_ptr<vector<idx_t>> unknown_output_names = nullptr,
+	                          optional_ptr<FixedColumnRanges> fixed_column_ranges = nullptr);
 	StarExpressionType FindStarExpression(unique_ptr<ParsedExpression> &expr, StarExpression **star, bool is_root,
 	                                      bool in_columns);
 	void ReplaceUnpackedStarExpression(unique_ptr<ParsedExpression> &expr,
 	                                   vector<unique_ptr<ParsedExpression>> &replacements, StarExpression &star,
-	                                   optional_ptr<duckdb_re2::RE2> regex);
-	void BindWhereStarExpression(unique_ptr<ParsedExpression> &expr);
+	                                   optional_ptr<duckdb_re2::RE2> regex, bool has_unknown_column_count);
+	unique_ptr<ParsedExpression> CreateUnpackedStarDependency(const ParsedExpression &expr,
+	                                                          vector<unique_ptr<ParsedExpression>> &columns,
+	                                                          StarExpression &star, idx_t position,
+	                                                          unique_ptr<ParsedExpression> &replacement,
+	                                                          bool has_unknown_column_count);
+	void BindWhereStarExpression(unique_ptr<ParsedExpression> &expr,
+	                             optional_ptr<const std::function<void()>> collect_dependency = nullptr);
 	void NormalizeFilterStarExpression(ParsedExpression &expr);
+	void NormalizeFilterStarExpression(ParsedExpression &expr,
+	                                   optional_ptr<const std::function<void()>> collect_dependency);
 	void NormalizeFilterStarExpressions(SelectNode &statement);
 
 	//! If only a schema name is provided (e.g. "a.b") then figure out if "a" is a schema or a catalog name

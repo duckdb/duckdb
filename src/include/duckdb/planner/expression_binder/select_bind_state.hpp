@@ -32,6 +32,8 @@ struct SelectBindState {
 	identifier_map_t<ProjectionIndex> group_alias_map;
 	//! Whether any group is an expression other than a plain column reference
 	bool has_compound_groups = false;
+	//! Name extraction may have only placeholder output columns.
+	bool has_unknown_column_count = false;
 	unordered_map<ProjectionIndex, ProjectionIndex> collated_groups;
 	//! The select list entries that a GROUP BY term has taken over (select list index -> group index)
 	unordered_map<idx_t, ProjectionIndex> used_group_aliases;

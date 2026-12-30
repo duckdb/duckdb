@@ -1,4 +1,6 @@
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/planner/table_binding.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -22,6 +24,8 @@
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/common/optional.hpp"
+
+#include <algorithm>
 
 namespace duckdb {
 
@@ -179,8 +183,8 @@ void Binder::ReplaceStarExpression(unique_ptr<ParsedExpression> &expr, unique_pt
 	    *expr, [&](unique_ptr<ParsedExpression> &child_expr) { ReplaceStarExpression(child_expr, replacement); });
 }
 
-string Binder::ReplaceColumnsAlias(const string &alias, const string &column_name,
-                                   optional_ptr<duckdb_re2::RE2> regex) {
+static string ExpandColumnsAlias(const string &alias, const string &column_name, optional_ptr<duckdb_re2::RE2> regex,
+                                 optional_ptr<bool> uses_column_name = nullptr) {
 	string result;
 	result.reserve(alias.size());
 	for (idx_t c = 0; c < alias.size(); c++) {
@@ -200,6 +204,9 @@ string Binder::ReplaceColumnsAlias(const string &alias, const string &column_nam
 				                      "escaped or followed by a number",
 				                      alias);
 			}
+			if (uses_column_name) {
+				*uses_column_name = true;
+			}
 			if (alias[c] == '0') {
 				result += column_name;
 			} else if (!regex) {
@@ -215,6 +222,11 @@ string Binder::ReplaceColumnsAlias(const string &alias, const string &column_nam
 		}
 	}
 	return result;
+}
+
+string Binder::ReplaceColumnsAlias(const string &alias, const string &column_name,
+                                   optional_ptr<duckdb_re2::RE2> regex) {
+	return ExpandColumnsAlias(alias, column_name, regex);
 }
 
 void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
@@ -542,8 +554,78 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 	return result;
 }
 
-void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
-                                  vector<unique_ptr<ParsedExpression>> &new_select_list) {
+// A scalar expression without nested macro dispatch uses the same parameters at every position.
+static bool HasFixedMacroArguments(Binder &binder, const ParsedExpression &body) {
+	switch (body.GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF:
+	case ExpressionClass::CONSTANT:
+		return true;
+	case ExpressionClass::FUNCTION: {
+		auto &function = body.Cast<FunctionExpression>();
+		EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(),
+		                       QueryErrorContext(body.GetQueryLocation()));
+		auto entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
+		if (!entry || entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+			return false;
+		}
+		for (auto &arg : function.GetArguments()) {
+			if (!HasFixedMacroArguments(binder, arg.GetExpression())) {
+				return false;
+			}
+		}
+		return true;
+	}
+	default:
+		return false;
+	}
+}
+
+// Only macro calls surrounding an unpack can select arguments by position or dispatch on their types.
+static bool CanReplayUnpackedOnce(Binder &binder, const ParsedExpression &expr, bool inserting, bool &has_unpack) {
+	if (StarExpression::IsColumnsUnpacked(expr)) {
+		has_unpack = true;
+		return true;
+	}
+	bool can_replay = true;
+	bool child_has_unpack = false;
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		can_replay = can_replay && CanReplayUnpackedOnce(binder, child, inserting, child_has_unpack);
+	});
+	has_unpack |= child_has_unpack;
+	const auto cls = expr.GetExpressionClass();
+	if (!can_replay || !child_has_unpack || (cls != ExpressionClass::FUNCTION && cls != ExpressionClass::WINDOW)) {
+		return can_replay;
+	}
+	auto &name = cls == ExpressionClass::WINDOW ? expr.Cast<WindowExpression>().GetQualifiedName()
+	                                            : expr.Cast<FunctionExpression>().GetQualifiedName();
+	EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, name, QueryErrorContext(expr.GetQueryLocation()));
+	auto entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
+	if (!entry || entry->type != CatalogType::MACRO_ENTRY) {
+		return true;
+	}
+	for (auto &arg : GetFunctionArguments(expr)) {
+		if (StarExpression::IsColumnsUnpacked(arg.GetExpression())) {
+			// Do not change macro arity or assume that two positions use the same parameter.
+			return false;
+		}
+	}
+	if (inserting) {
+		// There is only one possible insertion point, and the wrapper keeps its original arity.
+		return true;
+	}
+	auto &macros = entry->Cast<ScalarMacroCatalogEntry>().macros;
+	if (macros.size() != 1) {
+		return false;
+	}
+	auto &body = macros.front()->Cast<ScalarMacroFunction>().expression;
+	return HasFixedMacroArguments(binder, *body);
+}
+
+bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
+                                  vector<unique_ptr<ParsedExpression>> &new_select_list,
+                                  optional_ptr<const star_dependency_callback_t> collect_dependency,
+                                  optional_ptr<vector<idx_t>> unknown_output_names,
+                                  optional_ptr<FixedColumnRanges> fixed_column_ranges) {
 	TryTransformStarLike(expr);
 
 	StarExpression *star = nullptr;
@@ -555,13 +637,99 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 		// no star expression: add it as-is
 		D_ASSERT(!star);
 		new_select_list.push_back(std::move(expr));
-		return;
+		return false;
 	}
 	D_ASSERT(star);
 	vector<unique_ptr<ParsedExpression>> star_list;
-	//! Expand the star that we found into a new list of expressions
-	bind_context.GenerateAllColumnExpressions(*star, star_list);
+	StarExpansionInfo expansion_info;
+	auto has_unknown_column_count = bind_context.GenerateAllColumnExpressions(
+	    *star, star_list,
+	    unknown_output_names || fixed_column_ranges || star->Expression() || !star->ReplaceList().empty()
+	        ? &expansion_info
+	        : nullptr);
+	auto bind_dependency = [&](unique_ptr<ParsedExpression> dependency) {
+		if (collect_dependency) {
+			(*collect_dependency)(std::move(dependency));
+		} else {
+			ExpressionBinder::BindForTableNames(*this, std::move(dependency));
+		}
+	};
+	const auto direct_coalesce = [&](const ParsedExpression &candidate) {
+		if (candidate.GetExpressionType() != ExpressionType::OPERATOR_COALESCE) {
+			return false;
+		}
+		const auto &children = candidate.Cast<OperatorExpression>().GetChildren();
+		return children.size() == 1 && StarExpression::IsColumnsUnpacked(*children.front()) &&
+		       children.front()->Cast<OperatorExpression>().GetChildren().front().get() == star;
+	};
+	for (auto &replacement : expansion_info.unmatched_replacements) {
+		// Bind copies in the original scope so macro substitution decides which arguments get bound.
+		if (star_type != StarExpressionType::UNPACKED) {
+			auto dependency = expr->Copy();
+			ReplaceStarExpression(dependency, replacement);
+			bind_dependency(std::move(dependency));
+			continue;
+		}
+		const auto &positions = expansion_info.uncertain_replacement_positions;
+		if (positions.empty() && !has_unknown_column_count) {
+			continue;
+		}
+		if (direct_coalesce(*expr)) {
+			// A direct COALESCE argument is bound at every position. Visit the dependency once.
+			bind_dependency(replacement->Copy());
+			continue;
+		}
+		bool has_unpack = false;
+		const bool replay_once =
+		    positions.size() != 1 && CanReplayUnpackedOnce(*this, *expr, positions.empty(), has_unpack);
+		if (positions.empty() && replay_once) {
+			// Aliases may cover every placeholder. Replay a possible extra column inside the original wrapper.
+			const auto position = expansion_info.fixed_column_ranges.prefix;
+			const auto offset = NumericCast<decltype(star_list)::difference_type>(position);
+			star_list.insert(star_list.begin() + offset, ConstantExpression::Null());
+			auto dependency = CreateUnpackedStarDependency(*expr, star_list, *star, position, replacement, true);
+			star_list.erase(star_list.begin() + offset);
+			if (dependency) {
+				bind_dependency(std::move(dependency));
+			}
+			continue;
+		}
+		// Try the replacement in each uncertain slot without shifting the other arguments.
+		for (auto position : positions) {
+			auto dependency =
+			    CreateUnpackedStarDependency(*expr, star_list, *star, position, replacement, has_unknown_column_count);
+			if (dependency) {
+				bind_dependency(std::move(dependency));
+				if (replay_once) {
+					break;
+				}
+			}
+		}
+	}
 
+	auto set_filtered_columns = [&](vector<unique_ptr<ParsedExpression>> filtered) {
+		auto &unknown_names = expansion_info.unknown_column_name_positions;
+		if ((unknown_output_names && !unknown_names.empty()) || (fixed_column_ranges && has_unknown_column_count)) {
+			vector<idx_t> filtered_unknown_names;
+			FixedColumnRanges filtered_ranges;
+			const auto &original_ranges = expansion_info.fixed_column_ranges;
+			idx_t output_position = 0;
+			for (idx_t i = 0; i < star_list.size(); i++) {
+				// Filtering moves the retained columns out of the original list in order.
+				if (!star_list[i]) {
+					if (std::binary_search(unknown_names.begin(), unknown_names.end(), i)) {
+						filtered_unknown_names.push_back(output_position);
+					}
+					filtered_ranges.prefix += i < original_ranges.prefix;
+					filtered_ranges.suffix += i >= star_list.size() - original_ranges.suffix;
+					output_position++;
+				}
+			}
+			unknown_names = std::move(filtered_unknown_names);
+			expansion_info.fixed_column_ranges = filtered_ranges;
+		}
+		star_list = std::move(filtered);
+	};
 	unique_ptr<duckdb_re2::RE2> regex;
 	if (star->Expression()) {
 		// COLUMNS with an expression
@@ -591,7 +759,21 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 				throw BinderException(*star, err);
 			}
 			vector<unique_ptr<ParsedExpression>> new_list;
-			for (auto &expanded_expr : star_list) {
+			const auto &unknown_names = expansion_info.unknown_column_name_positions;
+			if (!unknown_names.empty()) {
+				auto &ranges = expansion_info.fixed_column_ranges;
+				const auto prefix = unknown_names.front();
+				const auto suffix = star_list.size() - unknown_names.back() - 1;
+				ranges.prefix = has_unknown_column_count ? MinValue(ranges.prefix, prefix) : prefix;
+				ranges.suffix = has_unknown_column_count ? MinValue(ranges.suffix, suffix) : suffix;
+				has_unknown_column_count = true;
+			}
+			for (idx_t i = 0; i < star_list.size(); i++) {
+				auto &expanded_expr = star_list[i];
+				if (std::binary_search(unknown_names.begin(), unknown_names.end(), i)) {
+					new_list.push_back(std::move(expanded_expr));
+					continue;
+				}
 				auto child_expr = GetResolvedColumnExpression(*expanded_expr);
 				if (!child_expr) {
 					continue;
@@ -602,7 +784,14 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 				}
 				new_list.push_back(std::move(expanded_expr));
 			}
-			if (new_list.empty()) {
+			if (new_list.empty() && has_unknown_column_count) {
+				// A column beyond the alias list may match the regex.
+				new_list.push_back(ConstantExpression::Null());
+				new_list.back()->SetProvisionalType(true);
+				star_list = std::move(new_list);
+				expansion_info.unknown_column_name_positions = {0};
+				expansion_info.fixed_column_ranges = {};
+			} else if (new_list.empty()) {
 				vector<string> candidates;
 				for (auto &expanded_expr : star_list) {
 					auto child_expr = GetResolvedColumnExpression(*expanded_expr);
@@ -619,8 +808,9 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 				auto err =
 				    StringUtil::Format("No matching columns found that match regex \"%s\"%s", regex_str, candidate_str);
 				throw BinderException(*star, err);
+			} else {
+				set_filtered_columns(std::move(new_list));
 			}
-			star_list = std::move(new_list);
 		} else if (val.type().id() == LogicalTypeId::LIST &&
 		           ListType::GetChildType(val.type()).id() == LogicalTypeId::VARCHAR) {
 			// list of varchar columns
@@ -655,7 +845,7 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 					                      entry.first);
 				}
 			}
-			star_list = std::move(new_list);
+			set_filtered_columns(std::move(new_list));
 		} else {
 			throw BinderException(
 			    *star, "COLUMNS expects either a VARCHAR argument (regex) or a LIST of VARCHAR (list of columns)");
@@ -672,13 +862,14 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 		if (StarExpression::IsColumnsUnpacked(*expr)) {
 			throw BinderException("*COLUMNS not allowed at the root level, use COLUMNS instead");
 		}
-		ReplaceUnpackedStarExpression(expr, star_list, copied_star, regex.get());
+		ReplaceUnpackedStarExpression(expr, star_list, copied_star, regex.get(), has_unknown_column_count);
 		new_select_list.push_back(std::move(expr));
-		return;
+		return false;
 	}
 	for (idx_t i = 0; i < star_list.size(); i++) {
 		auto new_expr = expr->Copy();
 		ReplaceStarExpression(new_expr, star_list[i]);
+		bool uses_column_name = !new_expr->HasAlias();
 		if (StarExpression::IsColumns(copied_star)) {
 			auto expr = GetResolvedColumnExpression(*star_list[i]);
 			if (expr) {
@@ -686,21 +877,49 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 				if (!new_expr->HasAlias()) {
 					new_expr->SetAlias(colref.GetColumnName());
 				} else {
-					new_expr->SetAlias(
-					    Identifier(ReplaceColumnsAlias(new_expr->GetAlias().GetIdentifierName(),
-					                                   colref.GetColumnName().GetIdentifierName(), regex.get())));
+					new_expr->SetAlias(Identifier(ExpandColumnsAlias(new_expr->GetAlias().GetIdentifierName(),
+					                                                 colref.GetColumnName().GetIdentifierName(),
+					                                                 regex.get(), &uses_column_name)));
 				}
 			}
 		}
+		const auto &unknown_names = expansion_info.unknown_column_name_positions;
+		if (unknown_output_names && uses_column_name &&
+		    std::binary_search(unknown_names.begin(), unknown_names.end(), i)) {
+			unknown_output_names->push_back(new_select_list.size());
+		}
 		new_select_list.push_back(std::move(new_expr));
 	}
+	if (fixed_column_ranges && has_unknown_column_count) {
+		*fixed_column_ranges = expansion_info.fixed_column_ranges;
+	}
+	return has_unknown_column_count;
 }
 
-void Binder::ExpandStarExpressions(vector<unique_ptr<ParsedExpression>> &select_list,
-                                   vector<unique_ptr<ParsedExpression>> &new_select_list) {
+bool Binder::ExpandStarExpressions(vector<unique_ptr<ParsedExpression>> &select_list,
+                                   vector<unique_ptr<ParsedExpression>> &new_select_list,
+                                   optional_ptr<vector<idx_t>> unknown_output_names,
+                                   optional_ptr<FixedColumnRanges> fixed_column_ranges) {
+	bool has_unknown_column_count = false;
 	for (auto &select_element : select_list) {
-		ExpandStarExpression(std::move(select_element), new_select_list);
+		const auto start = new_select_list.size();
+		FixedColumnRanges item_ranges;
+		const bool variable_width =
+		    ExpandStarExpression(std::move(select_element), new_select_list, nullptr, unknown_output_names,
+		                         fixed_column_ranges ? &item_ranges : nullptr);
+		if (fixed_column_ranges) {
+			if (variable_width) {
+				if (!has_unknown_column_count) {
+					fixed_column_ranges->prefix = start + item_ranges.prefix;
+				}
+				fixed_column_ranges->suffix = item_ranges.suffix;
+			} else if (has_unknown_column_count) {
+				fixed_column_ranges->suffix += new_select_list.size() - start;
+			}
+		}
+		has_unknown_column_count |= variable_width;
 	}
+	return has_unknown_column_count;
 }
 
 } // namespace duckdb

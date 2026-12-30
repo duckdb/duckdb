@@ -154,7 +154,9 @@ public:
 	DUCKDB_API bool IsAutoCommit();
 	DUCKDB_API bool HasActiveTransaction();
 
-	//! Fetch the set of tables names of the query.
+	//! Discover the table names referenced by a statement without executing it.
+	//! Discovery may succeed for expressions that ordinary query binding rejects.
+	//! Unknown expression types can cause discovery to select a different macro overload.
 	//! Returns the fully qualified, escaped table names, if qualified is set to true,
 	//! else returns the not qualified, not escaped table names.
 	DUCKDB_API unordered_set<string> GetTableNames(const string &query, const bool qualified = false);

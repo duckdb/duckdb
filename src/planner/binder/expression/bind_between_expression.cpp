@@ -19,6 +19,9 @@ BindResult ExpressionBinder::BindExpression(const BetweenExpression &expr, idx_t
 		return BindResult(std::move(error));
 	}
 
+	BindContext::DeferProvisionalType(input);
+	BindContext::DeferProvisionalType(lower);
+	BindContext::DeferProvisionalType(upper);
 	auto input_sql_type = ExpressionBinder::GetExpressionReturnType(*input);
 	auto lower_sql_type = ExpressionBinder::GetExpressionReturnType(*lower);
 	auto upper_sql_type = ExpressionBinder::GetExpressionReturnType(*upper);
