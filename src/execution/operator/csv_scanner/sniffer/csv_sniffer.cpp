@@ -239,7 +239,7 @@ void CSVSniffer::SniffLaterFile() {
 		buffer_manager->sniffing = false;
 	}
 	for (auto &type : found_formats) {
-		date_format[type] = {date_format[type].GetValue(), false};
+		date_format[type] = CSVOption<StrpTimeFormat>(date_format[type].GetValue());
 	}
 }
 
