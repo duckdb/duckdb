@@ -18,17 +18,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownUnnest(unique_ptr<LogicalOpe
 	vector<unique_ptr<Expression>> remain_expressions;
 	for (auto &filter : filters) {
 		auto &f = *filter;
-		auto can_push = !f.filter->IsVolatile() && !f.filter->CanThrow();
-		if (can_push) {
-			for (auto &binding : f.bindings) {
-				if (binding == unnest.unnest_index) {
-					can_push = false;
-					break;
-				}
-			}
-		}
-		// Keep volatile, throwing, or unnest-dependent filters above UNNEST.
-		if (!can_push) {
+		// Keep volatile or unnest-dependent filters above UNNEST.
+		if (f.filter->IsVolatile() || f.bindings.count(unnest.unnest_index)) {
 			remain_expressions.push_back(std::move(f.filter));
 		} else {
 			// add the filter to the child pushdown
