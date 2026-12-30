@@ -547,12 +547,7 @@ optional_idx TableFunctionMultiFileWrapper::MaxThreads(ClientContext &context, c
 		// the file has not been opened yet - we cannot know how many threads it wants
 		return optional_idx();
 	}
-	auto reader = dynamic_cast<TableFunctionFileReader *>(global_state.readers[0]->reader.get());
-	if (!reader) {
-		// A custom MultiFileReader may replace the wrapped reader after projections and filters are known.
-		return optional_idx();
-	}
-	return reader->MaxThreads(context, *global_state.global_state);
+	return global_state.readers[0]->reader->MaxThreads(context, *global_state.global_state);
 }
 
 void TableFunctionMultiFileWrapper::CombineSchemas(ClientContext &context,
@@ -833,20 +828,14 @@ static void TableFunctionMultiFileGetMetrics(TableFunctionGetMetricsInput &input
 			if (!reader_data || reader_data->file_state != MultiFileFileState::OPEN || !reader_data->reader) {
 				continue;
 			}
-			auto reader = dynamic_cast<TableFunctionFileReader *>(reader_data->reader.get());
-			if (reader) {
-				reader->CollectMetrics(input.context, scan_state);
-			}
+			reader_data->reader->CollectMetrics(input.context, scan_state);
 		}
 	}
 	if (input.local_state) {
 		// a batch this thread stopped short, e.g. at a LIMIT, can have counted more for a file that is already finished
 		auto &local = input.local_state->Cast<MultiFileLocalState>();
 		if (local.job && local.job->reader) {
-			auto reader = dynamic_cast<TableFunctionFileReader *>(local.job->reader.get());
-			if (reader) {
-				reader->CollectMetrics(input.context, scan_state);
-			}
+			local.job->reader->CollectMetrics(input.context, scan_state);
 		}
 	}
 	lock_guard<mutex> metrics_guard(scan_state.metrics_lock);
