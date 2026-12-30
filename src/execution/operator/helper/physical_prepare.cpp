@@ -3,13 +3,13 @@
 
 namespace duckdb {
 
+void PhysicalPrepare::Register(ClientContext &client) const {
+	ClientData::Get(client).prepared_statements.Insert(Identifier(name.ToStdString()), prepared);
+}
+
 SourceResultType PhysicalPrepare::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                   OperatorSourceInput &input) const {
-	auto &client = context.client;
-
-	// store the prepared statement in the context
-	ClientData::Get(client).prepared_statements.Insert(Identifier(name.ToStdString()), prepared);
-
+	Register(context.client);
 	return SourceResultType::FINISHED;
 }
 

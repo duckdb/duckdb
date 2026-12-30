@@ -1,0 +1,44 @@
+# name: test/sql/pragma/profiling/test_profiling_prepare.test
+# description: A PREPARE is only profiled with full coverage, and does not replace the saved profile
+# group: [profiling]
+
+require json
+
+require skip_reload
+
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/profile_prepare.json';
+
+statement ok
+SELECT 4224;
+
+statement ok
+PREPARE p AS SELECT 42;
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT contains(query.sql, '4224') FROM '{TEST_DIR}/profile_prepare.json';
+----
+true
+
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_coverage = 'ALL';
+
+statement ok
+PREPARE p AS SELECT 42;
+
+statement ok
+PRAGMA disable_profiling;
+
+query II
+SELECT contains(content, 'PREPARE p AS SELECT 42'), contains(content, '"type": "PREPARE"') FROM read_text('{TEST_DIR}/profile_prepare.json');
+----
+true	true

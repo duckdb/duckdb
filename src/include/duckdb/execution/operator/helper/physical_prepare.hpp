@@ -30,6 +30,10 @@ public:
 	shared_ptr<PreparedStatementData> prepared;
 
 public:
+	//! Stores the prepared statement in the client
+	void Register(ClientContext &client) const;
+
+public:
 	// Source interface
 	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
 	                                 OperatorSourceInput &input) const override;

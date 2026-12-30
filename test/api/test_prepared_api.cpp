@@ -5,9 +5,13 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/sql_statement.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/common/arrow/arrow_format.hpp"
+#include "duckdb/execution/operator/helper/physical_result_collector.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/query_profiler.hpp"
+#include "duckdb/main/query_result_stream.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -19,6 +23,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/prepare_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 
@@ -1246,6 +1251,209 @@ TEST_CASE("An EXECUTE after a search path change runs the planner extensions of 
 	REQUIRE_NO_FAIL(wrap_con.Query("SET schema = 's'"));
 	result = wrap_con.Query("EXECUTE p");
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	auto wrapped = wrap_con.Prepare("SELECT 42");
+	REQUIRE(!wrapped->HasError());
+	result = wrapped->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+}
+
+class ExecutionObserver : public ClientContextState {
+public:
+	using ClientContextState::QueryEnd;
+	using ClientContextState::StatementEnd;
+	void QueryBegin(ClientContext &context) override {
+		events.push_back("QueryBegin");
+	}
+	void StatementBegin(ClientContext &context) override {
+		events.push_back("StatementBegin");
+	}
+	void StatementEnd(ClientContext &context, optional_ptr<ErrorData> error) override {
+		events.push_back(error ? "StatementEnd error" : "StatementEnd");
+	}
+	void QueryEnd(ClientContext &context, optional_ptr<ErrorData> error) override {
+		events.push_back(error ? "QueryEnd error" : "QueryEnd");
+	}
+	void OnTaskStart(Context &context) override {
+		tasks++;
+	}
+	void Reset() {
+		events.clear();
+		tasks = 0;
+	}
+
+	duckdb::vector<string> events;
+	atomic<idx_t> tasks {0};
+};
+
+static shared_ptr<ExecutionObserver> ObserveExecution(Connection &con) {
+	auto observer = make_shared_ptr<ExecutionObserver>();
+	con.context->GetContext().GetRegisteredState().Insert("execution_observer", observer);
+	return observer;
+}
+
+static idx_t RegisteredStatements(Connection &con) {
+	return ClientData::Get(*con.context).prepared_statements.Snapshot().size();
+}
+
+TEST_CASE("A PREPARE is one query that runs no tasks", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
+	auto observer = ObserveExecution(con);
+	const duckdb::vector<string> success {"QueryBegin", "StatementBegin", "StatementEnd", "QueryEnd"};
+	const duckdb::vector<string> failure {"QueryBegin", "StatementBegin", "StatementEnd error", "QueryEnd error"};
+
+	for (auto &query : {"INSERT INTO t VALUES (?)", "SELECT i FROM t WHERE i = ?", "SELECT ?", "ROLLBACK"}) {
+		observer->Reset();
+		auto prepared = con.Prepare(query);
+		REQUIRE(!prepared->HasError());
+		REQUIRE(observer->events == success);
+		REQUIRE(observer->tasks == 0);
+		REQUIRE(RegisteredStatements(con) == 1);
+		REQUIRE(!con.HasActiveTransaction());
+	}
+	observer->Reset();
+	REQUIRE(con.Prepare("SELECT i FROM nonexistent")->HasError());
+	REQUIRE(observer->events == failure);
+	REQUIRE(RegisteredStatements(con) == 0);
+	REQUIRE(!con.HasActiveTransaction());
+
+	observer->Reset();
+	auto result = con.Query("PREPARE p AS SELECT 42");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(observer->events == success);
+	REQUIRE(observer->tasks == 0);
+	REQUIRE(!result->IsOpen());
+	REQUIRE(result->GetStatementType() == StatementType::PREPARE_STATEMENT);
+	REQUIRE(result->GetStatementProperties().return_type == StatementReturnType::NOTHING);
+	REQUIRE(result->ColumnName(0) == "Success");
+	REQUIRE(result->GetTypes() == duckdb::vector<LogicalType> {LogicalType::BOOLEAN});
+	REQUIRE(result->RowCount() == 0);
+	auto arrow = con.Query("PREPARE q AS SELECT 43", make_shared_ptr<ArrowFormat>(STANDARD_VECTOR_SIZE));
+	REQUIRE_NO_FAIL(*arrow);
+	REQUIRE(arrow->FormatState<ArrowFormat>().Schema().n_children == 1);
+	REQUIRE(!arrow->Fetch<ArrowFormat>());
+	REQUIRE(observer->tasks == 0);
+
+	result = con.Query("EXECUTE p");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	REQUIRE(observer->tasks > 0);
+	result = con.Query("EXECUTE q");
+	REQUIRE(CHECK_COLUMN(result, 0, {43}));
+}
+
+TEST_CASE("A PREPARE whose result needs an executor registers its statement", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto observer = ObserveExecution(con);
+	SECTION("a stream") {
+		QueryResultStream<> stream(con.Submit("PREPARE p AS SELECT 42"));
+		REQUIRE(!stream.Fetch());
+	}
+	SECTION("a custom result collector") {
+		duckdb::vector<StatementType> collected;
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context,
+		                                  PreparedStatementData &data) -> unique_ptr<PhysicalOperator> {
+			collected.push_back(data.statement_type);
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		auto result = con.Query("PREPARE p AS SELECT 42");
+		config.get_result_collector = nullptr;
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(collected == duckdb::vector<StatementType> {StatementType::PREPARE_STATEMENT});
+	}
+	SECTION("a statement that expands into several") {
+		auto multi = make_uniq<MultiStatement>();
+		Parser parser(*con.context);
+		parser.ParseQuery("PREPARE p AS SELECT 42; SELECT 43");
+		multi->statements = std::move(parser.statements);
+		auto result = con.context->Query(std::move(multi), QueryParameters());
+		REQUIRE(CHECK_COLUMN(result, 0, {43}));
+	}
+	REQUIRE(observer->tasks > 0);
+	auto result = con.Query("EXECUTE p");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+}
+
+static atomic<bool> interrupt_binds {false};
+
+static void InterruptBind(PlannerExtensionInput &input, BoundStatement &statement) {
+	if (interrupt_binds) {
+		input.context.Interrupt();
+	}
+}
+
+TEST_CASE("An interrupt while a statement is planned cancels its PREPARE", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	extension.post_bind_function = InterruptBind;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT 42 AS i"));
+	for (auto &query : {"SELECT i FROM t", "SELECT 42"}) {
+		interrupt_binds = true;
+		auto interrupted = con.Prepare(query);
+		interrupt_binds = false;
+		REQUIRE(interrupted->HasError());
+		REQUIRE(interrupted->GetErrorObject().Type() == ExceptionType::INTERRUPT);
+		REQUIRE(RegisteredStatements(con) == 0);
+		REQUIRE(!con.HasActiveTransaction());
+
+		auto prepared = con.Prepare(query);
+		REQUIRE(!prepared->HasError());
+		auto result = prepared->Execute();
+		REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	}
+}
+
+TEST_CASE("Preparing a statement in an explicit transaction", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Prepare("INSERT INTO t VALUES (?)")->Execute(1));
+	REQUIRE_NO_FAIL(con.Query("PREPARE insert_two AS INSERT INTO t VALUES (2)"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE insert_two"));
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("DELETE FROM t"));
+	REQUIRE_FAIL(con.Query("SELECT error('invalidate')"));
+	REQUIRE_FAIL(con.Query("SELECT 42"));
+
+	auto rollback = con.Prepare("ROLLBACK");
+	REQUIRE(!rollback->HasError());
+	REQUIRE_NO_FAIL(rollback->Execute());
+	auto result = con.Query("SELECT i FROM t ORDER BY i");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (3)"));
+	REQUIRE(con.Prepare("SELECT i FROM nonexistent")->HasError());
+	REQUIRE_FAIL(con.Query("SELECT 42"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+	result = con.Query("SELECT i FROM t ORDER BY i");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+}
+
+TEST_CASE("A prepared statement keeps the parameters of a plan the optimizer copies", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i BIGINT, s VARCHAR)"));
+	auto select = con.Prepare("WITH c AS (SELECT $1::INTEGER AS x) SELECT a.x + b.x FROM c a, c b");
+	auto insert = con.Prepare("WITH c AS (SELECT $1::BIGINT AS i, $2::VARCHAR AS s) "
+	                          "INSERT INTO t SELECT i, s FROM c UNION ALL SELECT i + 100, s FROM c");
+	REQUIRE(!select->HasError());
+	REQUIRE(!insert->HasError());
+	for (int32_t i = 1; i < 4; i++) {
+		auto result = select->Execute(i);
+		REQUIRE(CHECK_COLUMN(result, 0, {2 * i}));
+		REQUIRE_NO_FAIL(insert->Execute(int64_t(i), "row " + to_string(i)));
+	}
+	auto result = con.Query("SELECT i, s FROM t ORDER BY i");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2, 3, 101, 102, 103}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"row 1", "row 2", "row 3", "row 1", "row 2", "row 3"}));
 }
 
 static void InstallCorrelatedChild(PlannerExtensionInput &input, BoundStatement &statement) {

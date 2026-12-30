@@ -649,6 +649,64 @@ TEST_CASE("A failing StatementEnd ends the query on every state", "[api]") {
 	}
 }
 
+namespace {
+
+struct FailingCommitState : ClientContextState {
+	using ClientContextState::TransactionRollback;
+
+	void TransactionCommit(MetaTransaction &, ClientContext &) override {
+		if (failures_left > 0) {
+			failures_left--;
+			throw IOException("commit failed");
+		}
+		commits++;
+	}
+	void TransactionRollback(MetaTransaction &, ClientContext &) override {
+		rollbacks++;
+	}
+
+	idx_t failures_left = 0;
+	idx_t commits = 0;
+	idx_t rollbacks = 0;
+};
+
+string PrepareError(Connection &conn, bool use_sql) {
+	if (use_sql) {
+		auto result = conn.Query("PREPARE p AS SELECT 42");
+		return result->HasError() ? result->GetError() : string();
+	}
+	auto prepared = conn.Prepare("SELECT 42");
+	return prepared->HasError() ? prepared->GetError() : string();
+}
+
+} // namespace
+
+TEST_CASE("A PREPARE commits its transaction and reports a failure to end", "[api]") {
+	DuckDB db(nullptr);
+	Connection conn(db);
+	for (bool use_sql : {false, true}) {
+		auto commit_state = make_shared_ptr<FailingCommitState>();
+		conn.context->GetContext().GetRegisteredState().Insert("failing_commit", commit_state);
+		REQUIRE(PrepareError(conn, use_sql).empty());
+		REQUIRE(commit_state->commits == 1);
+		REQUIRE(commit_state->rollbacks == 0);
+
+		commit_state->failures_left = 1;
+		REQUIRE_THAT(PrepareError(conn, use_sql), Contains("commit failed"));
+		REQUIRE(!conn.HasActiveTransaction());
+		conn.context->GetContext().GetRegisteredState().Remove("failing_commit");
+		REQUIRE_NO_FAIL(conn.Query("SELECT 42"));
+
+		FailingStatementEnds test(conn);
+		test.failures_left = 1;
+		REQUIRE_THAT(PrepareError(conn, use_sql), Contains(test.FirstError()));
+		test.RequireEndedOnce();
+		conn.context->GetContext().GetRegisteredState().Remove("alpha");
+		conn.context->GetContext().GetRegisteredState().Remove("beta");
+		REQUIRE_NO_FAIL(conn.Query("SELECT 42"));
+	}
+}
+
 TEST_CASE("Destroying a connection whose StatementEnd keeps failing does not terminate", "[api]") {
 	DuckDB db(nullptr);
 	{

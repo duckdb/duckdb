@@ -955,8 +955,8 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 		}
 		return result;
 	}
-	// A collector that builds its own result object finishes the query inside the submission, so
-	// the query it belonged to may already be gone
+	// A collector that builds its own result object and a PREPARE without an executor finish the query inside the
+	// submission, so the query the result belonged to may already be gone
 	D_ASSERT(!active_query || active_query->IsOpenResult(*result));
 	return result;
 }
