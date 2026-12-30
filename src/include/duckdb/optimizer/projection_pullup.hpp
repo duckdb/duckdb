@@ -25,14 +25,18 @@ private:
 	};
 
 	ProjectionPullup(Optimizer &optimizer_p, unique_ptr<LogicalOperator> &root_p,
-	                 BindingReplacementGraph &replacements_p)
-	    : optimizer(optimizer_p), root(root_p), replacements(replacements_p) {
+	                 BindingReplacementGraph &replacements_p, bool has_projection_barrier_p = false)
+	    : optimizer(optimizer_p), root(root_p), replacements(replacements_p),
+	      has_projection_barrier(has_projection_barrier_p) {
 	}
 
 	Optimizer &optimizer;
 	unique_ptr<LogicalOperator> &root;
 	//! Borrowed from OptimizeSubtree and shared by nested pullup scopes within the same binding boundary.
 	BindingReplacementGraph &replacements;
+	//! True when an ancestor projection/aggregate explicitly selects columns, so removing a narrowing
+	//! column-ref projection underneath cannot widen the output of the current scope.
+	bool has_projection_barrier;
 	vector<ParentOperator> parents;
 	static void OptimizeSubtree(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
 	                            unique_ptr<LogicalOperator> &op);
