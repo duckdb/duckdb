@@ -528,6 +528,23 @@ void Binder::BindMacroDefinition(MacroFunction &function, CatalogType macro_type
 	}
 }
 
+namespace {
+
+//! Sets the macro binding of a binder and restores the previous one when leaving the scope
+struct MacroBindingScope {
+	MacroBindingScope(Binder &binder, DummyBinding &binding) : binder(binder), previous(binder.macro_binding) {
+		binder.macro_binding = binding;
+	}
+	~MacroBindingScope() {
+		binder.macro_binding = previous;
+	}
+
+	Binder &binder;
+	optional_ptr<DummyBinding> previous;
+};
+
+} // namespace
+
 SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	//! Set to identify exact matches in macro overloads
 	struct VectorOfLogicalTypeHash {
@@ -645,7 +662,8 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 		auto this_macro_binding = make_uniq<DummyBinding>(std::move(dummy_types), std::move(dummy_names),
 		                                                  base.GetFunctionName().GetIdentifierName());
-		macro_binding = this_macro_binding.get();
+		// the binding only lives as long as this iteration, also when binding throws
+		MacroBindingScope macro_binding_scope(*this, *this_macro_binding);
 
 		auto &dependencies = base.dependencies;
 		const auto should_create_dependencies = Settings::Get<EnableMacroDependenciesSetting>(context);
