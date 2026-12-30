@@ -1,0 +1,98 @@
+# name: test/optimizer/pushdown/volatile_filter_unnest.test
+# description: Volatile filters are not pushed below UNNEST
+# group: [pushdown]
+
+statement ok
+CREATE TABLE tu AS SELECT 1 AS id, range(100) AS arr;
+
+# Volatile filter evaluates per unnested row rather than once per input row.
+# If pushed below UNNEST, count(*) would always be 0 or 100.
+query I
+SELECT count(*) BETWEEN 1 AND 99
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() > 0.5;
+----
+true
+
+# Volatile filter referencing a non-unnest column also stays above UNNEST.
+query I
+SELECT count(*) BETWEEN 1 AND 99
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() + id * 0 > 0.5;
+----
+true
+
+# Disjunction containing a volatile expression stays above UNNEST.
+query I
+SELECT count(*) BETWEEN 1 AND 99
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() > 0.5 OR id = 999;
+----
+true
+
+# UNNEST in the FROM clause also evaluates volatile filters per unnested row.
+query I
+SELECT count(*) BETWEEN 1 AND 99
+FROM tu, UNNEST(arr) AS u(v)
+WHERE random() > 0.5;
+----
+true
+
+# Non-volatile conjunct still pushes down while the volatile conjunct stays above UNNEST.
+statement ok
+INSERT INTO tu VALUES (2, range(100));
+
+query II
+SELECT count(*) BETWEEN 1 AND 99, min(id) = 2 AND max(id) = 2
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() > 0.5 AND id = 2;
+----
+true	true
+
+query II
+SELECT count(*) BETWEEN 1 AND 99, min(id) = 2 AND max(id) = 2
+FROM tu, UNNEST(arr) AS u(v)
+WHERE random() > 0.5 AND id = 2;
+----
+true	true
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output = 'OPTIMIZED_ONLY';
+
+query II
+EXPLAIN SELECT id, u
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() > 0.5;
+----
+logical_opt	<REGEX>:.*FILTER.*random\(\).*UNNEST.*
+
+query II
+EXPLAIN SELECT id, u
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() + id * 0 > 0.5;
+----
+logical_opt	<REGEX>:.*FILTER.*random\(\).*UNNEST.*
+
+query II
+EXPLAIN SELECT id, u
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() > 0.5 AND id = 2;
+----
+logical_opt	<REGEX>:.*FILTER.*random\(\).*UNNEST.*SEQ_SCAN.*Filters:.*id = 2.*
+
+query II
+EXPLAIN SELECT id, u
+FROM (SELECT id, UNNEST(arr) AS u FROM tu)
+WHERE random() > 0.5 OR id = 2;
+----
+logical_opt	<REGEX>:.*FILTER.*random\(\).*UNNEST.*
+
+query II
+EXPLAIN SELECT id, v
+FROM tu, UNNEST(arr) AS u(v)
+WHERE random() > 0.5;
+----
+logical_opt	<REGEX>:.*FILTER.*random\(\).*UNNEST.*

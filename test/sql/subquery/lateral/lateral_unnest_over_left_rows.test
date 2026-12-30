@@ -891,6 +891,13 @@ SELECT id, v FROM guarded, LATERAL (SELECT v FROM (SELECT unnest(CAST(s AS INTEG
 1	2
 3	3
 
+query II
+SELECT id, v FROM guarded, UNNEST(CAST(s AS INTEGER[])) AS u(v) WHERE id + id <> 4 ORDER BY ALL
+----
+1	1
+1	2
+3	3
+
 # 39: an ON condition that is volatile or can raise an error stays with the join, which does not evaluate it once for
 # every joined row
 statement ok
