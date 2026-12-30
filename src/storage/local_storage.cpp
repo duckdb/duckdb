@@ -564,8 +564,18 @@ optional_idx LocalStorage::NextParallelScan(ClientContext &context, DataTable &t
 	return storage->GetCollection().NextParallelScan(context, state, scan_state, initialize_columns);
 }
 
+LocalAppendState::~LocalAppendState() {
+	if (can_finalize && append_state.total_append_count > 0) {
+		try {
+			LocalStorage::FinalizeAppend(*this);
+		} catch (...) {
+		}
+	}
+}
+
 void LocalStorage::InitializeAppend(Context &context, LocalAppendState &state, DataTable &table,
                                     DuckTableEntry &table_entry) {
+	D_ASSERT(!state.can_finalize);
 	state.context = &context;
 	state.append_lock.Reset();
 	state.storage = table_manager.GetOrCreateStorage(context, table);
@@ -573,6 +583,7 @@ void LocalStorage::InitializeAppend(Context &context, LocalAppendState &state, D
 	state.storage->table_entry = &table_entry;
 	state.storage->RemoveDroppedIndexes();
 	state.storage->GetCollection().InitializeAppend(TransactionData(transaction), state.append_state);
+	state.can_finalize = true;
 }
 
 void LocalStorage::InitializeStorage(Context &context, LocalAppendState &state, DataTable &table,
@@ -635,6 +646,7 @@ static void CountWrite(optional_ptr<Context> context) {
 }
 
 void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, DataChunk &table_chunk) {
+	D_ASSERT(state.can_finalize);
 	auto storage = state.storage;
 	storage->table_entry = &table_entry;
 	CountWrite(state.context);
@@ -651,7 +663,9 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 	}
 
 	// Append the chunk to the local storage.
+	state.can_finalize = false;
 	auto flushed_row_group_idx = storage->GetCollection().Append(table_chunk, state.append_state);
+	state.can_finalize = true;
 
 	// Check if we should pre-emptively flush blocks to disk.
 	if (flushed_row_group_idx.IsValid()) {
@@ -660,6 +674,8 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 }
 
 void LocalStorage::FinalizeAppend(LocalAppendState &state) {
+	D_ASSERT(state.can_finalize);
+	state.can_finalize = false;
 	state.storage->GetCollection().FinalizeAppend(state.append_state.transaction, state.append_state);
 	state.append_lock.Reset();
 }
