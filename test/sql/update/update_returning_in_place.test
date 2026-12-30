@@ -116,6 +116,12 @@ UPDATE n SET a = a + 1, b = b || '!', c = 0 RETURNING *
 2	x!	0
 3	y!	0
 
+# an assigned column is not scanned
+query II
+EXPLAIN UPDATE n SET b = '' RETURNING a
+----
+physical_plan	<REGEX>:.*Seq Scan.*Projections: a, c\s+│.*
+
 query II rowsort
 UPDATE n SET b = '' RETURNING a, b
 ----
@@ -228,52 +234,6 @@ query IIIII
 SELECT * FROM alt WHERE id = 7
 ----
 7	NULL	9	5	{'x': 1, 'y': y}
-
-# more than one row group: every returned row is the stored row
-statement ok
-ATTACH '{TEST_DIR}/update_returning_in_place_small_groups.db' AS small (ROW_GROUP_SIZE 2048);
-
-statement ok
-CREATE TABLE small.big (id INTEGER PRIMARY KEY, v BIGINT, payload VARCHAR, arr INTEGER[2]);
-
-statement ok
-INSERT INTO small.big SELECT i, i, 'p' || i::VARCHAR, [i, i + 1] FROM range(6000) r(i);
-
-query I
-SELECT count(DISTINCT row_group_id) FROM pragma_storage_info('small.big')
-----
-3
-
-statement ok
-CREATE TABLE small.big_returned AS SELECT * FROM small.big LIMIT 0;
-
-statement ok
-WITH u AS (UPDATE small.big SET v = v * 2 + 1 WHERE id % 3 <> 0 RETURNING *) INSERT INTO small.big_returned SELECT * FROM u;
-
-query II
-SELECT count(*), sum(v) FROM small.big_returned
-----
-4000	24004000
-
-query I
-SELECT count(*) FROM (SELECT * FROM small.big_returned EXCEPT SELECT * FROM small.big)
-----
-0
-
-query II
-SELECT count(*), sum(v) FROM small.big
-----
-6000	30001000
-
-query IIII
-SELECT * FROM small.big WHERE id = 5997
-----
-5997	5997	p5997	[5997, 5998]
-
-query IIII
-SELECT * FROM small.big WHERE id = 5998
-----
-5998	11997	p5998	[5998, 5999]
 
 # the parent of a foreign key: no indexed column is assigned, so no key is checked
 statement ok
@@ -458,7 +418,7 @@ statement ok
 CREATE TEMP TABLE tt (id INTEGER PRIMARY KEY, v INTEGER);
 
 statement ok
-INSERT INTO tt VALUES (1, 1), (2, 2);
+INSERT INTO tt VALUES (1, 100), (2, 200);
 
 statement ok
 CREATE TRIGGER tt_upd AFTER UPDATE ON tt REFERENCING OLD TABLE AS o NEW TABLE AS n FOR EACH STATEMENT INSERT INTO audit SELECT o.id::VARCHAR || ': ' || o.v::VARCHAR || ' -> ' || n.v::VARCHAR FROM o JOIN n USING (id);
@@ -471,14 +431,14 @@ physical_plan	<REGEX>:.*Update Mode: In Place.*
 query II rowsort
 UPDATE tt SET v = v + 10 RETURNING *
 ----
-1	11
-2	12
+1	110
+2	210
 
 query I
 SELECT msg FROM audit ORDER BY msg
 ----
-1: 1 -> 11
-2: 2 -> 12
+1: 100 -> 110
+2: 200 -> 210
 
 # a FROM clause can match a row more than once: with an index, one match per row is stored and returned
 statement ok
@@ -526,3 +486,49 @@ query III
 SELECT * FROM t WHERE id = 4
 ----
 4	401	d!
+
+# more than one row group: every returned row is the stored row (last, because configs without a file system stop here)
+statement ok
+ATTACH '{TEST_DIR}/update_returning_in_place_small_groups.db' AS small (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE small.big (id INTEGER PRIMARY KEY, v BIGINT, payload VARCHAR, arr INTEGER[2]);
+
+statement ok
+INSERT INTO small.big SELECT i, i, 'p' || i::VARCHAR, [i, i + 1] FROM range(6000) r(i);
+
+query I
+SELECT count(DISTINCT row_group_id) FROM pragma_storage_info('small.big')
+----
+3
+
+statement ok
+CREATE TABLE small.big_returned AS SELECT * FROM small.big LIMIT 0;
+
+statement ok
+WITH u AS (UPDATE small.big SET v = v * 2 + 1 WHERE id % 3 <> 0 RETURNING *) INSERT INTO small.big_returned SELECT * FROM u;
+
+query II
+SELECT count(*), sum(v) FROM small.big_returned
+----
+4000	24004000
+
+query I
+SELECT count(*) FROM (SELECT * FROM small.big_returned EXCEPT SELECT * FROM small.big)
+----
+0
+
+query II
+SELECT count(*), sum(v) FROM small.big
+----
+6000	30001000
+
+query IIII
+SELECT * FROM small.big WHERE id = 5997
+----
+5997	5997	p5997	[5997, 5998]
+
+query IIII
+SELECT * FROM small.big WHERE id = 5998
+----
+5998	11997	p5998	[5998, 5999]

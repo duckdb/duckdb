@@ -132,24 +132,17 @@ void Binder::BindRowIdColumns(TableCatalogEntry &table, LogicalGet &get, vector<
 }
 
 //! Appends a reference to the scanned value of a table column to the projection and returns its input-chunk index.
-//! A column that is SET to a constant is not otherwise scanned, so it is added to the scan here.
+//! A column that the scan does not read yet is added to it.
 static idx_t ProjectScannedColumn(const ColumnDefinition &column, LogicalGet &get, LogicalProjection &proj) {
-	auto &column_ids = get.GetColumnIds();
 	auto logical_index = column.Logical().index;
-	optional_idx get_pos;
-	for (idx_t i = 0; i < column_ids.size(); i++) {
-		if (column_ids[i].GetPrimaryIndex() == logical_index) {
-			get_pos = i;
-			break;
-		}
-	}
-	if (!get_pos.IsValid()) {
-		get_pos = column_ids.size();
+	auto get_index = get.TryGetProjectionIndex(logical_index);
+	if (!get_index.IsValid()) {
+		get_index = ProjectionIndex(get.GetColumnIds().size());
 		get.AddColumnId(logical_index);
 	}
 	auto input_index = proj.expressions.size();
-	proj.expressions.push_back(make_uniq<BoundColumnRefExpression>(
-	    column.Type(), ColumnBinding(get.table_index, ProjectionIndex(get_pos.GetIndex()))));
+	proj.expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(column.Type(), ColumnBinding(get.table_index, get_index)));
 	return input_index;
 }
 
@@ -165,8 +158,8 @@ void Binder::BindOldRowCapture(TableCatalogEntry &table, LogicalGet &get, Logica
 
 //! For an in-place update that returns rows: the returned row takes the columns that the update does not assign from
 //! the scan. Projects them before rowid, reusing the captured OLD row if there is one.
-static void BindReturnColumns(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj,
-                              LogicalUpdate &update) {
+static void BindUpdateReturningColumns(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj,
+                                       LogicalUpdate &update) {
 	physical_index_set_t assigned_columns(update.columns.begin(), update.columns.end());
 	if (assigned_columns.size() == table.GetColumns().PhysicalColumnCount()) {
 		return;
@@ -272,7 +265,7 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 		BindOldRowCapture(table, *get, *proj, *update);
 	}
 	if (read_returned_columns && !update->update_is_del_and_insert) {
-		BindReturnColumns(table, *get, *proj, *update);
+		BindUpdateReturningColumns(table, *get, *proj, *update);
 	}
 
 	// finally bind the row id column and add them to the projection list
