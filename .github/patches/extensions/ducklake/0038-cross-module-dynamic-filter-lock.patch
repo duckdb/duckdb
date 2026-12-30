@@ -1,0 +1,39 @@
+diff --git a/src/rest/ducklake_rest_filters.cpp b/src/rest/ducklake_rest_filters.cpp
+index 4c97c06..89eb18d 100644
+--- a/src/rest/ducklake_rest_filters.cpp
++++ b/src/rest/ducklake_rest_filters.cpp
+@@ -218,7 +218,7 @@ RESTScanFilters DuckLakeRESTFilters::Write(const FilterPushdownInfo &filters, co
+ 		}
+ 		ExpressionType comparison_type;
+ 		{
+-			annotated_shared_lock<annotated_shared_mutex> guard(dynamic_filter_data->lock);
++			annotated_shared_lock<DynamicFilterData::Mutex> guard(dynamic_filter_data->lock);
+ 			comparison_type = dynamic_filter_data->comparison_type;
+ 		}
+ 		// a top-N reads the files with the best values first
+diff --git a/src/storage/ducklake_metadata_manager.cpp b/src/storage/ducklake_metadata_manager.cpp
+index e6b719f..56c6867 100644
+--- a/src/storage/ducklake_metadata_manager.cpp
++++ b/src/storage/ducklake_metadata_manager.cpp
+@@ -5168,7 +5168,7 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
+ 			if (dynamic_filter_data) {
+ 				ExpressionType comparison_type;
+ 				{
+-					annotated_shared_lock<annotated_shared_mutex> l(dynamic_filter_data->lock);
++					annotated_shared_lock<DynamicFilterData::Mutex> l(dynamic_filter_data->lock);
+ 					comparison_type = dynamic_filter_data->comparison_type;
+ 				}
+ 				// only one column orders the files: a top-N typically has a single ordering column, and several
+diff --git a/src/storage/ducklake_multi_file_reader.cpp b/src/storage/ducklake_multi_file_reader.cpp
+index 540c40d..57ac49b 100644
+--- a/src/storage/ducklake_multi_file_reader.cpp
++++ b/src/storage/ducklake_multi_file_reader.cpp
+@@ -91,7 +91,7 @@ static void NormalizeListChildNames(vector<MultiFileColumnDefinition> &columns,
+ 
+ //! Reads the boundary of a Top-N dynamic filter, which is not set before the first rows arrive
+ static bool TryGetTopNBoundary(DynamicFilterData &filter_data, ExpressionType &comparison_type, Value &constant) {
+-	annotated_shared_lock<annotated_shared_mutex> l(filter_data.lock);
++	annotated_shared_lock<DynamicFilterData::Mutex> l(filter_data.lock);
+ 	if (!filter_data.initialized) {
+ 		return false;
+ 	}
