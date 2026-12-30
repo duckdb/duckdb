@@ -16,6 +16,7 @@ inline void ColumnCountResult::InternalAddRow() {
 	const idx_t column_count = current_column_count + 1;
 	column_counts[result_position].number_of_columns = column_count;
 	column_counts[result_position].empty_lines = empty_lines;
+	column_counts[result_position].comment_starts_value = comment && comment_starts_value;
 	// the entries are reused for every chunk of rows
 	column_counts[result_position].is_comment = false;
 	column_counts[result_position].is_mid_comment = false;
@@ -83,6 +84,11 @@ void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) 
 	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
 	    !result.states.IsDelimiterBytes()) {
 		result.cur_line_starts_as_comment = true;
+	}
+	if (!result.comment) {
+		result.comment_starts_value =
+		    result.current_column_count > 0 &&
+		    (result.states.WasState(CSVState::DELIMITER) || result.states.WasState(CSVState::EMPTY_SPACE));
 	}
 	result.comment = true;
 }

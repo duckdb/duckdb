@@ -77,6 +77,13 @@ static bool StartsWithNumericDate(string &separator, const string_t &value) {
 	return true;
 }
 
+static bool StartsWithComment(const string_t &value, const char comment) {
+	auto begin = value.GetData();
+	auto end = begin + value.GetSize();
+	auto first = std::find_if_not(begin, end, StringUtil::CharacterIsSpace);
+	return first != end && *first == comment;
+}
+
 string GenerateDateFormat(const string &separator, const char *format_template) {
 	string format_specifier = format_template;
 	const auto amount_of_dashes = NumericCast<idx_t>(std::count(format_specifier.begin(), format_specifier.end(), '-'));
@@ -158,7 +165,7 @@ static bool TryParseDecimal(const char *value_ptr, idx_t value_size, uint32_t wi
 
 bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, const LogicalType &type,
                               const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
-                              const char thousands_separator, const bool strict_boolean) {
+                              const char thousands_separator, const bool strict_boolean, const bool strict) {
 	if (is_null) {
 		return true;
 	}
@@ -182,51 +189,51 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 	}
 	case LogicalTypeId::SMALLINT: {
 		int16_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::INTEGER: {
 		int32_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::BIGINT: {
 		int64_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::HUGEINT: {
 		hugeint_t dummy_value;
 		return TryCast::Operation<string_t, hugeint_t>(string_t(value_ptr, NumericCast<uint32_t>(value_size)),
-		                                               dummy_value, true);
+		                                               dummy_value, strict);
 	}
 	case LogicalTypeId::UTINYINT: {
 		uint8_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::USMALLINT: {
 		uint16_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::UINTEGER: {
 		uint32_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::UBIGINT: {
 		uint64_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::UHUGEINT: {
 		uhugeint_t dummy_value;
 		return TryCast::Operation<string_t, uhugeint_t>(string_t(value_ptr, NumericCast<uint32_t>(value_size)),
-		                                                dummy_value, true);
+		                                                dummy_value, strict);
 	}
 	case LogicalTypeId::BIGNUM:
 		return CanYouCastBignum(value_ptr, value_size);
 	case LogicalTypeId::DOUBLE: {
 		double dummy_value;
-		return TryDoubleCast<double>(value_ptr, value_size, dummy_value, true, decimal_separator);
+		return TryDoubleCast<double>(value_ptr, value_size, dummy_value, strict, decimal_separator);
 	}
 	case LogicalTypeId::FLOAT: {
 		float dummy_value;
-		return TryDoubleCast<float>(value_ptr, value_size, dummy_value, true, decimal_separator);
+		return TryDoubleCast<float>(value_ptr, value_size, dummy_value, strict, decimal_separator);
 	}
 	case LogicalTypeId::DATE: {
 		if (!dialect_options.date_format.find(LogicalTypeId::DATE)->second.GetValue().Empty()) {
@@ -239,7 +246,8 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 		idx_t pos;
 		bool special;
 		date_t dummy_value;
-		return Date::TryConvertDate(value_ptr, value_size, pos, dummy_value, special, true) == DateCastResult::SUCCESS;
+		return Date::TryConvertDate(value_ptr, value_size, pos, dummy_value, special, strict) ==
+		       DateCastResult::SUCCESS;
 	}
 	case LogicalTypeId::TIMESTAMP: {
 		timestamp_t dummy_value;
@@ -249,13 +257,13 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 			    ->second.GetValue()
 			    .TryParseTimestamp(value, dummy_value, error_message);
 		}
-		return Timestamp::TryConvertTimestamp(value_ptr, value_size, dummy_value, false, nullptr, true) ==
+		return Timestamp::TryConvertTimestamp(value_ptr, value_size, dummy_value, false, nullptr, strict) ==
 		       TimestampCastResult::SUCCESS;
 	}
 	case LogicalTypeId::TIME: {
 		idx_t pos;
 		dtime_t dummy_value;
-		return Time::TryConvertTime(value_ptr, value_size, pos, dummy_value, true);
+		return Time::TryConvertTime(value_ptr, value_size, pos, dummy_value, strict);
 	}
 	case LogicalTypeId::DECIMAL: {
 		uint32_t width, scale;
@@ -285,7 +293,7 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 		// We do Value Try Cast for non-basic types.
 		string error_message;
 		Value str_value(value);
-		auto new_value = str_value.TryCastAs(context, type, &error_message, true);
+		auto new_value = str_value.TryCastAs(context, type, &error_message, strict);
 		return new_value.has_value() && error_message.empty();
 	}
 	}
@@ -436,6 +444,52 @@ void CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machin
 			has_type.timestamp = true;
 		}
 	}
+}
+
+bool CSVSniffer::HasSetTypes(DataChunk &lines, const idx_t row_idx) const {
+	string separator;
+	for (idx_t col_idx = 0; col_idx < set_columns.Size(); col_idx++) {
+		auto &type = (*set_columns.types)[col_idx];
+		auto &value = FlatVector::GetData<string_t>(lines.data[col_idx])[row_idx];
+		const bool is_null = FlatVector::IsNull(lines.data[col_idx], row_idx);
+		// the format of a date is not known yet
+		const bool is_date = type.id() == LogicalTypeId::DATE || type.id() == LogicalTypeId::TIMESTAMP;
+		if (!CanYouCastIt(buffer_manager->context, value, type, options.dialect_options, is_null,
+		                  options.decimal_separator[0], options.thousands_separator, false, false) &&
+		    !(is_date && StartsWithNumericDate(separator, value))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool CSVSniffer::ReadsCommentedLines(ColumnCountScanner &candidate, const char comment) const {
+	auto scanner = candidate.UpgradeToStringValueScanner();
+	optional_ptr<StringValueResult> result;
+	try {
+		result = scanner->ParseChunk();
+	} catch (const InvalidInputException &) {
+		// a line that is no UTF-8 is no row
+		return false;
+	}
+	auto &lines = result->ToChunk();
+	auto first_values = FlatVector::GetData<string_t>(lines.data[0]);
+	auto &last_column = lines.data[set_columns.Size() - 1];
+	auto &header = options.dialect_options.header;
+	bool found_comment = false;
+	// the first line is read as a header unless the user says there is none
+	for (idx_t row_idx = header.IsSetByUser() && !header.GetValue() ? 0 : 1; row_idx < lines.size(); row_idx++) {
+		if (FlatVector::IsNull(lines.data[0], row_idx) || !StartsWithComment(first_values[row_idx], comment)) {
+			continue;
+		}
+		if (!HasSetTypes(lines, row_idx)) {
+			found_comment = true;
+		} else if (!FlatVector::IsNull(last_column, row_idx)) {
+			// next to this row, a line that does not have the types is a row with a wrong value
+			return true;
+		}
+	}
+	return !found_comment;
 }
 
 // If we have a predefined date/timestamp format we set it

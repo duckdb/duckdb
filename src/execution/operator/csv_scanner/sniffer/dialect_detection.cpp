@@ -229,6 +229,65 @@ bool AreCommentsAcceptable(const ColumnCountResult &result, idx_t num_cols, cons
 	return valid_comments / detected_comments >= min_majority;
 }
 
+bool CSVSniffer::GuessedCommentTakesText(const ColumnCountResult &result, const bool first_chunk) const {
+	if (!set_columns.IsSet() || options.ignore_errors.GetValue() ||
+	    options.dialect_options.state_machine_options.comment.IsSetByUser()) {
+		return false;
+	}
+	auto &header = options.dialect_options.header;
+	// The names in a header that the user announced are not read
+	bool is_header = first_chunk && header.IsSetByUser() && header.GetValue();
+	for (idx_t i = 0; i < result.result_position; i++) {
+		auto &row = result.column_counts[i];
+		if (row.is_comment && !row.comment_starts_value) {
+			continue;
+		}
+		if (!is_header && row.comment_starts_value && row.number_of_columns <= set_columns.Size()) {
+			auto &type = (*set_columns.types)[row.number_of_columns - 1];
+			if (!type.IsNumeric() && !type.IsTemporal() && type.id() != LogicalTypeId::BOOLEAN) {
+				return true;
+			}
+		}
+		is_header = false;
+	}
+	return false;
+}
+
+bool CSVSniffer::GuessedCommentTakesRows(ColumnCountScanner &candidate) const {
+	auto &header = options.dialect_options.header;
+	bool only_header = header.GetValue();
+	if (!header.IsSetByUser()) {
+		auto &types = *set_columns.types;
+		only_header = std::all_of(types.begin(), types.end(),
+		                          [](const LogicalType &type) { return type == LogicalType::VARCHAR; });
+		if (!only_header) {
+			auto scanner = candidate.UpgradeToStringValueScanner();
+			auto &lines = scanner->ParseChunk().ToChunk();
+			only_header = lines.size() == 0 || !HasSetTypes(lines, 0);
+		}
+	}
+	if (!only_header) {
+		return false;
+	}
+	// Reads the lines again without the comment
+	auto &comment_machine = candidate.GetStateMachine();
+	auto machine_options = comment_machine.state_machine_options;
+	machine_options.comment.Set('\0', false);
+	auto state_machine = make_shared_ptr<CSVStateMachine>(options, machine_options, state_machine_cache);
+	auto &skip_rows = options.dialect_options.skip_rows;
+	const auto start =
+	    BaseScanner::SkipCSVRows(buffer_manager, state_machine, skip_rows.IsSetByUser() ? skip_rows.GetValue() : 0);
+	ColumnCountScanner count_scanner(buffer_manager, state_machine, detection_error_handler,
+	                                 CSVReaderOptions::sniff_size, start);
+	auto &lines = count_scanner.ParseChunk();
+	idx_t rows = 0;
+	for (idx_t i = 0; i < lines.result_position; i++) {
+		rows += lines[i].number_of_columns == set_columns.Size();
+	}
+	// The header can be one of them
+	return rows > (comment_machine.dialect_options.num_cols == set_columns.Size() ? 1 : 0);
+}
+
 void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner, CandidateStats &stats,
                                          vector<unique_ptr<ColumnCountScanner>> &successful_candidates) {
 	// The sniffed_column_counts variable keeps track of the number of columns found for each row
@@ -246,6 +305,10 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		return;
 	}
 	all_fail_max_line_size = false;
+	if (GuessedCommentTakesText(sniffed_column_counts, true)) {
+		// Not acceptable
+		return;
+	}
 	idx_t consistent_rows = 0;
 	idx_t first_row = 0;
 	while (set_columns.IsSet() && first_row + 1 < sniffed_column_counts.result_position &&
@@ -513,6 +576,9 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 
 bool CSVSniffer::RefineCandidateNextChunk(ColumnCountScanner &candidate) const {
 	auto &sniffed_column_counts = candidate.ParseChunk();
+	if (GuessedCommentTakesText(sniffed_column_counts, false)) {
+		return false;
+	}
 	for (idx_t i = 0; i < sniffed_column_counts.result_position; i++) {
 		if (sniffed_column_counts[i].is_comment) {
 			continue;
@@ -642,12 +708,48 @@ void CSVSniffer::DetectDialect() {
 	vector<unique_ptr<ColumnCountScanner>> csv_state_machines;
 	// Step 1: Generate state machines
 	GenerateStateMachineSearchSpace(csv_state_machines, dialect_candidates);
+	// With the columns given, a guessed comment only counts when no dialect without one reads every line
+	const char guessed_comment = dialect_candidates.comment_candidates.back();
+	idx_t first_guess = csv_state_machines.size();
+	if (set_columns.IsSet() && !options.ignore_errors.GetValue()) {
+		first_guess /= dialect_candidates.comment_candidates.size();
+	}
 	// Step 2: Analyze all candidates on the first chunk
-	for (auto &state_machine : csv_state_machines) {
-		AnalyzeDialectCandidate(std::move(state_machine), stats, candidates);
+	for (idx_t i = 0; i < first_guess; i++) {
+		AnalyzeDialectCandidate(std::move(csv_state_machines[i]), stats, candidates);
 	}
 	// Step 3: Loop over candidates and find if they can still produce good results for the remaining chunks
 	RefineCandidates();
+	const auto reads_commented_lines = [&](const unique_ptr<ColumnCountScanner> &candidate) {
+		return ReadsCommentedLines(*candidate, guessed_comment);
+	};
+	if (first_guess < csv_state_machines.size() &&
+	    std::none_of(candidates.begin(), candidates.end(), reads_commented_lines)) {
+		auto uncommented_candidates = std::move(candidates);
+		const idx_t uncommented_columns = max_columns_found;
+		const idx_t uncommented_lines = lines_sniffed;
+		candidates.clear();
+		max_columns_found = 0;
+		stats = CandidateStats();
+		for (idx_t i = first_guess; i < csv_state_machines.size(); i++) {
+			AnalyzeDialectCandidate(std::move(csv_state_machines[i]), stats, candidates);
+		}
+		// A single candidate is not refined, but its comment can take a value in the rest of the sample
+		for (idx_t i = 1; candidates.size() == 1 && i < options.sample_size_chunks; i++) {
+			if (candidates[0]->FinishedFile() || candidates[0]->GetResult().error) {
+				break;
+			}
+			if (GuessedCommentTakesText(candidates[0]->ParseChunk(), false)) {
+				candidates.clear();
+			}
+		}
+		RefineCandidates();
+		if (candidates.empty() || (stats.best_consistent_rows <= 1 && GuessedCommentTakesRows(*candidates[0]))) {
+			candidates = std::move(uncommented_candidates);
+			max_columns_found = uncommented_columns;
+			lines_sniffed = uncommented_lines;
+		}
+	}
 
 	// if no dialect candidate was found, we throw an exception
 	if (candidates.empty()) {
