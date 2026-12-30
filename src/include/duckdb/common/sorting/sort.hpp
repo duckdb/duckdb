@@ -13,6 +13,7 @@
 #include "duckdb/execution/progress_data.hpp"
 #include "duckdb/common/sorting/sort_projection_column.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
+#include "duckdb/storage/storage_info.hpp"
 
 namespace duckdb {
 
@@ -50,6 +51,13 @@ class Sort {
 public:
 	Sort(ClientContext &client_context, const vector<BoundOrderByNode> &orders, const vector<LogicalType> &input_types,
 	     vector<idx_t> projection_map, bool is_index_sort = false);
+
+public:
+	//! Whether a local state with "rows" rows is handed to the next pipeline: a state becomes sorted runs, and
+	//! mixing the rows of many pipelines in one run makes it slower to sort
+	static bool ShouldShareLocalState(idx_t rows) {
+		return rows < DEFAULT_ROW_GROUP_SIZE;
+	}
 
 public:
 	//! The client context

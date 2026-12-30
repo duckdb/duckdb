@@ -11,7 +11,6 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
-#include "duckdb/storage/storage_info.hpp"
 
 namespace duckdb {
 
@@ -407,9 +406,10 @@ bool PhysicalWindow::SupportsSharedLocalSinkStates() const {
 }
 
 bool PhysicalWindow::ShouldShareLocalSinkState(LocalSinkState &state) const {
-	// Without partitions the window is one sort, which keeps the rows of a state together
-	auto &wexpr = select_list[order_idx]->Cast<BoundWindowExpression>();
-	return !wexpr.Partitions().empty() || state.sunk_rows < DEFAULT_ROW_GROUP_SIZE;
+	auto &gstate = sink_state->Cast<WindowGlobalSinkState>();
+	auto &lstate = state.Cast<WindowLocalSinkState>();
+	lstate.local_group->sunk_rows = lstate.sunk_rows;
+	return gstate.sort_strategy->ShouldShareLocalState(*lstate.local_group);
 }
 
 unique_ptr<LocalSinkState> PhysicalWindow::GetLocalSinkState(ExecutionContext &context) const {
