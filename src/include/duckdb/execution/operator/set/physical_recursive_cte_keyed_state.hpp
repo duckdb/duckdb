@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/execution/operator/set/physical_recursive_cte_state.hpp"
+#include "duckdb/storage/temporary_memory_manager.hpp"
 
 namespace duckdb {
 
@@ -192,6 +193,8 @@ private:
 	void ValidateDeferredUsingKeyCandidateReuse(DataChunk &candidates);
 	bool TryReuseChangedGroupCandidates(idx_t candidate_count);
 	idx_t FinalizeUsingKeyDelta(bool update_partial_indexes, bool collect_metrics);
+	//! Declares the key table and starts the final drain that the consumer reads
+	void StartFinalDrain(RecursiveCTEGlobalSourceState &source);
 
 private:
 	unique_ptr<GroupedAggregateHashTable> ht;
@@ -222,6 +225,8 @@ private:
 	vector<AggregateObject> payload_aggregate_objects;
 	unique_ptr<ChunkHasher> preaggregation_hasher;
 	Vector preaggregation_hashes;
+	//! Reservation covering the key table while the consumer drains it
+	unique_ptr<TemporaryMemoryState> temporary_memory_state;
 	vector<unique_ptr<ExpressionExecutor>> payload_comparison_executors;
 };
 

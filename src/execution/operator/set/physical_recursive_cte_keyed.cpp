@@ -558,7 +558,10 @@ void RecursiveCTEKeyedCandidateExtractor::EvaluatePayload(DataChunk &source, Dat
 RecursiveCTEKeyedState::RecursiveCTEKeyedState(ClientContext &context, const PhysicalRecursiveCTE &op)
     : RecursiveCTEState(context, op), finalized(context, op), extractor(context, op),
       new_group_addresses(LogicalType::POINTER), new_groups(STANDARD_VECTOR_SIZE),
-      intermediate_table(context, op.internal_types), preaggregation_hashes(LogicalType::HASH, nullptr, 0) {
+      intermediate_table(context, op.internal_types), preaggregation_hashes(LogicalType::HASH, nullptr, 0),
+      temporary_memory_state(TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext())) {
+	// The recursion runs before the final drain declares the key table, so hold no reservation until then
+	temporary_memory_state->SetZero();
 	for (idx_t i = 0; i < op.payload_aggregates.size(); i++) {
 		D_ASSERT(op.payload_aggregates[i]->GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE);
 		auto &bound_aggr_expr = op.payload_aggregates[i]->Cast<BoundAggregateExpression>();
@@ -1364,6 +1367,14 @@ idx_t RecursiveCTEKeyedState::RecurringStateChunks() const {
 	return (GetHashTable().Count() + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
 }
 
+void RecursiveCTEKeyedState::StartFinalDrain(RecursiveCTEGlobalSourceState &source) {
+	temporary_memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(),
+	                                                             MaxValue<idx_t>(ht->GetSizeInBytes(), 1));
+	ht->InitializeScan(ht_scan_state);
+	source.StartFinalDrain(ht->Count());
+	source_phase = RecursiveCTESourcePhase::DRAINING_FINAL_KEY_STATE;
+}
+
 SourceResultType RecursiveCTEKeyedState::GetData(ExecutionContext &context, DataChunk &chunk,
                                                  RecursiveCTEGlobalSourceState &source,
                                                  const InterruptState &interrupt_state) {
@@ -1392,9 +1403,7 @@ SourceResultType RecursiveCTEKeyedState::GetUsingKeyDataInternal(ExecutionContex
 			} else {
 				expected_new = op.working_table->Count();
 				if (expected_new == 0) {
-					ht->InitializeScan(ht_scan_state);
-					source.StartFinalDrain(ht->Count());
-					source_phase = RecursiveCTESourcePhase::DRAINING_FINAL_KEY_STATE;
+					StartFinalDrain(source);
 					break;
 				}
 			}
@@ -1417,9 +1426,7 @@ SourceResultType RecursiveCTEKeyedState::GetUsingKeyDataInternal(ExecutionContex
 			}
 			const auto next_count = op.UnionAll() ? intermediate_table.Count() : op.working_table->Count();
 			if (next_count == 0) {
-				ht->InitializeScan(ht_scan_state);
-				source.StartFinalDrain(ht->Count());
-				source_phase = RecursiveCTESourcePhase::DRAINING_FINAL_KEY_STATE;
+				StartFinalDrain(source);
 			} else {
 				source_phase = RecursiveCTESourcePhase::RECURSING_KEY;
 			}

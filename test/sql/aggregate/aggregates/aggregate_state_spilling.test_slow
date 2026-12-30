@@ -259,6 +259,18 @@ SELECT count(*), sum(length(s)) FROM (SELECT i // 125000 g, string_agg(md5(i::VA
 ----
 256	1055999744
 
+# a keyed recursion declares its key table before the aggregate above drains it
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='150MB';
+
+query II
+WITH RECURSIVE t(k, p, d) USING KEY (k) AS (SELECT -1::BIGINT, repeat('x', 128), 0 UNION SELECT i, repeat('x', 128) || i::VARCHAR, 1 FROM t CROSS JOIN range(200000) s(i) WHERE d = 0) SELECT count(*), sum(length(x)) FROM (SELECT k % 20000 g, string_agg(p, ',') x FROM t GROUP BY g);
+----
+20001	26869018
+
 # a UNION recursion declares its tables before the aggregate above reads the anchor rows,
 # and the aggregate does not count them as its exports
 statement ok
