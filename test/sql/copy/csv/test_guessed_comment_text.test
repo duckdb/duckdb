@@ -89,3 +89,24 @@ FROM read_csv('{TEST_DIR}/comment_text_quoted.csv', header = false, columns = {'
 2	pen
 3	ink
 4	cup
+
+# with errors ignored, a guessed comment that cuts the last line is refused when this line has no line end
+statement ok
+COPY (SELECT '# note\x0A1|#ink|'::BLOB) TO '{TEST_DIR}/comment_text_last.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT '# note\x0A1|#ink|\x0A'::BLOB) TO '{TEST_DIR}/comment_text_last_end.csv' (FORMAT BLOB);
+
+foreach options ignore_errors=true store_rejects=true
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_text_last.csv', header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, {options});
+----
+Error when sniffing file
+
+query II
+FROM read_csv('{TEST_DIR}/comment_text_last_end.csv', header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, {options});
+----
+1	NULL
+
+endloop

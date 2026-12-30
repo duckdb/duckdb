@@ -113,7 +113,7 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 }
 
 void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) {
-	if (result.comment && result.state_machine.options.columns_set) {
+	if (result.comment && result.state_machine.options.ColumnsTellComments()) {
 		// The last byte of a buffer is still part of the same comment
 		return;
 	}
