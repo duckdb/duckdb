@@ -1333,7 +1333,7 @@ LogicalType ResolveDecimalMultiply(const INPUT &input, vector<LogicalType> &type
 	if (!check_overflow || !width_limit.size_constants_by_value) {
 		return result_type;
 	}
-	vector<LogicalType> &narrowed_types = types;
+	auto narrowed_types = types;
 	NarrowConstantIntegers(input, narrowed_types);
 	bool narrowed_check_overflow;
 	LogicalType narrowed_result_type = DecimalMultiplyResultType(width_limit, narrowed_types, narrowed_check_overflow);
