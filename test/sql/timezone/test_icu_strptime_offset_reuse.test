@@ -76,6 +76,33 @@ ORDER BY i;
 NULL
 2024-01-01 12:00:00.000000002-05
 
+# Invalid Gregorian date with %z matches single-format strictness, and invalid %Z with %z is still rejected
+query I
+SELECT try_strptime(s, ['%Y-%m-%d %H:%M:%S%z', '%Y-%m-%d %H:%M:%S']) AS ts
+FROM (VALUES
+	(1, '2023-02-30 12:00:00+0000'),
+	(2, '2024-01-01 12:00:00')
+) t(i, s)
+ORDER BY i;
+----
+NULL
+2024-01-01 12:00:00-05
+
+statement error
+SELECT strptime('2023-02-30 12:00:00+0000', ['%Y-%m-%d %H:%M:%S%z', '%Y-%m-%d %H:%M:%S']);
+----
+Date out of range
+
+query I
+SELECT try_strptime('2024-01-01 12:00:00+0500 Not/AZone', ['%Y-%m-%d %H:%M:%S%z %Z', '%Y-%m-%d %H:%M:%S %Z']);
+----
+NULL
+
+statement error
+SELECT strptime('2024-01-01 12:00:00+0500 Not/AZone', ['%Y-%m-%d %H:%M:%S%z %Z', '%Y-%m-%d %H:%M:%S %Z']);
+----
+Not/AZone
+
 # DST zone (Australia/Lord_Howe, +10:30 / +11:00): explicit %z must ignore session DST offset
 statement ok
 SET TimeZone = 'Australia/Lord_Howe';

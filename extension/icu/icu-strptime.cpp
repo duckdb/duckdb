@@ -143,7 +143,7 @@ struct ICUStrptime : public ICUDateFunc {
 		input.SetInitData<ICUStrptimeState>(*info.calendar);
 	}
 
-	static void SetCalendarParts(Calendar *calendar, const TimeParts &parts, int32_t millis, bool has_utc_offset) {
+	static void SetCalendarParts(Calendar *calendar, const TimeParts &parts, int32_t millis) {
 		calendar->Set(CAL_EXTENDED_YEAR, parts.year); // strptime doesn't understand eras
 		calendar->Set(CAL_MONTH, parts.month - 1);
 		calendar->Set(CAL_DATE, parts.day);
@@ -151,25 +151,19 @@ struct ICUStrptime : public ICUDateFunc {
 		calendar->Set(CAL_MINUTE, parts.minute);
 		calendar->Set(CAL_SECOND, parts.second);
 		calendar->Set(CAL_MILLISECOND, millis);
-
-		// Explicit offsets override the calendar's time zone, so zero DST rather than combining with a stale offset.
-		if (has_utc_offset) {
-			calendar->Set(CAL_ZONE_OFFSET, int32_t(parts.utc_offset * Interval::MSECS_PER_SEC));
-			calendar->Set(CAL_DST_OFFSET, 0);
-		}
 	}
 
-	static uint64_t ToMicros(Calendar *calendar, const TimeParts &parts, bool has_utc_offset) {
+	static uint64_t ToMicros(Calendar *calendar, const TimeParts &parts) {
 		// Get the parts in the current time zone
 		uint64_t micros = uint64_t((parts.fraction + Interval::NANOS_PER_MICRO / 2) / Interval::NANOS_PER_MICRO);
-		SetCalendarParts(calendar, parts, int32_t(micros / Interval::MICROS_PER_MSEC), has_utc_offset);
+		SetCalendarParts(calendar, parts, int32_t(micros / Interval::MICROS_PER_MSEC));
 		return micros % Interval::MICROS_PER_MSEC;
 	}
 
-	static uint64_t ToNanos(Calendar *calendar, const TimeParts &parts, bool has_utc_offset) {
+	static uint64_t ToNanos(Calendar *calendar, const TimeParts &parts) {
 		// Get the parts in the current time zone
 		uint64_t nanos = uint64_t(parts.fraction);
-		SetCalendarParts(calendar, parts, int32_t(nanos / Interval::NANOS_PER_MSEC), has_utc_offset);
+		SetCalendarParts(calendar, parts, int32_t(nanos / Interval::NANOS_PER_MSEC));
 		return nanos % Interval::NANOS_PER_MSEC;
 	}
 
@@ -200,22 +194,30 @@ struct ICUStrptime : public ICUDateFunc {
 		return true;
 	}
 
-	static bool GetParsedTime(Calendar *calendar, const TimeParts &parts, bool has_utc_offset, timestamp_tz_t &result) {
-		const auto ok = TryGetTime(calendar, ToMicros(calendar, parts, has_utc_offset), result);
-		if (has_utc_offset || calendar->HasFailed()) {
-			// Clear user-set offset stamps or error state so later rows use the calendar's time zone.
-			calendar->SetTime(0);
-		}
-		return ok;
+	static bool GetParsedTime(Calendar *calendar, const TimeParts &parts, timestamp_tz_t &result) {
+		return TryGetTime(calendar, ToMicros(calendar, parts), result);
 	}
 
-	static bool GetParsedTime(Calendar *calendar, const TimeParts &parts, bool has_utc_offset,
-	                          timestamp_tz_ns_t &result) {
-		const auto ok = TryGetTimeNS(calendar, ToNanos(calendar, parts, has_utc_offset), result);
-		if (has_utc_offset || calendar->HasFailed()) {
-			calendar->SetTime(0);
+	static bool GetParsedTime(Calendar *calendar, const TimeParts &parts, timestamp_tz_ns_t &result) {
+		return TryGetTimeNS(calendar, ToNanos(calendar, parts), result);
+	}
+
+	static bool ToInstant(const StrpTimeResult &parsed, bool is_try, timestamp_tz_t &result) {
+		timestamp_t instant;
+		if (!ToTimestamp(parsed, is_try, instant)) {
+			return false;
 		}
-		return ok;
+		result.micros = instant.micros;
+		return true;
+	}
+
+	static bool ToInstant(const StrpTimeResult &parsed, bool is_try, timestamp_tz_ns_t &result) {
+		timestamp_ns_t instant;
+		if (!ToTimestamp(parsed, is_try, instant)) {
+			return false;
+		}
+		result.nanos = instant.nanos;
+		return true;
 	}
 
 	//! Parses `input` with the first format that matches it. Fails only when none does, or the time zone it names does
@@ -242,7 +244,14 @@ struct ICUStrptime : public ICUDateFunc {
 					continue;
 				}
 			}
-			if (GetParsedTime(row_calendar, state.parsed.parts, info.has_utc_offset[i], result)) {
+			// Explicit UTC offsets give an instant directly; avoid mutating the shared calendar with offset overrides.
+			if (info.has_utc_offset[i]) {
+				if (ToInstant(state.parsed, info.is_try, result)) {
+					return true;
+				}
+				continue;
+			}
+			if (GetParsedTime(row_calendar, state.parsed.parts, result)) {
 				return true;
 			}
 			if (!info.is_try) {
