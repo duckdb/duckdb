@@ -261,6 +261,7 @@ private:
 	bool ShouldStopProducerLocked() const DUCKDB_REQUIRES(lock);
 	bool ShouldThrottleProducerLocked() const DUCKDB_REQUIRES(lock);
 	bool ShouldCreateSharedSpoolLocked() const DUCKDB_REQUIRES(lock);
+	bool ShouldStageLocked(idx_t batch_index) const DUCKDB_REQUIRES(lock);
 	void CreateSharedSpoolLocked(vector<ExchangeLogEntry> &log_entries) DUCKDB_REQUIRES(lock);
 	void RetireChunksLocked() DUCKDB_REQUIRES(lock);
 	void TryReleaseBufferedStorageLocked() DUCKDB_REQUIRES(lock);
@@ -271,6 +272,7 @@ private:
 	                       WriterWakeMode mode = WriterWakeMode::LOW_WATERMARK) DUCKDB_REQUIRES(lock);
 	void WakeAppendersLocked(vector<InterruptState> &appenders) DUCKDB_REQUIRES(lock);
 	void LogTransitions(const vector<ExchangeLogEntry> &log_entries) const;
+	static BufferedPushState AdmissionToPushState(AppendAdmission admission);
 	static void CallbackAll(vector<InterruptState> &interrupts);
 
 private:

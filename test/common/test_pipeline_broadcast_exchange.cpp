@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
@@ -98,5 +99,120 @@ TEST_CASE("Completed broadcast spools support concurrent spilling scans", "[broa
 	}
 }
 #endif
+
+TEST_CASE("Broadcast spool direct append handles non-flat chunks and ordered batches", "[broadcast_spool]") {
+	DuckDB db;
+	Connection con(db);
+	auto source = con.Query("SELECT i, CASE WHEN i % 3 != 0 THEN 'row_' || i::VARCHAR END s, [s, NULL] l "
+	                        "FROM range(1, 33) t(i)");
+	REQUIRE_NO_FAIL(*source);
+	auto base = source->Fetch();
+	REQUIRE(base);
+	REQUIRE(base->size() == 32);
+
+	vector<LogicalType> types = base->GetTypes();
+	types.push_back(LogicalType::BIGINT);
+	auto &allocator = BufferAllocator::Get(*con.context);
+
+	PipelineBroadcastExchange exchange(*con.context, types, PipelineBroadcastExchangeCompletionMode::RUN_TO_COMPLETION,
+	                                   OrderPreservationType::FIXED_ORDER, /*use_batch_index=*/true,
+	                                   PipelineBroadcastExchangeBufferMode::BUFFER_ALL);
+	auto consumer_idx = exchange.RegisterConsumer();
+	exchange.SelectBufferedConsumer(consumer_idx, PipelineBroadcastExchangeScanMode::BATCH);
+	exchange.Reset();
+
+	auto local = exchange.GetLocalState(*con.context, 0);
+	InterruptState interrupt;
+
+	const idx_t slice_count = 8;
+	SelectionVector sel(slice_count);
+	for (idx_t i = 0; i < slice_count; i++) {
+		sel.set_index(i, base->size() - 1 - i * 3);
+	}
+
+	auto fill_chunk = [&](DataChunk &chunk, int64_t batch_tag) {
+		chunk.InitializeEmpty(types);
+		chunk.Slice(*base, sel, slice_count);
+		chunk.data[types.size() - 1].Reference(Value::BIGINT(batch_tag), count_t(slice_count));
+		chunk.CheckCardinality(slice_count);
+	};
+
+	for (idx_t b = 1; b <= 35; b++) {
+		DataChunk chunk;
+		fill_chunk(chunk, NumericCast<int64_t>(b));
+		SourcePartitionInfo partition;
+		partition.batch_index = b;
+		partition.min_batch_index = b;
+		REQUIRE(exchange.Push(chunk, *local, partition, interrupt) == SinkResultType::NEED_MORE_INPUT);
+	}
+
+	// Stage batch 37 out of order while shared_spool is active, then push batch 36 directly.
+	{
+		DataChunk chunk;
+		fill_chunk(chunk, 370);
+		SourcePartitionInfo partition;
+		partition.batch_index = 37;
+		partition.min_batch_index = 36;
+		REQUIRE(exchange.Push(chunk, *local, partition, interrupt) == SinkResultType::NEED_MORE_INPUT);
+	}
+	{
+		DataChunk chunk;
+		fill_chunk(chunk, 36);
+		SourcePartitionInfo partition;
+		partition.batch_index = 36;
+		partition.min_batch_index = 36;
+		REQUIRE(exchange.Push(chunk, *local, partition, interrupt) == SinkResultType::NEED_MORE_INPUT);
+	}
+	// Advance min_batch_index to 37 to flush staged batch 37 and directly append a second chunk to it.
+	{
+		DataChunk chunk;
+		fill_chunk(chunk, 371);
+		SourcePartitionInfo partition;
+		partition.batch_index = 37;
+		partition.min_batch_index = 37;
+		REQUIRE(exchange.Push(chunk, *local, partition, interrupt) == SinkResultType::NEED_MORE_INPUT);
+	}
+	{
+		SourcePartitionInfo partition;
+		partition.batch_index = 37;
+		partition.min_batch_index = 37;
+		REQUIRE(exchange.FinishLocal(*local, partition, interrupt) == SinkCombineResultType::FINISHED);
+	}
+	exchange.Finish();
+
+	auto scan_state = exchange.GetScanState();
+	DataChunk output;
+	output.Initialize(allocator, types);
+	vector<int64_t> expected_tags;
+	vector<idx_t> expected_batches;
+	for (idx_t b = 1; b <= 36; b++) {
+		expected_tags.push_back(NumericCast<int64_t>(b));
+		expected_batches.push_back(b - 1);
+	}
+	expected_tags.push_back(370);
+	expected_batches.push_back(36);
+	expected_tags.push_back(371);
+	expected_batches.push_back(36);
+
+	idx_t chunks_read = 0;
+	optional_idx batch;
+	SourceBatchIndexState batch_state;
+	while (exchange.Scan(consumer_idx, output, *scan_state, batch, batch_state, interrupt) !=
+	       SourceResultType::FINISHED) {
+		REQUIRE(chunks_read < expected_tags.size());
+		REQUIRE(batch.IsValid());
+		REQUIRE(batch.GetIndex() == expected_batches[chunks_read]);
+		REQUIRE(output.size() == slice_count);
+		for (idx_t row = 0; row < slice_count; row++) {
+			auto src_row = sel.get_index(row);
+			for (idx_t col = 0; col < base->ColumnCount(); col++) {
+				REQUIRE(Value::NotDistinctFrom(output.GetValue(col, row), base->GetValue(col, src_row)));
+			}
+			REQUIRE(output.GetValue(types.size() - 1, row) == Value::BIGINT(expected_tags[chunks_read]));
+		}
+		chunks_read++;
+	}
+	REQUIRE(chunks_read == expected_tags.size());
+}
 
 } // namespace duckdb
