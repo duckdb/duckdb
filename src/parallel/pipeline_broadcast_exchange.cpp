@@ -445,6 +445,7 @@ struct PipelineBroadcastExchange::BufferState {
 			}
 		}
 		if (!reservation.shared_spool) {
+			D_ASSERT(copy);
 			chunks.push_back({std::move(copy), reservation.exchange_batch_index});
 		}
 		buffered_chunks++;
@@ -1124,8 +1125,8 @@ PipelineBroadcastExchange::ReserveAppendLocked(idx_t batch_index, const Interrup
 	if (admission != AppendAdmission::READY) {
 		return admission;
 	}
-	append_reservation_state = AppendReservationState::RESERVED;
 	buffer->ReserveAppend(reservation, batch_index);
+	append_reservation_state = AppendReservationState::RESERVED;
 	return AppendAdmission::READY;
 }
 
@@ -1305,76 +1306,74 @@ PipelineBroadcastExchange::BufferedPushState PipelineBroadcastExchange::Append(D
 
 	vector<ExchangeLogEntry> log_entries;
 	AppendAdmission admission;
+	AppendReservation reservation;
 	try {
 		annotated_lock_guard<annotated_mutex> guard(lock);
 		if (SupportsBatchIndex()) {
 			buffer->UpdateMinBatchIndex(min_batch_index);
 		}
-		admission = SupportsBatchIndex() && batch_index > buffer->MinBatchIndex()
-		                ? PrepareStageLocked(batch_index, interrupt_state, log_entries)
-		                : PrepareAppendLocked(interrupt_state, log_entries);
+		if (ShouldStageLocked(batch_index)) {
+			admission = PrepareStageLocked(batch_index, interrupt_state, log_entries);
+		} else {
+			admission = PrepareAppendLocked(interrupt_state, log_entries);
+			if (admission == AppendAdmission::READY && buffer->HasSharedSpool()) {
+				buffer->ReserveAppend(reservation, batch_index);
+				append_reservation_state = AppendReservationState::RESERVED;
+			}
+		}
 	} catch (...) {
 		Cancel();
 		throw;
 	}
-	LogTransitions(log_entries);
-	if (admission == AppendAdmission::BLOCKED) {
-		return BufferedPushState::BLOCKED;
-	}
-	if (admission == AppendAdmission::UNCONSUMED) {
-		return BufferedPushState::UNCONSUMED;
-	}
-	if (admission == AppendAdmission::CANCELLED) {
-		return BufferedPushState::CANCELLED;
+	if (admission != AppendAdmission::READY) {
+		LogTransitions(log_entries);
+		return AdmissionToPushState(admission);
 	}
 
 	shared_ptr<DataChunk> copy;
-	try {
-		copy = buffer->Copy(chunk);
-	} catch (...) {
-		Cancel();
-		throw;
-	}
-	AppendReservation reservation;
-	log_entries.clear();
-	bool staged = false;
-	try {
-		annotated_lock_guard<annotated_mutex> guard(lock);
-		if (SupportsBatchIndex()) {
-			buffer->UpdateMinBatchIndex(min_batch_index);
+	if (!reservation.shared_spool) {
+		LogTransitions(log_entries);
+		log_entries.clear();
+		try {
+			copy = buffer->Copy(chunk);
+		} catch (...) {
+			Cancel();
+			throw;
 		}
-		if (SupportsBatchIndex() && (batch_index > buffer->MinBatchIndex() ||
-		                             buffer->HasEarlierActiveBatch(batch_index) || buffer->HasReadyBatch())) {
-			admission = PrepareStageLocked(batch_index, interrupt_state, log_entries);
-			if (admission == AppendAdmission::READY) {
-				buffer->Stage(copy, batch_index);
-				RecordProducedRows(chunk.size());
-				staged = true;
+		bool staged = false;
+		try {
+			annotated_lock_guard<annotated_mutex> guard(lock);
+			if (SupportsBatchIndex()) {
+				buffer->UpdateMinBatchIndex(min_batch_index);
 			}
-		} else {
-			admission = ReserveAppendLocked(batch_index, interrupt_state, reservation, log_entries);
+			if (ShouldStageLocked(batch_index)) {
+				admission = PrepareStageLocked(batch_index, interrupt_state, log_entries);
+				if (admission == AppendAdmission::READY) {
+					buffer->Stage(std::move(copy), batch_index);
+					RecordProducedRows(chunk.size());
+					staged = true;
+				}
+			} else {
+				admission = ReserveAppendLocked(batch_index, interrupt_state, reservation, log_entries);
+			}
+		} catch (...) {
+			Cancel();
+			throw;
 		}
-	} catch (...) {
-		Cancel();
-		throw;
-	}
-	LogTransitions(log_entries);
-	if (admission == AppendAdmission::BLOCKED) {
-		return BufferedPushState::BLOCKED;
-	}
-	if (admission == AppendAdmission::UNCONSUMED) {
-		return BufferedPushState::UNCONSUMED;
-	}
-	if (admission == AppendAdmission::CANCELLED) {
-		return BufferedPushState::CANCELLED;
-	}
-	if (staged) {
-		return BufferedPushState::STAGED;
+		if (admission != AppendAdmission::READY) {
+			LogTransitions(log_entries);
+			return AdmissionToPushState(admission);
+		}
+		if (staged) {
+			LogTransitions(log_entries);
+			return BufferedPushState::STAGED;
+		}
 	}
 
 	try {
+		LogTransitions(log_entries);
 		if (reservation.shared_spool) {
-			reservation.shared_spool->Append(*copy, reservation.exchange_batch_index);
+			reservation.shared_spool->Append(copy ? *copy : chunk, reservation.exchange_batch_index);
 		}
 	} catch (...) {
 		vector<InterruptState> readers;
@@ -1903,6 +1902,11 @@ bool PipelineBroadcastExchange::ShouldCreateSharedSpoolLocked() const {
 	       active_consumers > 1;
 }
 
+bool PipelineBroadcastExchange::ShouldStageLocked(idx_t batch_index) const {
+	return SupportsBatchIndex() && (batch_index > buffer->MinBatchIndex() ||
+	                                buffer->HasEarlierActiveBatch(batch_index) || buffer->HasReadyBatch());
+}
+
 void PipelineBroadcastExchange::CreateSharedSpoolLocked(vector<ExchangeLogEntry> &log_entries) {
 	buffer->CreateSharedSpool();
 	log_entries.push_back({ExchangeLogEvent::SPOOL_CREATED, active_consumers, buffer->BufferedCount()});
@@ -2024,6 +2028,20 @@ void PipelineBroadcastExchange::LogTransitions(const vector<ExchangeLogEntry> &l
 		DUCKDB_LOG(context, PhysicalOperatorLogType, *log_operator, "PipelineBroadcastExchange", event,
 		           {{"active_consumers", to_string(entry.consumer_count)},
 		            {"buffered_chunks", to_string(entry.buffered_chunks)}});
+	}
+}
+
+PipelineBroadcastExchange::BufferedPushState
+PipelineBroadcastExchange::AdmissionToPushState(AppendAdmission admission) {
+	switch (admission) {
+	case AppendAdmission::BLOCKED:
+		return BufferedPushState::BLOCKED;
+	case AppendAdmission::UNCONSUMED:
+		return BufferedPushState::UNCONSUMED;
+	case AppendAdmission::CANCELLED:
+		return BufferedPushState::CANCELLED;
+	default:
+		throw InternalException("Unexpected pipeline broadcast exchange append admission");
 	}
 }
 
