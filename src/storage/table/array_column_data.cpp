@@ -1,5 +1,6 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/storage/table/array_column_data.hpp"
 #include "duckdb/storage/statistics/array_stats.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -260,8 +261,19 @@ void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &s
 	auto &child_vec = ArrayVector::GetChildMutable(result);
 	auto &child_type = ArrayType::GetChildType(type);
 	auto array_size = ArrayType::GetSize(type);
+	const auto &result_validity = FlatVector::Validity(result);
 
 	for (idx_t idx = 0; idx < fetch_count; idx++) {
+		const auto result_idx = result_offset + idx;
+		if (!result_validity.RowIsValid(result_idx)) {
+			idx_t null_run = 1;
+			while (idx + null_run < fetch_count && !result_validity.RowIsValid(result_idx + null_run)) {
+				null_run++;
+			}
+			FlatVector::SetNullRange(child_vec, result_idx * array_size, (result_idx + null_run) * array_size);
+			idx += null_run - 1;
+			continue;
+		}
 		// We need to fetch between [row_id * array_size, (row_id + 1) * array_size)
 		ColumnScanState child_state(nullptr, state.context);
 		child_state.Initialize(state.context, child_type, nullptr);
@@ -272,7 +284,7 @@ void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &s
 		child_column->InitializeScanWithOffset(child_state, child_offset);
 		Vector child_scan(child_type, array_size);
 		child_column->ScanCount(child_state, child_scan, array_size);
-		VectorOperations::Copy(child_scan, child_vec, array_size, 0, (result_offset + idx) * array_size);
+		VectorOperations::Copy(child_scan, child_vec, array_size, 0, result_idx * array_size);
 	}
 }
 

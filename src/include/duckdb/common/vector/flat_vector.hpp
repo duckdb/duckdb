@@ -189,6 +189,8 @@ struct FlatVector {
 	//! values and without changing other vectors that share the old buffer. Other vectors are left as they are
 	DUCKDB_API static void PrepareForOverwrite(Vector &vector, idx_t capacity);
 	DUCKDB_API static void SetNull(Vector &vector, idx_t idx, bool is_null);
+	//! Marks rows [start, end) as NULL, propagating recursively to STRUCT and ARRAY children
+	DUCKDB_API static void SetNullRange(Vector &vector, idx_t start, idx_t end);
 	static inline bool IsNull(const Vector &vector, idx_t idx) {
 		D_ASSERT(vector.GetVectorType() == VectorType::FLAT_VECTOR);
 		auto &validity = vector.Buffer().GetValidityMask();

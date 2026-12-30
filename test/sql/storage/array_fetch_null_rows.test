@@ -1,0 +1,292 @@
+# name: test/sql/storage/array_fetch_null_rows.test
+# description: Test skipping child reads for NULL parent rows in ArrayColumnData::FetchRows
+# group: [storage]
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 0;
+
+statement ok
+ATTACH '{TEST_DIR}/array_fetch_null_rows.db' AS db (ROW_GROUP_SIZE 2048);
+
+# 4096 rows = 2 row groups of 2048 rows:
+#   i % 4 == 0: valid array with partial NULL elements
+#   i % 4 IN (1, 2): NULL parent array (consecutive NULL runs)
+#   i % 4 == 3: valid array whose elements are all NULL
+statement ok
+CREATE TEMP TABLE expected_widths AS
+SELECT i::INTEGER AS k,
+       ((i % 4) * 1024 + i // 4)::INTEGER AS bucket,
+       (4095 - i)::INTEGER AS rev,
+       CASE
+           WHEN i % 4 = 0 THEN [i::INTEGER]::INTEGER[1]
+           WHEN i % 4 = 3 THEN [NULL::INTEGER]::INTEGER[1]
+       END AS a1,
+       CASE
+           WHEN i % 4 = 0 THEN [i::INTEGER, NULL::INTEGER, (i + 2)::INTEGER]::INTEGER[3]
+           WHEN i % 4 = 3 THEN [NULL::INTEGER, NULL::INTEGER, NULL::INTEGER]::INTEGER[3]
+       END AS a3,
+       CASE
+           WHEN i % 4 = 0 THEN list_transform(range(63), lambda j: CASE WHEN j = 1 THEN NULL ELSE (i + j)::INTEGER END)::INTEGER[63]
+           WHEN i % 4 = 3 THEN list_transform(range(63), lambda j: NULL::INTEGER)::INTEGER[63]
+       END AS a63,
+       CASE
+           WHEN i % 4 = 0 THEN list_transform(range(64), lambda j: CASE WHEN j = 1 THEN NULL ELSE (i + j)::INTEGER END)::INTEGER[64]
+           WHEN i % 4 = 3 THEN list_transform(range(64), lambda j: NULL::INTEGER)::INTEGER[64]
+       END AS a64,
+       CASE
+           WHEN i % 4 = 0 THEN list_transform(range(65), lambda j: CASE WHEN j = 1 THEN NULL ELSE (i + j)::INTEGER END)::INTEGER[65]
+           WHEN i % 4 = 3 THEN list_transform(range(65), lambda j: NULL::INTEGER)::INTEGER[65]
+       END AS a65,
+       CASE
+           WHEN i % 4 = 0 THEN list_transform(range(256), lambda j: CASE WHEN j = 17 THEN NULL ELSE (i + j)::UINTEGER END)::UINTEGER[256]
+           WHEN i % 4 = 3 THEN list_transform(range(256), lambda j: NULL::UINTEGER)::UINTEGER[256]
+       END AS a256
+FROM range(0, 4096) t(i);
+
+statement ok
+CREATE TEMP TABLE expected_nested AS
+SELECT i::INTEGER AS k,
+       ((i % 4) * 1024 + i // 4)::INTEGER AS bucket,
+       CASE
+           WHEN i % 4 = 0 THEN ['long_string_value_' || i::VARCHAR, NULL::VARCHAR, 'tail_non_inlined_' || (i + 2)::VARCHAR]::VARCHAR[3]
+           WHEN i % 4 = 3 THEN [NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR]::VARCHAR[3]
+       END AS a_str,
+       CASE
+           WHEN i % 4 = 0 THEN [[i::INTEGER, NULL::INTEGER]::INTEGER[2], NULL::INTEGER[2], [(i + 1)::INTEGER, (i + 2)::INTEGER]::INTEGER[2]]::INTEGER[2][3]
+           WHEN i % 4 = 3 THEN [NULL::INTEGER[2], NULL::INTEGER[2], NULL::INTEGER[2]]::INTEGER[2][3]
+       END AS a_arr,
+       CASE
+           WHEN i % 4 = 0 THEN [{'x': i::INTEGER, 'y': 'struct_long_string_' || i::VARCHAR}, NULL::STRUCT(x INTEGER, y VARCHAR), {'x': NULL::INTEGER, 'y': NULL::VARCHAR}]::STRUCT(x INTEGER, y VARCHAR)[3]
+           WHEN i % 4 = 3 THEN [NULL::STRUCT(x INTEGER, y VARCHAR), NULL::STRUCT(x INTEGER, y VARCHAR), NULL::STRUCT(x INTEGER, y VARCHAR)]::STRUCT(x INTEGER, y VARCHAR)[3]
+       END AS a_struct,
+       CASE
+           WHEN i % 4 = 0 THEN [[i::INTEGER, (i + 1)::INTEGER], NULL::INTEGER[], []::INTEGER[]]::INTEGER[][3]
+           WHEN i % 4 = 3 THEN [NULL::INTEGER[], NULL::INTEGER[], NULL::INTEGER[]]::INTEGER[][3]
+       END AS a_list,
+       CASE
+           WHEN i % 4 = 0 THEN [i::VARIANT, NULL::VARIANT, ('var_long_string_' || i::VARCHAR)::VARIANT]::VARIANT[3]
+           WHEN i % 4 = 3 THEN [NULL::VARIANT, NULL::VARIANT, NULL::VARIANT]::VARIANT[3]
+       END AS a_var
+FROM range(0, 4096) t(i);
+
+statement ok
+CREATE TABLE db.arr_widths (
+    k INTEGER PRIMARY KEY,
+    bucket INTEGER UNIQUE,
+    rev INTEGER UNIQUE,
+    a1 INTEGER[1],
+    a3 INTEGER[3],
+    a63 INTEGER[63],
+    a64 INTEGER[64],
+    a65 INTEGER[65],
+    a256 UINTEGER[256]
+);
+
+statement ok
+INSERT INTO db.arr_widths SELECT * FROM expected_widths;
+
+statement ok
+CREATE TABLE db.arr_nested (
+    k INTEGER PRIMARY KEY,
+    bucket INTEGER UNIQUE,
+    a_str VARCHAR[3],
+    a_arr INTEGER[2][3],
+    a_struct STRUCT(x INTEGER, y VARCHAR)[3],
+    a_list INTEGER[][3],
+    a_var VARIANT[3]
+);
+
+statement ok
+INSERT INTO db.arr_nested SELECT * FROM expected_nested;
+
+# Verify before checkpoint and after checkpoint + database reopen.
+foreach phase pre_checkpoint post_reopen
+
+# 100% NULL parent fetch (also exercises lazy VectorCache leaf buffer allocation and cross-row-group result_offset)
+query IIIIIII
+SELECT count(*), count(a1), count(a3), count(a63), count(a64), count(a65), count(a256)
+FROM db.arr_widths WHERE bucket BETWEEN 1024 AND 2047;
+----
+1024	0	0	0	0	0	0
+
+query IIIII
+SELECT count(a1[1]), count(a63[63]), count(a65[65]), count(a256[1]), count(DISTINCT hash(a256))
+FROM db.arr_widths WHERE bucket BETWEEN 1024 AND 2047;
+----
+0	0	0	0	1
+
+statement ok
+CREATE OR REPLACE TEMP TABLE fetched_null_widths AS
+SELECT * FROM db.arr_widths WHERE bucket BETWEEN 1024 AND 2047;
+
+query II
+SELECT count(*),
+       count(*) FILTER (WHERE a1 IS NULL AND a3 IS NULL AND a63 IS NULL AND a64 IS NULL AND a65 IS NULL AND a256 IS NULL)
+FROM fetched_null_widths;
+----
+1024	1024
+
+# 0% NULL parent fetch (crosses row-group boundary at bucket 511 -> 512)
+query II
+SELECT (SELECT count(*) FROM db.arr_widths WHERE bucket BETWEEN 448 AND 575),
+       (SELECT count(*) FROM (
+           SELECT * FROM db.arr_widths WHERE bucket BETWEEN 448 AND 575
+           EXCEPT
+           SELECT * FROM expected_widths WHERE bucket BETWEEN 448 AND 575
+       ));
+----
+128	0
+
+# Valid parent arrays whose elements are all NULL must remain valid arrays (crosses row-group boundary)
+query IIII
+SELECT count(*), count(a3), count(a3[1]), count(a256)
+FROM db.arr_widths WHERE bucket BETWEEN 3520 AND 3647;
+----
+128	128	0	128
+
+# Mixed fetch across row-group boundary
+query II
+SELECT (SELECT count(*) FROM db.arr_widths WHERE k BETWEEN 1920 AND 2175),
+       (SELECT count(*) FROM (
+           SELECT * FROM db.arr_widths WHERE k BETWEEN 1920 AND 2175
+           EXCEPT
+           SELECT * FROM expected_widths WHERE k BETWEEN 1920 AND 2175
+       ));
+----
+256	0
+
+# Chunk reuse (> 2048 rows): chunk 1 writes valid rows at [0, 64) then NULLs; chunk 2 overwrites [0, 64) with NULLs then valid-all-NULL-element rows
+query II
+SELECT (SELECT count(*) FROM db.arr_widths WHERE bucket BETWEEN 960 AND 3135),
+       (SELECT count(*) FROM (
+           SELECT * FROM db.arr_widths WHERE bucket BETWEEN 960 AND 3135
+           EXCEPT
+           SELECT * FROM expected_widths WHERE bucket BETWEEN 960 AND 3135
+       ));
+----
+2176	0
+
+# Reverse-order fetch across row-group boundary
+query II
+SELECT (SELECT count(*) FROM db.arr_widths WHERE rev BETWEEN 1984 AND 2111),
+       (SELECT count(*) FROM (
+           SELECT * FROM db.arr_widths WHERE rev BETWEEN 1984 AND 2111
+           EXCEPT
+           SELECT * FROM expected_widths WHERE rev BETWEEN 1984 AND 2111
+       ));
+----
+128	0
+
+# Leading/trailing NULLs, bit-64 word boundaries, and row-group boundary
+query II
+SELECT (SELECT count(*) FROM db.arr_widths WHERE k IN (1, 2, 3, 4, 21, 22, 63, 64, 65, 2046, 2047, 2048, 2049, 2050, 4094)),
+       (SELECT count(*) FROM (
+           SELECT * FROM db.arr_widths WHERE k IN (1, 2, 3, 4, 21, 22, 63, 64, 65, 2046, 2047, 2048, 2049, 2050, 4094)
+           EXCEPT
+           SELECT * FROM expected_widths WHERE k IN (1, 2, 3, 4, 21, 22, 63, 64, 65, 2046, 2047, 2048, 2049, 2050, 4094)
+       ));
+----
+15	0
+
+# Non-primitive and nested child types: 100% NULL parent fetch + copy/hash materialization
+query IIIIII
+SELECT count(*), count(a_str), count(a_arr), count(a_struct), count(a_list), count(a_var)
+FROM db.arr_nested WHERE bucket BETWEEN 1024 AND 2047;
+----
+1024	0	0	0	0	0
+
+query IIIII
+SELECT count(a_str[1]), count(a_arr[1][1]), count(a_struct[1].y), count(a_list[1]), count(a_var[1])
+FROM db.arr_nested WHERE bucket BETWEEN 1024 AND 2047;
+----
+0	0	0	0	0
+
+statement ok
+CREATE OR REPLACE TEMP TABLE fetched_null_nested AS
+SELECT * FROM db.arr_nested WHERE bucket BETWEEN 1024 AND 2047;
+
+query III
+SELECT count(*),
+       count(*) FILTER (WHERE a_str IS NULL AND a_arr IS NULL AND a_struct IS NULL AND a_list IS NULL AND a_var IS NULL),
+       count(DISTINCT hash(a_str, a_arr, a_struct, a_list))
+FROM fetched_null_nested;
+----
+1024	1024	1
+
+# Non-primitive and nested child types: mixed fetch across row-group boundary
+query II
+SELECT (SELECT count(*) FROM db.arr_nested WHERE k BETWEEN 1920 AND 2175),
+       (SELECT count(*) FROM (
+           SELECT k, bucket, a_str, a_arr, a_struct, a_list, a_var::VARCHAR
+           FROM db.arr_nested WHERE k BETWEEN 1920 AND 2175
+           EXCEPT
+           SELECT k, bucket, a_str, a_arr, a_struct, a_list, a_var::VARCHAR
+           FROM expected_nested WHERE k BETWEEN 1920 AND 2175
+       ));
+----
+256	0
+
+# Non-primitive and nested child types: chunk reuse (> 2048 rows) from valid rows to NULL rows
+query II
+SELECT (SELECT count(*) FROM db.arr_nested WHERE bucket BETWEEN 960 AND 3135),
+       (SELECT count(*) FROM (
+           SELECT k, bucket, a_str, a_arr, a_struct, a_list, a_var::VARCHAR
+           FROM db.arr_nested WHERE bucket BETWEEN 960 AND 3135
+           EXCEPT
+           SELECT k, bucket, a_str, a_arr, a_struct, a_list, a_var::VARCHAR
+           FROM expected_nested WHERE bucket BETWEEN 960 AND 3135
+       ));
+----
+2176	0
+
+# Visibility gaps via transaction-local DELETE (exercises non-incremental selection vector)
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM db.arr_widths WHERE k % 5 = 0;
+
+statement ok
+DELETE FROM db.arr_nested WHERE k % 5 = 0;
+
+query II
+SELECT (SELECT count(*) FROM db.arr_widths WHERE k BETWEEN 1920 AND 2175),
+       (SELECT count(*) FROM (
+           SELECT * FROM db.arr_widths WHERE k BETWEEN 1920 AND 2175
+           EXCEPT
+           SELECT * FROM expected_widths WHERE k BETWEEN 1920 AND 2175 AND k % 5 <> 0
+       ));
+----
+204	0
+
+query II
+SELECT (SELECT count(*) FROM db.arr_nested WHERE k BETWEEN 1920 AND 2175),
+       (SELECT count(*) FROM (
+           SELECT k, bucket, a_str, a_arr, a_struct, a_list, a_var::VARCHAR
+           FROM db.arr_nested WHERE k BETWEEN 1920 AND 2175
+           EXCEPT
+           SELECT k, bucket, a_str, a_arr, a_struct, a_list, a_var::VARCHAR
+           FROM expected_nested WHERE k BETWEEN 1920 AND 2175 AND k % 5 <> 0
+       ));
+----
+204	0
+
+statement ok
+ROLLBACK;
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/array_fetch_null_rows.db' AS db;
+
+endloop
+
+statement ok
+DETACH db;

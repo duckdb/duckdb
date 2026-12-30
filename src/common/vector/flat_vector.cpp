@@ -576,10 +576,30 @@ void FlatVector::SetNull(Vector &vector, idx_t idx, bool is_null) {
 	if (internal_type == PhysicalType::ARRAY) {
 		auto &child = ArrayVector::GetChildMutable(vector);
 		auto array_size = ArrayType::GetSize(type);
-		auto child_offset = idx * array_size;
-		for (idx_t i = 0; i < array_size; i++) {
-			FlatVector::SetNull(child, child_offset + i, is_null);
+		FlatVector::SetNullRange(child, idx * array_size, (idx + 1) * array_size);
+	}
+}
+
+void FlatVector::SetNullRange(Vector &vector, idx_t start, idx_t end) {
+	VerifyFlatVector(vector);
+	D_ASSERT(start <= end);
+	D_ASSERT(end <= FlatVector::Validity(vector).Capacity());
+	if (start == end) {
+		return;
+	}
+	// ValidityMutable also ensures lazy VectorCache leaf buffers are allocated.
+	FlatVector::ValidityMutable(vector).SetInvalidRange(start, end);
+
+	const auto &type = vector.GetType();
+	const auto internal_type = type.InternalType();
+	if (internal_type == PhysicalType::STRUCT) {
+		for (auto &entry : StructVector::GetEntries(vector)) {
+			FlatVector::SetNullRange(entry, start, end);
 		}
+	} else if (internal_type == PhysicalType::ARRAY) {
+		auto &child = ArrayVector::GetChildMutable(vector);
+		const auto array_size = ArrayType::GetSize(type);
+		FlatVector::SetNullRange(child, start * array_size, end * array_size);
 	}
 }
 
