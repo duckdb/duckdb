@@ -253,6 +253,19 @@ FROM read_csv('{TEST_DIR}/guessed_comment_quoted.csv', columns = {'name': 'VARCH
 ----
 Could not convert string "b" to 'INTEGER'
 
+# a row with NULL in its first or last column is a row as well
+foreach row '#N/A,2' '#ink,#N/A' '#ink,'
+
+statement ok
+COPY (SELECT unnest(['name,amount', 'pen,1', {row}, '# a,b'])) TO '{TEST_DIR}/guessed_comment_null.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_null.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, nullstr = ['', '#N/A']);
+----
+Could not convert string "b" to 'INTEGER'
+
+endloop
+
 # the search for a comment leaves the line in the error of a value that is no UTF-8
 statement ok
 COPY (SELECT 'name,amount\x0Apen,1\x0Acaf\xE9,2\x0A'::BLOB) TO '{TEST_DIR}/guessed_comment_line.csv' (FORMAT BLOB);

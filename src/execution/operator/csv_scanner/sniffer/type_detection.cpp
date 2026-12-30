@@ -494,7 +494,8 @@ bool CSVSniffer::ReadsCommentedLines(ColumnCountScanner &candidate, const char c
 	auto &header = options.dialect_options.header;
 	bool found_comment = false;
 	for (idx_t row_idx = header.IsSetByUser() && header.GetValue() ? 1 : 0; row_idx < lines.size(); row_idx++) {
-		if (FlatVector::IsNull(lines.data[0], row_idx) || !StartsWithComment(first_values[row_idx], comment)) {
+		// the text of a NULL is only in the line
+		if (!FlatVector::IsNull(lines.data[0], row_idx) && !StartsWithComment(first_values[row_idx], comment)) {
 			continue;
 		}
 		bool first_char_nl = false;
@@ -506,7 +507,7 @@ bool CSVSniffer::ReadsCommentedLines(ColumnCountScanner &candidate, const char c
 		if (!HasSetTypes(lines, row_idx)) {
 			// the first line can be the header
 			found_comment = found_comment || row_idx > 0 || header.IsSetByUser();
-		} else if (!FlatVector::IsNull(last_column, row_idx)) {
+		} else if (!options.null_padding.GetValue() || !FlatVector::IsNull(last_column, row_idx)) {
 			// next to this row, a line that does not have the types is a row with a wrong value
 			return true;
 		}
