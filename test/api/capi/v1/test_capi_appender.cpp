@@ -1151,6 +1151,42 @@ TEST_CASE("Test append to different catalog in C API") {
 	tester.Cleanup();
 }
 
+TEST_CASE("Test append to a table in a nested schema in C API", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE_NO_FAIL(tester.Query("CREATE SCHEMA a"));
+	REQUIRE_NO_FAIL(tester.Query("CREATE SCHEMA a.b"));
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE a.b.tbl(i INTEGER)"));
+	bool same_name = false;
+	SECTION("No such table elsewhere") {
+	}
+	SECTION("The schema and the table also exist at the top level") {
+		same_name = true;
+		REQUIRE_NO_FAIL(tester.Query("CREATE SCHEMA b"));
+		REQUIRE_NO_FAIL(tester.Query("CREATE TABLE b.tbl(i INTEGER)"));
+	}
+	REQUIRE_NO_FAIL(tester.Query("SET search_path = 'a.b'"));
+
+	int32_t value = 0;
+	for (auto catalog : {"", static_cast<const char *>(nullptr)}) {
+		duckdb_appender appender;
+		REQUIRE(duckdb_appender_create_ext(tester.connection, catalog, "", "tbl", &appender) == DuckDBSuccess);
+		REQUIRE(duckdb_append_int32(appender, ++value) == DuckDBSuccess);
+		REQUIRE(duckdb_appender_end_row(appender) == DuckDBSuccess);
+		REQUIRE(duckdb_appender_flush(appender) == DuckDBSuccess);
+		REQUIRE(duckdb_appender_destroy(&appender) == DuckDBSuccess);
+	}
+	auto result = tester.Query("SELECT count(*), sum(i)::BIGINT FROM memory.a.b.tbl");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 2);
+	REQUIRE(result->Fetch<int64_t>(1, 0) == 3);
+	if (same_name) {
+		result = tester.Query("SELECT count(*) FROM memory.b.tbl");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Fetch<int64_t>(0, 0) == 0);
+	}
+}
+
 TEST_CASE("Test appending with an active column list in the C API") {
 	CAPITester tester;
 	duckdb::unique_ptr<CAPIResult> result;

@@ -51,6 +51,7 @@ class PreparedStatementData;
 struct PreparedStatementReplacement;
 class StatementIterator;
 struct PreprocessedStatement;
+struct QualifiedName;
 class BufferedFileWriter;
 class QueryProfiler;
 class ClientContextLock;
@@ -218,6 +219,8 @@ public:
 	//! Ends the active query and leaves a shared transaction with a rollback vote, if the context participates in one
 	DUCKDB_API void LeaveSharedTransaction();
 
+	//! Describe the table that the name refers to in SQL, or nullptr if it cannot be found.
+	DUCKDB_API unique_ptr<TableDescription> DescribeTable(const QualifiedName &name);
 	//! Get the table info of a specific table, or nullptr if it cannot be found.
 	DUCKDB_API unique_ptr<TableDescription> TableInfo(const Identifier &database_name, const Identifier &schema_name,
 	                                                  const Identifier &table_name);

@@ -1,8 +1,8 @@
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 
+#include "duckdb/common/exception/catalog_exception.hpp"
 #include "duckdb/main/table_description.hpp"
 #include "duckdb/parser/qualified_name.hpp"
-#include "duckdb/planner/binder.hpp"
 
 //----------------------------------------------------------------------------------------------------------------------
 // Public Functions
@@ -18,22 +18,8 @@ DUCKDB_V2_ERROR duckdb_v2_connection_describe_table(duckdb_v2_connection_handle 
 	DUCKDB_CHECK_ARG(desc);
 	*desc = nullptr;
 	return WithErrorHandler(err, [&]() {
-		auto &context = *Convert(conn)->context;
 		auto &qname = *Convert(name);
-		auto &path = qname.Path();
-		// The qname invariant guarantees one to three non-empty parts. A two-part name is read as SQL reads it: the
-		// first part tries as a schema and as an attached database, and BindSchemaOrCatalog rejects the ambiguous case.
-		auto catalog = duckdb::Identifier::InvalidCatalog();
-		auto schema = duckdb::Identifier::InvalidSchema();
-		if (path.size() == 3) {
-			catalog = path[0];
-			schema = path[1];
-		} else if (path.size() == 2) {
-			schema = path[0];
-			// The attached-database lookup reads catalog state and needs a transaction.
-			context.RunFunctionInTransaction([&]() { duckdb::Binder::BindSchemaOrCatalog(context, catalog, schema); });
-		}
-		auto description = context.TableInfo(catalog, schema, path.back());
+		auto description = Convert(conn)->context->DescribeTable(qname);
 		if (!description) {
 			throw duckdb::CatalogException("Table with name %s does not exist!", qname.ToString());
 		}

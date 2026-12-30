@@ -127,6 +127,62 @@ TEST_CASE("V2 table description: two-part names read as SQL reads them", "[capi_
 	REQUIRE(DescribeError(fx.conn, {"amb", "t2"}).find("Ambiguous") != std::string::npos);
 }
 
+TEST_CASE("V2 table description: tables in nested schemas", "[capi_v2][catalog]") {
+	EnvFixture fx;
+	ExecSQL(fx.conn, "CREATE SCHEMA a");
+	ExecSQL(fx.conn, "CREATE SCHEMA a.b");
+	ExecSQL(fx.conn, "CREATE SCHEMA a.b.\"C.c\"");
+	ExecSQL(fx.conn, "CREATE SCHEMA b");
+	ExecSQL(fx.conn, "CREATE TABLE a.b.t(i INTEGER)");
+	ExecSQL(fx.conn, "CREATE TABLE a.b.\"C.c\".t(i INTEGER)");
+	ExecSQL(fx.conn, "CREATE TABLE b.t(i INTEGER)");
+	ExecSQL(fx.conn, "CREATE TABLE main.t(i INTEGER)");
+
+	ExecSQL(fx.conn, "SET search_path = 'a.b'");
+	auto nested = Describe(fx.conn, {"t"});
+	REQUIRE(ResolvedName(nested) == "memory.a.b.t");
+	ExecSQL(fx.conn, "USE a.b.\"C.c\"");
+	auto deeper = Describe(fx.conn, {"t"});
+	REQUIRE(ResolvedName(deeper) == "memory.a.b.\"C.c\".t");
+	ExecSQL(fx.conn, "USE main");
+
+	for (auto desc : {nested, deeper}) {
+		duckdb_v2_qname_handle qname = nullptr;
+		REQUIRE(duckdb_v2_table_description_get_qname(desc, &qname, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_table_description_handle again = nullptr;
+		REQUIRE(duckdb_v2_connection_describe_table(fx.conn, qname, &again, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(ResolvedName(again) == ResolvedName(desc));
+		duckdb_v2_table_description_destroy(&again);
+		duckdb_v2_qname_destroy(&qname);
+	}
+
+	auto desc = Describe(fx.conn, {"a", "b", "t"});
+	REQUIRE(ResolvedName(desc) == "memory.a.b.t");
+	duckdb_v2_table_description_destroy(&desc);
+	desc = Describe(fx.conn, {"b", "t"});
+	REQUIRE(ResolvedName(desc) == "memory.b.t");
+	duckdb_v2_table_description_destroy(&desc);
+	REQUIRE(DescribeError(fx.conn, {"a", "nope", "t"}).find("does not exist") != std::string::npos);
+	REQUIRE(DescribeError(fx.conn, {"a", "b", "nope"}).find("does not exist") != std::string::npos);
+
+	ExecSQL(fx.conn, "ATTACH ':memory:' AS a");
+	REQUIRE(DescribeError(fx.conn, {"a", "b", "t"}).find("does not exist") != std::string::npos);
+	ExecSQL(fx.conn, "CREATE SCHEMA a.b");
+	ExecSQL(fx.conn, "CREATE TABLE a.b.t(i INTEGER)");
+	desc = Describe(fx.conn, {"a", "b", "t"});
+	REQUIRE(ResolvedName(desc) == "a.b.t");
+	duckdb_v2_table_description_destroy(&desc);
+
+	ExecSQL(fx.conn, "DROP TABLE memory.a.b.t");
+	duckdb_v2_qname_handle qname = nullptr;
+	REQUIRE(duckdb_v2_table_description_get_qname(nested, &qname, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_describe_table(fx.conn, qname, &desc, nullptr) == DUCKDB_V2_ERROR_DATABASE_CATALOG);
+	REQUIRE(desc == nullptr);
+	duckdb_v2_qname_destroy(&qname);
+	duckdb_v2_table_description_destroy(&nested);
+	duckdb_v2_table_description_destroy(&deeper);
+}
+
 TEST_CASE("V2 table description: missing tables and views are rejected", "[capi_v2][catalog]") {
 	EnvFixture fx;
 	ExecSQL(fx.conn, "CREATE VIEW v AS SELECT 42 AS i");

@@ -147,3 +147,29 @@ TEST_CASE("Test the table description of a view keeps the open transaction in th
 	REQUIRE(result->Fetch<int64_t>(0, 0) == 2);
 	REQUIRE(result->Fetch<int64_t>(1, 0) == 3);
 }
+
+TEST_CASE("Test the table description of a table in a nested schema in the C API", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE_NO_FAIL(tester.Query("CREATE SCHEMA a"));
+	REQUIRE_NO_FAIL(tester.Query("CREATE SCHEMA a.b"));
+	REQUIRE_NO_FAIL(tester.Query("CREATE SCHEMA b"));
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE a.b.tbl(i INTEGER, nested INTEGER DEFAULT 5)"));
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE b.tbl(i INTEGER)"));
+	REQUIRE_NO_FAIL(tester.Query("SET search_path = 'a.b'"));
+
+	duckdb_table_description table_description = nullptr;
+	REQUIRE(duckdb_table_description_create_ext(tester.connection, "", "", "tbl", &table_description) == DuckDBSuccess);
+	REQUIRE(duckdb_table_description_get_column_count(table_description) == 2);
+	auto column_name = duckdb_table_description_get_column_name(table_description, 1);
+	REQUIRE(string(column_name) == "nested");
+	duckdb_free(column_name);
+	bool has_default = false;
+	REQUIRE(duckdb_column_has_default(table_description, 1, &has_default) == DuckDBSuccess);
+	REQUIRE(has_default);
+	duckdb_table_description_destroy(&table_description);
+
+	REQUIRE(duckdb_table_description_create(tester.connection, "b", "tbl", &table_description) == DuckDBSuccess);
+	REQUIRE(duckdb_table_description_get_column_count(table_description) == 1);
+	duckdb_table_description_destroy(&table_description);
+}

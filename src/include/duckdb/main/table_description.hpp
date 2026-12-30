@@ -21,7 +21,7 @@ public:
 	TableDescription() = delete;
 
 public:
-	//! The qualified name of the table (catalog/schema/name).
+	//! The qualified name of the table: the catalog, every schema level and the name.
 	QualifiedName qualified_name;
 	//! True, if the catalog is readonly.
 	bool readonly;

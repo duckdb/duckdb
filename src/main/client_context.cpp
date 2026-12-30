@@ -1450,25 +1450,37 @@ void ClientContext::RunFunctionInTransaction(const std::function<void(void)> &fu
 	RunFunctionInTransactionInternal(*lock, fun, requires_valid_transaction);
 }
 
+static unique_ptr<TableDescription> LookupTableDescription(ClientContext &context, const QualifiedName &name) {
+	// A non-table entry must yield nullptr without throwing, as a throw here aborts the caller's transaction.
+	EntryLookupInfo lookup_info(CatalogType::TABLE_ENTRY, name);
+	auto entry = Catalog::GetEntry(context, lookup_info, OnEntryNotFound::RETURN_NULL);
+	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
+		return nullptr;
+	}
+	auto &table = entry->Cast<TableCatalogEntry>();
+	// Describe the table at its resolved location, not the input identifiers.
+	auto result = make_uniq<TableDescription>(table.ParentSchema().GetQualifiedName(table.name));
+	result->readonly = table.ParentCatalog().GetAttached().IsReadOnly();
+	for (auto &column : table.GetColumns().Logical()) {
+		result->columns.emplace_back(column.Copy());
+	}
+	return result;
+}
+
+unique_ptr<TableDescription> ClientContext::DescribeTable(const QualifiedName &name) {
+	unique_ptr<TableDescription> result;
+	RunFunctionInTransaction([&]() {
+		CatalogEntryRetriever retriever(*this);
+		result = LookupTableDescription(*this, Binder::BindTableName(retriever, name));
+	});
+	return result;
+}
+
 unique_ptr<TableDescription> ClientContext::TableInfo(const Identifier &database_name, const Identifier &schema_name,
                                                       const Identifier &table_name) {
 	unique_ptr<TableDescription> result;
-	RunFunctionInTransaction([&]() {
-		// A non-table entry must yield nullptr without throwing, as a throw here aborts the caller's transaction.
-		EntryLookupInfo lookup_info(CatalogType::TABLE_ENTRY, QualifiedName(database_name, schema_name, table_name));
-		auto entry = Catalog::GetEntry(*this, lookup_info, OnEntryNotFound::RETURN_NULL);
-		if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
-			return;
-		}
-		auto &table = entry->Cast<TableCatalogEntry>();
-		// Describe the table at its resolved location, not the input identifiers.
-		auto &catalog = table.ParentCatalog();
-		result = make_uniq<TableDescription>(QualifiedName(catalog.GetName(), table.ParentSchema().name, table.name));
-		result->readonly = catalog.GetAttached().IsReadOnly();
-		for (auto &column : table.GetColumns().Logical()) {
-			result->columns.emplace_back(column.Copy());
-		}
-	});
+	RunFunctionInTransaction(
+	    [&]() { result = LookupTableDescription(*this, QualifiedName(database_name, schema_name, table_name)); });
 	return result;
 }
 
