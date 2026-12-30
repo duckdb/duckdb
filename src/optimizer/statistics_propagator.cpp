@@ -39,6 +39,74 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpressionStatistics(
 	return PropagateExpression(expr);
 }
 
+static bool OwnsTableIndex(const LogicalOperator &op, TableIndex table_index) {
+	for (auto &index : op.GetTableIndex()) {
+		if (index == table_index) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The statistics of the base table column behind a binding, found through the operators that pass it on unchanged
+unique_ptr<BaseStatistics> StatisticsPropagator::GetBaseColumnStatistics(ClientContext &context, LogicalOperator &op,
+                                                                         ColumnBinding binding) {
+	if (!OwnsTableIndex(op, binding.table_index)) {
+		for (auto &child : op.children) {
+			auto stats = GetBaseColumnStatistics(context, *child, binding);
+			if (stats) {
+				return stats;
+			}
+		}
+		return nullptr;
+	}
+	const auto column_index = binding.column_index.GetIndex();
+	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto &expr = *op.Cast<LogicalProjection>().expressions[column_index];
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return nullptr;
+		}
+		return GetBaseColumnStatistics(context, *op.children[0], expr.Cast<BoundColumnRefExpression>().Binding());
+	}
+	if (op.type != LogicalOperatorType::LOGICAL_GET) {
+		return nullptr;
+	}
+	auto &get = op.Cast<LogicalGet>();
+	auto &column_ids = get.GetColumnIds();
+	if (column_index >= column_ids.size()) {
+		return nullptr;
+	}
+	auto stats = GetColumnStatistics(context, get, column_ids[column_index]);
+	if (stats) {
+		// an outer join above the scan can add NULL values
+		stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+	}
+	return stats;
+}
+
+bool StatisticsPropagator::CanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &input, const Expression &expr) {
+	if (!expr.CanThrow()) {
+		return false;
+	}
+	column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &ref) {
+		if (column_statistics.find(ref.Binding()) != column_statistics.end()) {
+			return;
+		}
+		auto stats = GetBaseColumnStatistics(optimizer.context, *input, ref.Binding());
+		if (stats) {
+			column_statistics[ref.Binding()] = std::move(stats);
+		}
+	});
+	if (column_statistics.empty()) {
+		return true;
+	}
+	auto copy = expr.Copy();
+	StatisticsPropagator propagator(optimizer, input);
+	propagator.PropagateExpressionStatistics(copy, std::move(column_statistics));
+	return copy->CanThrow();
+}
+
 void StatisticsPropagator::ReplaceWithEmptyResult(unique_ptr<LogicalOperator> &node) {
 	node = make_uniq<LogicalEmptyResult>(std::move(node));
 	// A parent may retain this replacement as an already propagated child.

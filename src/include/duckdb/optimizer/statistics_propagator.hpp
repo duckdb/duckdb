@@ -89,6 +89,11 @@ public:
 	//! The statistics of a column emitted by a scan, or nullptr if the scan has none for it
 	static unique_ptr<BaseStatistics> GetColumnStatistics(ClientContext &context, LogicalGet &get,
 	                                                      const ColumnIndex &column_index);
+	//! Follow pass-through bindings to the base column, allowing for null extension.
+	static unique_ptr<BaseStatistics> GetBaseColumnStatistics(ClientContext &context, LogicalOperator &op,
+	                                                          ColumnBinding binding);
+	//! Check whether an expression can still throw given the bounds of its base columns.
+	static bool CanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &input, const Expression &expr);
 	//! Whether the statistics prove that an expression is NULL in every row of a non-empty input
 	static bool HasNoValidValue(optional_ptr<const BaseStatistics> stats);
 	//! Compare two sets of statistics and return whether the comparison is always true or false

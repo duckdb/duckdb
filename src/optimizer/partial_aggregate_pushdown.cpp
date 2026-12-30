@@ -1,5 +1,4 @@
 #include "duckdb/optimizer/partial_aggregate_pushdown.hpp"
-#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -20,10 +19,8 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
-#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -122,87 +119,12 @@ static bool IsSupportedAggregate(const BoundAggregateExpression &expr, bool allo
 	return true;
 }
 
-static bool OwnsTableIndex(const LogicalOperator &op, TableIndex table_index) {
-	for (auto &index : op.GetTableIndex()) {
-		if (index == table_index) {
-			return true;
-		}
-	}
-	return false;
-}
-
-// The statistics of the base table column behind a binding, found through the operators that pass it on unchanged
-static unique_ptr<BaseStatistics> GetBaseColumnStatistics(ClientContext &context, LogicalOperator &op,
-                                                          ColumnBinding binding) {
-	if (!OwnsTableIndex(op, binding.table_index)) {
-		for (auto &child : op.children) {
-			auto stats = GetBaseColumnStatistics(context, *child, binding);
-			if (stats) {
-				return stats;
-			}
-		}
-		return nullptr;
-	}
-	const auto column_index = binding.column_index.GetIndex();
-	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
-		ColumnBinding child_binding;
-		if (!GetColumnBinding(*op.Cast<LogicalProjection>().expressions[column_index], child_binding)) {
-			return nullptr;
-		}
-		return GetBaseColumnStatistics(context, *op.children[0], child_binding);
-	}
-	if (op.type != LogicalOperatorType::LOGICAL_GET) {
-		return nullptr;
-	}
-	auto &get = op.Cast<LogicalGet>();
-	auto &column_ids = get.GetColumnIds();
-	if (column_index >= column_ids.size()) {
-		return nullptr;
-	}
-	unique_ptr<BaseStatistics> stats;
-	if (get.function.statistics_extended) {
-		TableFunctionGetStatisticsInput input(get.bind_data.get(), column_ids[column_index]);
-		stats = get.function.statistics_extended(context, input);
-	} else if (get.function.statistics) {
-		stats = get.function.statistics(context, get.bind_data.get(), column_ids[column_index].GetPrimaryIndex());
-	}
-	if (stats) {
-		// an outer join above the scan can add NULL values
-		stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
-	}
-	return stats;
-}
-
-// An argument that can throw is safe when the bounds of the base table columns it references prove it cannot fail
-static bool ArgumentCanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &aggr, const Expression &argument) {
-	if (!argument.CanThrow()) {
-		return false;
-	}
-	column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(argument, [&](const BoundColumnRefExpression &ref) {
-		if (column_statistics.find(ref.Binding()) != column_statistics.end()) {
-			return;
-		}
-		auto stats = GetBaseColumnStatistics(optimizer.context, *aggr->children[0], ref.Binding());
-		if (stats) {
-			column_statistics[ref.Binding()] = std::move(stats);
-		}
-	});
-	if (column_statistics.empty()) {
-		return true;
-	}
-	auto copy = argument.Copy();
-	StatisticsPropagator propagator(optimizer, aggr);
-	propagator.PropagateExpressionStatistics(copy, std::move(column_statistics));
-	return copy->CanThrow();
-}
-
 // Below an inner join a throwing argument would also run on the rows the join removes
 static bool AggregateArgumentsCanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &op) {
 	auto &aggr = op->Cast<LogicalAggregate>();
 	for (auto &expr : aggr.expressions) {
 		for (auto &child : expr->Cast<BoundAggregateExpression>().GetChildren()) {
-			if (ArgumentCanThrow(optimizer, op, *child)) {
+			if (StatisticsPropagator::CanThrow(optimizer, op->children[0], *child)) {
 				return true;
 			}
 		}
@@ -534,7 +456,9 @@ static void CapLowerAggregateCardinality(ClientContext &context, LogicalAggregat
 	idx_t group_count = 1;
 	for (auto &group : lower_aggr.groups) {
 		ColumnBinding binding;
-		auto stats = GetColumnBinding(*group, binding) ? GetBaseColumnStatistics(context, input, binding) : nullptr;
+		auto stats = GetColumnBinding(*group, binding)
+		                 ? StatisticsPropagator::GetBaseColumnStatistics(context, input, binding)
+		                 : nullptr;
 		auto distinct_count = stats ? stats->GetDistinctCount() : 0;
 		if (distinct_count == 0 || group_count > cardinality / distinct_count) {
 			group_count = cardinality;
