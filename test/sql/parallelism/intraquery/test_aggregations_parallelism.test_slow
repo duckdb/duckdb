@@ -109,8 +109,9 @@ select entropy(a) from t;
 ----
 16.609640
 
+# cast to DOUBLE: the exact integer product would overflow
 query I
-select product(b) from t where a < 2000 group by b ORDER BY ALL;
+select product(b::DOUBLE) from t where a < 2000 group by b ORDER BY ALL;
 ----
 0.000000
 1.000000

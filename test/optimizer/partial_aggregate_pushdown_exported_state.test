@@ -105,7 +105,7 @@ logical_opt	<REGEX>:.*EXPORT_STATE.*Join Type.*
 
 # every aggregate function with one argument that the cascade exports
 query II
-EXPLAIN (FORMAT JSON) SELECT brand, class, sum(qty), count(*), count(qty), avg(qty), min(qty), max(s), any_value(qty * 0), bool_and(qty > 5), bool_or(qty > 990), bit_and(qty), bit_or(qty), bit_xor(qty), product(CASE WHEN qty > 500 THEN 1 ELSE -1 END), approx_count_distinct(qty) FROM sales JOIN item USING (item_key) GROUP BY ROLLUP (brand, class)
+EXPLAIN (FORMAT JSON) SELECT brand, class, sum(qty), count(*), count(qty), avg(qty), min(qty), max(s), any_value(qty * 0), bool_and(qty > 5), bool_or(qty > 990), bit_and(qty), bit_or(qty), bit_xor(qty), product(CASE WHEN qty > 500 THEN 1 ELSE -1 END::DOUBLE), approx_count_distinct(qty) FROM sales JOIN item USING (item_key) GROUP BY ROLLUP (brand, class)
 ----
 logical_opt	<REGEX>:.*EXPORT_STATE.*Join Type.*
 
@@ -402,7 +402,7 @@ SELECT count(*), sum(sq) FROM (SELECT brand, class, sum(TRY_CAST(s AS INTEGER)) 
 # every aggregate function the cascade exports that takes one argument, over INTEGER, HUGEINT, DECIMAL, DOUBLE and VARCHAR arguments
 
 query IIIIIIIIIIIIIIII
-SELECT brand, class, sum(qty), count(*), count(qty), avg(qty), min(qty), max(s), any_value(qty * 0), bool_and(qty > 5), bool_or(qty > 990), bit_and(qty), bit_or(qty), bit_xor(qty), product(CASE WHEN qty > 500 THEN 1 ELSE -1 END), approx_count_distinct(qty) FROM sales JOIN item USING (item_key) WHERE brand IN ('b1', 'bdup') GROUP BY ROLLUP (brand, class) ORDER BY ALL LIMIT 5
+SELECT brand, class, sum(qty), count(*), count(qty), avg(qty), min(qty), max(s), any_value(qty * 0), bool_and(qty > 5), bool_or(qty > 990), bit_and(qty), bit_or(qty), bit_xor(qty), product(CASE WHEN qty > 500 THEN 1 ELSE -1 END::DOUBLE), approx_count_distinct(qty) FROM sales JOIN item USING (item_key) WHERE brand IN ('b1', 'bdup') GROUP BY ROLLUP (brand, class) ORDER BY ALL LIMIT 5
 ----
 b1	c0	119520	396	360	332.0	107	1	0	true	false	41	623	0	1.0	2
 b1	c1	246773	594	539	457.834879406308	7	1	0	true	false	1	975	7	1.0	3

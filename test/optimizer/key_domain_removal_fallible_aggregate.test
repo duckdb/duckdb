@@ -44,3 +44,37 @@ ORDER BY ALL;
 1	2500
 2	2500
 3	2500
+
+# product is fallible too: group 2 overflows and the query excludes it
+statement ok
+CREATE TABLE prod_data AS
+SELECT (CASE WHEN i < 100 THEN i % 2 ELSE 2 END)::INTEGER AS k,
+       CASE WHEN i < 100 THEN 1 ELSE 1000000000000 END AS v
+FROM range(110) t(i);
+
+query II
+SELECT d.k, a.p
+FROM (VALUES (0), (1)) d(k)
+JOIN (SELECT k, product(v) AS p FROM prod_data WHERE k IN (VALUES (0), (1)) GROUP BY k) a USING (k)
+ORDER BY d.k;
+----
+0	1
+1	1
+
+# the DECIMAL overload is fallible too; the column is DECIMAL because a cast in the call can fail on its own and would hide a missing flag
+statement ok
+CREATE TABLE prod_decimal AS SELECT k, v::DECIMAL(38,0) AS v FROM prod_data;
+
+query II
+SELECT d.k, a.p
+FROM (VALUES (0), (1)) d(k)
+JOIN (SELECT k, product(v) AS p FROM prod_decimal WHERE k IN (VALUES (0), (1)) GROUP BY k) a USING (k)
+ORDER BY d.k;
+----
+0	1
+1	1
+
+query II
+SELECT k, product(v) FROM prod_data WHERE k IN (VALUES (0), (1)) GROUP BY k ORDER BY k LIMIT 1
+----
+0	1

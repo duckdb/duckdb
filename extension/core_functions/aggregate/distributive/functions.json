@@ -213,7 +213,7 @@
         "parameters": "arg",
         "description": "Calculates the product of all tuples in arg.",
         "example": "product(r_regionkey + 1)",
-        "type": "aggregate_function"
+        "type": "aggregate_function_set"
     },
     {
         "name": "skewness",
