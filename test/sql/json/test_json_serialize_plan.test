@@ -138,3 +138,26 @@ query I
 EXECUTE plan_renamed
 ----
 false
+
+# a plan has no separate counts for transaction-local row groups when a table has only transaction-local rows or only
+# committed rows, so earlier versions can read it
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE offset_plan AS SELECT CASE WHEN range >= 122880 THEN range END AS i FROM range(368640);
+
+query II
+SELECT p LIKE '%"row_group_offset":1,"leading_null_group_offset":1%', p LIKE '%"local_%group_offset"%'
+FROM (SELECT json_serialize_plan('SELECT i FROM offset_plan ORDER BY i NULLS FIRST LIMIT 3 OFFSET 245760', skip_default := true, optimize := true)::VARCHAR AS p);
+----
+true	false
+
+statement ok
+COMMIT
+
+query II
+SELECT p LIKE '%"row_group_offset":1,"leading_null_group_offset":1%', p LIKE '%"local_%group_offset"%'
+FROM (SELECT json_serialize_plan('SELECT i FROM offset_plan ORDER BY i NULLS FIRST LIMIT 3 OFFSET 245760', skip_default := true, optimize := true)::VARCHAR AS p);
+----
+true	false
