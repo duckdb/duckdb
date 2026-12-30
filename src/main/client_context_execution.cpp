@@ -34,7 +34,8 @@
 namespace duckdb {
 
 void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStatement statements,
-                                       const QueryParameters &parameters, Retention retention) {
+                                       const QueryParameters &parameters, Retention retention,
+                                       CallerParticipation participation) {
 	// check if we are on AutoCommit. In this case we should start a transaction
 	D_ASSERT(!active_query);
 	D_ASSERT(!statements.statements.empty());
@@ -50,6 +51,7 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 	if (retention == Retention::RETAINED_AT_SUBMISSION) {
 		active_query->retention = ResultLifetime::RETAINED;
 	}
+	active_query->caller_participation = participation;
 	if (transaction.IsAutoCommit() && !transaction.HasActiveTransaction()) {
 		try {
 			transaction.BeginTransaction();
@@ -298,11 +300,13 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	// the writes of the statement are counted from here on
 	active_query->writes = 0;
 
-	// Create the query executor.
-	active_query->executor = make_uniq<Executor>(*this);
-	auto &executor = *active_query->executor;
-
+	// Create the query executor. A custom result collector can hand out its result while the query is still open, so
+	// no task is kept for the caller then. QueryBegin and StatementBegin callbacks can install one, so check it here.
 	auto &config = ClientConfig::GetConfig(*this);
+	const auto participation =
+	    config.get_result_collector ? CallerParticipation::MAY_DETACH : active_query->caller_participation;
+	active_query->executor = make_uniq<Executor>(*this, participation);
+	auto &executor = *active_query->executor;
 	if (Settings::Get<EnableProgressBarSetting>(*this)) {
 		progress_bar_display_create_func_t display_create_func = nullptr;
 		if (Settings::Get<EnableProgressBarPrintSetting>(*this)) {

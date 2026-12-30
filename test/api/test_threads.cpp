@@ -7,6 +7,9 @@
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/settings/execution.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/storage/storage_info.hpp"
 
 #include <thread>
@@ -275,6 +278,92 @@ TEST_CASE("Column data scan batch sizes preserve source parallelism", "[api]") {
 #endif
 }
 #endif
+#endif
+
+#ifndef DUCKDB_NO_THREADS
+namespace {
+
+struct TaskRuns {
+	mutex lock;
+	vector<string> runs;
+};
+
+class RecordingTask : public Task {
+public:
+	RecordingTask(TaskRuns &runs, string name) : runs(runs), name(std::move(name)) {
+	}
+
+	TaskExecutionResult Execute(TaskExecutionMode mode) override {
+		lock_guard<mutex> guard(runs.lock);
+		runs.runs.push_back(name);
+		return TaskExecutionResult::TASK_FINISHED;
+	}
+
+private:
+	TaskRuns &runs;
+	string name;
+};
+
+atomic<idx_t> caller_runs {0};
+std::thread::id caller_thread;
+
+void CountCallerRuns(DataChunk &args, ExpressionState &, Vector &result) {
+	caller_runs += std::this_thread::get_id() == caller_thread ? 1 : 0;
+	result.Reference(args.data[0]);
+}
+
+} // namespace
+
+TEST_CASE("A task kept for its producer is not visible to the worker queues", "[api]") {
+	DBConfig config;
+	// no background workers, so the global dequeue below is the only consumer and nothing races with it
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	DuckDB db(nullptr, &config);
+	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
+	auto caller_producer = scheduler.CreateProducer();
+	auto other_producer = scheduler.CreateProducer();
+	TaskRuns runs;
+
+	vector<shared_ptr<Task>> caller_tasks {make_shared_ptr<RecordingTask>(runs, "kept")};
+	scheduler.ScheduleTasksKeepingOne(*caller_producer, caller_tasks);
+	scheduler.ScheduleTask(*other_producer, make_shared_ptr<RecordingTask>(runs, "other"));
+
+	// a worker dequeues as ExecuteTasks does, so it can only find the other task
+	atomic<bool> running {true};
+	REQUIRE(scheduler.ExecuteTasks(&running, 2) == 1);
+	REQUIRE(runs.runs.size() == 1);
+	REQUIRE(runs.runs[0] == "other");
+	REQUIRE(scheduler.GetTaskCountForProducer(*caller_producer) == 1);
+
+	shared_ptr<Task> kept;
+	REQUIRE(scheduler.GetTaskFromProducer(*caller_producer, kept));
+	REQUIRE(kept->Execute(TaskExecutionMode::PROCESS_ALL) == TaskExecutionResult::TASK_FINISHED);
+	REQUIRE(runs.runs.size() == 2);
+	REQUIRE(runs.runs[1] == "kept");
+	REQUIRE(scheduler.GetTaskCountForProducer(*caller_producer) == 0);
+}
+
+TEST_CASE("Query and Execute run a single task on the calling thread", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	ScalarFunction function("count_caller_runs", {LogicalType::BIGINT}, LogicalType::BIGINT, CountCallerRuns);
+	// volatile, so that it runs in the pipeline and not in the optimizer
+	function.SetStability(FunctionStability::VOLATILE);
+	CreateScalarFunctionInfo info(std::move(function));
+	con.context->RunFunctionInTransaction(
+	    [&]() { Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info); });
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT 42::BIGINT AS id"));
+	auto prepared = con.Prepare("SELECT count_caller_runs(id) FROM t WHERE id = $1");
+
+	caller_runs = 0;
+	caller_thread = std::this_thread::get_id();
+	for (idx_t i = 0; i < 100; i++) {
+		REQUIRE_NO_FAIL(con.Query("SELECT count_caller_runs(id) FROM t"));
+		REQUIRE_NO_FAIL(prepared->Execute(42));
+	}
+	REQUIRE(caller_runs == 200);
+}
 #endif
 
 #ifdef DUCKDB_NO_THREADS

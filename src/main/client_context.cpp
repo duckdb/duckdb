@@ -811,7 +811,8 @@ PreprocessedStatement ClientContext::PreprocessStatementInternal(ClientContextLo
 
 unique_ptr<QueryResult> ClientContext::RunStatementInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
                                                             const QueryParameters &parameters, bool verify) {
-	auto result = SubmitInternal(lock, std::move(statement), parameters, verify, Retention::RETAINED_AT_SUBMISSION);
+	auto result = SubmitInternal(lock, std::move(statement), parameters, verify, Retention::RETAINED_AT_SUBMISSION,
+	                             CallerParticipation::DRIVES_TO_COMPLETION);
 	if (result->HasError()) {
 		return result;
 	}
@@ -828,7 +829,7 @@ static bool HasBoundParameterValues(const SQLStatement &statement) {
 
 unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
                                                        const QueryParameters &parameters, bool verify,
-                                                       Retention retention) {
+                                                       Retention retention, CallerParticipation participation) {
 	// CONNECT chokepoint: when connected, non-control SQL is rewritten in place and falls through to
 	// the normal pipeline. No recursion — the rewrite goes through SubmitStatementInternal, not back here.
 	bool outside_local_transaction = false;
@@ -900,7 +901,7 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 	}
 	const bool expands = preprocessed.statements.size() > 1;
 	try {
-		BeginQueryInternal(lock, std::move(preprocessed), parameters, retention);
+		BeginQueryInternal(lock, std::move(preprocessed), parameters, retention, participation);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		if (Exception::InvalidatesDatabase(error.Type())) {
@@ -991,7 +992,8 @@ unique_ptr<QueryResult> ClientContext::Query(unique_ptr<SQLStatement> statement,
 	} catch (std::exception &ex) {
 		return ErrorResult<QueryResult>(ErrorData(ex), statement->query);
 	}
-	auto result = SubmitInternal(*lock, std::move(statement), parameters, true, Retention::RETAINED_AT_SUBMISSION);
+	auto result = SubmitInternal(*lock, std::move(statement), parameters, true, Retention::RETAINED_AT_SUBMISSION,
+	                             CallerParticipation::DRIVES_TO_COMPLETION);
 	if (result->HasError()) {
 		if (transaction.HasActiveTransaction() && transaction.GetAutoRollback()) {
 			transaction.Rollback(result->GetErrorObject());
@@ -1083,7 +1085,8 @@ unique_ptr<QueryResult> ClientContext::QueryInternal(ClientContextLock &lock, co
 			// Every statement completes before the call returns, so none of them leaves a producer parked for the
 			// consumer's choice
 			auto current_result =
-			    SubmitInternal(lock, std::move(statement), query_parameters, true, Retention::RETAINED_AT_SUBMISSION);
+			    SubmitInternal(lock, std::move(statement), query_parameters, true, Retention::RETAINED_AT_SUBMISSION,
+			                   CallerParticipation::DRIVES_TO_COMPLETION);
 			if (!current_result->HasError()) {
 				current_result = CompleteInternal(lock, std::move(current_result));
 			}
@@ -1140,7 +1143,8 @@ unique_ptr<QueryResult> ClientContext::Submit(const string &query, const QueryPa
 			throw InvalidInputException("Cannot prepare multiple statements at once!");
 		}
 
-		return SubmitInternal(*lock, std::move(statements[0]), parameters, true);
+		return SubmitInternal(*lock, std::move(statements[0]), parameters, true, Retention::UNDECIDED,
+		                      CallerParticipation::MAY_DETACH);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		// a parse error has started the profiler without running a statement
@@ -1156,7 +1160,8 @@ unique_ptr<QueryResult> ClientContext::Submit(unique_ptr<SQLStatement> statement
 			return refusal;
 		}
 
-		return SubmitInternal(*lock, std::move(statement), parameters, true);
+		return SubmitInternal(*lock, std::move(statement), parameters, true, Retention::UNDECIDED,
+		                      CallerParticipation::MAY_DETACH);
 	} catch (std::exception &ex) {
 		return make_uniq<QueryResult>(ErrorData(ex));
 	}
@@ -1206,15 +1211,16 @@ unique_ptr<QueryResult> ClientContext::SubmitInternalStatement(unique_ptr<SQLSta
 	} catch (std::exception &ex) {
 		return ErrorResult<QueryResult>(ErrorData(ex), statement->query);
 	}
-	return SubmitInternal(*lock, std::move(statement), parameters, false);
+	return SubmitInternal(*lock, std::move(statement), parameters, false, Retention::UNDECIDED,
+	                      CallerParticipation::MAY_DETACH);
 }
 
 unique_ptr<QueryResult> ClientContext::SubmitInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
                                                       const QueryParameters &parameters, bool verify,
-                                                      Retention retention) {
+                                                      Retention retention, CallerParticipation participation) {
 	// before anything that can fail, so a failed statement never reports the previous one's total
 	QueryProfiler::Get(*this).ResetBytesScanned();
-	return SubmitStatement(lock, std::move(statement), parameters, verify, retention);
+	return SubmitStatement(lock, std::move(statement), parameters, verify, retention, participation);
 }
 
 void ClientContext::Interrupt() {

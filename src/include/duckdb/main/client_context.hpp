@@ -36,6 +36,7 @@
 
 namespace duckdb {
 class Logger;
+enum class CallerParticipation;
 
 class Appender;
 class AttachedDatabase;
@@ -351,8 +352,8 @@ private:
 
 	//! Submits a query to the database and returns its handle
 	unique_ptr<QueryResult> SubmitInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
-	                                       const QueryParameters &parameters, bool verify = true,
-	                                       Retention retention = Retention::UNDECIDED);
+	                                       const QueryParameters &parameters, bool verify, Retention retention,
+	                                       CallerParticipation participation);
 	//! Drives a submitted query to completion and retains its result
 	unique_ptr<QueryResult> CompleteInternal(ClientContextLock &lock, unique_ptr<QueryResult> result);
 	//! Drives a query whose collector builds its own result object, and hands that object out. Null
@@ -386,7 +387,8 @@ private:
 	//! Ends the active query as abandoned: nothing it did is committed
 	void AbortInternal(ClientContextLock &lock);
 	unique_ptr<QueryResult> SubmitStatement(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
-	                                        const QueryParameters &parameters, bool verify, Retention retention);
+	                                        const QueryParameters &parameters, bool verify, Retention retention,
+	                                        CallerParticipation participation);
 	//! Starts a bound statement of the active query. Returns its handle; for a statement of a query that expands
 	//! into several, null, unless a result collector built its own result object
 	unique_ptr<QueryResult> SubmitPreparedStatementInternal(ClientContextLock &lock,
@@ -417,7 +419,7 @@ private:
 
 	//! Begins the query of a user statement, whose first statement runs next
 	void BeginQueryInternal(ClientContextLock &lock, PreprocessedStatement statements,
-	                        const QueryParameters &parameters, Retention retention);
+	                        const QueryParameters &parameters, Retention retention, CallerParticipation participation);
 	//! Begins one statement of the active query: its query number, its text and its query log line
 	void BeginStatementInternal(ClientContextLock &lock, const string &query);
 	//! Refreshes the logger for the statement that begins
