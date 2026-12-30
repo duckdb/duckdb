@@ -218,14 +218,11 @@ static unique_ptr<Expression> CopyProbeKey(const Expression &expression, Express
 	if (bound.GetCastData() || bound.HasInitLocalState() || !bound.Equals(expected) || cast.IsVolatile()) {
 		return nullptr;
 	}
-	if (DomainExpression::IsSafe(cast)) {
-		return cast.Copy();
-	}
-	if (comparison != ExpressionType::COMPARE_EQUAL) {
+	if (!DomainExpression::IsSafe(cast) && comparison != ExpressionType::COMPARE_EQUAL) {
 		return nullptr;
 	}
-	return BoundCastExpression::Create(BoundCastExpression::Child(cast).Copy(), cast.GetReturnType(), bound.Copy(),
-	                                   true);
+	// A cast that can fail stays a CAST, so the rewritten join raises the same error.
+	return cast.Copy();
 }
 
 static vector<unique_ptr<Expression>> CollectRestrictionPredicates(const ExistenceMatch &match) {

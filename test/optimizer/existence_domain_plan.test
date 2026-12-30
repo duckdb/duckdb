@@ -111,3 +111,28 @@ physical_plan	<REGEX>:.*HASH_GROUP_BY.*
 
 statement ok
 RESET disabled_optimizers;
+
+# The rewrite must not turn a failing CAST into a TRY_CAST.
+statement ok
+CREATE TABLE unrepresentable_probes AS SELECT * FROM (VALUES (1e20::DOUBLE), (NULL)) t(f);
+
+statement error
+SELECT count(*) FROM unrepresentable_probes p WHERE EXISTS(SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v);
+----
+Conversion Error
+
+statement error
+SELECT count(*) FROM unrepresentable_probes p WHERE NOT EXISTS(SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v);
+----
+Conversion Error
+
+statement error
+SELECT EXISTS(SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v) FROM unrepresentable_probes p;
+----
+Conversion Error
+
+# An explicit TRY_CAST still returns no match.
+query I
+SELECT count(*) FROM unrepresentable_probes p WHERE EXISTS(SELECT 1 FROM witnesses w WHERE TRY_CAST(p.f AS INTEGER)=w.v);
+----
+0
