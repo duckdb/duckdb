@@ -151,47 +151,56 @@ SELECT count(*), count(*) FILTER (WHERE g::VARCHAR = 'POINT (-1 -1)'), count(*) 
 ----
 3502	1	1
 
-# 5. Indexed INTEGER table after a flushed local merge
+# 5. Indexed INTEGER table on v1.5.0 (KEEP_ROW_IDS): must still start a new row group after a flushed local merge
 statement ok
-SET preserve_insertion_order = false;
+SET wal_autocheckpoint = '1TB';
 
 statement ok
-CREATE TABLE d.s_int_pk AS SELECT i::INTEGER AS k, i::INTEGER AS v FROM range(5000) r(i);
+ATTACH '{TEST_DIR}/optimistic_write_shredded_append_v15.db' AS d15 (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v1.5.0');
 
 statement ok
-CREATE TABLE d.t_int_pk (k INTEGER PRIMARY KEY, v INTEGER);
+CREATE TABLE d15.s_int_pk AS SELECT i::INTEGER AS k, i::INTEGER AS v FROM range(5000) r(i);
+
+statement ok
+CREATE TABLE d15.t_int_pk (k INTEGER PRIMARY KEY, v INTEGER);
 
 statement ok
 BEGIN;
 
 statement ok
-INSERT INTO d.t_int_pk FROM d.s_int_pk;
+INSERT INTO d15.t_int_pk FROM d15.s_int_pk;
 
 statement ok
-INSERT INTO d.t_int_pk VALUES (-1, -1);
+INSERT INTO d15.t_int_pk VALUES (-1, -1);
 
 statement ok
 COMMIT;
 
-statement ok
-SET preserve_insertion_order = true;
-
-query II
-SELECT count(*), sum(v) FROM d.t_int_pk;
+query III
+SELECT count(*), sum(v), (SELECT count(DISTINCT row_group_id) FROM pragma_storage_info('d15.t_int_pk')) FROM d15.t_int_pk;
 ----
-5001	12497499
+5001	12497499	4
 
 # Verify persistence across checkpoint and reopen
 statement ok
 CHECKPOINT d;
 
 statement ok
+CHECKPOINT d15;
+
+statement ok
 DETACH d;
+
+statement ok
+DETACH d15;
 
 statement ok
 ATTACH '{TEST_DIR}/optimistic_write_shredded_append.db' AS d (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'latest');
 
+statement ok
+ATTACH '{TEST_DIR}/optimistic_write_shredded_append_v15.db' AS d15 (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'v1.5.0');
+
 query IIIII
-SELECT (SELECT count(*) FROM d.t_var), (SELECT count(*) FROM d.t_var_pk), (SELECT count(*) FROM d.t_pio), (SELECT count(*) FROM d.t_geo), (SELECT count(*) FROM d.t_int_pk);
+SELECT (SELECT count(*) FROM d.t_var), (SELECT count(*) FROM d.t_var_pk), (SELECT count(*) FROM d.t_pio), (SELECT count(*) FROM d.t_geo), (SELECT count(*) FROM d15.t_int_pk);
 ----
 3502	3502	4002	3502	5001
