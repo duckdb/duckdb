@@ -257,6 +257,7 @@ public:
 private:
 	shared_ptr<DataChunk> current_chunk;
 	shared_ptr<PipelineBroadcastExchange::BroadcastSpoolReader> spool_reader;
+	bool busy = false;
 	optional_idx batch_sequence;
 	//! Latest batch index exposed to this local scan
 	optional_idx reported_batch_index;
@@ -801,6 +802,7 @@ void PipelineBroadcastExchange::ResetConsumerReadStateLocked(ConsumerState &cons
 	consumer.exhausted = false;
 	consumer.in_flight_reads.clear();
 	consumer.active_batch_positions.clear();
+	consumer.busy_scans = 0;
 }
 
 void PipelineBroadcastExchange::ResetConsumerRegistrationLocked(ConsumerState &consumer) {
@@ -808,6 +810,7 @@ void PipelineBroadcastExchange::ResetConsumerRegistrationLocked(ConsumerState &c
 	consumer.lifecycle = ConsumerLifecycle::ACTIVE;
 	consumer.mode = PipelineBroadcastExchangeConsumerMode::UNRESOLVED;
 	consumer.scan_mode = PipelineBroadcastExchangeScanMode::CHUNK;
+	consumer.blocked_launch = InterruptState();
 	ResetConsumerReadStateLocked(consumer, buffer->BasePosition());
 	active_consumers++;
 }
@@ -1539,7 +1542,14 @@ SourceResultType PipelineBroadcastExchange::ReserveScanLocked(
 		return ReserveBatchScanLocked(consumer_idx, interrupt_state, scan_state, next_chunk, batch_index,
 		                              batch_index_state, spool_read, readers, writers, log_entries);
 	}
+	if (scan_state.busy) {
+		D_ASSERT(consumer.busy_scans > 0);
+		consumer.busy_scans--;
+		scan_state.busy = false;
+	}
 	if (consumer.position < buffer->NextPosition()) {
+		consumer.busy_scans++;
+		scan_state.busy = true;
 		auto position = consumer.position++;
 		buffer->ReserveRead(position, scan_state.spool_reader, next_chunk, batch_index, spool_read);
 		if (spool_read.IsSet()) {
@@ -1780,6 +1790,35 @@ void PipelineBroadcastExchange::UnregisterConsumer(idx_t consumer_idx) {
 	LogTransitions(log_entries);
 }
 
+SourceLaunchResultType PipelineBroadcastExchange::GetAdditionalScanThreads(idx_t consumer_idx, idx_t launched_threads,
+                                                                           idx_t &additional_threads,
+                                                                           const InterruptState &interrupt_state) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	D_ASSERT(consumer_idx < consumers.size());
+	auto &consumer = consumers[consumer_idx];
+	auto required_threads = RequiredScanThreadsLocked(consumer);
+	if (required_threads > launched_threads) {
+		additional_threads = required_threads - launched_threads;
+		return SourceLaunchResultType::LAUNCH_THREADS;
+	}
+	if (!ExpectsChunksLocked(consumer)) {
+		return SourceLaunchResultType::FINISHED;
+	}
+	D_ASSERT(!consumer.blocked_launch.CanCallback());
+	consumer.launched_threads = launched_threads;
+	consumer.blocked_launch = interrupt_state;
+	return SourceLaunchResultType::BLOCKED;
+}
+
+idx_t PipelineBroadcastExchange::RequiredScanThreadsLocked(const ConsumerState &consumer) const {
+	D_ASSERT(consumer.scan_mode == PipelineBroadcastExchangeScanMode::CHUNK);
+	return consumer.busy_scans + buffer->NextPosition() - consumer.position;
+}
+
+bool PipelineBroadcastExchange::ExpectsChunksLocked(const ConsumerState &consumer) const {
+	return producer_state == ProducerState::ACTIVE && consumer.lifecycle == ConsumerLifecycle::ACTIVE;
+}
+
 ProgressData PipelineBroadcastExchange::ScanProgress(idx_t consumer_idx, idx_t estimated_cardinality) const {
 	annotated_lock_guard<annotated_mutex> guard(lock);
 	ProgressData progress;
@@ -1977,6 +2016,15 @@ void PipelineBroadcastExchange::WakeReadersLocked(vector<InterruptState> &reader
 	if (mode == ReaderWakeMode::ALL) {
 		readers.insert(readers.end(), blocked_batch_claim_readers.begin(), blocked_batch_claim_readers.end());
 		blocked_batch_claim_readers.clear();
+	}
+	for (auto &consumer : consumers) {
+		if (!consumer.blocked_launch.CanCallback()) {
+			continue;
+		}
+		if (RequiredScanThreadsLocked(consumer) > consumer.launched_threads || !ExpectsChunksLocked(consumer)) {
+			readers.push_back(consumer.blocked_launch);
+			consumer.blocked_launch = InterruptState();
+		}
 	}
 }
 

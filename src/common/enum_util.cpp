@@ -6890,6 +6890,25 @@ template SourceBatchIndexState EnumUtil::FromString<SourceBatchIndexState>(const
 
 namespace {
 template <>
+struct EnumStringInfo<SourceLaunchResultType> {
+	static constexpr const char *NAME = "SourceLaunchResultType";
+	static constexpr uint32_t COUNT = 3;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(SourceLaunchResultType::LAUNCH_THREADS), "LAUNCH_THREADS" },
+		{ static_cast<uint32_t>(SourceLaunchResultType::FINISHED), "FINISHED" },
+		{ static_cast<uint32_t>(SourceLaunchResultType::BLOCKED), "BLOCKED" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<SourceLaunchResultType>(SourceLaunchResultType value);
+template SourceLaunchResultType EnumUtil::FromString<SourceLaunchResultType>(const char *value);
+
+namespace {
+template <>
 struct EnumStringInfo<SourceResultType> {
 	static constexpr const char *NAME = "SourceResultType";
 	static constexpr uint32_t COUNT = 3;

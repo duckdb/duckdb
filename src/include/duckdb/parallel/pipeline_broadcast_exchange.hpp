@@ -150,6 +150,9 @@ public:
 	                      optional_idx &batch_index, SourceBatchIndexState &batch_index_state,
 	                      const InterruptState &interrupt_state);
 	void UnregisterConsumer(idx_t consumer_idx);
+	//! Whether more threads than the launched ones have a chunk to work on
+	SourceLaunchResultType GetAdditionalScanThreads(idx_t consumer_idx, idx_t launched_threads,
+	                                                idx_t &additional_threads, const InterruptState &interrupt_state);
 
 	ProgressData ScanProgress(idx_t consumer_idx, idx_t estimated_cardinality) const;
 	ProgressData SinkProgress(const ProgressData &source_progress, idx_t estimated_cardinality) const;
@@ -211,6 +214,11 @@ private:
 		set<idx_t> in_flight_reads;
 		//! Claimed batch sequence to next unread chunk position
 		map<idx_t, idx_t> active_batch_positions;
+		//! The number of CHUNK scans that work on a chunk
+		idx_t busy_scans = 0;
+		//! The task that waits to launch more threads
+		InterruptState blocked_launch;
+		idx_t launched_threads = 0;
 	};
 
 public:
@@ -258,6 +266,8 @@ private:
 	                             vector<InterruptState> &readers, vector<InterruptState> &writers,
 	                             vector<ExchangeLogEntry> &log_entries) DUCKDB_REQUIRES(lock);
 	idx_t GetConsumerBatchFloorLocked(const ConsumerState &consumer) const DUCKDB_REQUIRES(lock);
+	idx_t RequiredScanThreadsLocked(const ConsumerState &consumer) const DUCKDB_REQUIRES(lock);
+	bool ExpectsChunksLocked(const ConsumerState &consumer) const DUCKDB_REQUIRES(lock);
 	bool ShouldStopProducerLocked() const DUCKDB_REQUIRES(lock);
 	bool ShouldThrottleProducerLocked() const DUCKDB_REQUIRES(lock);
 	bool ShouldCreateSharedSpoolLocked() const DUCKDB_REQUIRES(lock);

@@ -42,6 +42,10 @@ enum class OperatorFinalResultType : uint8_t { FINISHED, BLOCKED };
 //! BLOCKED means the source is currently blocked, e.g. by some async I/O
 enum class SourceResultType : uint8_t { HAVE_MORE_OUTPUT, FINISHED, BLOCKED };
 
+//! SourceLaunchResultType is used to indicate whether the pipeline of a source needs more threads.
+//! FINISHED means that it never will, BLOCKED that this is not known yet and the source calls back
+enum class SourceLaunchResultType : uint8_t { LAUNCH_THREADS, FINISHED, BLOCKED };
+
 //! Indicates whether a source advanced its partition batch without returning output
 enum class SourceBatchIndexState : uint8_t { UNCHANGED, ADVANCED };
 

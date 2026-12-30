@@ -1,0 +1,76 @@
+# name: test/sql/merge/merge_into_action_errors.test
+# description: Errors and interrupts of a MERGE INTO while its actions wait for rows, and while they run
+# group: [merge]
+
+set query_timeout 120
+
+statement ok
+CREATE TABLE tbl (id BIGINT PRIMARY KEY, v BIGINT CHECK (v >= 0))
+
+statement ok
+INSERT INTO tbl VALUES (1, 1)
+
+foreach threads 1 2 8
+
+statement ok
+SET threads={threads}
+
+foreach rows 2 300000
+
+statement error
+MERGE INTO tbl USING (SELECT i % ({rows} - 1) + 10 AS id, i AS v FROM range({rows}) t(i)) src USING (id)
+WHEN MATCHED THEN UPDATE SET v = src.v
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.v)
+----
+<REGEX>:Constraint Error.*[Dd]uplicate key.*
+
+statement error
+MERGE INTO tbl USING (SELECT i AS id, 1 - i AS v FROM range(1, {rows} + 1) t(i)) src USING (id)
+WHEN MATCHED THEN UPDATE SET v = src.v
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.v)
+----
+<REGEX>:Constraint Error.*CHECK.*
+
+statement error
+MERGE INTO tbl USING (SELECT i AS id, i AS v FROM range(1, {rows} + 1) t(i)) src USING (id)
+WHEN MATCHED THEN UPDATE SET v = src.v
+WHEN NOT MATCHED AND src.id = {rows} THEN ERROR
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.v)
+----
+Merge error condition
+
+statement error
+MERGE INTO tbl USING (SELECT i AS id, CASE WHEN i = {rows} - 1 THEN error('source error')::BIGINT ELSE i END AS v FROM range({rows}) t(i)) src USING (id)
+WHEN MATCHED THEN UPDATE SET v = src.v
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.v)
+----
+source error
+
+endloop
+
+statement ok
+SET max_execution_time=50
+
+statement error
+MERGE INTO tbl USING (SELECT i AS id, i AS v FROM range(1000000000000) t(i) WHERE i < 0) src USING (id)
+WHEN MATCHED THEN UPDATE SET v = src.v
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.v)
+----
+Query exceeded maximum execution time
+
+statement error
+MERGE INTO tbl USING (SELECT i + 10 AS id, i AS v FROM range(1000000000000) t(i)) src USING (id)
+WHEN MATCHED THEN UPDATE SET v = src.v
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.v)
+----
+Query exceeded maximum execution time
+
+statement ok
+RESET max_execution_time
+
+query II
+FROM tbl
+----
+1	1
+
+endloop

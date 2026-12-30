@@ -55,8 +55,9 @@ const vector<reference<Event>> &Event::GetParentsVerification() const {
 
 void Event::FinishTask() {
 	D_ASSERT(finished_tasks.load() < total_tasks.load());
-	idx_t current_tasks = total_tasks;
 	idx_t current_finished = ++finished_tasks;
+	// read the total last, running tasks can add to it
+	idx_t current_tasks = total_tasks;
 	D_ASSERT(current_finished <= current_tasks);
 	if (current_finished == current_tasks) {
 		Finish();
@@ -81,6 +82,14 @@ void Event::SetTasks(vector<shared_ptr<Task>> tasks) {
 	D_ASSERT(total_tasks == 0);
 	D_ASSERT(!tasks.empty());
 	this->total_tasks = tasks.size();
+	ts.ScheduleTasks(executor.GetToken(), tasks);
+}
+
+void Event::AddTasks(vector<shared_ptr<Task>> tasks) {
+	auto &ts = TaskScheduler::GetScheduler(executor.context);
+	D_ASSERT(finished_tasks.load() < total_tasks.load());
+	D_ASSERT(!tasks.empty());
+	total_tasks += tasks.size();
 	ts.ScheduleTasks(executor.GetToken(), tasks);
 }
 
