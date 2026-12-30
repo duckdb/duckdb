@@ -273,6 +273,9 @@ static optional<DomainSemiInfo> FindDomainSemi(LogicalOperator &op) {
 		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
 			return nullopt;
 		}
+		if (condition.GetLHS().GetReturnType() != condition.GetRHS().GetReturnType()) {
+			return nullopt;
+		}
 		auto &core_expression = core_child == 0 ? condition.GetLHS() : condition.GetRHS();
 		auto &domain_expression = domain_child == 0 ? condition.GetLHS() : condition.GetRHS();
 		auto core_key = ColumnOriginHelper::GetTableColumnOrigin(*join.children[core_child], core_expression, true);
@@ -427,9 +430,13 @@ static bool SourceFiltersMatch(const RelationGraph &core, const RelationGraph &p
 	return true;
 }
 
-static optional_idx FindProducerOutput(LogicalOperator &producer, const TableColumnOrigin &origin) {
+static optional_idx FindProducerOutput(LogicalOperator &producer, const TableColumnOrigin &origin,
+                                       const LogicalType &type) {
 	auto bindings = producer.GetColumnBindings();
 	for (idx_t idx = 0; idx < bindings.size(); idx++) {
+		if (idx >= producer.types.size() || producer.types[idx] != type) {
+			continue;
+		}
 		auto candidate = ColumnOriginHelper::GetTableColumnOrigin(producer, idx, true);
 		if (candidate && ColumnOriginHelper::SameOrigin(*candidate, origin)) {
 			return optional_idx(idx);
@@ -469,7 +476,7 @@ static unique_ptr<Expression> RewriteToCTE(const Expression &expression, Logical
 				break;
 			}
 		}
-		auto producer_idx = FindProducerOutput(producer, *origin);
+		auto producer_idx = FindProducerOutput(producer, *origin, expression.GetReturnType());
 		if (!producer_idx.IsValid() || producer_idx.GetIndex() >= cte_ref.types.size()) {
 			success = false;
 			return nullptr;
@@ -514,6 +521,11 @@ bool AggregateReuseOptimizer::TryReuseMaterializedAggregate(unique_ptr<LogicalOp
 	auto domain = FindDomainSemi(*aggregate.children[0]);
 	if (!domain || domain->core_keys.size() != aggregate.groups.size()) {
 		return false;
+	}
+	for (idx_t key_idx = 0; key_idx < aggregate.groups.size(); key_idx++) {
+		if (!aggregate.groups[key_idx]->GetReturnType().EqualValuesAreIdentical()) {
+			return false;
+		}
 	}
 	auto cte_entry = cte_definitions.find(domain->cte_ref.get().cte_index.index);
 	if (cte_entry == cte_definitions.end()) {
@@ -583,6 +595,9 @@ bool AggregateReuseOptimizer::TryReuseMaterializedAggregate(unique_ptr<LogicalOp
 	vector<bool> matched_cross_edges(cross_edges.size(), false);
 	for (idx_t key_idx = 0; key_idx < domain->core_keys.size(); key_idx++) {
 		if (domain->cte_columns[key_idx] >= producer_op.GetColumnBindings().size()) {
+			return false;
+		}
+		if (domain->cte_columns[key_idx] >= producer_op.types.size()) {
 			return false;
 		}
 		auto domain_key = ColumnOriginHelper::GetTableColumnOrigin(producer_op, domain->cte_columns[key_idx], true);

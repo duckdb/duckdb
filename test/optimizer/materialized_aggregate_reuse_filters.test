@@ -184,3 +184,89 @@ SELECT p.k, m.v FROM payload p LEFT JOIN minimum m USING (k)
 1	10
 1	10
 2	NULL
+
+# Equal DOUBLE keys can differ in the sign of zero, so the outer key must not be replaced.
+statement ok
+CREATE TABLE zero_dim(k DOUBLE)
+
+statement ok
+CREATE TABLE zero_fact(k DOUBLE, v INTEGER)
+
+statement ok
+INSERT INTO zero_dim VALUES ('-0.0')
+
+statement ok
+INSERT INTO zero_fact VALUES ('0.0', 10), ('0.0', 20)
+
+query RI
+WITH payload AS MATERIALIZED (
+  SELECT d.k, f.v FROM zero_dim d JOIN zero_fact f ON d.k = f.k
+)
+SELECT 1 / k, min(v) FROM zero_fact WHERE k IN (SELECT k FROM payload) GROUP BY k
+----
+inf	10
+
+# Nested types containing DOUBLE keys have the same sign-of-zero distinction.
+statement ok
+CREATE TABLE zero_struct_dim(k STRUCT(a DOUBLE))
+
+statement ok
+CREATE TABLE zero_struct_fact(k STRUCT(a DOUBLE), v INTEGER)
+
+statement ok
+INSERT INTO zero_struct_dim VALUES ({'a': -0.0::DOUBLE})
+
+statement ok
+INSERT INTO zero_struct_fact VALUES ({'a': 0.0::DOUBLE}, 10), ({'a': 0.0::DOUBLE}, 20)
+
+query RI
+WITH payload AS MATERIALIZED (
+  SELECT d.k, f.v FROM zero_struct_dim d JOIN zero_struct_fact f ON d.k = f.k
+)
+SELECT 1 / k.a, min(v) FROM zero_struct_fact WHERE k IN (SELECT k FROM payload) GROUP BY k
+----
+inf	10
+
+# Virtual rowid columns can be join and reuse keys even though they are not catalog columns.
+statement ok
+CREATE TABLE rowid_dim(tag INTEGER)
+
+statement ok
+CREATE TABLE rowid_fact(k BIGINT, v INTEGER)
+
+statement ok
+INSERT INTO rowid_dim VALUES (10), (20)
+
+statement ok
+INSERT INTO rowid_fact VALUES (0, 7), (0, 5), (1, 9), (4, 1)
+
+query II rowsort
+WITH payload AS MATERIALIZED (
+  SELECT d.rowid AS k, f.v FROM rowid_dim d JOIN rowid_fact f ON d.rowid = f.k
+)
+SELECT k, min(v) FROM rowid_fact WHERE k IN (SELECT k FROM payload) GROUP BY k
+----
+0	5
+1	9
+
+# The rewrite must select a producer column with the type of the expression it replaces.
+statement ok
+CREATE TABLE cast_dim(k INTEGER)
+
+statement ok
+CREATE TABLE cast_fact(k INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO cast_dim VALUES (0), (1)
+
+statement ok
+INSERT INTO cast_fact VALUES (0, 7), (0, 5), (1, 9)
+
+query II rowsort
+WITH payload AS MATERIALIZED (
+  SELECT d.k::BIGINT AS wide, d.k, f.v FROM cast_dim d JOIN cast_fact f ON d.k = f.k
+)
+SELECT k, min(v) FROM cast_fact WHERE k IN (SELECT k FROM payload) GROUP BY k
+----
+0	5
+1	9
