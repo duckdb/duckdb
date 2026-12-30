@@ -7,12 +7,6 @@
 # l / r: duplicate and NULL keys; pk: PRIMARY KEY (c repeats); cpk: composite PRIMARY KEY (a, b), a alone repeats;
 # un: UNIQUE NOT NULL; dblx: DOUBLE with NaN, 0.0 / -0.0, NULLs; rs: NOCASE strings; rv: binary strings
 statement ok
-CREATE TABLE l(k INTEGER, v INTEGER);
-
-statement ok
-INSERT INTO l VALUES (1, 10), (1, 11), (2, 20), (3, 30), (NULL, 40), (NULL, 41), (4, 40);
-
-statement ok
 CREATE TABLE r(k INTEGER, c INTEGER);
 
 statement ok

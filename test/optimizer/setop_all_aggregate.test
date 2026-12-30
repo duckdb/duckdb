@@ -158,3 +158,31 @@ SELECT * FROM l INTERSECT ALL SELECT * FROM r
 2	b
 3	NULL
 NULL	NULL
+
+# range() has no statistics
+query II
+EXPLAIN SELECT x FROM (SELECT i % 10 AS x FROM range(2000) t(i) EXCEPT ALL SELECT 1 FROM range(3))
+----
+physical_plan	<REGEX>:.*Join.*Window.*
+
+query II
+EXPLAIN SELECT x FROM (SELECT i % 10 AS x FROM range(2000) t(i) INTERSECT ALL SELECT 1 FROM range(3))
+----
+physical_plan	<!REGEX>:.*Unnest.*
+
+# A much smaller build side makes joining cheaper than aggregating both sides.
+statement ok
+CREATE TABLE side_small AS SELECT range::BIGINT AS k FROM range(128);
+
+statement ok
+CREATE TABLE side_large AS SELECT range::BIGINT AS k FROM range(16384);
+
+query II
+EXPLAIN SELECT k FROM side_small EXCEPT ALL SELECT k FROM side_large
+----
+physical_plan	<REGEX>:.*Join.*Window.*
+
+query II
+EXPLAIN SELECT k FROM side_small INTERSECT ALL SELECT k FROM side_large
+----
+physical_plan	<!REGEX>:.*Unnest.*

@@ -50,3 +50,28 @@ query I
 SELECT count(*) FROM duckdb_tables() WHERE table_name IN ('lineitem', 'lineitem_parallel')
 ----
 0
+
+# a temporary table of the same name does not capture the generated rows
+statement ok
+CREATE TEMPORARY TABLE region_temp(r_regionkey INTEGER, r_name VARCHAR, r_comment VARCHAR)
+
+statement ok
+CREATE TEMPORARY TABLE nation_temp AS SELECT 42 AS i
+
+statement ok
+CALL dbgen(sf=0.001, suffix='_temp')
+
+query I
+SELECT count(*) FROM query_table(current_database() || '.main.region_temp')
+----
+5
+
+query I
+SELECT count(*) FROM temp.main.region_temp
+----
+0
+
+query I
+SELECT * FROM temp.main.nation_temp
+----
+42

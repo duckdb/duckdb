@@ -546,3 +546,15 @@ endloop
 
 statement ok
 RESET disabled_optimizers;
+
+# a predicate that can throw is not moved: a cast of a string
+query II
+explain select distinct a.x from a, s where a.y > try_cast(s.v as integer) and a.x < cast(s.v as integer) and s.v <> 'x';
+----
+physical_plan	<!REGEX>:.*Join Type: SEMI.*
+
+# a predicate that can throw is not moved: arithmetic
+query II
+explain select distinct a.x from a, p where a.y > p.lo + 5;
+----
+physical_plan	<!REGEX>:.*Join Type: SEMI.*

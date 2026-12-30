@@ -520,3 +520,8 @@ statement error
 SELECT TRY((SELECT max(i + (SELECT min(10 // (i2.i - 3)) FROM integers i2)) FROM integers))
 ----
 Division by zero
+
+query I
+SELECT TRY((SELECT max(i) + COALESCE(TRY(1 + (SELECT 1//0)), 9) FROM (VALUES (5)) t(i)));
+----
+14

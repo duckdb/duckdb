@@ -93,9 +93,12 @@ SELECT part, count(*), sum(v + 1) FROM partitioned WHERE w <> 3 GROUP BY part OR
 1	110	56388
 2	109	55623
 
-query III nosort part_w
+query III
 SELECT part, w, count(*) FROM partitioned GROUP BY part, w ORDER BY part, w LIMIT 3
 ----
+0	0	19
+0	1	19
+0	2	18
 
 query II
 SELECT count(*), sum(c) FROM (SELECT part, count(*) c, sum(v) s FROM partitioned GROUP BY part LIMIT 3)

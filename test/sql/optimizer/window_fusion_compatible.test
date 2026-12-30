@@ -460,3 +460,19 @@ FROM (
 ) WHERE rn <= 2;
 ----
 8	8
+
+# Identical volatile expressions are not compatible.
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query II
+EXPLAIN
+SELECT i, sum(i) OVER (
+    ORDER BY nextval('seq') % 3
+    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+) AS s
+FROM range(4) t(i)
+QUALIFY row_number() OVER (ORDER BY nextval('seq') % 3) <= 1
+ORDER BY i;
+----
+physical_plan	<!REGEX>:.*Limit.*

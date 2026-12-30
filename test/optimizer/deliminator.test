@@ -221,9 +221,6 @@ statement ok
 CREATE TABLE evidence_c(id BIGINT);
 
 statement ok
-CREATE TABLE evidence_d(id BIGINT);
-
-statement ok
 CREATE TABLE evidence_a_flag(id BIGINT, selected BOOLEAN);
 
 statement ok
@@ -248,9 +245,6 @@ statement ok
 INSERT INTO evidence_c VALUES (1), (1), (4);
 
 # Keep overlapping ranges so statistics cannot prune the second ANTI join.
-statement ok
-INSERT INTO evidence_d VALUES (3);
-
 statement ok
 INSERT INTO evidence_a_flag SELECT id, true FROM evidence_a;
 

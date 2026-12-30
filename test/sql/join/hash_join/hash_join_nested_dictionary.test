@@ -137,7 +137,7 @@ SELECT i AS k,
 FROM range(127) t(i);
 
 statement ok
-CREATE TABLE nested_probe AS SELECT i % 127 AS k FROM range(8255) t(i);
+CREATE TABLE nested_probe AS SELECT i % 127 AS k FROM range(12700) t(i);
 
 # Below the fan-out ratio, the ordinary gather path remains correct.
 query II
@@ -155,7 +155,7 @@ query II
 SELECT count(*), count(*) FILTER (WHERE b.val_{type} IS DISTINCT FROM expected_{type}(p.k))
 FROM nested_probe p JOIN nested_build b USING (k);
 ----
-8255	0
+12700	0
 
 # Unary functions also exercise types that use native gathering.
 query I
@@ -169,7 +169,7 @@ query II
 SELECT count(*), count(*) FILTER (WHERE b.val_{type} IS DISTINCT FROM expected_{type}(p.k))
 FROM nested_probe p JOIN nested_build b ON 'key' || p.k = 'key' || b.k;
 ----
-8255	0
+12700	0
 
 endloop
 
@@ -185,7 +185,7 @@ SELECT count(*), count(*) FILTER (
               CASE WHEN p.k = 5000 THEN NULL ELSE expected_structs(coalesce(p.k, 126)) END)
 FROM outer_probe p FULL JOIN nested_build b USING (k);
 ----
-8192	0
+12602	0
 
 # Top-level STRUCT continues to use ordinary gathering.
 statement ok
@@ -195,7 +195,7 @@ query II
 SELECT count(*), count(*) FILTER (WHERE b.val IS DISTINCT FROM {'k': p.k, 's': repeat('x', 40) || p.k})
 FROM nested_probe p JOIN struct_build b USING (k);
 ----
-8255	0
+12700	0
 
 # The same fan-out rule applies to scalar strings below 262,144 probe rows.
 statement ok

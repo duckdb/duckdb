@@ -1,0 +1,37 @@
+# name: test/sql/window/window_rank_build_oom.test
+# description: Windows with ORDER BY arguments release waiting threads after an out-of-memory error
+# group: [window]
+
+require 64bit
+
+require vector_size 2048
+
+statement ok
+SET threads=4;
+
+statement ok
+SET temp_directory='';
+
+statement ok
+CREATE TABLE t AS SELECT i::INTEGER AS i, (i % 7919)::INTEGER AS v FROM range(40000) r(i);
+
+statement ok
+SET memory_limit='6MB';
+
+statement error
+SELECT sum(r)
+FROM (
+	SELECT rank(ORDER BY v) OVER (ORDER BY i ROWS BETWEEN 3 PRECEDING AND CURRENT ROW) AS r
+	FROM t
+);
+----
+Out of Memory
+
+statement error
+SELECT sum(x)
+FROM (
+	SELECT first_value(v ORDER BY v, i) OVER (ORDER BY i ROWS BETWEEN 3 PRECEDING AND CURRENT ROW) AS x
+	FROM t
+);
+----
+Out of Memory

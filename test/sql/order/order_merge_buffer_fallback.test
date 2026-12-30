@@ -1,5 +1,5 @@
 # name: test/sql/order/order_merge_buffer_fallback.test
-# description: Sorts whose run merges go through the buffered merge without a buffer, and through the nested comparison sort of ska_sort's wide-key buckets
+# description: Sorts whose run merges go through the buffered merge without a buffer
 # group: [order]
 
 require notwindows

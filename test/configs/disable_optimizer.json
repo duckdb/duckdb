@@ -5,6 +5,12 @@
   "inherit_skip_tests": "test/configs/stats_dependent_tests.json",
   "skip_tests": [
     {
+      "reason": "Checks that the optimizer splits a partitioned window into ranges when statistics allow it.",
+      "paths": [
+        "test/optimizer/partitioned_execution_dml_cte.test"
+      ]
+    },
+    {
       "reason": "Checks selected-row UTF8 validation through a pushed-down Parquet filter.",
       "paths": [
         "test/parquet/selected_dlba_validation.test"

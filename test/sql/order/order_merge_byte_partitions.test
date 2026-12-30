@@ -1,0 +1,33 @@
+# name: test/sql/order/order_merge_byte_partitions.test
+# description: Merge uneven payload partitions with a partial final vector
+# group: [order]
+
+# Requires three default-sized merge partitions.
+require vector_size 2048
+
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='1GB';
+
+statement ok
+SET preserve_insertion_order=true;
+
+statement ok
+CREATE TABLE byte_keys AS
+SELECT i, (i * 977) % 262147 AS k,
+       CASE WHEN k < 256 THEN repeat('x', 8192) ELSE 'y' END AS p
+FROM range(262147) t(i);
+
+statement ok
+CREATE TEMP TABLE sorted_keys AS SELECT * FROM byte_keys ORDER BY k DESC;
+
+query II
+SELECT count(*),
+       bool_and(coalesce((prev_k IS NULL OR prev_k > k) AND
+                         i BETWEEN 0 AND 262146 AND k = (i * 977) % 262147 AND
+                         p = CASE WHEN k < 256 THEN repeat('x', 8192) ELSE 'y' END, false))
+FROM (SELECT *, lag(k) OVER () AS prev_k FROM sorted_keys);
+----
+262147	true

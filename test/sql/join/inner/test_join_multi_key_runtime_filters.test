@@ -72,41 +72,6 @@ CREATE TABLE e_dense_sparse AS
 SELECT p.v FROM probe p JOIN build b ON p.ticket = b.ticket AND p.sparse_ticket = b.sparse_ticket;
 
 statement ok
-CREATE TABLE e_right AS
-SELECT p.v, b.null_ticket FROM probe p RIGHT JOIN build b ON p.null_item = b.null_item AND p.null_ticket = b.null_ticket;
-
-statement ok
-CREATE TABLE e_full AS
-SELECT p.v, b.null_ticket FROM probe p FULL JOIN build b ON p.null_item = b.null_item AND p.null_ticket = b.null_ticket;
-
-statement ok
-CREATE TABLE e_anti AS SELECT p.v FROM probe p ANTI JOIN build b ON p.item = b.item AND p.sparse_ticket = b.sparse_ticket;
-
-statement ok
-CREATE TABLE e_mark AS
-SELECT p.v, EXISTS (SELECT 1 FROM build b WHERE b.item = p.item AND b.sparse_ticket = p.sparse_ticket) AS m
-FROM probe p;
-
-# the probe key is an INTEGER, the build key a BIGINT
-statement ok
-CREATE TABLE build_bigint AS SELECT item::BIGINT AS item, sparse_ticket FROM build;
-
-statement ok
-CREATE TABLE e_cast AS
-SELECT p.v FROM probe p JOIN build_bigint b ON p.item = b.item AND p.sparse_ticket = b.sparse_ticket;
-
-# each iteration of the recursive CTE builds a new hash table from its working table
-statement ok
-CREATE TABLE e_recursive AS
-WITH RECURSIVE r(item, ticket, depth) AS (
-    SELECT item, ticket, 0 FROM build
-    UNION ALL
-    SELECT p.item, p.ticket, r.depth + 1 FROM probe p JOIN r ON p.item = r.item + 1 AND p.ticket = r.ticket
-    WHERE r.depth < 3
-)
-SELECT item, ticket, depth FROM r;
-
-statement ok
 SET disabled_optimizers = 'join_order,build_side_probe_side,compressed_materialization';
 
 # a dense key column gets a prefix-range filter

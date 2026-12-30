@@ -23,17 +23,35 @@ SELECT count(*), sum(len(x)) FROM (SELECT i % 8192 g, approx_top_k(i % 13, 10 OR
 8192	16384
 
 # combine_aggr imports the input states into a scratch arena that is freed per call
+statement ok
+SET memory_limit='64MB';
+
 query II
 SELECT count(*), sum(len(x)) FROM (
 	SELECT g1, finalize(combine_aggr(s)) x FROM (
-		SELECT i % 64 g1, i % 1024 g2, approx_top_k(i % 13, 10) EXPORT_STATE s FROM range(8192) r(i) GROUP BY g1, g2
+		SELECT i % 64 g1, i % 4096 g2, approx_top_k(i % 13, 10) EXPORT_STATE s FROM range(8192) r(i) GROUP BY g1, g2
 	) GROUP BY g1
 );
 ----
 64	640
 
 # framed mode rebuilds its frequency map instead of clearing it
+statement ok
+SET memory_limit='16MB';
+
 query I
-SELECT count(x) FROM (SELECT mode(i) OVER (ORDER BY i ROWS BETWEEN 100 PRECEDING AND CURRENT ROW) x FROM range(4096) r(i));
+SELECT count(x) FROM (SELECT mode(i) OVER (ORDER BY i ROWS BETWEEN 100 PRECEDING AND CURRENT ROW) x FROM range(200000) r(i));
+----
+200000
+
+# Ordered framed aggregates keep their states valid across chunks.
+statement ok
+RESET memory_limit;
+
+query I
+SELECT count(x) FROM (
+    SELECT approx_quantile(i, 0.5 ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN 100 PRECEDING AND CURRENT ROW) x
+    FROM range(4096) r(i)
+);
 ----
 4096

@@ -295,3 +295,46 @@ FROM de_a a JOIN de_dim d USING (k) JOIN de_b b USING (k)
 GROUP BY g
 ----
 physical_plan	<REGEX>:.*combine_aggr.*
+
+# Issue #30222: Double-eager partial aggregate pushdown must not repeat product()
+# states by join multiplicity: raising a partial product to a multiplicity can
+# overflow to +inf and produce NaN when combined with a zero factor.
+statement ok
+CREATE TEMP TABLE de_prod_l AS
+SELECT (i % 150)::INTEGER AS k, (i % 150 % 4)::INTEGER AS g
+FROM range(6000) t(i) WHERE i % 150 <> 75;
+
+statement ok
+CREATE TEMP TABLE de_prod_v AS
+SELECT (i % 150)::INTEGER AS k, (i % 150 % 7)::BIGINT AS n
+FROM range(6000) t(i);
+
+statement ok
+RESET disabled_optimizers
+
+query II
+EXPLAIN SELECT g, product(n) FROM de_prod_l JOIN de_prod_v USING (k) GROUP BY g ORDER BY g;
+----
+physical_plan	<!REGEX>:.*combine_aggr.*
+
+query IR
+SELECT g, product(n) FROM de_prod_l JOIN de_prod_v USING (k) GROUP BY g ORDER BY g;
+----
+0	0.0
+1	0.0
+2	0.0
+3	0.0
+
+# Repeated join partners multiply SMALLINT and DECIMAL subtotals.
+statement ok
+CREATE TABLE typed_fact AS
+SELECT (i % 64)::INTEGER AS k, 2::SMALLINT AS small, 0.25::DECIMAL(4,2) AS decimal
+FROM range(2048) t(i);
+
+statement ok
+CREATE TABLE typed_partners AS SELECT (i % 64)::INTEGER AS k FROM range(1024) t(i);
+
+query II
+SELECT sum(small), sum(decimal) FROM typed_fact JOIN typed_partners USING (k);
+----
+65536	8192.00

@@ -165,7 +165,8 @@
     {
       "reason": "The generated SQL spells out the window self-join as a GROUP BY, which lowers mode to count and arg_max instead of building the mode states the fixture overflows",
       "paths": [
-        "test/sql/aggregate/aggregates/arena_states_memory_limit.test"
+        "test/sql/aggregate/aggregates/arena_states_memory_limit.test",
+        "test/sql/aggregate/aggregates/arena_states_memory_limit_stress.test_slow"
       ]
     },
     {

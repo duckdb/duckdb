@@ -23,7 +23,7 @@ statement ok
 INSERT INTO pruning.r SELECT (i * 7919) % 22529, 'geom ' || i, i % 7, 'zone ' || (i % 13), i * 0.5 FROM range(22529) t(i);
 
 statement ok
-CHECKPOINT;
+CHECKPOINT pruning;
 
 statement ok
 SET enable_profiling = 'json'

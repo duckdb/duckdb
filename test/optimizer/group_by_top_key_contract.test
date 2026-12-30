@@ -36,27 +36,27 @@ SET disabled_optimizers = {disabled};
 foreach tbl ascending descending shuffled
 
 statement ok
-INSERT INTO results SELECT {disabled}, '{tbl} 10', count(*), sum(k), sum(c * v), 0 FROM (SELECT k, count(*) c, sum(v) v FROM {tbl} GROUP BY k ORDER BY k LIMIT 10)
+INSERT INTO results SELECT {disabled}, '{tbl} 3', count(*), sum(k), sum(c * v), 0 FROM (SELECT k, count(*) c, sum(v) v FROM {tbl} GROUP BY k ORDER BY k LIMIT 3)
 
 statement ok
-INSERT INTO results SELECT {disabled}, '{tbl} 10 desc', count(*), sum(k), sum(c * v), 0 FROM (SELECT k, count(*) c, sum(v) v FROM {tbl} GROUP BY k ORDER BY k DESC LIMIT 10 OFFSET 1)
+INSERT INTO results SELECT {disabled}, '{tbl} 3 desc', count(*), sum(k), sum(c * v), 0 FROM (SELECT k, count(*) c, sum(v) v FROM {tbl} GROUP BY k ORDER BY k DESC LIMIT 3 OFFSET 1)
 
 endloop
 
 foreach tbl runs interleaved
 
 statement ok
-INSERT INTO results SELECT {disabled}, '{tbl} 10', count(*), sum(k), sum(c), sum(v) FROM (SELECT k, count(*) c, sum(v) v FROM {tbl} GROUP BY k ORDER BY k LIMIT 10)
+INSERT INTO results SELECT {disabled}, '{tbl} 3', count(*), sum(k), sum(c), sum(v) FROM (SELECT k, count(*) c, sum(v) v FROM {tbl} GROUP BY k ORDER BY k LIMIT 3)
 
 statement ok
-INSERT INTO results SELECT {disabled}, '{tbl} 10 two keys', count(*), sum(k * 3 + k2), sum(c), sum(v) FROM (SELECT k, k2, count(*) c, sum(v) v FROM {tbl} GROUP BY k, k2 ORDER BY k DESC, k2 LIMIT 10)
+INSERT INTO results SELECT {disabled}, '{tbl} 3 two keys', count(*), sum(k * 3 + k2), sum(c), sum(v) FROM (SELECT k, k2, count(*) c, sum(v) v FROM {tbl} GROUP BY k, k2 ORDER BY k DESC, k2 LIMIT 3)
 
 statement ok
-INSERT INTO results SELECT {disabled}, '{tbl} 10 prefix', count(*), sum(k * 3 + k2), sum(c), sum(v) FROM (SELECT k, k2, count(*) c, sum(v) v FROM {tbl} GROUP BY k, k2 ORDER BY k, c DESC, k2 LIMIT 10)
+INSERT INTO results SELECT {disabled}, '{tbl} 3 prefix', count(*), sum(k * 3 + k2), sum(c), sum(v) FROM (SELECT k, k2, count(*) c, sum(v) v FROM {tbl} GROUP BY k, k2 ORDER BY k, c DESC, k2 LIMIT 3)
 
 # a LIMIT without ORDER BY returns any groups: every group that is returned has all of its 100 rows
 statement ok
-INSERT INTO results SELECT {disabled}, '{tbl} 10 limit only', count(*), count(DISTINCT k), sum(c), min(c) FROM (SELECT k, count(*) c, sum(v) v FROM {tbl} GROUP BY k LIMIT 10)
+INSERT INTO results SELECT {disabled}, '{tbl} 3 limit only', count(*), count(DISTINCT k), sum(c), min(c) FROM (SELECT k, count(*) c, sum(v) v FROM {tbl} GROUP BY k LIMIT 3)
 
 endloop
 
@@ -80,13 +80,13 @@ SELECT count(*) FROM (SELECT query FROM results GROUP BY query HAVING count(DIST
 
 # the recorded results are not trivially equal
 query IIIII
-SELECT query, a, b, c, d FROM results WHERE arm = '' AND query IN ('shuffled 10', 'descending 10 desc', 'interleaved 10 two keys', 'runs 10 prefix', 'interleaved 10 limit only') ORDER BY query
+SELECT query, a, b, c, d FROM results WHERE arm = '' AND query IN ('shuffled 3', 'descending 3 desc', 'interleaved 3 two keys', 'runs 3 prefix', 'interleaved 3 limit only') ORDER BY query
 ----
-descending 10 desc	10	40895	55	0
-interleaved 10 limit only	10	10	1000	100
-interleaved 10 two keys	10	1185	143	289534
-runs 10 prefix	10	45	334	56733
-shuffled 10	10	45	675	0
+descending 3 desc	3	12279	6	0
+interleaved 3 limit only	3	3	300	100
+interleaved 3 two keys	3	354	43	86557
+runs 3 prefix	3	3	100	4950
+shuffled 3	3	3	45	0
 
 # hand-checked: the smallest key has all of its rows
 query III

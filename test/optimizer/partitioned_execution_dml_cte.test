@@ -1,0 +1,35 @@
+# name: test/optimizer/partitioned_execution_dml_cte.test
+# description: A DML CTE prevents window input from being split on stale statistics
+# group: [optimizer]
+
+require vector_size 2048
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output = 'optimized_only';
+
+statement ok
+SET threads = 1;
+
+# One value per default-sized row group keeps the split selective.
+statement ok
+CREATE TABLE test AS SELECT (i // 122880)::TINYINT AS i FROM range(5000000) t(i);
+
+query II
+EXPLAIN SELECT row_number() OVER (PARTITION BY i) FROM test;
+----
+logical_opt	<REGEX>:.*UNION.*
+
+query II
+EXPLAIN WITH upd AS (UPDATE test SET i = NULL WHERE i = 7 RETURNING i)
+SELECT row_number() OVER (PARTITION BY i) FROM test;
+----
+logical_opt	<!REGEX>:.*UNION.*
+
+query II
+SELECT count(*), min(rn)
+FROM (SELECT row_number() OVER (PARTITION BY i) AS rn FROM test);
+----
+5000000	1

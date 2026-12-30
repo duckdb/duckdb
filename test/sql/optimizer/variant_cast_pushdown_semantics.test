@@ -58,9 +58,14 @@ SELECT v.leading_zero::INTEGER, v.fractional::INTEGER, v.boolean_digit::BOOLEAN,
        v.number_text::JSON, v.timestamp_tz::VARCHAR, v.number_text::INTEGER,
        v.small_int::INTEGER, v.small_int::BIGINT, v.small_int::DOUBLE,
        v.decimal_value::INTEGER, v.number_text::VARCHAR, v.small_int::INTEGER + 1
-FROM {SOURCE} WHERE v.small_int::INTEGER = 7;
+FROM {SOURCE};
 ----
 1	2	true	1.0	2026-01-01	2	"42"	2026-01-01 12:34:56+00	42	7	7	7.0	2	42	8
+
+query I
+SELECT v.small_int::INTEGER + 1 FROM {SOURCE} WHERE v.small_int::INTEGER = 7;
+----
+8
 
 # Casts that exist for the shredded type but not for VARIANT
 statement error

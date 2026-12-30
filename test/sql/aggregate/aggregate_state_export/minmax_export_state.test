@@ -202,6 +202,9 @@ SELECT count(*), sum(finalize(m)[1]) FROM (SELECT i, combine_aggr(s) m FROM (SEL
 20000	199990000
 
 # also with a multiplicity far beyond n
+statement ok
+SET memory_limit='64MB';
+
 query II
 SELECT len(m), list_distinct(m) = [(SELECT max(repeat(md5(i::VARCHAR), 256)) FROM range(256) t(i))] FROM (SELECT finalize(combine_aggr(s, 1::BIGINT << 40)) m FROM (SELECT max(repeat(md5(i::VARCHAR), 256), 256) EXPORT_STATE s FROM range(256) t(i)));
 ----

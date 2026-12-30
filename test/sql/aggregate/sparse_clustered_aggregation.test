@@ -47,9 +47,6 @@ SELECT count(*) FROM (
 
 endloop
 
-statement ok
-RESET perfect_ht_threshold;
-
 # NULL-only inputs and the separate group for NULL keys.
 query IIII
 SELECT g, sum(v), sum(v*2), count(*) FROM clustered_inputs WHERE g=7 OR g IS NULL GROUP BY g ORDER BY g NULLS LAST;

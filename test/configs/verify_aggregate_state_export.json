@@ -164,6 +164,9 @@
         "test/sql/sql_export/quantile_constant_arguments.test",
         "test/sql/aggregate/aggregates/approx_top_k_state_spilling.test_slow",
         "test/sql/aggregate/aggregates/arena_states_memory_limit.test",
+        "test/sql/aggregate/aggregates/arena_states_memory_limit_stress.test_slow",
+        "test/sql/aggregate/aggregates/test_reservoir_quantile_sampling_window_stress.test_slow",
+        "test/sql/aggregate/aggregates/test_sorted_binned_histogram_types.test_slow",
         "test/sql/optimizer/aggregate_filter_pushdown.test"
       ]
     },

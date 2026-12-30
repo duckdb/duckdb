@@ -2,8 +2,6 @@
 # description: Scans with row id filters only prefetch the vectors that hold the row ids (duckdblabs/bot-issue-tracker#549)
 # group: [optimizer]
 
-require json
-
 load {TEST_DIR}/rowid_vector_pruning_prefetch.db
 
 statement ok

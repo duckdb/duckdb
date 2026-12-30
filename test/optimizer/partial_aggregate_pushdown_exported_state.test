@@ -13,13 +13,6 @@ CREATE TABLE item AS SELECT i::INTEGER AS item_key, CASE WHEN i % 50 = 7 THEN NU
 statement ok
 INSERT INTO item VALUES (3, 'bdup', 'c9');
 
-# two many-to-many sides over 50 keys; y lacks key 25
-statement ok
-CREATE TABLE x AS SELECT (i % 50)::INTEGER AS k, (i % 7)::INTEGER AS v FROM range(2500) t(i);
-
-statement ok
-CREATE TABLE y AS SELECT (i % 50)::INTEGER AS k, (i % 4)::INTEGER AS g, (i % 5)::INTEGER AS h FROM range(2500) t(i) WHERE i % 50 <> 25;
-
 statement ok
 ANALYZE;
 

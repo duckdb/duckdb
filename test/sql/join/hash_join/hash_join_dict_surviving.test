@@ -84,16 +84,16 @@ statement ok
 CREATE TABLE nation4 AS SELECT i AS nk, 'NM_' || i AS n_name FROM range(65537) t(i)
 
 statement ok
-CREATE TABLE customer4 AS SELECT i * 1000 AS ck, i % 65537 AS nk FROM range(67584) t(i)
+CREATE TABLE customer4 AS SELECT i * 1000 AS ck, i % 65537 AS nk FROM range(131074) t(i)
 
 statement ok
-CREATE TABLE orders4 AS SELECT i AS ok, (i % 67584) * 1000 AS ck FROM range(69632) t(i)
+CREATE TABLE orders4 AS SELECT i AS ok, (i % 131074) * 1000 AS ck FROM range(262148) t(i)
 
 query II
 SELECT COUNT(*), COUNT(DISTINCT u.n_name)
 FROM (SELECT n.n_name FROM nation4 n JOIN customer4 c ON n.nk = c.nk JOIN orders4 o ON o.ck = c.ck) u
 ----
-69632	65537
+262148	65537
 
 # chained: the narrowed dictionary survives two consecutive downstream joins (join_order on so each dict result becomes the next build)
 statement ok

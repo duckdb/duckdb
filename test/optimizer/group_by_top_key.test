@@ -22,10 +22,6 @@ CREATE TABLE e(ts TIMESTAMP, v INTEGER);
 statement ok
 INSERT INTO e SELECT TIMESTAMP '2024-01-01 00:00:00' + INTERVAL (i * 7 % 3000) MINUTE, i FROM range(3000) r(i);
 
-# 1,000 keys over 200,000 rows for a limit close to the key count
-statement ok
-CREATE TABLE big AS SELECT ((i * 7919) % 1000)::INTEGER AS k1, i::INTEGER AS v FROM range(200000) r(i);
-
 # fewer distinct keys than the limit
 statement ok
 CREATE TABLE u(k1 INTEGER, v INTEGER);

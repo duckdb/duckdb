@@ -109,8 +109,7 @@ JOIN build_num b
 2
 
 # The varchar equivalent should also use string row-group statistics in the PRF
-# pruning callback. The current PR regresses this: the plan still contains the
-# PRF dynamic filter, but the probe scan produces hundreds of thousands of rows.
+# pruning callback so the probe reads only the relevant row groups.
 statement ok
 CREATE TABLE probe_str AS
 SELECT lpad(i::VARCHAR, 8, '0') AS k, (i % 7)::INTEGER AS g
