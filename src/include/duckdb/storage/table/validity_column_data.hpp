@@ -36,8 +36,8 @@ public:
 
 	void Verify(RowGroup &parent) override;
 	void UpdateWithBase(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-	                    Vector &update_vector, row_t *row_ids, idx_t update_count, ColumnData &base,
-	                    idx_t row_group_start);
+	                    Vector &update_vector, idx_t update_offset, row_t *row_ids, idx_t update_count,
+	                    ColumnData &base, idx_t row_group_start);
 };
 
 } // namespace duckdb

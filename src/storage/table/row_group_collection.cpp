@@ -36,6 +36,9 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/main/database.hpp"
 
+#include <algorithm>
+#include <functional>
+
 namespace duckdb {
 
 static bool CanRebuildExistingIndexesAfterVacuum(DataTableInfo &info, AttachedDatabase &attached, idx_t total_rows) {
@@ -1158,25 +1161,28 @@ idx_t RowGroupCollection::Delete(TransactionData transaction, DuckTableEntry &ta
 //===--------------------------------------------------------------------===//
 // Update
 //===--------------------------------------------------------------------===//
+static void DeduplicateRowGroups(vector<reference<RowGroup>> &row_groups) {
+	if (row_groups.size() <= 1) {
+		return;
+	}
+	std::sort(row_groups.begin(), row_groups.end(), [](const reference<RowGroup> &a, const reference<RowGroup> &b) {
+		return std::less<const RowGroup *>()(&a.get(), &b.get());
+	});
+	row_groups.erase(
+	    std::unique(row_groups.begin(), row_groups.end(),
+	                [](const reference<RowGroup> &a, const reference<RowGroup> &b) { return &a.get() == &b.get(); }),
+	    row_groups.end());
+}
+
 optional_ptr<SegmentNode<RowGroup>> RowGroupCollection::NextUpdateRowGroup(RowGroupSegmentTree &row_groups, row_t *ids,
                                                                            idx_t &pos, idx_t count) const {
 	auto row_group = row_groups.GetSegment(UnsafeNumericCast<idx_t>(ids[pos]));
-
-	auto &current_row_group = row_group->GetNode();
 	auto row_start = row_group->GetRowStart();
-	row_t base_id = UnsafeNumericCast<row_t>(
-	    row_start + ((UnsafeNumericCast<idx_t>(ids[pos]) - row_start) / STANDARD_VECTOR_SIZE * STANDARD_VECTOR_SIZE));
-	auto max_id =
-	    MinValue<row_t>(base_id + STANDARD_VECTOR_SIZE, UnsafeNumericCast<row_t>(row_start + current_row_group.count));
+	auto row_end = row_start + row_group->GetNode().count;
 	for (pos++; pos < count; pos++) {
 		D_ASSERT(ids[pos] >= 0);
-		// check if this id still belongs to this vector in this row group
-		if (ids[pos] < base_id) {
-			// id is before vector start -> it does not
-			break;
-		}
-		if (ids[pos] >= max_id) {
-			// id is after the maximum id in this vector -> it does not
+		// check if this id still belongs to this row group
+		if (UnsafeNumericCast<idx_t>(ids[pos]) < row_start || UnsafeNumericCast<idx_t>(ids[pos]) >= row_end) {
 			break;
 		}
 	}
@@ -1196,19 +1202,18 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 		auto &current_row_group = row_group->GetNode();
 		current_row_group.Update(transaction, table_entry, updates, ids, start, pos - start, column_ids,
 		                         row_group->GetRowStart());
-		if (updated_row_groups.empty() || &updated_row_groups.back().get() != &current_row_group) {
-			updated_row_groups.push_back(current_row_group);
-		}
+		updated_row_groups.push_back(current_row_group);
 	} while (pos < updates.size());
 
+	DeduplicateRowGroups(updated_row_groups);
 	auto l = stats.GetLock();
-	for (auto &row_group : updated_row_groups) {
+	for (auto &updated_rg : updated_row_groups) {
 		for (auto &column_id : column_ids) {
 			// Use EXPAND_BOUNDS here: the row group stats include original data already counted in collection stats,
 			// so additive stats (like total_string_length) cannot be maintained correctly here. EXPAND_BOUNDS
 			// correctly expands min/max bounds while invalidating total_string_length until the next checkpoint.
-			stats.MergeStats(*l, column_id.index, *row_group.get().GetStatistics(column_id.index),
-			                 StatsMergeType::EXPAND_BOUNDS);
+			updated_rg.get().MergeIntoStatistics(column_id.index, stats.GetStats(*l, column_id.index).Statistics(),
+			                                     StatsMergeType::EXPAND_BOUNDS);
 		}
 	}
 }
@@ -1261,18 +1266,23 @@ void RowGroupCollection::UpdateColumn(TransactionData transaction, DuckTableEntr
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
 	idx_t pos = 0;
 	auto row_groups = GetRowGroups();
+	vector<reference<RowGroup>> updated_row_groups;
 	do {
 		idx_t start = pos;
 		auto row_group = NextUpdateRowGroup(*row_groups, ids, pos, updates.size());
 		auto &current_row_group = row_group->GetNode();
 		current_row_group.UpdateColumn(transaction, table_entry, updates, row_ids, start, pos - start, column_path,
 		                               row_group->GetRowStart());
-
-		auto lock = stats.GetLock();
-		auto primary_column_idx = column_path[0];
-		current_row_group.MergeIntoStatistics(primary_column_idx,
-		                                      stats.GetStats(*lock, primary_column_idx).Statistics());
+		updated_row_groups.push_back(current_row_group);
 	} while (pos < updates.size());
+
+	DeduplicateRowGroups(updated_row_groups);
+	auto primary_column_idx = column_path[0];
+	auto lock = stats.GetLock();
+	auto &column_stats = stats.GetStats(*lock, primary_column_idx).Statistics();
+	for (auto &updated_rg : updated_row_groups) {
+		updated_rg.get().MergeIntoStatistics(primary_column_idx, column_stats);
+	}
 }
 
 //===--------------------------------------------------------------------===//

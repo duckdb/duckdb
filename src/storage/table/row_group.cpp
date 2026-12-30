@@ -1634,35 +1634,53 @@ void RowGroup::CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t star
 	vinfo.CleanupAppend(lowest_visibility_bound, start, count);
 }
 
+static idx_t NextVectorRun(const row_t *ids, idx_t pos, idx_t end, idx_t row_group_start) {
+	D_ASSERT(ids[pos] >= UnsafeNumericCast<row_t>(row_group_start));
+	auto vector_idx = (UnsafeNumericCast<idx_t>(ids[pos]) - row_group_start) / STANDARD_VECTOR_SIZE;
+	auto base_id = UnsafeNumericCast<row_t>(row_group_start + vector_idx * STANDARD_VECTOR_SIZE);
+	auto max_id = base_id + UnsafeNumericCast<row_t>(STANDARD_VECTOR_SIZE);
+	for (pos++; pos < end; pos++) {
+		if (ids[pos] < base_id || ids[pos] >= max_id) {
+			break;
+		}
+	}
+	return pos;
+}
+
 void RowGroup::Update(TransactionData transaction, DuckTableEntry &table_entry, DataChunk &update_chunk, row_t *ids,
                       idx_t offset, idx_t count, const vector<PhysicalIndex> &column_ids, idx_t row_group_start) {
 #ifdef DEBUG
-	for (size_t i = offset; i < offset + count; i++) {
+	for (idx_t i = offset; i < offset + count; i++) {
 		D_ASSERT(ids[i] >= row_t(row_group_start) && ids[i] < row_t(row_group_start + this->count));
 	}
 #endif
+	const idx_t end = offset + count;
+	const idx_t first_end = NextVectorRun(ids, offset, end, row_group_start);
 	if (transaction.transaction) {
 		// mark the rows before updating them: an update conflicts with any write of a row the transaction does not see
-		auto vector_idx = (UnsafeNumericCast<idx_t>(ids[offset]) - row_group_start) / STANDARD_VECTOR_SIZE;
-		auto vector_start = row_group_start + vector_idx * STANDARD_VECTOR_SIZE;
-		WrittenRows written;
-		WriteRows(transaction, table_entry, vector_idx, vector_start, ids + offset, count,
-		          UnsafeNumericCast<row_t>(vector_start), true, written);
+		for (idx_t sub = offset, sub_end = first_end; sub < end;
+		     sub = sub_end, sub_end = sub < end ? NextVectorRun(ids, sub, end, row_group_start) : end) {
+			auto vector_idx = (UnsafeNumericCast<idx_t>(ids[sub]) - row_group_start) / STANDARD_VECTOR_SIZE;
+			auto vector_start = row_group_start + vector_idx * STANDARD_VECTOR_SIZE;
+			WrittenRows written;
+			WriteRows(transaction, table_entry, vector_idx, vector_start, ids + sub, sub_end - sub,
+			          UnsafeNumericCast<row_t>(vector_start), true, written);
+		}
 	}
 	lock_guard<mutex> update_guard(update_lock);
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		auto column = column_ids[i];
 		auto &col_data = GetColumn(column.index);
 		D_ASSERT(col_data.type.id() == update_chunk.data[i].GetType().id());
-		if (offset > 0) {
-			Vector sliced_vector(update_chunk.data[i], offset, offset + count);
-			sliced_vector.Flatten();
-			col_data.Update(transaction, table_entry, column.index, sliced_vector, ids + offset, count,
+		for (idx_t sub = offset, sub_end = first_end; sub < end;
+		     sub = sub_end, sub_end = sub < end ? NextVectorRun(ids, sub, end, row_group_start) : end) {
+			col_data.Update(transaction, table_entry, column.index, update_chunk.data[i], sub, ids + sub, sub_end - sub,
 			                row_group_start);
-		} else {
-			col_data.Update(transaction, table_entry, column.index, update_chunk.data[i], ids, count, row_group_start);
 		}
-		MergeStatistics(column.index, *col_data.GetUpdateStatistics());
+		auto update_stats = col_data.GetUpdateStatistics();
+		if (update_stats) {
+			col_data.MergeStatistics(*update_stats);
+		}
 	}
 }
 
@@ -1676,16 +1694,17 @@ void RowGroup::UpdateColumn(TransactionData transaction, DuckTableEntry &table_e
 	D_ASSERT(primary_column_idx < columns.size());
 	auto &col_data = GetColumn(primary_column_idx);
 	idx_t depth = 1;
-	if (offset > 0) {
-		Vector sliced_vector(updates.data[0], offset, offset + count);
-		sliced_vector.Flatten();
-		col_data.UpdateColumn(transaction, table_entry, column_path, sliced_vector, ids + offset, count, depth,
-		                      row_group_start);
-	} else {
-		col_data.UpdateColumn(transaction, table_entry, column_path, updates.data[0], ids, count, depth,
-		                      row_group_start);
+	const idx_t end = offset + count;
+	for (idx_t sub = offset; sub < end;) {
+		idx_t sub_end = NextVectorRun(ids, sub, end, row_group_start);
+		col_data.UpdateColumn(transaction, table_entry, column_path, updates.data[0], sub, ids + sub, sub_end - sub,
+		                      depth, row_group_start);
+		sub = sub_end;
 	}
-	MergeStatistics(primary_column_idx, *col_data.GetUpdateStatistics());
+	auto update_stats = col_data.GetUpdateStatistics();
+	if (update_stats) {
+		col_data.MergeStatistics(*update_stats);
+	}
 }
 
 unique_ptr<BaseStatistics> RowGroup::GetStatistics(idx_t column_idx) const {
@@ -1707,9 +1726,9 @@ void RowGroup::MergeStatistics(idx_t column_idx, const BaseStatistics &other) {
 	col_data.MergeStatistics(other);
 }
 
-void RowGroup::MergeIntoStatistics(idx_t column_idx, BaseStatistics &other) {
+void RowGroup::MergeIntoStatistics(idx_t column_idx, BaseStatistics &other, StatsMergeType merge_type) {
 	auto &col_data = GetColumn(column_idx);
-	col_data.MergeIntoStatistics(other);
+	col_data.MergeIntoStatistics(other, merge_type);
 }
 
 void RowGroup::MergeIntoStatistics(TableStatistics &other) {

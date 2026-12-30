@@ -377,7 +377,7 @@ void ColumnData::FetchUpdateRow(TransactionData transaction, row_t row_id, Vecto
 }
 
 bool ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                                Vector &update_vector, row_t *row_ids, idx_t update_count,
+                                Vector &update_vector, idx_t update_offset, row_t *row_ids, idx_t update_count,
                                 optional_ptr<const Vector> base_vector, idx_t row_group_start) {
 	if (!base_vector && !updates_may_exist.load(std::memory_order_acquire)) {
 		return false;
@@ -391,8 +391,8 @@ bool ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &tab
 		updates_may_exist.store(true, std::memory_order_release);
 		updates = make_uniq<UpdateSegment>(*this);
 	}
-	return updates->Update(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
-	                       row_group_start);
+	return updates->Update(transaction, table_entry, column_index, update_vector, update_offset, row_ids, update_count,
+	                       base_vector, row_group_start);
 }
 
 idx_t ColumnData::ScanVector(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
@@ -619,12 +619,12 @@ void ColumnData::MergeStatistics(const BaseStatistics &other) {
 	return stats->statistics.Merge(other);
 }
 
-void ColumnData::MergeIntoStatistics(BaseStatistics &other) {
+void ColumnData::MergeIntoStatistics(BaseStatistics &other, StatsMergeType merge_type) {
 	if (!stats) {
 		throw InternalException("ColumnData::MergeIntoStatistics called on a column without stats");
 	}
 	lock_guard<mutex> l(stats_lock);
-	return other.Merge(stats->statistics);
+	return other.Merge(stats->statistics, merge_type);
 }
 
 void ColumnAppendState::InitializeStats(const LogicalType &type) {
@@ -918,24 +918,26 @@ void ColumnData::FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result
 }
 
 void ColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                        Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
-	if (UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, nullptr,
-	                   row_group_start)) {
+                        Vector &update_vector, idx_t update_offset, row_t *row_ids, idx_t update_count,
+                        idx_t row_group_start) {
+	if (UpdateInternal(transaction, table_entry, column_index, update_vector, update_offset, row_ids, update_count,
+	                   nullptr, row_group_start)) {
 		return;
 	}
 	Vector base_vector(type, update_count);
 	FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 
-	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
-	               row_group_start);
+	UpdateInternal(transaction, table_entry, column_index, update_vector, update_offset, row_ids, update_count,
+	               &base_vector, row_group_start);
 }
 
 void ColumnData::UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry,
-                              const vector<column_t> &column_path, Vector &update_vector, row_t *row_ids,
-                              idx_t update_count, idx_t depth, idx_t row_group_start) {
+                              const vector<column_t> &column_path, Vector &update_vector, idx_t update_offset,
+                              row_t *row_ids, idx_t update_count, idx_t depth, idx_t row_group_start) {
 	// this method should only be called at the end of the path in the base column case
 	D_ASSERT(depth >= column_path.size());
-	ColumnData::Update(transaction, table_entry, column_path[0], update_vector, row_ids, update_count, row_group_start);
+	ColumnData::Update(transaction, table_entry, column_path[0], update_vector, update_offset, row_ids, update_count,
+	                   row_group_start);
 }
 
 void ColumnData::AppendTransientSegment(SegmentLock &l, optional_ptr<SuballocationBlock> transient,

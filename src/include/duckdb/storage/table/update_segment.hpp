@@ -45,7 +45,8 @@ public:
 	void FetchRange(TransactionData transaction, idx_t start_row, idx_t count, Vector &result, idx_t result_offset = 0);
 	//! Returns false without modifying state if base_data is null and the target vector has no update node yet.
 	bool Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index, Vector &update,
-	            row_t *ids, idx_t count, optional_ptr<const Vector> base_data, idx_t row_group_start);
+	            idx_t update_offset, row_t *ids, idx_t count, optional_ptr<const Vector> base_data,
+	            idx_t row_group_start);
 	void FetchRows(TransactionData transaction, const idx_t *offsets, const SelectionVector &sel, idx_t count,
 	               Vector &result, idx_t result_offset);
 
@@ -71,8 +72,8 @@ private:
 	idx_t type_size;
 
 public:
-	typedef void (*merge_update_function_t)(UpdateInfo &info, UnifiedVectorFormat &update, row_t *ids, idx_t count,
-	                                        const SelectionVector &sel, idx_t vector_offset);
+	typedef void (*merge_update_function_t)(UpdateInfo &info, UnifiedVectorFormat &update, idx_t update_offset,
+	                                        row_t *ids, idx_t count, const SelectionVector &sel, idx_t vector_offset);
 	typedef void (*save_undo_function_t)(UpdateInfo &source, UpdateInfo &root, row_t *ids, idx_t count,
 	                                     const SelectionVector &sel, idx_t vector_offset, UpdateInfo &target);
 	typedef void (*rollback_update_function_t)(UpdateInfo &root, UpdateInfo &rollback_info);
@@ -84,9 +85,10 @@ public:
 	                                      const SelectionVector &sel, idx_t fetch_offset, idx_t count,
 	                                      idx_t vector_offset, Vector &result, idx_t result_offset);
 	typedef idx_t (*statistics_update_function_t)(UpdateSegment *segment, SegmentStatistics &stats,
-	                                              UnifiedVectorFormat &update, idx_t count, SelectionVector &sel);
-	typedef idx_t (*get_effective_updates_t)(UnifiedVectorFormat &update_format, idx_t count, SelectionVector &sel,
-	                                         const Vector &base_data);
+	                                              UnifiedVectorFormat &update, idx_t update_offset, idx_t count,
+	                                              SelectionVector &sel);
+	typedef idx_t (*get_effective_updates_t)(UnifiedVectorFormat &update_format, idx_t update_offset, idx_t count,
+	                                         SelectionVector &sel, const Vector &base_data);
 
 private:
 	merge_update_function_t merge_update_function;
