@@ -83,7 +83,7 @@ public:
 	atomic<idx_t> retained_arena_size {0};
 	//! Arena bytes of all sinking threads
 	atomic<idx_t> total_arena_size {0};
-	//! Next arena block size of all sinking threads
+	//! Next arena growth of all sinking threads, each the largest of a block, its last growth and a doubling
 	atomic<idx_t> total_arena_step {0};
 	//! Row and pointer table bytes of all sinking threads
 	atomic<idx_t> total_row_size {0};
@@ -166,7 +166,7 @@ public:
 	idx_t size_after_abandon = 0;
 	//! This thread's arena bytes counted in total_arena_size
 	idx_t counted_arena_size = 0;
-	//! This thread's next arena block size counted in total_arena_step
+	//! This thread's next arena growth counted in total_arena_step
 	idx_t counted_arena_step = 0;
 	//! This thread's row and pointer table bytes counted in total_row_size
 	idx_t counted_row_size = 0;
