@@ -1,0 +1,63 @@
+# name: test/sql/storage/corrupt/row_group_count_mismatch_variant.test
+# description: A checkpoint that merges a corrupted VARIANT column's statistics must not invalidate the database
+# group: [corrupt]
+
+require vector_size 2048
+
+# VARIANT columns merge their statistics at every checkpoint, which must not load a corrupted column
+
+# UPDATE + CHECKPOINT after a scan reported the corruption
+unzip data/storage/corrupt/row_group_count_mismatch_variant.db.gz {TEST_DIR}/variant_scanned.db
+
+statement ok
+ATTACH '{TEST_DIR}/variant_scanned.db' AS v1;
+
+statement error
+SELECT a FROM v1.t;
+----
+did not match count of row group 201
+
+statement ok
+UPDATE v1.t SET b = b + 1 WHERE b = 10;
+
+statement ok
+CHECKPOINT v1;
+
+query II
+SELECT count(*), sum(b) FROM v1.t;
+----
+201	20101
+
+# the corruption is still reported after the checkpoint
+statement error
+SELECT a FROM v1.t;
+----
+did not match count of row group 201
+
+statement ok
+DETACH v1;
+
+# UPDATE + CHECKPOINT without a prior scan
+unzip data/storage/corrupt/row_group_count_mismatch_variant.db.gz {TEST_DIR}/variant_unscanned.db
+
+statement ok
+ATTACH '{TEST_DIR}/variant_unscanned.db' AS v2;
+
+statement ok
+UPDATE v2.t SET b = b + 1 WHERE b = 10;
+
+statement ok
+CHECKPOINT v2;
+
+query II
+SELECT count(*), sum(b) FROM v2.t;
+----
+201	20101
+
+statement error
+SELECT a FROM v2.t;
+----
+did not match count of row group 201
+
+statement ok
+DETACH v2;

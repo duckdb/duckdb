@@ -1721,6 +1721,18 @@ void RowGroup::MergeIntoStatistics(idx_t column_idx, BaseStatistics &other) {
 	col_data.MergeIntoStatistics(other);
 }
 
+void RowGroup::MergeColumnIntoStatistics(idx_t column_idx, BaseStatistics &other) const {
+	if (!ColumnIsLoaded(column_idx)) {
+		lock_guard<mutex> l(row_group_lock);
+		if (!columns[column_idx]) {
+			// merging statistics needs only the column's metadata, so the row count is not checked
+			DeserializeColumn(column_idx)->MergeIntoStatistics(other);
+			return;
+		}
+	}
+	GetColumn(column_idx).MergeIntoStatistics(other);
+}
+
 void RowGroup::MergeIntoStatistics(TableStatistics &other) {
 	auto stats_lock = other.GetLock();
 	for (idx_t i = 0; i < columns.size(); i++) {
@@ -2106,7 +2118,7 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 				writer.SetHasUnloadedColumn(column_idx);
 				continue;
 			}
-			GetColumn(column_idx).MergeIntoStatistics(global_stats.GetStats(*lock, column_idx).Statistics());
+			MergeColumnIntoStatistics(column_idx, global_stats.GetStats(*lock, column_idx).Statistics());
 		}
 		return row_group_pointer;
 	}
@@ -2124,7 +2136,7 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 					writer.SetHasUnloadedColumn(column_idx);
 					continue;
 				}
-				GetColumn(column_idx).MergeIntoStatistics(global_stats.GetStats(*lock, column_idx).Statistics());
+				MergeColumnIntoStatistics(column_idx, global_stats.GetStats(*lock, column_idx).Statistics());
 			} else {
 				global_stats.GetStats(*lock, column_idx).Statistics().Merge(write_data.statistics[column_idx]);
 			}
