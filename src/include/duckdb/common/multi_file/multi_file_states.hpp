@@ -95,6 +95,8 @@ struct MultiFileBindData : public TableFunctionData {
 	//! Bound file descriptions, retained independently of consumable readers.
 	//! Contains the first file or all files opened for schema discovery.
 	vector<shared_ptr<BaseUnionData>> union_readers;
+	//! Whether an input file can only be read once, such as a pipe. Re-binding cannot reproduce such a scan
+	bool has_pipe_input = false;
 
 	void Initialize(shared_ptr<BaseFileReader> reader) {
 		initial_reader = std::move(reader);
@@ -106,10 +108,15 @@ struct MultiFileBindData : public TableFunctionData {
 		return false;
 	}
 
-	//! The bind is derived from its call: re-binding re-expands the file list, which a cached statement must not
-	//! do, but a plan that is deserialized right after it was planned may
+	//! The bind is derived from its call, so a plan that is deserialized right after it was planned can be
+	//! restored by re-binding. A consumed pipe cannot be read again, and a cached statement must not
+	//! re-expand the file list either
 	bool SupportSerializationByRebind() const override {
-		return true;
+		return !has_pipe_input;
+	}
+
+	bool SupportSerialization() const override {
+		return !has_pipe_input;
 	}
 
 	unique_ptr<FunctionData> Copy() const override;

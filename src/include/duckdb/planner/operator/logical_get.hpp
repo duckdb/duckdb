@@ -131,6 +131,9 @@ public:
 		if (!function.verify_serialization) {
 			return false;
 		}
+		if (bind_data && !bind_data->SupportSerialization()) {
+			return false;
+		}
 		if (function.HasSerializationCallbacks()) {
 			return true;
 		}
@@ -140,7 +143,7 @@ public:
 	//! Whether VerifyPlan can round-trip this scan before optimization. The bind data then holds only what the
 	//! call produced, so a scan that cannot serialize its bind data can still be restored by re-binding its call.
 	//! Optimizer passes prune file lists and push expressions into the bind data without a serialized trace,
-	//! which re-binding would lose - an optimized plan checks SupportSerialization instead
+	//! which re-binding would lose, so an optimized plan checks SupportSerialization instead
 	bool SupportSerializationByRebind() const {
 		if (SupportSerialization()) {
 			return true;

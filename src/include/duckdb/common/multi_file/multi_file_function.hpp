@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/enum_util.hpp"
@@ -134,6 +135,18 @@ public:
 
 	static bool IsEmptyResult(const MultiFileBindData &bind_data) {
 		return bind_data.file_options.allow_empty && bind_data.file_list->IsEmpty();
+	}
+
+	//! Whether one of the given inputs is a pipe, which can only be read once. The paths must have passed
+	//! the access checks that creating a file list from them performs
+	static bool HasPipeInput(ClientContext &context, const vector<string> &paths) {
+		auto &fs = FileSystem::GetFileSystem(context);
+		for (auto &path : paths) {
+			if (fs.IsPipe(path)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	static unique_ptr<FunctionData> MultiFileBindInternal(ClientContext &context,
@@ -284,7 +297,15 @@ public:
 			}
 		}
 
-		auto file_list = multi_file_reader->CreateFileList(context, input.inputs[0], glob_input);
+		auto input_files = multi_file_reader->ParseFileList(input.inputs[0]);
+		vector<string> input_paths;
+		input_paths.reserve(input_files.size());
+		for (auto &file : input_files) {
+			input_paths.push_back(file.path);
+		}
+		auto file_list = multi_file_reader->CreateFileList(context, std::move(input_files), glob_input);
+		// checked only now, creating the file list verified that the paths may be accessed
+		const bool has_pipe_input = HasPipeInput(context, input_paths);
 
 		interface->InitializeInterface(context, *multi_file_reader, *file_list);
 
@@ -299,8 +320,10 @@ public:
 			}
 			throw NotImplementedException("Unimplemented option %s", kv.first);
 		}
-		return MultiFileBindInternal(context, std::move(multi_file_reader), std::move(file_list), return_types, names,
-		                             std::move(file_options), std::move(options), std::move(interface));
+		auto result = MultiFileBindInternal(context, std::move(multi_file_reader), std::move(file_list), return_types,
+		                                    names, std::move(file_options), std::move(options), std::move(interface));
+		result->Cast<MultiFileBindData>().has_pipe_input = has_pipe_input;
+		return result;
 	}
 
 	static unique_ptr<FunctionData> MultiFileBindCopy(ClientContext &context, CopyFromFunctionBindInput &input,
@@ -339,8 +362,12 @@ public:
 		}
 		interface->FinalizeCopyBind(context, *options, expected_names, expected_types);
 
-		return MultiFileBindInternal(context, std::move(multi_file_reader), std::move(file_list), expected_types,
-		                             expected_names, std::move(file_options), std::move(options), std::move(interface));
+		auto result =
+		    MultiFileBindInternal(context, std::move(multi_file_reader), std::move(file_list), expected_types,
+		                          expected_names, std::move(file_options), std::move(options), std::move(interface));
+		result->Cast<MultiFileBindData>().has_pipe_input =
+		    FileSystem::GetFileSystem(context).IsPipe(input.info.file_path);
+		return result;
 	}
 
 	static unique_ptr<MultiFileList> MultiFileFilterPushdown(ClientContext &context, const MultiFileBindData &data,

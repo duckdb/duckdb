@@ -200,6 +200,22 @@ class TestReadFromStdin(object):
         result = test.run_raw(input_data)
         result.check_stdout('100,true')
 
+    def test_read_stdin_csv_cte_reused(self, shell):
+        # the twice-referenced CTE must stay materialized, inlining it would read the pipe twice
+        test = (
+            ShellTest(shell)
+            .add_argument(
+                '-csv',
+                '-c',
+                """
+                WITH source AS (SELECT * FROM read_csv('/dev/stdin', header=false))
+                SELECT count(*), sum(column0)
+                FROM (SELECT * FROM source UNION ALL SELECT * FROM source) LIMIT 10;
+                """
+            )
+        )
+        result = test.run_raw('1\n2\n')
+        result.check_stdout('4,6')
 
     def test_read_stdin_ndjson(self, shell, json_extension):
         test = (

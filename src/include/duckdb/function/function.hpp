@@ -89,6 +89,9 @@ public:
 	//! Lets a plan be verified through a serialization round trip right after planning even when the bind data
 	//! cannot be serialized and the bound statement cannot be cached
 	DUCKDB_API virtual bool SupportSerializationByRebind() const;
+	//! Whether a scan over this bind data can be written to a serialized plan. Bind data that consumed an input
+	//! that cannot be read again, such as a pipe, must not be serialized, since deserialization re-binds the call
+	DUCKDB_API virtual bool SupportSerialization() const;
 
 	template <class TARGET>
 	TARGET &Cast() {
