@@ -446,6 +446,11 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// A comment character the user gave marks real comments, so they do not make a quoted candidate less likely
 	const bool comment_set_by_user = options.dialect_options.state_machine_options.comment.IsSetByUser();
 
+	// With the columns given, the quotes also decide between candidates that all guess a comment
+	const bool comment_guessed_by_all =
+	    set_columns.IsSet() && !successful_candidates.empty() &&
+	    successful_candidates.front()->GetStateMachine().state_machine_options.comment != '\0';
+
 	// For our columns to match, we either don't have them manually set, or they match in value with the sniffed value
 	const bool columns_match_set =
 	    num_cols == set_columns.Size() ||
@@ -461,7 +466,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// - There's more than one column and less padding is required.
 	if (columns_match_set && (rows_consistent || (set_columns.IsSet() && ignore_errors)) &&
 	    (single_column_before || ((more_values || more_columns) && !require_more_padding) ||
-	     (more_than_one_column && require_less_padding) || (quoted && (comment_rows == 0 || comment_set_by_user))) &&
+	     (more_than_one_column && require_less_padding) ||
+	     (quoted && (comment_rows == 0 || comment_set_by_user || comment_guessed_by_all))) &&
 	    !invalid_padding && comments_are_acceptable) {
 		if (!successful_candidates.empty() && set_columns.IsSet() && max_columns_found == set_columns.Size() &&
 		    consistent_rows <= stats.best_consistent_rows) {

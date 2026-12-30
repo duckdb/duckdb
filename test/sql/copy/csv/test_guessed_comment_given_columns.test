@@ -159,3 +159,42 @@ FROM read_csv('{TEST_DIR}/guessed_comment_types.csv', header = false, columns = 
 1	2024-01-13	true
 #2	2024-01-14	true
 3	2024-01-15	false
+
+# a dialect with quotes also wins when the comment is guessed
+statement ok
+CREATE TABLE stock(name VARCHAR, amount INTEGER);
+
+foreach lines '#_note','"pen",1','ink,2' '"pen",1','#_note','ink,2' '"pen",1','ink,2','#_note'
+
+statement ok
+COPY (SELECT unnest([{lines}])) TO '{TEST_DIR}/guessed_comment_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY stock FROM '{TEST_DIR}/guessed_comment_quotes.csv' (HEADER false);
+
+query II
+FROM stock;
+----
+pen	1
+ink	2
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_quotes.csv', header = false, columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, ignore_errors = true);
+----
+pen	1
+ink	2
+
+statement ok
+TRUNCATE stock;
+
+endloop
+
+# the line with the comment is no row of these columns and leaves its quote open
+statement ok
+COPY (SELECT unnest(['1,"pen"', '#2,"ink', '3,"pad"'])) TO '{TEST_DIR}/guessed_comment_open_quote.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_open_quote.csv', header = false, columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
+----
+1	pen
+3	pad
