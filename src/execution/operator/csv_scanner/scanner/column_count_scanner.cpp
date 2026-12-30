@@ -45,6 +45,27 @@ idx_t ColumnCountResult::GetMostFrequentColumnCount() const {
 	return column_count;
 }
 
+bool ColumnCountResult::OnlyComments() const {
+	return !error && result_position == result_size &&
+	       std::all_of(column_counts.begin(), column_counts.end(),
+	                   [](const ColumnCount &row) { return row.is_comment; });
+}
+
+bool ColumnCountResult::HasLeadingComments() const {
+	return !error && result_position > 0 && column_counts[0].is_comment;
+}
+
+idx_t ColumnCountResult::RemoveLeadingComments() {
+	idx_t comments = 0;
+	while (comments < result_position && column_counts[comments].is_comment) {
+		comments++;
+	}
+	column_counts.erase(column_counts.begin(), column_counts.begin() + NumericCast<int64_t>(comments));
+	column_counts.resize(result_size);
+	result_position -= comments;
+	return comments;
+}
+
 bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 	const LinePosition cur_position(result.cur_buffer_idx, buffer_pos + 1, result.current_buffer_size);
 	if (cur_position - result.last_position > result.state_machine.options.maximum_line_size.GetValue() &&
@@ -171,6 +192,12 @@ ColumnCountResult &ColumnCountScanner::ParseChunk() {
 
 ColumnCountResult &ColumnCountScanner::GetResult() {
 	return result;
+}
+
+idx_t ColumnCountScanner::ReadPastComments() {
+	const idx_t comments = result.RemoveLeadingComments();
+	ParseChunkInternal(result);
+	return comments;
 }
 
 void ColumnCountScanner::Initialize() {

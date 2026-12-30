@@ -75,6 +75,14 @@ public:
 	//! Returns the column count
 	idx_t GetMostFrequentColumnCount() const;
 
+	//! If this is a full chunk of comment lines
+	bool OnlyComments() const;
+
+	//! If comments stand in front of the first row
+	bool HasLeadingComments() const;
+	//! Removes the comments in front of the first row and returns their number
+	idx_t RemoveLeadingComments();
+
 	inline void InternalAddRow();
 };
 
@@ -88,6 +96,9 @@ public:
 	ColumnCountResult &ParseChunk() override;
 
 	ColumnCountResult &GetResult() override;
+
+	//! Reads more rows in place of the comments in front of the first row and returns the number of these comments
+	idx_t ReadPastComments();
 
 	unique_ptr<StringValueScanner> UpgradeToStringValueScanner();
 

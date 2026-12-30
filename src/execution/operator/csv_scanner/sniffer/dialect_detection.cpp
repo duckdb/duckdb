@@ -188,18 +188,19 @@ void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountSc
 }
 
 // Returns true if a comment is acceptable
-bool AreCommentsAcceptable(const ColumnCountResult &result, idx_t num_cols, const CSVReaderOptions &options) {
+bool AreCommentsAcceptable(const ColumnCountResult &result, idx_t num_cols, idx_t skipped_comments,
+                           const CSVReaderOptions &options) {
 	if (options.dialect_options.state_machine_options.comment.IsSetByUser()) {
 		return true;
 	}
 	// For a comment to be acceptable, we want 3/5th's the majority of unmatched in the columns
 	constexpr double min_majority = 0.6;
 	// detected comments are all lines that started with a comment character.
-	double detected_comments = 0;
+	double detected_comments = static_cast<double>(skipped_comments);
 	// If at least one comment is a full line comment
-	bool has_full_line_comment = false;
+	bool has_full_line_comment = skipped_comments > 0 && num_cols != 1;
 	// valid comments are all lines where the number of columns does not fit our expected number of columns.
-	double valid_comments = 0;
+	double valid_comments = has_full_line_comment ? detected_comments : 0;
 	for (idx_t i = 0; i < result.result_position; i++) {
 		if (result.column_counts[i].is_comment || result.column_counts[i].is_mid_comment) {
 			detected_comments++;
@@ -292,6 +293,20 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
                                          vector<unique_ptr<ColumnCountScanner>> &successful_candidates) {
 	// The sniffed_column_counts variable keeps track of the number of columns found for each row
 	auto &sniffed_column_counts = scanner->ParseChunk();
+	// A comment character the user gave marks real comments
+	const bool comment_set_by_user = options.dialect_options.state_machine_options.comment.IsSetByUser();
+	// A guessed one is only looked for in the sample, and only given columns need a row to be checked
+	const idx_t guessed_chunks = set_columns.IsSet() ? options.sample_size_chunks : 1;
+	// Comments in front of the first row have no columns to check, the rows behind them take their place
+	const bool read_past_comments = set_columns.IsSet() || sniffed_column_counts.OnlyComments();
+	idx_t skipped_comments = 0;
+	for (idx_t chunk = 1; sniffed_column_counts.HasLeadingComments() && !scanner->FinishedFile(); chunk++) {
+		if (!read_past_comments || (!comment_set_by_user && chunk >= guessed_chunks)) {
+			break;
+		}
+		skipped_comments += scanner->ReadPastComments();
+	}
+	const idx_t rows_sniffed = skipped_comments + sniffed_column_counts.result_position;
 	idx_t dirty_notes = 0;
 	idx_t dirty_notes_minus_comments = 0;
 	idx_t empty_lines = 0;
@@ -325,7 +340,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		num_cols = sniffed_column_counts.GetMostFrequentColumnCount();
 	}
 	idx_t padding_count = 0;
-	idx_t comment_rows = 0;
+	idx_t comment_rows = skipped_comments;
 	idx_t ignored_rows = 0;
 	const bool allow_padding = options.null_padding.GetValue();
 	bool first_valid = false;
@@ -366,12 +381,12 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			// all rows up to this point will need padding
 			if (!first_valid) {
 				first_valid = true;
-				sniffed_column_counts.state_machine.dialect_options.rows_until_header = row;
+				sniffed_column_counts.state_machine.dialect_options.rows_until_header = skipped_comments + row;
 			}
 			padding_count = 0;
 			// we use the maximum number of num_cols that we find
 			num_cols = sniffed_column_counts[row].number_of_columns;
-			dirty_notes = row + sniffed_column_counts[row].empty_lines;
+			dirty_notes = skipped_comments + row + sniffed_column_counts[row].empty_lines;
 			empty_lines = sniffed_column_counts[row].empty_lines;
 			dirty_notes_minus_comments = dirty_notes - comment_rows;
 			header_idx = row;
@@ -379,8 +394,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		} else if (sniffed_column_counts[row].number_of_columns == num_cols || (use_most_frequent_columns)) {
 			if (!first_valid) {
 				first_valid = true;
-				sniffed_column_counts.state_machine.dialect_options.rows_until_header = row;
-				dirty_notes = row + sniffed_column_counts[row].empty_lines;
+				sniffed_column_counts.state_machine.dialect_options.rows_until_header = skipped_comments + row;
+				dirty_notes = skipped_comments + row + sniffed_column_counts[row].empty_lines;
 				empty_lines = sniffed_column_counts[row].empty_lines;
 				dirty_notes_minus_comments = dirty_notes - comment_rows;
 				num_cols = sniffed_column_counts[row].number_of_columns;
@@ -422,7 +437,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	const bool rows_consistent = consistent_rows +
 	                                 (dirty_notes_minus_comments - options.dialect_options.skip_rows.GetValue()) +
 	                                 comment_rows - empty_lines ==
-	                             sniffed_column_counts.result_position - options.dialect_options.skip_rows.GetValue();
+	                             rows_sniffed - options.dialect_options.skip_rows.GetValue();
 	// If there are more than one consistent row.
 	const bool more_than_one_row = consistent_rows > 1;
 
@@ -437,14 +452,12 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// If padding happened but it is not allowed.
 	const bool invalid_padding = !allow_padding && padding_count > 0;
 
-	const bool comments_are_acceptable = AreCommentsAcceptable(sniffed_column_counts, num_cols, options);
+	const bool comments_are_acceptable =
+	    AreCommentsAcceptable(sniffed_column_counts, num_cols, skipped_comments, options);
 
 	const bool quoted =
 	    scanner->ever_quoted &&
 	    sniffed_column_counts.state_machine.dialect_options.state_machine_options.quote.GetValue() != '\0';
-
-	// A comment character the user gave marks real comments, so they do not make a quoted candidate less likely
-	const bool comment_set_by_user = options.dialect_options.state_machine_options.comment.IsSetByUser();
 
 	// With the columns given, the quotes also decide between candidates that all guess a comment
 	const bool comment_guessed_by_all =
@@ -505,7 +518,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 						sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 					}
 					sniffing_state_machine.dialect_options.num_cols = num_cols;
-					lines_sniffed = sniffed_column_counts.result_position;
+					lines_sniffed = rows_sniffed;
 					successful_candidates.emplace_back(std::move(scanner));
 					max_columns_found = num_cols;
 					return;
@@ -556,7 +569,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		}
 		successful_candidates.clear();
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
-		lines_sniffed = sniffed_column_counts.result_position;
+		lines_sniffed = rows_sniffed;
 		successful_candidates.emplace_back(std::move(scanner));
 		return;
 	}
@@ -578,7 +591,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
 		}
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
-		lines_sniffed = sniffed_column_counts.result_position;
+		lines_sniffed = rows_sniffed;
 		successful_candidates.emplace_back(std::move(scanner));
 	}
 }
