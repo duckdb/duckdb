@@ -1,0 +1,117 @@
+# name: test/sql/join/asof/test_asof_join_prepared_reset.test
+# description: Reset PhysicalAsOfJoin state across repeated executions of a prepared statement after a failed LHS
+# group: [asof]
+
+statement ok
+SET asof_loop_join_threshold=0;
+
+# Mismatched LHS/RHS schemas (HashedSort)
+statement ok
+PREPARE p_mismatch AS
+SELECT count(*), sum(r.v)
+FROM (
+	SELECT i % 5 AS k, CASE WHEN $1 = 1 AND i = 50 THEN error('lhs error')::BIGINT ELSE i END AS t
+	FROM range(100) t(i)
+) l
+ASOF JOIN (
+	SELECT i % 5 AS k, i AS t, i * 10 AS v
+	FROM range(100) t(i)
+) r
+ON l.k = r.k AND l.t >= r.t;
+
+statement error
+EXECUTE p_mismatch(1);
+----
+lhs error
+
+query II
+EXECUTE p_mismatch(2);
+----
+100	49500
+
+query II
+EXECUTE p_mismatch(2);
+----
+100	49500
+
+# Identical LHS/RHS schemas (HashedSort)
+statement ok
+PREPARE p_same_schema AS
+SELECT count(*), sum(l.t), sum(r.t)
+FROM (
+	SELECT i % 5 AS k, CASE WHEN $1 = 1 AND i = 50 THEN error('lhs error')::BIGINT ELSE i + 100 END AS t
+	FROM range(100) t(i)
+) l
+ASOF JOIN (
+	SELECT i % 5 AS k, i AS t
+	FROM range(100) t(i)
+) r
+ON l.k = r.k AND l.t >= r.t;
+
+statement error
+EXECUTE p_same_schema(1);
+----
+lhs error
+
+query III
+EXECUTE p_same_schema(2);
+----
+100	14950	9700
+
+# No equality condition (FullSort)
+statement ok
+PREPARE p_no_eq AS
+SELECT count(*), sum(r.v)
+FROM (
+	SELECT CASE WHEN $1 = 1 AND i = 50 THEN error('lhs error')::BIGINT ELSE i END AS t
+	FROM range(100) t(i)
+) l
+ASOF JOIN (
+	SELECT i AS t, i * 10 AS v
+	FROM range(100) t(i)
+) r
+ON l.t >= r.t;
+
+statement error
+EXECUTE p_no_eq(1);
+----
+lhs error
+
+query II
+EXECUTE p_no_eq(2);
+----
+100	49500
+
+# ASOF LEFT JOIN across repeated failure -> recovery cycles
+statement ok
+PREPARE p_left AS
+SELECT count(*), count(r.t), sum(r.t)
+FROM (
+	SELECT i % 5 AS k, CASE WHEN $1 = 1 AND i = 50 THEN error('lhs error')::BIGINT ELSE i END AS t
+	FROM range(100) t(i)
+) l
+ASOF LEFT JOIN (
+	SELECT i % 5 AS k, i AS t
+	FROM range(50, 100) t(i)
+) r
+ON l.k = r.k AND l.t >= r.t;
+
+statement error
+EXECUTE p_left(1);
+----
+lhs error
+
+query III
+EXECUTE p_left(2);
+----
+100	50	3725
+
+statement error
+EXECUTE p_left(1);
+----
+lhs error
+
+query III
+EXECUTE p_left(2);
+----
+100	50	3725
