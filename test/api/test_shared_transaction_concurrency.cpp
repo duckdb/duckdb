@@ -144,21 +144,18 @@ TEST_CASE("Concurrent reads run alongside writes on a shared transaction", "[api
 	auto &con1 = shared[0];
 
 	SECTION("inserts of strings") {
-		auto path = TestCreatePath("shared_concurrent_insert.db");
-		DeleteDatabase(path);
-		REQUIRE_NO_FAIL(con1.Query("ATTACH " + Value(path).ToSQLString() + " AS inserts (ROW_GROUP_SIZE 2048)"));
-		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE inserts.s(a BIGINT, b VARCHAR)"));
+		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT, b VARCHAR)"));
 		shared.Share();
-		WriterWithReaders(shared[0], {"INSERT INTO inserts.s SELECT i, 'value' || i FROM range(3000) t(i)"}, 30,
+		WriterWithReaders(shared[0], {"INSERT INTO s SELECT i, 'value' || i FROM range(3000) t(i)"}, 30,
 		                  {&shared[1], &shared[2]},
-		                  {"SELECT count(*), max(b) FROM inserts.s", "SELECT * FROM s WHERE a = 5 LIMIT 3",
+		                  {"SELECT count(*), max(b) FROM s", "SELECT * FROM s WHERE a = 5 LIMIT 3",
 		                   "SELECT b FROM s ORDER BY a DESC LIMIT 5"},
 		                  log);
 		INFO(log.ToString());
 		REQUIRE(log.Empty());
-		REQUIRE(Scalar(shared[1], "SELECT count(*) FROM inserts.s") == 90000);
+		REQUIRE(Scalar(shared[1], "SELECT count(*) FROM s") == 90000);
 		shared.Commit();
-		REQUIRE(Scalar(con1, "SELECT count(*) FROM inserts.s") == 90000);
+		REQUIRE(Scalar(con1, "SELECT count(*) FROM s") == 90000);
 	}
 	SECTION("updates") {
 		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s AS SELECT i a, 'v' || i b FROM range(50000) t(i)"));
@@ -302,11 +299,14 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 	auto &con1 = shared[0];
 
 	SECTION("inserts of strings") {
-		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT, b VARCHAR)"));
+		auto path = TestCreatePath("shared_concurrent_insert.db");
+		DeleteDatabase(path);
+		REQUIRE_NO_FAIL(con1.Query("ATTACH " + Value(path).ToSQLString() + " AS inserts (ROW_GROUP_SIZE 2048)"));
+		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE inserts.s(a BIGINT, b VARCHAR)"));
 		shared.Share();
 		auto insert = [&](Connection &con) {
 			for (idx_t i = 0; i < 6; i++) {
-				Exec(con, "INSERT INTO s SELECT i, 'y' || i FROM range(3072) t(i)", log);
+				Exec(con, "INSERT INTO inserts.s SELECT i, 'y' || i FROM range(3072) t(i)", log);
 			}
 		};
 		thread t0([&]() { insert(shared[0]); });
@@ -317,10 +317,10 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 		t2.join();
 		INFO(log.ToString());
 		REQUIRE(log.Empty());
-		REQUIRE(Scalar(shared[0], "SELECT count(*) FROM s") == 3 * 6 * 3072);
-		REQUIRE(Scalar(shared[0], "SELECT count(DISTINCT b) FROM s") == 3072);
+		REQUIRE(Scalar(shared[0], "SELECT count(*) FROM inserts.s") == 3 * 6 * 3072);
+		REQUIRE(Scalar(shared[0], "SELECT count(DISTINCT b) FROM inserts.s") == 3072);
 		shared.Commit();
-		REQUIRE(Scalar(con1, "SELECT count(*) FROM s") == 3 * 6 * 3072);
+		REQUIRE(Scalar(con1, "SELECT count(*) FROM inserts.s") == 3 * 6 * 3072);
 	}
 	SECTION("writers of different tables") {
 		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE t1(a BIGINT, b VARCHAR)"));
