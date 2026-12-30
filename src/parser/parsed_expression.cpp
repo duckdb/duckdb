@@ -1,4 +1,5 @@
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/common/types/hash.hpp"

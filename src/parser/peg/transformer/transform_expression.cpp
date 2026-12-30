@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"

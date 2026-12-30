@@ -1,4 +1,5 @@
 #include "duckdb/storage/statistics/variant_stats.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
 #include "duckdb/storage/statistics/array_stats.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"

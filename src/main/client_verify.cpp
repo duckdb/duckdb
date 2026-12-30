@@ -1,4 +1,5 @@
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/main/query_result.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/main/database.hpp"

@@ -1,4 +1,5 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 
 #include "duckdb/execution/chunk_hasher.hpp"
