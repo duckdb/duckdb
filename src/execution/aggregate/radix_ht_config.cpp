@@ -17,8 +17,9 @@ RadixHTConfig::RadixHTConfig(RadixHTGlobalSinkState &sink_p)
 
 void RadixHTConfig::ConfigureInitialWorkers() {
 	// One worker does not repartition while sinking unless it spills, so start with enough partitions for all threads.
-	initial_sink_radix_bits =
-	    MinValue(InitialSinkRadixBits(sink.number_of_threads) + REPARTITION_RADIX_BITS, maximum_sink_radix_bits);
+	// Never reduce the initial partition count when the memory-based maximum is smaller.
+	initial_sink_radix_bits = MaxValue(
+	    initial_sink_radix_bits, MinValue(initial_sink_radix_bits + REPARTITION_RADIX_BITS, maximum_sink_radix_bits));
 	sink_radix_bits = initial_sink_radix_bits;
 	maximum_sink_radix_bits = initial_sink_radix_bits;
 }
@@ -189,7 +190,12 @@ idx_t RadixHTConfig::ExternalRadixBits(const bool dynamic) const {
 	// However, we can't go to, e.g., 256 partitions when we have 8 threads and 200 MiB of memory
 	// Because we'll have too many pages in memory to do the partitioning in the first place
 
-	const auto reservation = sink.temporary_memory_state->GetReservation();
+	auto reservation = sink.temporary_memory_state->GetReservation();
+	if (sink.sink_worker_count < sink.number_of_threads) {
+		// Match the configured-thread accounting for partition buffers.
+		const auto minimum_reservation = sink.temporary_memory_state->GetMinimumReservation() * sink.number_of_threads;
+		reservation = MaxValue(reservation, MinValue(minimum_reservation, sink.memory_limit));
+	}
 	// An unspillable arena cannot fund a larger partitioning working set.
 	const auto use_reservation = dynamic && (sink.spill_plan || reservation <= sink.memory_limit);
 	const auto gross_limit = use_reservation ? reservation : sink.memory_limit / 2;

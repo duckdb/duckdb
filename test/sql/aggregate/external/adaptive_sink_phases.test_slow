@@ -120,6 +120,9 @@ FROM (
 statement ok
 DROP TABLE growth_input;
 
+statement ok
+SET threads=3;
+
 # A unique prefix causes lookup skipping, then a small recurring domain allows recovery.
 # Check every group's aggregates against the arithmetic progression of its input rows.
 query I
