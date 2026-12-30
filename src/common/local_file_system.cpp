@@ -339,7 +339,13 @@ static void TryAcquireFileLock(BaseFileSystem &fs, int fd, const string &path, F
 		return;
 	}
 	// only attempt locking on regular files (not FIFOs/sockets)
-	auto file_type = StatsInternal(fd, path).file_type;
+	FileType file_type;
+	try {
+		file_type = StatsInternal(fd, path).file_type;
+	} catch (...) {
+		close(fd);
+		throw;
+	}
 	if (file_type == FileType::FILE_TYPE_FIFO || file_type == FileType::FILE_TYPE_SOCKET) {
 		return;
 	}
@@ -1257,6 +1263,16 @@ public:
 	};
 };
 
+struct RestartManagerSession {
+	explicit RestartManagerSession(DWORD handle) : handle(handle) {
+	}
+	~RestartManagerSession() {
+		RmEndSession(handle);
+	}
+
+	DWORD handle;
+};
+
 static string AdditionalLockInfo(const std::wstring path) {
 	// try to find out if another process is holding the lock
 
@@ -1270,6 +1286,9 @@ static string AdditionalLockInfo(const std::wstring path) {
 	if (status != ERROR_SUCCESS) {
 		return string();
 	}
+
+	// ends the session on every return, the number of sessions of a user is limited
+	RestartManagerSession session_guard(session);
 
 	PCWSTR path_ptr = path.c_str();
 	status = RmRegisterResources(session, 1, &path_ptr, 0, NULL, 0, NULL);
@@ -1314,7 +1333,6 @@ static string AdditionalLockInfo(const std::wstring path) {
 		conflict_string += StringUtil::Format("\n%s (PID %d)", process_name, pid);
 	}
 
-	RmEndSession(session);
 	if (conflict_string.empty()) {
 		return string();
 	}
@@ -1662,10 +1680,11 @@ bool LocalFileSystem::ListFilesExtended(Context &context, const string &director
 	if (hDir == INVALID_HANDLE_VALUE) {
 		return false;
 	}
+	// the callback can throw
+	unique_ptr<void, decltype(&CloseHandle)> dir_handle(hDir, CloseHandle);
 
 	DWORD volume_serial_number = 0;
 	if (!GetVolumeInformationByHandleW(hDir, NULL, 0, &volume_serial_number, NULL, NULL, NULL, 0)) {
-		CloseHandle(hDir);
 		throw IOException("Failed to get volume serial number from directory \"%s\": %s", directory,
 		                  GetLastErrorAsString());
 	}
@@ -1676,7 +1695,6 @@ bool LocalFileSystem::ListFilesExtended(Context &context, const string &director
 	FILE_INFO_BY_HANDLE_CLASS info_class = FileIdBothDirectoryRestartInfo;
 	while (true) {
 		if (!GetFileInformationByHandleEx(hDir, info_class, buffer.get(), BUFFER_SIZE)) {
-			CloseHandle(hDir);
 			if (GetLastError() == ERROR_NO_MORE_FILES) {
 				// success - listed all files in the directory
 				return true;
