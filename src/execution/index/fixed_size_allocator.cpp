@@ -353,6 +353,17 @@ vector<IndexBufferInfo> FixedSizeAllocator::InitSerializationToWAL() {
 	return buffer_infos;
 }
 
+//! Checks what is read from storage before a buffer is created from it
+static void VerifyBufferStorageInfo(const idx_t buffer_id, const BlockPointer &block_pointer) {
+	// Memory safety check.
+	if (buffer_id > idx_t(MAX_ROW_ID)) {
+		throw SerializationException("invalid buffer ID in index storage information");
+	}
+	if (block_pointer.block_id >= MAXIMUM_BLOCK) {
+		throw SerializationException("invalid block ID in index storage information");
+	}
+}
+
 void FixedSizeAllocator::Init(const FixedSizeAllocatorInfo &info) {
 	segment_size = info.segment_size;
 	total_segment_count = 0;
@@ -361,15 +372,8 @@ void FixedSizeAllocator::Init(const FixedSizeAllocatorInfo &info) {
 		// read all FixedSizeBuffer data
 		auto buffer_id = info.buffer_ids[i];
 
-		// Memory safety check.
-		if (buffer_id > idx_t(MAX_ROW_ID)) {
-			throw InternalException("Initializing invalid buffer ID in FixedSizeAllocator::Init");
-		}
-
 		auto buffer_block_pointer = info.block_pointers[i];
-		if (buffer_block_pointer.block_id >= MAXIMUM_BLOCK) {
-			throw SerializationException("invalid block ID in index storage information");
-		}
+		VerifyBufferStorageInfo(buffer_id, buffer_block_pointer);
 
 		auto segment_count = info.segment_counts[i];
 		auto allocation_size = info.allocation_sizes[i];
@@ -406,6 +410,10 @@ void FixedSizeAllocator::Deserialize(MetadataManager &metadata_manager, const Bl
 		auto buffer_block_pointer = reader.Read<BlockPointer>();
 		auto segment_count = reader.Read<idx_t>();
 		auto allocation_size = reader.Read<idx_t>();
+		VerifyBufferStorageInfo(buffer_id, buffer_block_pointer);
+		if (!buffer_block_pointer.IsValid()) {
+			throw SerializationException("invalid block ID in index storage information");
+		}
 		buffers[buffer_id] =
 		    make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, allocation_size, buffer_block_pointer);
 		total_segment_count += segment_count;
