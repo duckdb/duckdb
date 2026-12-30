@@ -97,6 +97,17 @@ void MetaPipeline::Build(PhysicalOperator &op) {
 }
 
 void MetaPipeline::Ready() const {
+	// Pipelines that join the finish chain of the base pipeline all finish executing before the sink finalizes,
+	// so they can share LocalSinkStates. Recursive CTEs execute their pipelines repeatedly
+	if (!recursive_cte) {
+		for (idx_t i = 1; i < pipelines.size(); i++) {
+			auto &pipeline = *pipelines[i];
+			if (!GetFinishGroup(pipeline) && !HasFinishEvent(pipeline)) {
+				pipelines[0]->SetSharesSink(true);
+				pipeline.SetSharesSink(true);
+			}
+		}
+	}
 	for (auto &pipeline : pipelines) {
 		pipeline->Ready();
 	}
