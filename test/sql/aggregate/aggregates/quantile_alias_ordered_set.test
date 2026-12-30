@@ -34,3 +34,19 @@ statement error
 SELECT quantile(x, -0.25 ORDER BY x) FROM range(10) t(x);
 ----
 PERCENTILEs can only take parameters in the range [0, 1]
+
+# an ARRAY of fractions with ORDER BY in the call, in either direction
+query III
+SELECT quantile(x, ARRAY_VALUE(0.25, 0.5) ORDER BY x), quantile_disc(x, ARRAY_VALUE(0.25, 0.5) ORDER BY x), quantile_cont(x, ARRAY_VALUE(0.25, 0.5) ORDER BY x) FROM range(10) t(x);
+----
+[2, 4]	[2, 4]	[2.25, 4.5]
+
+query II
+SELECT quantile(x, ARRAY_VALUE(0.25, 0.5) ORDER BY x DESC), quantile_disc(x, ARRAY_VALUE(0.25, 0.5) ORDER BY x DESC) FROM range(10) t(x);
+----
+[7, 5]	[7, 5]
+
+query I
+SELECT quantile_disc(ARRAY_VALUE(0.25, 0.5) ORDER BY x) FROM range(10) t(x);
+----
+[2, 4]
