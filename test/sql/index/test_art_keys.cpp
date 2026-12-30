@@ -299,3 +299,94 @@ TEST_CASE("RowIdVectorOutput keeps deduplication for a second scan", "[art]") {
 	REQUIRE(rows[1] == 1);
 	REQUIRE(rows[2] == 2);
 }
+
+TEST_CASE("Test ARTKey comparisons with empty, prefix, and high-byte keys", "[art]") {
+	ArenaAllocator arena_allocator(Allocator::DefaultAllocator());
+
+	ARTKey empty_a;
+	ARTKey empty_b;
+	TestKeyEqual(empty_a, empty_b);
+
+	duckdb::vector<ARTKey> ordered;
+	ordered.push_back(ARTKey());
+
+	const uint8_t b00[] = {0x00};
+	const uint8_t b00_00[] = {0x00, 0x00};
+	const uint8_t b7f[] = {0x7F};
+	const uint8_t b80[] = {0x80};
+	const uint8_t b80_00[] = {0x80, 0x00};
+	const uint8_t long_a[16] = {0x80, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+	                            0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x7F};
+	const uint8_t long_b[16] = {0x80, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+	                            0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x80};
+	const uint8_t bff[] = {0xFF};
+	ordered.push_back(ARTKey::CreateARTKeyFromBytes(arena_allocator, b00, sizeof(b00)));
+	ordered.push_back(ARTKey::CreateARTKeyFromBytes(arena_allocator, b00_00, sizeof(b00_00)));
+	ordered.push_back(ARTKey::CreateARTKeyFromBytes(arena_allocator, b7f, sizeof(b7f)));
+	ordered.push_back(ARTKey::CreateARTKeyFromBytes(arena_allocator, b80, sizeof(b80)));
+	ordered.push_back(ARTKey::CreateARTKeyFromBytes(arena_allocator, b80_00, sizeof(b80_00)));
+	ordered.push_back(ARTKey::CreateARTKeyFromBytes(arena_allocator, long_a, sizeof(long_a)));
+	ordered.push_back(ARTKey::CreateARTKeyFromBytes(arena_allocator, long_b, sizeof(long_b)));
+	ordered.push_back(ARTKey::CreateARTKeyFromBytes(arena_allocator, bff, sizeof(bff)));
+	TestKeys(ordered);
+}
+
+TEST_CASE("Test ARTKey string encoding across SWAR boundaries and escape bytes", "[art]") {
+	ArenaAllocator arena_allocator(Allocator::DefaultAllocator());
+
+	auto verify_string = [&](const string &input) {
+		// Reference byte-by-byte encoding.
+		duckdb::vector<data_t> expected;
+		for (unsigned char ch : input) {
+			if (ch <= 1) {
+				expected.push_back(1);
+			}
+			expected.push_back(ch);
+		}
+		expected.push_back(0);
+
+		string_t str_val(input.data(), UnsafeNumericCast<uint32_t>(input.size()));
+		auto key = ARTKey::CreateARTKey<string_t>(arena_allocator, str_val);
+		REQUIRE(key.len == expected.size());
+		REQUIRE(memcmp(key.data, expected.data(), expected.size()) == 0);
+
+		REQUIRE(ARTKey::GetStringKeyLength(str_val) == expected.size());
+		duckdb::vector<data_t> direct_buf(expected.size());
+		const auto written = ARTKey::EncodeStringData(direct_buf.data(), str_val);
+		REQUIRE(written == expected.size());
+		REQUIRE(memcmp(direct_buf.data(), expected.data(), expected.size()) == 0);
+
+		if (expected.size() == input.size() + 1) {
+			duckdb::vector<data_t> fast_buf(expected.size());
+			const auto fast_written = ARTKey::EncodeStringData(fast_buf.data(), str_val, true);
+			REQUIRE(fast_written == expected.size());
+			REQUIRE(memcmp(fast_buf.data(), expected.data(), expected.size()) == 0);
+		}
+	};
+
+	// Plain strings spanning lengths 0..25 (below, at, and above 8-byte SWAR boundaries).
+	for (idx_t len = 0; len <= 25; len++) {
+		string plain(len, 'a');
+		for (idx_t i = 0; i < len; i++) {
+			plain[i] = static_cast<char>('a' + (i % 26));
+		}
+		verify_string(plain);
+	}
+
+	// Single escape byte placed at every offset in a 20-byte string.
+	for (char esc : {'\x00', '\x01'}) {
+		for (idx_t pos = 0; pos < 20; pos++) {
+			string s(20, 'x');
+			s[pos] = esc;
+			verify_string(s);
+		}
+	}
+
+	// All-escape, mixed escape, and high-bit byte patterns.
+	verify_string(string(8, '\x00'));
+	verify_string(string(8, '\x01'));
+	verify_string(string(17, '\x00'));
+	verify_string(string("\x80\x81\xFF\x02\x7F\x00\x01\xFE\x02\x80\x00", 11));
+	verify_string(string("\x00", 1));
+	verify_string(string("\x01", 1));
+}

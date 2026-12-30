@@ -1,4 +1,6 @@
 #include "duckdb/execution/index/art/art_key.hpp"
+#include "duckdb/common/likely.hpp"
+#include "duckdb/common/swar.hpp"
 #include "duckdb/common/types/geometry.hpp"
 
 namespace duckdb {
@@ -17,21 +19,35 @@ ARTKey::ARTKey(ArenaAllocator &allocator, idx_t len) : len(len) {
 	data = allocator.Allocate(len);
 }
 
-template <class ALLOCATE>
-static ARTKey EncodeStringKey(ALLOCATE &&allocate, string_t value) {
-	auto string_data = const_data_ptr_cast(value.GetData());
-	auto string_len = value.GetSize();
-
-	// We escape \00 and \01.
+static idx_t CountStringEscapes(const_data_ptr_t string_data, idx_t string_len) {
+	// We escape \00 and \01. Clearing bit 0 maps both to \00 so ZeroBytes flags them 8 bytes at a time.
 	idx_t escape_count = 0;
-	for (idx_t i = 0; i < string_len; i++) {
+	idx_t i = 0;
+	for (; i + SwarWord::SIZE <= string_len; i += SwarWord::SIZE) {
+		const auto word = Load<uint64_t>(string_data + i);
+		const auto mask = SwarWord::ZeroBytes(word & ~SwarWord::LSB);
+		if (DUCKDB_UNLIKELY(mask != 0)) {
+			escape_count += SwarWord::CountFlagged(mask);
+		}
+	}
+	for (; i < string_len; i++) {
 		if (string_data[i] <= 1) {
 			escape_count++;
 		}
 	}
+	return escape_count;
+}
 
-	idx_t key_len = string_len + escape_count + 1;
-	auto key_data = allocate(key_len);
+static idx_t WriteStringKeyData(data_ptr_t key_data, const_data_ptr_t string_data, idx_t string_len,
+                                bool known_no_escapes) {
+	if (DUCKDB_LIKELY(known_no_escapes)) {
+		D_ASSERT(CountStringEscapes(string_data, string_len) == 0);
+		if (string_len > 0) {
+			memcpy(key_data, string_data, string_len);
+		}
+		key_data[string_len] = '\0';
+		return string_len + 1;
+	}
 
 	// Copy over the data and add escapes.
 	idx_t pos = 0;
@@ -44,8 +60,32 @@ static ARTKey EncodeStringKey(ALLOCATE &&allocate, string_t value) {
 	}
 
 	// End with a null-terminator.
-	key_data[pos] = '\0';
+	key_data[pos++] = '\0';
+	return pos;
+}
+
+template <class ALLOCATE>
+static ARTKey EncodeStringKey(ALLOCATE &&allocate, string_t value) {
+	auto string_data = const_data_ptr_cast(value.GetData());
+	auto string_len = value.GetSize();
+	auto escape_count = CountStringEscapes(string_data, string_len);
+
+	idx_t key_len = string_len + escape_count + 1;
+	auto key_data = allocate(key_len);
+	WriteStringKeyData(key_data, string_data, string_len, escape_count == 0);
 	return ARTKey(key_data, key_len);
+}
+
+idx_t ARTKey::GetStringKeyLength(string_t value) {
+	auto string_data = const_data_ptr_cast(value.GetData());
+	auto string_len = value.GetSize();
+	return string_len + CountStringEscapes(string_data, string_len) + 1;
+}
+
+idx_t ARTKey::EncodeStringData(data_ptr_t key_data, string_t value, bool known_no_escapes) {
+	auto string_data = const_data_ptr_cast(value.GetData());
+	auto string_len = value.GetSize();
+	return WriteStringKeyData(key_data, string_data, string_len, known_no_escapes);
 }
 
 template <>
@@ -122,22 +162,22 @@ static ARTKey EncodeValueKey(ALLOCATE &&allocate, const Value &value, StorageVer
 }
 
 bool ARTKey::operator>(const ARTKey &key) const {
-	for (idx_t i = 0; i < MinValue(len, key.len); i++) {
-		if (data[i] > key.data[i]) {
-			return true;
-		} else if (data[i] < key.data[i]) {
-			return false;
+	const auto min_len = MinValue(len, key.len);
+	if (min_len > 0) {
+		const auto cmp = memcmp(data, key.data, min_len);
+		if (cmp != 0) {
+			return cmp > 0;
 		}
 	}
 	return len > key.len;
 }
 
 bool ARTKey::operator>=(const ARTKey &key) const {
-	for (idx_t i = 0; i < MinValue(len, key.len); i++) {
-		if (data[i] > key.data[i]) {
-			return true;
-		} else if (data[i] < key.data[i]) {
-			return false;
+	const auto min_len = MinValue(len, key.len);
+	if (min_len > 0) {
+		const auto cmp = memcmp(data, key.data, min_len);
+		if (cmp != 0) {
+			return cmp > 0;
 		}
 	}
 	return len >= key.len;
@@ -147,12 +187,7 @@ bool ARTKey::operator==(const ARTKey &key) const {
 	if (len != key.len) {
 		return false;
 	}
-	for (idx_t i = 0; i < len; i++) {
-		if (data[i] != key.data[i]) {
-			return false;
-		}
-	}
-	return true;
+	return len == 0 || memcmp(data, key.data, len) == 0;
 }
 
 void ARTKey::Concat(ArenaAllocator &allocator, const ARTKey &other) {
