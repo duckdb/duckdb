@@ -19,7 +19,8 @@
     {
       "reason": "The generated SQL changes the query pipelines whose tasks the fixture counts",
       "paths": [
-        "test/sql/json/table/json_table_in_out_threads.test"
+        "test/sql/json/table/json_table_in_out_threads.test",
+        "test/sql/json/table/json_table_in_out_threads_scale.test_slow"
       ]
     },
     {

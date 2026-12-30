@@ -1,4 +1,4 @@
-# name: test/sql/copy/csv/test_compressed_csv_memory_limit.test
+# name: test/sql/copy/csv/test_compressed_csv_memory_limit.test_slow
 # description: The compressed input of a CSV file is held in buffers the buffer manager can destroy, so a small memory limit suffices
 # group: [csv]
 
