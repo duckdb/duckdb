@@ -7,8 +7,8 @@
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/set.hpp"
-#include "duckdb/function/encoding_function.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/function/encoding_function.hpp"
 #include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
@@ -358,6 +358,63 @@ void CSVReaderOptions::SetReadOption(Context &context, const Identifier &loption
 		encoding = ParseString(value, loption);
 		if (EncodingFunction::IsUTF8(encoding)) {
 			encoding = "utf-8";
+		}
+	} else if (loption == "escape_mode") {
+		const auto mode = StringUtil::Lower(ParseString(value, loption));
+		if (mode == "quoted") {
+			dialect_options.state_machine_options.escape_mode.Set(CSVEscapeMode::QUOTED);
+		} else if (mode == "anywhere") {
+			dialect_options.state_machine_options.escape_mode.Set(CSVEscapeMode::ANYWHERE);
+		} else if (mode == "quotes_only") {
+			dialect_options.state_machine_options.escape_mode.Set(CSVEscapeMode::QUOTES_ONLY);
+		} else {
+			throw BinderException("ESCAPE_MODE must be quoted, anywhere or quotes_only");
+		}
+	} else if (loption == "embedded_quotes") {
+		const auto mode = StringUtil::Lower(ParseString(value, loption));
+		if (mode == "none") {
+			dialect_options.state_machine_options.embedded_quotes.Set(CSVEmbeddedQuotes::NONE);
+		} else if (mode == "doubled") {
+			dialect_options.state_machine_options.embedded_quotes.Set(CSVEmbeddedQuotes::DOUBLED);
+		} else if (mode == "toggle") {
+			dialect_options.state_machine_options.embedded_quotes.Set(CSVEmbeddedQuotes::TOGGLE);
+		} else if (mode == "doubled_toggle") {
+			dialect_options.state_machine_options.embedded_quotes.Set(CSVEmbeddedQuotes::DOUBLED_TOGGLE);
+		} else {
+			throw BinderException("EMBEDDED_QUOTES must be none, doubled, toggle or doubled_toggle");
+		}
+	} else if (loption == "unterminated_quote") {
+		const auto mode = StringUtil::Lower(ParseString(value, loption));
+		if (mode == "error") {
+			dialect_options.state_machine_options.unterminated_quote.Set(CSVUnterminatedQuote::THROW);
+		} else if (mode == "value") {
+			dialect_options.state_machine_options.unterminated_quote.Set(CSVUnterminatedQuote::VALUE);
+		} else if (mode == "null_at_line_end") {
+			dialect_options.state_machine_options.unterminated_quote.Set(CSVUnterminatedQuote::NULL_AT_LINE_END);
+		} else {
+			throw BinderException("UNTERMINATED_QUOTE must be error, value or null_at_line_end");
+		}
+	} else if (loption == "column_count_mismatch") {
+		const auto mode = StringUtil::Lower(ParseString(value, loption));
+		if (mode == "error") {
+			column_count_mismatch.Set(CSVColumnCountMismatch::THROW);
+		} else if (mode == "pad") {
+			column_count_mismatch.Set(CSVColumnCountMismatch::PAD);
+		} else if (mode == "truncate") {
+			column_count_mismatch.Set(CSVColumnCountMismatch::TRUNCATE);
+		} else if (mode == "pad_and_truncate") {
+			column_count_mismatch.Set(CSVColumnCountMismatch::PAD_AND_TRUNCATE);
+		} else {
+			throw BinderException("COLUMN_COUNT_MISMATCH must be error, pad, truncate or pad_and_truncate");
+		}
+	} else if (loption == "unescaped_quote") {
+		const auto mode = StringUtil::Lower(ParseString(value, loption));
+		if (mode == "error") {
+			dialect_options.state_machine_options.allow_unescaped_quotes.Set(false);
+		} else if (mode == "ignore") {
+			dialect_options.state_machine_options.allow_unescaped_quotes.Set(true);
+		} else {
+			throw BinderException("UNESCAPED_QUOTE must be error or ignore");
 		}
 	} else if (loption == "thousands") {
 		if (!value.IsNull()) {
