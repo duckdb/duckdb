@@ -202,7 +202,7 @@ struct ICUStrptime : public ICUDateFunc {
 		return TryGetTimeNS(calendar, ToNanos(calendar, parts), result);
 	}
 
-	static bool ToInstant(const StrpTimeResult &parsed, bool is_try, timestamp_tz_t &result) {
+	static bool ToTimestamp(const StrpTimeResult &parsed, bool is_try, timestamp_tz_t &result) {
 		timestamp_t instant;
 		if (!ToTimestamp(parsed, is_try, instant)) {
 			return false;
@@ -211,7 +211,7 @@ struct ICUStrptime : public ICUDateFunc {
 		return true;
 	}
 
-	static bool ToInstant(const StrpTimeResult &parsed, bool is_try, timestamp_tz_ns_t &result) {
+	static bool ToTimestamp(const StrpTimeResult &parsed, bool is_try, timestamp_tz_ns_t &result) {
 		timestamp_ns_t instant;
 		if (!ToTimestamp(parsed, is_try, instant)) {
 			return false;
@@ -246,7 +246,7 @@ struct ICUStrptime : public ICUDateFunc {
 			}
 			// Explicit UTC offsets give an instant directly; avoid mutating the shared calendar with offset overrides.
 			if (info.has_utc_offset[i]) {
-				if (ToInstant(state.parsed, info.is_try, result)) {
+				if (ToTimestamp(state.parsed, info.is_try, result)) {
 					return true;
 				}
 				continue;
@@ -308,10 +308,10 @@ struct ICUStrptime : public ICUDateFunc {
 			throw ConversionException("Date out of range: %d-%d-%d", parts.year, parts.month, parts.day);
 		}
 		const int64_t seconds =
-		    (int64_t(parts.hour) * Interval::MINS_PER_HOUR + parts.minute) * Interval::SECS_PER_MINUTE + parts.second -
-		    parts.utc_offset;
-		const int64_t time = seconds * Interval::NANOS_PER_SEC + parts.fraction;
-		if (!Timestamp::TryCombineUnits(date.days, time, Interval::NANOS_PER_DAY, result.nanos)) {
+		    ((int64_t(date.days) * Interval::HOURS_PER_DAY + parts.hour) * Interval::MINS_PER_HOUR + parts.minute) *
+		        Interval::SECS_PER_MINUTE +
+		    parts.second - parts.utc_offset;
+		if (!Timestamp::TryCombineUnits(seconds, parts.fraction, Interval::NANOS_PER_SEC, result.nanos)) {
 			if (is_try) {
 				return false;
 			}
@@ -396,12 +396,7 @@ struct ICUStrptime : public ICUDateFunc {
 				break;
 			}
 			ParseRows<timestamp_tz_t>(input, state, info, [&](std::string_view text, timestamp_tz_t &result) {
-				timestamp_t instant;
-				if (!ParseNaive(state, text, info, instant)) {
-					return false;
-				}
-				result.micros = instant.micros;
-				return true;
+				return ParseNaive(state, text, info, result);
 			});
 			break;
 		case cxx::LogicalTypeId::TIMESTAMP_TZ_NS:
@@ -410,12 +405,7 @@ struct ICUStrptime : public ICUDateFunc {
 				break;
 			}
 			ParseRows<timestamp_tz_ns_t>(input, state, info, [&](std::string_view text, timestamp_tz_ns_t &result) {
-				timestamp_ns_t instant;
-				if (!ParseNaive(state, text, info, instant)) {
-					return false;
-				}
-				result.nanos = instant.nanos;
-				return true;
+				return ParseNaive(state, text, info, result);
 			});
 			break;
 		default:
