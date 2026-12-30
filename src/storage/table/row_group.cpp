@@ -619,9 +619,13 @@ unique_ptr<RowGroup> RowGroup::RemoveColumn(RowGroupCollection &new_collection, 
 	D_ASSERT(removed_column < columns.size());
 
 	if (!new_collection.SupportsPerColumnWrites()) {
-		// ensure all columns are loaded, as checkpointing will need to load them anyway, and it's better to fail-fast
-		// in case these don't fit in memory here
-		GetColumns();
+		// checkpointing will load every remaining column anyway, so fail fast here if they do not fit in memory
+		// the removed column stays unloaded: dropping it needs only its block ids
+		for (idx_t i = 0; i < columns.size(); i++) {
+			if (i != removed_column) {
+				GetColumn(i);
+			}
+		}
 	}
 	unique_lock<mutex> lock(row_group_lock);
 	auto row_group = CreateNewRowGroupCopy(new_collection, columns.size() - 1);

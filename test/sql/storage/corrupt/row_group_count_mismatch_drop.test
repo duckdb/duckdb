@@ -161,3 +161,43 @@ SELECT count(*) FROM c8.t;
 
 statement ok
 DETACH c8;
+
+# ALTER TABLE DROP COLUMN of the corrupted column on pre-v2.0.0 storage, after a scan reported the corruption
+# pre-v2.0.0 storage loads the remaining columns eagerly, but must not load the dropped one
+unzip data/storage/corrupt/row_group_count_mismatch_v152.db.gz {TEST_DIR}/legacy_scanned.db
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_scanned.db' AS c9;
+
+statement error
+SELECT * FROM c9.t;
+----
+did not match count of row group 201
+
+statement ok
+ALTER TABLE c9.t DROP COLUMN a;
+
+query II
+SELECT count(*), sum(b) FROM c9.t;
+----
+201	20100
+
+statement ok
+DETACH c9;
+
+# ALTER TABLE DROP COLUMN of the corrupted column on pre-v2.0.0 storage, without a prior scan
+unzip data/storage/corrupt/row_group_count_mismatch_v152.db.gz {TEST_DIR}/legacy_unscanned.db
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_unscanned.db' AS c10;
+
+statement ok
+ALTER TABLE c10.t DROP COLUMN a;
+
+query II
+SELECT count(*), sum(b) FROM c10.t;
+----
+201	20100
+
+statement ok
+DETACH c10;
