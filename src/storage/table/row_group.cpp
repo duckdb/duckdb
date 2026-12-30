@@ -2424,9 +2424,18 @@ bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, Tra
 void RowGroup::GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
                                     const ColumnSegmentInfoScanOptions &options) {
 	for (idx_t col_idx = 0; col_idx < GetColumnCount(); col_idx++) {
-		if (options.loaded_segments_only && !ColumnIsLoaded(col_idx)) {
-			// column is not loaded - skip it
-			continue;
+		if (!ColumnIsLoaded(col_idx)) {
+			if (options.loaded_segments_only) {
+				// column is not loaded - skip it
+				continue;
+			}
+			lock_guard<mutex> l(row_group_lock);
+			if (!columns[col_idx]) {
+				// segment info needs only the column's metadata, so the row count is not checked
+				auto unloaded_column = DeserializeColumn(col_idx);
+				unloaded_column->GetColumnSegmentInfo(context, row_group_index, {col_idx}, result, options);
+				continue;
+			}
 		}
 		auto &col_data = GetColumn(col_idx);
 		col_data.GetColumnSegmentInfo(context, row_group_index, {col_idx}, result, options);
