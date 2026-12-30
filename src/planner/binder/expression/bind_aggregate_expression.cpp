@@ -215,8 +215,9 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 		}
 	}
 
-	// We have to negate the fractions for PERCENTILE_XXXX DESC, but only an ORDER BY of the input reverses it
-	if (!error.HasError() && ordered_set_agg && !bound_arguments.empty()) {
+	// We have to negate the fractions for PERCENTILE_XXXX DESC, but only an ORDER BY of the input reverses it.
+	// Only the quantiles have a fraction: the last argument of mode is its input.
+	if (!error.HasError() && ordered_set_agg == 2 && !bound_arguments.empty()) {
 		if (negate_fractions && aggr.GetArguments().size() >= ordered_set_agg) {
 			// a bound subquery never equals another one, so equal parsed expressions count as well
 			const auto &order_expr = *aggr.OrderBy()->orders[0].expression;
