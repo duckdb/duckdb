@@ -304,6 +304,8 @@ static void ArrowToDuckDBArray(Vector &vector, ArrowArray &array, idx_t chunk_of
 			ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(child_vector, child_array, chunk_offset, child_state,
 			                                                       child_count, child_type,
 			                                                       NumericCast<int64_t>(child_offset));
+			// flattening the array later reads the child's full capacity, beyond the dictionary's selection vector
+			child_vector.Flatten(child_count);
 		} else {
 			ArrowToDuckDBConversion::ColumnArrowToDuckDB(child_vector, child_array, chunk_offset, child_state,
 			                                             child_count, child_type, NumericCast<int64_t>(child_offset));
@@ -1436,8 +1438,11 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 
 	SelectionVector sel;
 	if (has_nulls) {
-		ValidityMask indices_validity;
-		GetValidityMask(indices_validity, array, chunk_offset, size, NumericCast<int64_t>(parent_offset));
+		// size may exceed STANDARD_VECTOR_SIZE, so the scratch mask must be sized for it.
+		ValidityMask indices_validity(size);
+		// validity must be read from the same effective offset as the indices
+		GetValidityMask(indices_validity, array, chunk_offset, size, NumericCast<int64_t>(parent_offset),
+		                nested_offset);
 		if (parent_mask && !parent_mask->AllValid()) {
 			auto &struct_validity_mask = *parent_mask;
 			for (idx_t i = 0; i < size; i++) {
