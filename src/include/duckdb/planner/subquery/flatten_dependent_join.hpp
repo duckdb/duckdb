@@ -30,6 +30,8 @@ class LogicalJoin;
 class FlattenDependentJoins {
 public:
 	static unique_ptr<LogicalOperator> DecorrelateIndependent(Binder &binder, unique_ptr<LogicalOperator> plan);
+	//! Whether the plan has a dependent join
+	static bool ContainsDependentJoin(const LogicalOperator &op);
 
 private:
 	struct UnnestingState {

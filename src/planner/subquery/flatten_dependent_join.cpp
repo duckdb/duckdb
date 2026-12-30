@@ -299,11 +299,25 @@ static void FinalizeAnyJoins(unique_ptr<LogicalOperator> &plan) {
 	LogicalAnyJoin::TrySpecialize(plan);
 }
 
+bool FlattenDependentJoins::ContainsDependentJoin(const LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_DEPENDENT_JOIN) {
+		return true;
+	}
+	for (auto &child : op.children) {
+		if (ContainsDependentJoin(*child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 unique_ptr<LogicalOperator> FlattenDependentJoins::DecorrelateIndependent(Binder &binder,
                                                                           unique_ptr<LogicalOperator> plan) {
-	CorrelatedColumns correlated;
-	FlattenDependentJoins flatten(binder, correlated);
-	flatten.DecorrelateSubtree(plan, true, {});
+	if (ContainsDependentJoin(*plan)) {
+		CorrelatedColumns correlated;
+		FlattenDependentJoins flatten(binder, correlated);
+		flatten.DecorrelateSubtree(plan, true, {});
+	}
 	if (Settings::Get<DelimJoinAsCteSetting>(binder.context)) {
 		DelimJoinCTERewriter::Rewrite(binder, plan);
 	}
