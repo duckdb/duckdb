@@ -209,11 +209,17 @@ function(duckdb_make_native_lto_archive TARGET)
     if(CMAKE_LTO STREQUAL "thin" AND CMAKE_LTO_JOBS)
         set(LTO_JOB_FLAG "-flto-jobs=${CMAKE_LTO_JOBS}")
     endif()
+    set(LTO_CACHE_FLAGS "")
+    if(CMAKE_LTO STREQUAL "thin" AND NOT "$ENV{DUCKDB_THINLTO_CACHE_DIR}" STREQUAL "")
+        set(LTO_CACHE_FLAGS
+            -Xlinker "--thinlto-cache-dir=$ENV{DUCKDB_THINLTO_CACHE_DIR}"
+            -Xlinker "--thinlto-cache-policy=prune_interval=0s:cache_size_bytes=1g")
+    endif()
     add_custom_command(
         TARGET ${TARGET}
         POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E rename "$<TARGET_FILE:${TARGET}>" "${LTO_ARCHIVE}"
-        COMMAND ${CMAKE_CXX_COMPILER} -O3 -flto=${CMAKE_LTO} ${LTO_JOB_FLAG}
+        COMMAND ${CMAKE_CXX_COMPILER} -O3 -flto=${CMAKE_LTO} ${LTO_JOB_FLAG} ${LTO_CACHE_FLAGS}
                 -fuse-ld=lld -nostdlib -r -Wl,--whole-archive "${LTO_ARCHIVE}"
                 -Wl,--no-whole-archive -o "${LTO_OBJECT}"
         COMMAND ${CMAKE_AR} qc "$<TARGET_FILE:${TARGET}>" "${LTO_OBJECT}"
