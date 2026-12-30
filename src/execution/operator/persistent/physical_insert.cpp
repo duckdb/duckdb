@@ -12,8 +12,6 @@
 #include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/parallel/base_pipeline_event.hpp"
-#include "duckdb/parallel/executor_task.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/statement/insert_statement.hpp"
@@ -706,71 +704,6 @@ SinkCombineResultType PhysicalInsert::Combine(ExecutionContext &context, Operato
 
 	return SinkCombineResultType::FINISHED;
 }
-
-class MergeCollectionsTask : public ExecutorTask {
-public:
-	MergeCollectionsTask(ClientContext &context, shared_ptr<Event> event_p, CollectionMerger &merger,
-	                     OptimisticDataWriter &writer, PhysicalIndex &result, const PhysicalOperator &op)
-	    : ExecutorTask(context, std::move(event_p), op), merger(merger), writer(writer), result(result) {
-	}
-
-	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override {
-		result = merger.Flush(writer);
-		event->FinishTask();
-		return TaskExecutionResult::TASK_FINISHED;
-	}
-
-	string TaskType() const override {
-		return "MergeCollectionsTask";
-	}
-
-private:
-	CollectionMerger &merger;
-	OptimisticDataWriter &writer;
-	PhysicalIndex &result;
-};
-
-class MergeCollectionsEvent : public BasePipelineEvent {
-public:
-	MergeCollectionsEvent(Pipeline &pipeline_p, ClientContext &context, const PhysicalInsert &op, DuckTableEntry &table,
-	                      vector<unique_ptr<CollectionMerger>> mergers_p)
-	    : BasePipelineEvent(pipeline_p), context(context), op(op), table(table), mergers(std::move(mergers_p)),
-	      merged_collections(mergers.size(), PhysicalIndex(DConstants::INVALID_INDEX)) {
-	}
-
-public:
-	void Schedule() override {
-		auto &data_table = table.GetStorage();
-		vector<shared_ptr<Task>> tasks;
-		for (idx_t i = 0; i < mergers.size(); i++) {
-			writers.push_back(make_uniq<OptimisticDataWriter>(data_table));
-			tasks.push_back(make_uniq<MergeCollectionsTask>(context, shared_from_this(), *mergers[i], *writers[i],
-			                                                merged_collections[i], op));
-		}
-		SetTasks(std::move(tasks));
-	}
-
-	void FinishEvent() override {
-		// merge the compacted collections into the transaction-local storage
-		auto &data_table = table.GetStorage();
-		auto &optimistic_writer = data_table.GetOptimisticWriter(context);
-		for (idx_t i = 0; i < mergers.size(); i++) {
-			auto &collection = data_table.GetOptimisticCollection(context, merged_collections[i]);
-			data_table.LocalMerge(context, table, collection);
-			data_table.ResetOptimisticCollection(context, merged_collections[i]);
-			optimistic_writer.Merge(context.GetContext(), *writers[i]);
-		}
-		optimistic_writer.FinalFlush(context.GetContext());
-	}
-
-private:
-	ClientContext &context;
-	const PhysicalInsert &op;
-	DuckTableEntry &table;
-	vector<unique_ptr<CollectionMerger>> mergers;
-	vector<unique_ptr<OptimisticDataWriter>> writers;
-	vector<PhysicalIndex> merged_collections;
-};
 
 SinkFinalizeType PhysicalInsert::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                           OperatorSinkFinalizeInput &input) const {
