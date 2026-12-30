@@ -815,10 +815,8 @@ optional<idx_t> TryReadVirtualFileAt(FileHandle &handle, void *buffer, idx_t cou
 class CV2FileMetadata {
 public:
 	FileMetadata data;
-	//! Whether the version tag is known. An empty tag can be known: a caller whose files never change (e.g. Iceberg)
-	//! passes an empty 'etag' to say there is no version to check. A size and modification time are also needed.
-	//! This is not part of FileMetadata, where an empty tag means the backend reported none: a known-empty tag is a
-	//! hint from the caller of an open, which OpenFileInfo carries as an 'etag' option that is present but empty.
+	//! Whether the version tag is known; an empty one can be. Not in FileMetadata, where an empty tag means none: a
+	//! known-empty tag is an open hint, which OpenFileInfo carries as a present but empty 'etag' option.
 	bool version_tag_known = false;
 
 	CV2FileMetadata() = default;

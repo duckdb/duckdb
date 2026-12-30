@@ -82,6 +82,8 @@ struct MemFs {
 	// Every path an open for writing was given a context for.
 	std::set<std::string> written_with_context;
 	std::string last_open_value;
+	bool last_open_tag_known = false;
+	idx_t last_open_tag_length = 0;
 	std::map<std::string, idx_t> listed_sizes; // path -> size a listing reported at open
 
 	bool IsDirectory(const std::string &path) {
@@ -216,6 +218,8 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 		fs.written_with_context.insert(path);
 	}
 	fs.last_open_value = value ? Render(value) : "";
+	const char *tag = nullptr;
+	duckdb_v2_file_metadata_view_get_version_tag(listed, &tag, &fs.last_open_tag_length, &fs.last_open_tag_known, err);
 	if (listed_size_known) {
 		fs.listed_sizes[path] = listed_size;
 	}
@@ -1826,6 +1830,20 @@ TEST_CASE("V2 virtual file system: the open callback sees flags and attached val
 	// Without the value attached, the lookup comes back empty rather than failing.
 	handle = VfsOpen(fs, "mem://v.txt", {DUCKDB_V2_FILE_FLAG_READ});
 	REQUIRE(mem.last_open_value.empty());
+	REQUIRE(!mem.last_open_tag_known);
+	duckdb_v2_file_destroy(&handle);
+
+	// An empty version tag reaches the callback as known, unlike one that was not set.
+	duckdb_v2_file_metadata_handle metadata = nullptr;
+	REQUIRE(duckdb_v2_file_metadata_create(&metadata, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_set_version_tag(metadata, "", 0, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto path = std::string_view("mem://v.txt");
+	auto flag = DUCKDB_V2_FILE_FLAG_READ;
+	REQUIRE(duckdb_v2_file_system_open(fs, path.data(), path.size(), &flag, 1, ViewOf(metadata), &handle, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_metadata_destroy(&metadata);
+	REQUIRE(mem.last_open_tag_known);
+	REQUIRE(mem.last_open_tag_length == 0);
 	duckdb_v2_file_destroy(&handle);
 
 	// Lock requests are reported as flags; exclusive wins over shared whichever order they are applied in.
