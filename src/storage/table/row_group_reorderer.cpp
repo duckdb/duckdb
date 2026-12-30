@@ -1,4 +1,6 @@
 #include "duckdb/storage/table/row_group_reorderer.hpp"
+#include "duckdb/common/constants.hpp"
+#include "duckdb/common/numeric_utils.hpp"
 
 namespace duckdb {
 
@@ -14,7 +16,13 @@ struct RowGroupSegmentNodeEntry {
 struct RowGroupOffsetEntry {
 	idx_t count;
 	unique_ptr<BaseStatistics> stats;
+	bool is_local;
 };
+
+bool IsLocalPartition(const PartitionStatistics &partition_stats) {
+	return partition_stats.row_start.IsValid() &&
+	       partition_stats.row_start.GetIndex() >= NumericCast<idx_t>(MAX_ROW_ID);
+}
 
 bool IsNullOnly(const BaseStatistics &stats) {
 	return !stats.CanHaveNoNull();
@@ -207,6 +215,7 @@ OffsetPruningResult FindOffsetPrunableChunks(It it, const End &end, const OrderB
 	idx_t seen_tuples = 0;
 	idx_t new_row_offset = row_offset;
 	idx_t pruned_row_group_count = 0;
+	idx_t local_pruned_row_group_count = 0;
 
 	for (; it != end; ++it) {
 		auto &current_key = it->first;
@@ -222,15 +231,19 @@ OffsetPruningResult FindOffsetPrunableChunks(It it, const End &end, const OrderB
 			if (pruned_stats->CanHaveNull()) {
 				// Offset pruning can only remove a contiguous prefix of row groups. Once the first unresolved
 				// row group might still contribute NULLs to the ordered prefix, we cannot prune past it.
-				return {new_row_offset, pruned_row_group_count, 0};
+				return {new_row_offset, pruned_row_group_count, 0, local_pruned_row_group_count, 0};
 			}
 			// This row group has exactly row_group.count valid values. We can exclude those.
-			pruned_row_group_count++;
+			if (last_unresolved_entry->second.is_local) {
+				local_pruned_row_group_count++;
+			} else {
+				pruned_row_group_count++;
+			}
 			new_row_offset -= last_unresolved_entry->second.count;
 
 			++last_unresolved_entry;
 			if (last_unresolved_entry == end) {
-				return {new_row_offset, pruned_row_group_count, 0};
+				return {new_row_offset, pruned_row_group_count, 0, local_pruned_row_group_count, 0};
 			}
 			auto &upcoming_stats = *last_unresolved_entry->second.stats;
 			last_unresolved_boundary = RowGroupReorderer::RetrieveStat(upcoming_stats, opposite_stat_type, column_type);
@@ -241,7 +254,7 @@ OffsetPruningResult FindOffsetPrunableChunks(It it, const End &end, const OrderB
 		}
 	}
 
-	return {new_row_offset, pruned_row_group_count, 0};
+	return {new_row_offset, pruned_row_group_count, 0, local_pruned_row_group_count, 0};
 }
 
 //! Whether the first row_offset rows of a NULLS FIRST order contain every row that can be NULL
@@ -338,6 +351,7 @@ RowGroupReorderer::GetOffsetAfterPruning(const OrderByStatistics order_by, const
 	multimap<Value, RowGroupOffsetEntry> ordered_row_groups;
 	idx_t new_row_offset = row_offset;
 	idx_t leading_null_group_offset = 0;
+	idx_t local_leading_null_group_offset = 0;
 	bool encountered_maybe_null_group = false;
 
 	for (auto &partition_stats : stats) {
@@ -350,14 +364,19 @@ RowGroupReorderer::GetOffsetAfterPruning(const OrderByStatistics order_by, const
 		}
 		auto column_stats = partition_stats.partition_row_group->GetColumnStatistics(storage_index);
 		if (!column_stats) {
-			return {new_row_offset, 0, leading_null_group_offset};
+			return {new_row_offset, 0, leading_null_group_offset, 0, local_leading_null_group_offset};
 		}
+		const bool is_local = IsLocalPartition(partition_stats);
 		if (null_order == OrderByNullType::NULLS_FIRST && IsNullOnly(*column_stats)) {
 			if (new_row_offset < partition_stats.count) {
-				return {new_row_offset, 0, leading_null_group_offset};
+				return {new_row_offset, 0, leading_null_group_offset, 0, local_leading_null_group_offset};
 			}
 			new_row_offset -= partition_stats.count;
-			leading_null_group_offset++;
+			if (is_local) {
+				local_leading_null_group_offset++;
+			} else {
+				leading_null_group_offset++;
+			}
 			continue;
 		}
 		Value comparison_value = RetrieveStat(*column_stats, order_by, column_type);
@@ -372,7 +391,7 @@ RowGroupReorderer::GetOffsetAfterPruning(const OrderByStatistics order_by, const
 				encountered_maybe_null_group = true;
 				continue;
 			}
-			return {new_row_offset, 0, leading_null_group_offset};
+			return {new_row_offset, 0, leading_null_group_offset, 0, local_leading_null_group_offset};
 		}
 		if (null_order == OrderByNullType::NULLS_FIRST && column_stats->CanHaveNull()) {
 			// Groups that might contain NULLs are scanned before definitely non-null groups with NULLS_FIRST.
@@ -380,11 +399,11 @@ RowGroupReorderer::GetOffsetAfterPruning(const OrderByStatistics order_by, const
 			encountered_maybe_null_group = true;
 			continue;
 		}
-		auto entry = RowGroupOffsetEntry {partition_stats.count, std::move(column_stats)};
+		auto entry = RowGroupOffsetEntry {partition_stats.count, std::move(column_stats), is_local};
 		ordered_row_groups.emplace(comparison_value, std::move(entry));
 	}
 	if (null_order == OrderByNullType::NULLS_FIRST && encountered_maybe_null_group) {
-		return {new_row_offset, 0, leading_null_group_offset};
+		return {new_row_offset, 0, leading_null_group_offset, 0, local_leading_null_group_offset};
 	}
 
 	switch (order_type) {
@@ -392,12 +411,14 @@ RowGroupReorderer::GetOffsetAfterPruning(const OrderByStatistics order_by, const
 		auto result = FindOffsetPrunableChunks(ordered_row_groups.begin(), ordered_row_groups.end(), order_by,
 		                                       column_type, new_row_offset);
 		result.leading_null_group_offset = leading_null_group_offset;
+		result.local_leading_null_group_offset = local_leading_null_group_offset;
 		return result;
 	}
 	case OrderType::DESCENDING: {
 		auto result = FindOffsetPrunableChunks(ordered_row_groups.rbegin(), ordered_row_groups.rend(), order_by,
 		                                       column_type, new_row_offset);
 		result.leading_null_group_offset = leading_null_group_offset;
+		result.local_leading_null_group_offset = local_leading_null_group_offset;
 		return result;
 	}
 	default:

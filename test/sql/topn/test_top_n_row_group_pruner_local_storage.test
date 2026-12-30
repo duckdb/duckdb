@@ -254,3 +254,110 @@ SELECT i FROM db.local_only ORDER BY i ASC LIMIT 3 OFFSET 2048;
 
 statement ok
 ROLLBACK;
+
+# Interleaved committed and local row groups (multiple row groups in both collections, ASC & DESC)
+statement ok
+CREATE TABLE db.interleaved (i BIGINT);
+
+statement ok
+INSERT INTO db.interleaved SELECT range + 10000 FROM range(2048);
+
+statement ok
+INSERT INTO db.interleaved SELECT range + 30000 FROM range(2048);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.interleaved SELECT range FROM range(2048);
+
+statement ok
+INSERT INTO db.interleaved SELECT range + 20000 FROM range(2048);
+
+query I
+SELECT i FROM db.interleaved ORDER BY i ASC LIMIT 3 OFFSET 2048;
+----
+10000
+10001
+10002
+
+query I
+SELECT i FROM db.interleaved ORDER BY i ASC LIMIT 3 OFFSET 4096;
+----
+20000
+20001
+20002
+
+query I
+SELECT i FROM db.interleaved ORDER BY i ASC LIMIT 3 OFFSET 6144;
+----
+30000
+30001
+30002
+
+query I
+SELECT i FROM db.interleaved ORDER BY i DESC LIMIT 3 OFFSET 2048;
+----
+22047
+22046
+22045
+
+query I
+SELECT i FROM db.interleaved ORDER BY i DESC LIMIT 3 OFFSET 4096;
+----
+12047
+12046
+12045
+
+query I
+SELECT i FROM db.interleaved ORDER BY i DESC LIMIT 3 OFFSET 6144;
+----
+2047
+2046
+2045
+
+statement ok
+ROLLBACK;
+
+# NULLS FIRST with multiple NULL-only row groups across both committed and local storage (with secondary order)
+statement ok
+CREATE TABLE db.nulls_multi (k BIGINT, id BIGINT);
+
+statement ok
+INSERT INTO db.nulls_multi SELECT NULL, range FROM range(2048);
+
+statement ok
+INSERT INTO db.nulls_multi SELECT range + 10000, range + 10000 FROM range(2048);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.nulls_multi SELECT NULL, range + 5000 FROM range(2048);
+
+statement ok
+INSERT INTO db.nulls_multi SELECT range + 20000, range + 20000 FROM range(2048);
+
+# Offset ends inside the NULL rows with a secondary sort key (must not drop local or committed NULLs)
+query II
+SELECT k, id FROM db.nulls_multi ORDER BY k NULLS FIRST, id DESC LIMIT 2 OFFSET 2048;
+----
+NULL	2047
+NULL	2046
+
+# Offset covers all NULL rows from both committed and local storage
+query II
+SELECT k, id FROM db.nulls_multi ORDER BY k NULLS FIRST, id DESC LIMIT 2 OFFSET 4096;
+----
+10000	10000
+10001	10001
+
+# Offset covers all NULL rows plus the first committed non-NULL row group
+query II
+SELECT k, id FROM db.nulls_multi ORDER BY k NULLS FIRST, id DESC LIMIT 2 OFFSET 6144;
+----
+20000	20000
+20001	20001
+
+statement ok
+ROLLBACK;

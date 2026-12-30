@@ -383,8 +383,7 @@ LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportConte
 		return LogicalPlanSQLExportResult::Failure({LogicalPlanSQLExportHelpers::PlanUnsupportedFeature(
 		    path, "file_filter_residual", "The source does not retain the SQL predicate used for file pruning")});
 	}
-	if (get.row_group_order_options &&
-	    (get.row_group_order_options->row_group_offset || get.row_group_order_options->leading_null_group_offset)) {
+	if (get.row_group_order_options && get.row_group_order_options->HasOffsetPruning()) {
 		bool has_unpruned_offset = false;
 		for (idx_t i = export_context.Ancestors().size(); i > 0; i--) {
 			auto &ancestor = export_context.Ancestors()[i - 1].get();

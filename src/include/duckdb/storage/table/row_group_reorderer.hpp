@@ -20,6 +20,13 @@ struct OffsetPruningResult {
 	idx_t offset_remainder;
 	idx_t pruned_row_group_count;
 	idx_t leading_null_group_offset;
+	idx_t local_pruned_row_group_count = 0;
+	idx_t local_leading_null_group_offset = 0;
+
+	bool HasPrunedGroups() const {
+		return pruned_row_group_count > 0 || leading_null_group_offset > 0 || local_pruned_row_group_count > 0 ||
+		       local_leading_null_group_offset > 0;
+	}
 };
 
 class RowGroupReorderer {
