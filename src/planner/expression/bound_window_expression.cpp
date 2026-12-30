@@ -27,6 +27,9 @@ bool BoundWindowExpression::IsVolatile() const {
 }
 
 bool BoundWindowExpression::CanThrow() const {
+	if (start_expr || end_expr) {
+		return true;
+	}
 	auto errors = aggregate ? aggregate->GetErrorMode() : window->GetErrorMode();
 	return errors == FunctionErrors::CAN_THROW_RUNTIME_ERROR || Expression::CanThrow();
 }

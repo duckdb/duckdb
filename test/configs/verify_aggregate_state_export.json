@@ -28,6 +28,7 @@
         "test/optimizer/domain_lineage_plan.test",
         "test/optimizer/join_to_semi_join.test",
         "test/optimizer/join_to_semi_join_adversarial.test",
+        "test/optimizer/join_to_semi_join_unreferenced_limit.test",
         "test/optimizer/deliminator.test",
         "test/optimizer/pushdown/filter_cannot_pushdown.test",
         "test/optimizer/eager_aggregate_execution.test",

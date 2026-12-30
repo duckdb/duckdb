@@ -43,7 +43,8 @@ enum class JoinSimplificationPhase : uint8_t {
 //! that have to stay available, the columns whose NULLs are filtered or required, whether repeated rows matter and
 //! which tables are read. Each phase applies the rewrites that belong to it:
 //! - outer joins are simplified if NULL-extended rows are filtered in a way that changes the join semantics;
-//! - INNER joins against relations that only filter become SEMI joins if repeated rows do not matter.
+//! - INNER joins against relations that only filter become SEMI joins, and unreferenced disconnected components are
+//!   capped at LIMIT 1, if repeated rows do not matter.
 class JoinSimplification {
 public:
 	JoinSimplification(ClientContext &context, JoinSimplificationPhase phase);

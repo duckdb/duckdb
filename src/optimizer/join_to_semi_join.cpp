@@ -51,6 +51,14 @@
 // Then L becomes `L SEMI JOIN R ON <the predicates that read R>` and R leaves the region. The rows of the region
 // are, as a set, the rows of the region without R whose L row has a match in R, which is what the SEMI join keeps;
 // with a one-row R every such row occurs exactly once in both.
+//
+// When no SEMI join rewrite applies and repeated rows do not matter (`ignores_duplicates`), a connected component of
+// the region (or a single non-region relation) whose columns are not read above and that has no predicate connecting
+// it to the rest of the region only determines whether the result is empty or non-empty. If it is not already known
+// to hold at most one row, and contains no operator whose early stop could change results or suppress errors
+// (`DELIM_GET`, `SINGLE` join, `SAMPLE`, directly or through a CTE), it is capped with `LIMIT 1`. Unlike the SEMI
+// join rewrite, `LIMIT 1` intentionally stops reading the unreferenced component after the first matching row rather
+// than scanning it to the end.
 #include "duckdb/optimizer/join_to_semi_join.hpp"
 
 #include "duckdb/planner/expression/bound_between_expression.hpp"
@@ -82,8 +90,8 @@ public:
 	}
 
 	void Initialize(LogicalOperator &plan) {
-		// the CTEs whose definition is unstable (IsUnstable), directly or through another CTE: a fixpoint, a
-		// definition may read a CTE that is found later
+		// the CTEs whose definition is unstable (IsUnstable) or cannot be capped at LIMIT 1 (CannotLimit), directly
+		// or through another CTE: a fixpoint, a definition may read a CTE that is found later
 		vector<reference<LogicalOperator>> ctes;
 		CollectCTEs(plan, ctes);
 		for (bool changed = true; changed;) {
@@ -91,13 +99,16 @@ public:
 			for (auto &cte : ctes) {
 				auto &op = cte.get();
 				auto index = op.Cast<LogicalCTE>().table_index;
-				if (unstable_ctes.count(index) > 0) {
-					continue;
-				}
 				// a recursive CTE runs both of its children once per iteration
 				const bool recursive = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
-				if (IsUnstable(*op.children[0]) || (recursive && IsUnstable(*op.children[1]))) {
+				if (unstable_ctes.count(index) == 0 &&
+				    (IsUnstable(*op.children[0]) || (recursive && IsUnstable(*op.children[1])))) {
 					unstable_ctes.insert(index);
+					changed = true;
+				}
+				if (non_limitable_ctes.count(index) == 0 &&
+				    (CannotLimit(*op.children[0]) || (recursive && CannotLimit(*op.children[1])))) {
+					non_limitable_ctes.insert(index);
 					changed = true;
 				}
 			}
@@ -318,6 +329,7 @@ public:
 	bool HoldsAtMostOneRow(const LogicalOperator &op) const {
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+		case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 			return true;
 		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 			auto &aggregate = op.Cast<LogicalAggregate>();
@@ -380,6 +392,37 @@ public:
 			result = IsUnstable(*op.children[i]);
 		}
 		return result;
+	}
+
+	//! Whether capping `op` with LIMIT 1 could alter results or suppress an error: a DELIM_GET (needed across outer
+	//! groups), a SINGLE join (must detect >1 row), a SAMPLE (stopping early changes sampling), or a CTE reference
+	//! whose definition contains one of those
+	bool CannotLimit(const LogicalOperator &op) const {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_DELIM_GET:
+		case LogicalOperatorType::LOGICAL_SAMPLE:
+			return true;
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+			if (op.Cast<LogicalJoin>().join_type == JoinType::SINGLE) {
+				return true;
+			}
+			break;
+		case LogicalOperatorType::LOGICAL_CTE_REF:
+			if (non_limitable_ctes.count(op.Cast<LogicalCTERef>().cte_index) > 0) {
+				return true;
+			}
+			break;
+		default:
+			break;
+		}
+		for (auto &child : op.children) {
+			if (CannotLimit(*child)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	static unique_ptr<LogicalOperator> &SlotAt(unique_ptr<LogicalOperator> &op, const vector<idx_t> &path) {
@@ -595,6 +638,200 @@ public:
 		}
 	}
 
+	static unique_ptr<LogicalOperator> WrapWithLimitOne(unique_ptr<LogicalOperator> child) {
+		auto limit = make_uniq<LogicalLimit>(BoundLimitNode::ConstantValue(1), BoundLimitNode());
+		limit->AddChild(std::move(child));
+		return std::move(limit);
+	}
+
+	static unique_ptr<Expression> ExtractPredicate(unique_ptr<LogicalOperator> &op, const Predicate &predicate) {
+		auto &node = SlotAt(op, predicate.path);
+		switch (predicate.slot) {
+		case PredicateSlot::FILTER_EXPRESSION: {
+			auto expr = std::move(node->expressions[predicate.index]);
+			node->expressions.erase_at(predicate.index);
+			return expr;
+		}
+		case PredicateSlot::JOIN_CONDITION: {
+			auto &conditions = node->Cast<LogicalComparisonJoin>().conditions;
+			auto expr = JoinCondition::CreateExpression(std::move(conditions[predicate.index]));
+			conditions.erase_at(predicate.index);
+			if (conditions.empty()) {
+				node = make_uniq<LogicalCrossProduct>(std::move(node->children[0]), std::move(node->children[1]));
+			}
+			return expr;
+		}
+		case PredicateSlot::ANY_JOIN_CONDITION: {
+			auto expr = std::move(node->Cast<LogicalAnyJoin>().condition);
+			node = make_uniq<LogicalCrossProduct>(std::move(node->children[0]), std::move(node->children[1]));
+			return expr;
+		}
+		}
+		throw InternalException("Unhandled PredicateSlot in JoinToSemiJoin::ExtractPredicate");
+	}
+
+	static vector<unique_ptr<Expression>> ExtractPredicates(unique_ptr<LogicalOperator> &op,
+	                                                        const vector<Predicate> &predicates,
+	                                                        const vector<idx_t> &indices) {
+		// the predicates leave their operators, last position first so that earlier positions stay valid
+		vector<reference<const Predicate>> moved;
+		moved.reserve(indices.size());
+		for (auto p : indices) {
+			moved.push_back(predicates[p]);
+		}
+		std::sort(moved.begin(), moved.end(), [](const Predicate &a, const Predicate &b) { return a.index > b.index; });
+		vector<unique_ptr<Expression>> expressions;
+		expressions.reserve(moved.size());
+		for (auto &entry : moved) {
+			expressions.push_back(ExtractPredicate(op, entry.get()));
+		}
+		return expressions;
+	}
+
+	static unique_ptr<LogicalOperator> CrossProductAll(vector<unique_ptr<LogicalOperator>> &nodes) {
+		D_ASSERT(!nodes.empty());
+		auto result = std::move(nodes[0]);
+		for (idx_t i = 1; i < nodes.size(); i++) {
+			result = LogicalCrossProduct::Create(std::move(result), std::move(nodes[i]));
+		}
+		return result;
+	}
+
+	//! Caps a disconnected component of the region (or a single unreferenced non-region operator) at LIMIT 1 when
+	//! none of its columns are read above, no predicate connects it to the rest of the region, and repeated rows do
+	//! not matter. Rebuilds both sides from the collected leaves and predicates so table-less predicates stay outside
+	//! the LIMIT 1.
+	bool TryLimitUnreferencedComponent(unique_ptr<LogicalOperator> &op, const table_set_t &used,
+	                                   const vector<Leaf> &leaves, const vector<Predicate> &predicates) const {
+		if (leaves.empty()) {
+			return false;
+		}
+		for (auto &predicate : predicates) {
+			if (predicate.is_volatile || predicate.can_throw) {
+				return false;
+			}
+		}
+		for (auto &leaf : leaves) {
+			if (leaf.unstable) {
+				return false;
+			}
+		}
+		// Build connected components of leaves under region predicates.
+		vector<vector<idx_t>> adj(leaves.size());
+		for (auto &predicate : predicates) {
+			vector<idx_t> touched;
+			for (auto &table : predicate.tables) {
+				optional_idx owner;
+				for (idx_t l = 0; l < leaves.size(); l++) {
+					if (leaves[l].tables.count(table) > 0) {
+						owner = l;
+						break;
+					}
+				}
+				if (!owner.IsValid()) {
+					return false;
+				}
+				auto idx = owner.GetIndex();
+				if (std::find(touched.begin(), touched.end(), idx) == touched.end()) {
+					touched.push_back(idx);
+				}
+			}
+			for (idx_t i = 1; i < touched.size(); i++) {
+				adj[touched[0]].push_back(touched[i]);
+				adj[touched[i]].push_back(touched[0]);
+			}
+		}
+		vector<bool> visited(leaves.size(), false);
+		for (idx_t start = 0; start < leaves.size(); start++) {
+			if (visited[start]) {
+				continue;
+			}
+			vector<idx_t> comp;
+			vector<idx_t> stack {start};
+			visited[start] = true;
+			while (!stack.empty()) {
+				auto cur = stack.back();
+				stack.pop_back();
+				comp.push_back(cur);
+				for (auto next : adj[cur]) {
+					if (!visited[next]) {
+						visited[next] = true;
+						stack.push_back(next);
+					}
+				}
+			}
+			bool blocked = false;
+			bool all_at_most_one = true;
+			table_set_t comp_tables;
+			for (auto idx : comp) {
+				auto &leaf_op = *SlotAt(op, leaves[idx].path);
+				if (Intersects(leaves[idx].tables, used) || CannotLimit(leaf_op) ||
+				    leaf_op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+				    leaf_op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+					blocked = true;
+					break;
+				}
+				all_at_most_one = all_at_most_one && leaves[idx].at_most_one_row;
+				comp_tables.insert(leaves[idx].tables.begin(), leaves[idx].tables.end());
+			}
+			if (blocked || all_at_most_one || comp_tables.empty()) {
+				continue;
+			}
+			vector<bool> in_comp(leaves.size(), false);
+			for (auto idx : comp) {
+				in_comp[idx] = true;
+			}
+			// Extract all predicates in descending per-operator index order, keeping table-less predicates outside.
+			vector<idx_t> pred_order(predicates.size());
+			for (idx_t p = 0; p < predicates.size(); p++) {
+				pred_order[p] = p;
+			}
+			std::sort(pred_order.begin(), pred_order.end(),
+			          [&](idx_t a, idx_t b) { return predicates[a].index > predicates[b].index; });
+			vector<unique_ptr<Expression>> comp_exprs;
+			vector<unique_ptr<Expression>> other_exprs;
+			for (auto p : pred_order) {
+				auto &predicate = predicates[p];
+				auto expr = ExtractPredicate(op, predicate);
+				if (!predicate.tables.empty() && Intersects(predicate.tables, comp_tables)) {
+					comp_exprs.push_back(std::move(expr));
+				} else {
+					other_exprs.push_back(std::move(expr));
+				}
+			}
+			vector<unique_ptr<LogicalOperator>> comp_nodes;
+			vector<unique_ptr<LogicalOperator>> other_nodes;
+			for (idx_t l = 0; l < leaves.size(); l++) {
+				auto leaf_op = std::move(SlotAt(op, leaves[l].path));
+				if (in_comp[l]) {
+					comp_nodes.push_back(std::move(leaf_op));
+				} else {
+					other_nodes.push_back(std::move(leaf_op));
+				}
+			}
+			auto comp_tree = CrossProductAll(comp_nodes);
+			if (!comp_exprs.empty()) {
+				auto filter = make_uniq<LogicalFilter>();
+				filter->expressions = std::move(comp_exprs);
+				filter->children.push_back(std::move(comp_tree));
+				comp_tree = std::move(filter);
+			}
+			auto limited = WrapWithLimitOne(std::move(comp_tree));
+			auto result = other_nodes.empty()
+			                  ? std::move(limited)
+			                  : LogicalCrossProduct::Create(CrossProductAll(other_nodes), std::move(limited));
+			if (!other_exprs.empty()) {
+				auto filter = make_uniq<LogicalFilter>();
+				filter->expressions = std::move(other_exprs);
+				filter->children.push_back(std::move(result));
+				result = std::move(filter);
+			}
+			op = std::move(result);
+			return true;
+		}
+		return false;
+	}
+
 	//! Applies one rewrite to the region rooted at `op`; returns whether it did
 	bool RewriteRegion(unique_ptr<LogicalOperator> &op, bool ignores, const table_set_t &used) {
 		vector<Leaf> leaves;
@@ -603,38 +840,9 @@ public:
 		CollectRegion(*op, path, leaves, predicates);
 		Rewrite rewrite;
 		if (!FindRewrite(op, ignores, used, leaves, predicates, rewrite)) {
-			return false;
+			return ignores && TryLimitUnreferencedComponent(op, used, leaves, predicates);
 		}
-		// the predicates leave their operators, last position first so that the earlier positions stay valid
-		vector<reference<const Predicate>> moved;
-		for (auto p : rewrite.predicates) {
-			moved.push_back(predicates[p]);
-		}
-		std::sort(moved.begin(), moved.end(), [](const Predicate &a, const Predicate &b) { return a.index > b.index; });
-		vector<unique_ptr<Expression>> expressions;
-		for (auto &entry : moved) {
-			auto &predicate = entry.get();
-			auto &node = SlotAt(op, predicate.path);
-			switch (predicate.slot) {
-			case PredicateSlot::FILTER_EXPRESSION:
-				expressions.push_back(std::move(node->expressions[predicate.index]));
-				node->expressions.erase_at(predicate.index);
-				break;
-			case PredicateSlot::JOIN_CONDITION: {
-				auto &conditions = node->Cast<LogicalComparisonJoin>().conditions;
-				expressions.push_back(JoinCondition::CreateExpression(std::move(conditions[predicate.index])));
-				conditions.erase_at(predicate.index);
-				if (conditions.empty()) {
-					node = make_uniq<LogicalCrossProduct>(std::move(node->children[0]), std::move(node->children[1]));
-				}
-				break;
-			}
-			case PredicateSlot::ANY_JOIN_CONDITION:
-				expressions.push_back(std::move(node->Cast<LogicalAnyJoin>().condition));
-				node = make_uniq<LogicalCrossProduct>(std::move(node->children[0]), std::move(node->children[1]));
-				break;
-			}
-		}
+		auto expressions = ExtractPredicates(op, predicates, rewrite.predicates);
 		// L SEMI JOIN R takes the place of L
 		auto &removed = leaves[rewrite.removed_leaf];
 		auto &semi = leaves[rewrite.semi_leaf];
@@ -661,6 +869,8 @@ public:
 	table_set_t single_row_ctes;
 	//! The CTEs whose definition is unstable (IsUnstable)
 	table_set_t unstable_ctes;
+	//! The CTEs whose definition cannot be stopped early with LIMIT 1 (CannotLimit)
+	table_set_t non_limitable_ctes;
 };
 
 JoinToSemiJoin::JoinToSemiJoin(ClientContext &context) : rewriter(make_uniq<JoinRegionRewriter>(context)) {

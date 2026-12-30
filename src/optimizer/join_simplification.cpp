@@ -578,8 +578,9 @@ void JoinSimplification::VisitUnsupportedOperator(LogicalOperator &op) {
 
 void JoinSimplification::VisitOperator(unique_ptr<LogicalOperator> &op_ptr) {
 	if (join_to_semi_join && !parent.in_region && parent.reads_known) {
-		// the root of a region of filters, cross products and INNER joins
-		while (JoinToSemiJoin::IsRegionNode(*op_ptr) &&
+		// the root of a region of filters, cross products and INNER joins (or an unreferenced operator when repeats
+		// do not matter)
+		while ((JoinToSemiJoin::IsRegionNode(*op_ptr) || parent.ignores_duplicates) &&
 		       join_to_semi_join->RewriteRegion(op_ptr, parent.ignores_duplicates, parent.read_tables)) {
 		}
 	}
@@ -590,6 +591,27 @@ void JoinSimplification::VisitOperator(unique_ptr<LogicalOperator> &op_ptr) {
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		auto &join = op.Cast<LogicalComparisonJoin>();
 		VisitComparisonJoin(join, op_ptr);
+		return;
+	}
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
+		auto &join = op.Cast<LogicalComparisonJoin>();
+		bool left;
+		bool right;
+		JoinSidesIgnoreDuplicates(join.join_type, parent.ignores_duplicates, left, right);
+		VisitJoinChildren(op, left, right, false);
+		return;
+	}
+	case LogicalOperatorType::LOGICAL_UNION: {
+		auto &setop = op.Cast<LogicalSetOperation>();
+		ParentInfo info;
+		info.ignores_duplicates = parent.ignores_duplicates || !setop.setop_all;
+		for (idx_t child_idx = 0; child_idx < op.children.size(); child_idx++) {
+			column_binding_set_t child_required_columns;
+			for (const auto &binding : op.children[child_idx]->GetColumnBindings()) {
+				child_required_columns.insert(binding);
+			}
+			VisitChildInNewContext(op, child_idx, std::move(child_required_columns), info);
+		}
 		return;
 	}
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
@@ -633,7 +655,7 @@ void JoinSimplification::VisitOperator(unique_ptr<LogicalOperator> &op_ptr) {
 		return;
 	}
 	default:
-		// Passthrough not supported. TODO: could pass through more operators like LOGICAL_UNION
+		// Passthrough not supported.
 		break;
 	}
 

@@ -1,0 +1,388 @@
+# name: test/optimizer/join_to_semi_join_unreferenced_limit.test
+# description: Cap unreferenced disconnected components at LIMIT 1 under duplicate-insensitive consumers (issue #22278)
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE main AS SELECT * FROM (VALUES (1, 10), (2, 20), (2, 20), (3, 30), (NULL, 40), (4, NULL), (NULL, NULL)) t(xid, b);
+
+statement ok
+CREATE TABLE links AS SELECT * FROM (VALUES (1), (2), (3), (NULL), (100), (200)) t(yid);
+
+statement ok
+CREATE TABLE links_empty (yid INTEGER);
+
+statement ok
+CREATE TABLE links2 AS SELECT * FROM (VALUES (2), (100), (NULL), (999)) t(zid);
+
+statement ok
+CREATE TABLE links2_disjoint AS SELECT * FROM (VALUES (777), (888)) t(zid);
+
+statement ok
+CREATE TABLE links_throw AS SELECT * FROM (VALUES (1), (2), (0), (3)) t(yid);
+
+statement ok
+CREATE TABLE log_t (v INTEGER);
+
+# Correlated NOT IN referencing only outer column (issue #22278): cap inner scan with LIMIT 1
+query II
+EXPLAIN SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links);
+----
+physical_plan	<REGEX>:.*LIMIT.*
+
+# Correlated NOT IN with inner filter
+query II
+EXPLAIN SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links WHERE yid > 50);
+----
+physical_plan	<REGEX>:.*LIMIT.*
+
+# Correlated NOT IN with inner JOIN (also verifies JoinOrderOptimizer preserves LIMIT above joins)
+query II
+EXPLAIN SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links JOIN links2 ON yid = zid);
+----
+physical_plan	<REGEX>:.*LIMIT.*
+
+# Correlated NOT IN with UNION ALL
+query II
+EXPLAIN SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links UNION ALL SELECT xid FROM links2);
+----
+physical_plan	<REGEX>:.*LIMIT.*LIMIT.*
+
+# Correlated IN and EXISTS
+query II
+EXPLAIN SELECT count(xid) FROM main WHERE xid IN (SELECT xid FROM links);
+----
+physical_plan	<REGEX>:.*LIMIT.*
+
+query II
+EXPLAIN SELECT count(xid) FROM main WHERE EXISTS (SELECT xid FROM links);
+----
+physical_plan	<REGEX>:.*LIMIT.*
+
+# Uncorrelated constant subquery under MARK join
+query II
+EXPLAIN SELECT count(xid) FROM main WHERE xid NOT IN (SELECT 1 FROM links);
+----
+physical_plan	<REGEX>:.*LIMIT.*
+
+# DISTINCT and duplicate-insensitive aggregate over cross product
+query II
+EXPLAIN SELECT DISTINCT main.xid FROM main, links;
+----
+physical_plan	<REGEX>:.*LIMIT.*
+
+query II
+EXPLAIN SELECT DISTINCT main.xid FROM main, links, links2 WHERE links.yid = links2.zid;
+----
+physical_plan	<REGEX>:.*LIMIT.*
+
+query II
+EXPLAIN SELECT main.xid, max(main.b) FROM main, links GROUP BY main.xid;
+----
+physical_plan	<REGEX>:.*LIMIT.*
+
+# Duplicate-sensitive aggregates must NOT cap links
+query II
+EXPLAIN SELECT main.xid, count(*) FROM main, links GROUP BY main.xid;
+----
+physical_plan	<!REGEX>:.*LIMIT.*
+
+# Throwing predicate inside unreferenced relation must NOT be capped (must still throw)
+query II
+EXPLAIN SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links_throw WHERE 10 // yid = 10);
+----
+physical_plan	<!REGEX>:.*LIMIT.*
+
+statement error
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links_throw WHERE 10 // yid = 10);
+----
+Division by zero
+
+# Scalar subquery (SINGLE join) must still error when inner table has >1 row
+statement error
+SELECT xid FROM main WHERE xid = (SELECT xid FROM links);
+----
+More than one row returned by a subquery
+
+# Exact results with join_to_semi_join enabled and disabled
+foreach opt '' 'join_to_semi_join'
+
+statement ok
+SET disabled_optimizers = {opt};
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links);
+----
+0
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links_empty);
+----
+5
+
+query I
+SELECT count(*) FROM main WHERE xid NOT IN (SELECT xid FROM links_empty);
+----
+7
+
+query I
+SELECT count(xid) FROM main WHERE xid IN (SELECT xid FROM links);
+----
+5
+
+query I
+SELECT count(xid) FROM main WHERE xid IN (SELECT xid FROM links_empty);
+----
+0
+
+query I
+SELECT count(xid) FROM main WHERE EXISTS (SELECT xid FROM links);
+----
+5
+
+query I
+SELECT count(xid) FROM main WHERE EXISTS (SELECT xid FROM links_empty);
+----
+0
+
+query II rowsort
+SELECT xid, xid NOT IN (SELECT xid FROM links) FROM main;
+----
+1	false
+2	false
+2	false
+3	false
+4	false
+NULL	NULL
+NULL	NULL
+
+query II rowsort
+SELECT xid, xid NOT IN (SELECT xid FROM links_empty) FROM main;
+----
+1	true
+2	true
+2	true
+3	true
+4	true
+NULL	true
+NULL	true
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links WHERE yid > 50);
+----
+0
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links WHERE yid > 5000);
+----
+5
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links JOIN links2 ON yid = zid);
+----
+0
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links JOIN links2_disjoint ON yid = zid);
+----
+5
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links_empty UNION ALL SELECT xid FROM links);
+----
+0
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links_empty UNION ALL SELECT xid FROM links_empty);
+----
+5
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT 1 FROM links);
+----
+4
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT 1 FROM links_empty);
+----
+5
+
+query I rowsort
+SELECT DISTINCT main.xid FROM main, links;
+----
+1
+2
+3
+4
+NULL
+
+query I rowsort
+SELECT DISTINCT main.xid FROM main, links_empty;
+----
+
+query I rowsort
+SELECT DISTINCT main.xid FROM main, links, links2 WHERE links.yid = links2.zid;
+----
+1
+2
+3
+4
+NULL
+
+query I rowsort
+SELECT DISTINCT main.xid FROM main, links, links2_disjoint WHERE links.yid = links2_disjoint.zid;
+----
+
+query II rowsort
+SELECT main.xid, count(*) FROM main, links GROUP BY main.xid;
+----
+1	6
+2	12
+3	6
+4	6
+NULL	12
+
+# Volatile expression in unreferenced table must run on every row
+statement ok
+CREATE OR REPLACE SEQUENCE seq;
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links WHERE nextval('seq') > 0);
+----
+0
+
+query I
+SELECT nextval('seq');
+----
+43
+
+# Materialized CTE with DML must insert every row
+statement ok
+DELETE FROM log_t;
+
+query I
+WITH d AS MATERIALIZED (INSERT INTO log_t SELECT yid FROM links RETURNING v)
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM d);
+----
+0
+
+query I
+SELECT count(*) FROM log_t;
+----
+6
+
+endloop
+
+statement ok
+RESET disabled_optimizers;
+
+# Non-contiguous component with table-less ON condition must preserve the false predicate outside LIMIT 1
+statement ok
+CREATE TABLE nc_a AS SELECT * FROM (VALUES (1), (2)) t(x);
+
+statement ok
+CREATE TABLE nc_b AS SELECT 1 AS i;
+
+statement ok
+CREATE TABLE nc_c AS SELECT 1 AS i;
+
+statement ok
+CREATE TABLE nc_d AS SELECT 1 AS i;
+
+query I
+SELECT DISTINCT nc_a.x FROM (nc_b JOIN nc_c ON nc_b.i = nc_c.i AND 1 = 0), nc_a, nc_d WHERE nc_b.i = nc_d.i;
+----
+
+# Unreferenced relation containing a SINGLE join (directly or via materialized CTE) must still error on >1 row
+statement ok
+CREATE TABLE single_keys AS SELECT i AS k FROM range(2000) t(i);
+
+statement ok
+CREATE TABLE single_vals AS SELECT i AS k, i AS v FROM range(2000) t(i) UNION ALL SELECT 1999, -1;
+
+statement error
+SELECT DISTINCT nc_a.x
+FROM nc_a, (SELECT (SELECT single_vals.v FROM single_vals WHERE single_vals.k = single_keys.k) AS s FROM single_keys) q;
+----
+More than one row returned by a subquery
+
+statement error
+WITH q AS MATERIALIZED (
+    SELECT (SELECT single_vals.v FROM single_vals WHERE single_vals.k = single_keys.k) AS s FROM single_keys
+)
+SELECT DISTINCT nc_a.x FROM nc_a, q;
+----
+More than one row returned by a subquery
+
+# Negative dynamic window frame bound in a late row of an unreferenced relation must still throw
+statement ok
+CREATE TABLE win_bad AS SELECT i, CASE WHEN i = 1999 THEN -1 ELSE 1 END AS bound FROM range(2000) t(i);
+
+statement error
+SELECT DISTINCT nc_a.x
+FROM nc_a, (SELECT sum(i) OVER (ORDER BY i RANGE BETWEEN bound PRECEDING AND CURRENT ROW) AS s FROM win_bad QUALIFY s >= 0) w;
+----
+Invalid RANGE PRECEDING value
+
+# Contradictory filter in unreferenced relation pulls EMPTY_RESULT past LIMIT 1 so outer throwing cast does not run
+statement ok
+CREATE TABLE empty_a AS SELECT 1 AS x;
+
+statement ok
+CREATE TABLE empty_q AS SELECT i AS z FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE empty_bad AS SELECT 'bad' AS s;
+
+query I
+SELECT count(*)
+FROM (SELECT s::INT AS i FROM empty_bad GROUP BY 1) g
+WHERE i IN (SELECT empty_a.x FROM empty_a, empty_q WHERE empty_q.z BETWEEN 5 AND 3);
+----
+0
+
+# Sampled table must NOT disable existing SEMI join rewrite, and must NOT be wrapped in LIMIT 1
+statement ok
+CREATE TABLE samp_f AS SELECT i AS k, i % 5 AS dk FROM range(50) t(i);
+
+statement ok
+CREATE TABLE samp_d AS SELECT i AS dk, i AS x FROM range(5) t(i);
+
+statement ok
+CREATE TABLE samp_p AS SELECT i % 5 AS lo FROM range(20) t(i);
+
+query II
+EXPLAIN SELECT DISTINCT samp_f.k
+FROM samp_f, samp_d, (SELECT * FROM samp_p USING SAMPLE 10 ROWS) p
+WHERE samp_f.dk = samp_d.dk AND samp_d.x > p.lo;
+----
+physical_plan	<REGEX>:.*SEMI.*
+
+query II
+EXPLAIN SELECT DISTINCT nc_a.x FROM nc_a, (SELECT * FROM samp_p USING SAMPLE 10 ROWS) p;
+----
+physical_plan	<!REGEX>:.*LIMIT.*
+
+# Deprecated delim_join_as_cte = false: LOGICAL_DELIM_JOIN propagates ignores_duplicates and protects DELIM_GET
+statement ok
+SET delim_join_as_cte = false;
+
+query II
+EXPLAIN SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links);
+----
+physical_plan	<REGEX>:.*LIMIT.*
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links);
+----
+0
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links WHERE yid = main.xid);
+----
+1
+
+statement ok
+RESET delim_join_as_cte;
