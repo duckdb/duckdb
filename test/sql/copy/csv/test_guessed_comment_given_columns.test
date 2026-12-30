@@ -130,11 +130,15 @@ FROM read_csv('{TEST_DIR}/guessed_comment_number.csv', header = false, columns =
 statement ok
 COPY (SELECT unnest(['pen,1', '#ink,+2'])) TO '{TEST_DIR}/guessed_comment_sign.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
+foreach type INTEGER BIGNUM
+
 query II
-FROM read_csv('{TEST_DIR}/guessed_comment_sign.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'});
+FROM read_csv('{TEST_DIR}/guessed_comment_sign.csv', header = false, columns = {'a': 'VARCHAR', 'b': '{type}'});
 ----
 pen	1
 #ink	2
+
+endloop
 
 # a line in another encoding is a row of text columns and no row of these
 statement ok

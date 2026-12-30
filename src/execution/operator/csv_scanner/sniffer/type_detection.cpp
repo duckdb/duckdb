@@ -116,12 +116,21 @@ bool CSVSniffer::EmptyOrOnlyHeader() const {
 	return (single_row_file && best_candidate->state_machine->dialect_options.header.GetValue()) || lines_sniffed == 0;
 }
 
-bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size) {
+static bool TryCastBignum(const char *value_ptr, const idx_t value_size) {
+	try {
+		Bignum::VarcharToBignum(string_t(value_ptr, NumericCast<uint32_t>(value_size)));
+		return true;
+	} catch (const ConversionException &) {
+		return false;
+	}
+}
+
+bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size, const bool strict) {
 	while (value_size > 0 && StringUtil::CharacterIsSpace(*value_ptr)) {
 		value_ptr++;
 		value_size--;
 	}
-	if (value_size == 0 || *value_ptr == '+') {
+	if (value_size == 0 || (strict && *value_ptr == '+')) {
 		return false;
 	}
 	auto trimmed_size = value_size;
@@ -130,6 +139,10 @@ bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size) {
 	}
 	if (trimmed_size == 0) {
 		return false;
+	}
+	if (!strict) {
+		// the scan casts leading zeros and decimals as well
+		return TryCastBignum(value_ptr, trimmed_size);
 	}
 	idx_t digit_pos = value_ptr[0] == '-' ? 1 : 0;
 	if (digit_pos == trimmed_size) {
@@ -147,12 +160,7 @@ bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size) {
 			return false;
 		}
 	}
-	try {
-		Bignum::VarcharToBignum(string_t(value_ptr, NumericCast<uint32_t>(trimmed_size)));
-		return true;
-	} catch (const ConversionException &) {
-		return false;
-	}
+	return TryCastBignum(value_ptr, trimmed_size);
 }
 
 //! Whether a value parses as a decimal of the tier, with the separator of the CSV
@@ -226,7 +234,7 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 		                                                dummy_value, strict);
 	}
 	case LogicalTypeId::BIGNUM:
-		return CanYouCastBignum(value_ptr, value_size);
+		return CanYouCastBignum(value_ptr, value_size, strict);
 	case LogicalTypeId::DOUBLE: {
 		double dummy_value;
 		return TryDoubleCast<double>(value_ptr, value_size, dummy_value, strict, decimal_separator);

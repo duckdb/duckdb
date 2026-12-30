@@ -105,7 +105,7 @@ public:
 	                         const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
 	                         const char thousands_separator, const bool strict_boolean = true,
 	                         const bool strict = true);
-	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size);
+	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size, const bool strict = true);
 
 	idx_t LinesSniffed() const;
 
