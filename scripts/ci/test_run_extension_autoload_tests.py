@@ -197,6 +197,21 @@ class ExtensionTestConfigTest(unittest.TestCase):
 
 
 class ExtensionTestInvocationTest(unittest.TestCase):
+    def test_extension_batches_keep_default_timeout_with_many_workers(self):
+        loaded = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        listing = subprocess.CompletedProcess([], 0, stdout="name\tgroup\nextension.test\t\n", stderr="")
+        with mock.patch.object(runner.subprocess, "run", side_effect=[loaded, listing, loaded]) as run:
+            self.assertEqual(
+                runner.run_extension_tests(Path("/build/duckdb"), [Path("/extension/tests")], Path("/source")), 0
+            )
+        args = runner.run_tests.parse_args(run.call_args.args[0][2:])
+        for workers in (1, 12, 64):
+            with self.subTest(workers=workers):
+                self.assertEqual(
+                    runner.run_tests.resolve_batch_timeout(args.batch_timeout, workers),
+                    runner.run_tests.DEFAULT_BATCH_TIMEOUT_SECONDS,
+                )
+
     def test_empty_configs_check_extension_load_without_test_discovery(self):
         result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         with mock.patch.object(runner, "read_extension_configs", return_value=[]), contextlib.redirect_stdout(
