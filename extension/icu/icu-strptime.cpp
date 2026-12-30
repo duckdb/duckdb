@@ -396,7 +396,12 @@ struct ICUStrptime : public ICUDateFunc {
 				break;
 			}
 			ParseRows<timestamp_tz_t>(input, state, info, [&](std::string_view text, timestamp_tz_t &result) {
-				return ParseNaive(state, text, info, result);
+				timestamp_t instant;
+				if (!ParseNaive(state, text, info, instant)) {
+					return false;
+				}
+				result.micros = instant.micros;
+				return true;
 			});
 			break;
 		case cxx::LogicalTypeId::TIMESTAMP_TZ_NS:
@@ -405,7 +410,12 @@ struct ICUStrptime : public ICUDateFunc {
 				break;
 			}
 			ParseRows<timestamp_tz_ns_t>(input, state, info, [&](std::string_view text, timestamp_tz_ns_t &result) {
-				return ParseNaive(state, text, info, result);
+				timestamp_ns_t instant;
+				if (!ParseNaive(state, text, info, instant)) {
+					return false;
+				}
+				result.nanos = instant.nanos;
+				return true;
 			});
 			break;
 		default:
