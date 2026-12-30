@@ -407,9 +407,7 @@ bool PhysicalWindow::SupportsSharedLocalSinkStates() const {
 
 bool PhysicalWindow::ShouldShareLocalSinkState(LocalSinkState &state) const {
 	auto &gstate = sink_state->Cast<WindowGlobalSinkState>();
-	auto &lstate = state.Cast<WindowLocalSinkState>();
-	lstate.local_group->sunk_rows = lstate.sunk_rows;
-	return gstate.sort_strategy->ShouldShareLocalState(*lstate.local_group);
+	return gstate.sort_strategy->ShouldShareLocalState(state.sunk_rows);
 }
 
 unique_ptr<LocalSinkState> PhysicalWindow::GetLocalSinkState(ExecutionContext &context) const {

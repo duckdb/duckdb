@@ -44,8 +44,8 @@ public:
 	virtual ProgressData GetSinkProgress(ClientContext &context, GlobalSinkState &gstate,
 	                                     const ProgressData source_progress) const = 0;
 	virtual void Synchronize(ClientContext &client, const GlobalSinkState &source, GlobalSinkState &target) const;
-	//! Whether "lstate", which has received "sunk_rows" rows, is handed to the next pipeline instead of combined
-	virtual bool ShouldShareLocalState(LocalSinkState &lstate) const = 0;
+	//! Whether a local state that has received "sunk_rows" rows is handed to the next pipeline instead of combined
+	virtual bool ShouldShareLocalState(idx_t sunk_rows) const = 0;
 
 public:
 	//===--------------------------------------------------------------------===//
