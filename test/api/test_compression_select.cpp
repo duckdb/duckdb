@@ -3,6 +3,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
@@ -26,8 +27,43 @@
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/storage/table/standard_column_data.hpp"
 
 using namespace duckdb;
+
+TEST_CASE("Checkpointed columns track uniform and mixed compression before reopening", "[storage][compression]") {
+	auto path = TestCreatePath("compression_after_checkpoint.db");
+	DeleteDatabase(path);
+	DuckDB db(path);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET force_compression='uncompressed'"));
+	// The constant prefix fills at least one segment before the varying integers.
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i::VARCHAR AS s, "
+	                          "CASE WHEN i < 70000 THEN 7 ELSE i END::INTEGER AS v FROM range(120000) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+
+	con.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"));
+	auto row_group = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0);
+	auto &column = row_group->GetRawColumnData(0).Cast<StandardColumnData>();
+	auto compression = column.GetCompressionFunction();
+	REQUIRE(compression);
+	CHECK(compression->type == CompressionType::COMPRESSION_UNCOMPRESSED);
+	REQUIRE(compression->select);
+	auto validity_compression = column.GetValidityData().GetCompressionFunction();
+	REQUIRE(validity_compression);
+	REQUIRE(validity_compression->select);
+
+	auto &mixed = row_group->GetRawColumnData(1);
+	set<CompressionType> types;
+	for (auto &segment : mixed.GetSegmentTree().Segments()) {
+		types.insert(segment.GetCompressionFunction().type);
+	}
+	REQUIRE(types.size() > 1);
+	CHECK_FALSE(mixed.GetCompressionFunction());
+	con.Commit();
+}
 
 TEST_CASE("Sparse DICT_FSST filtering retains strings from an already decoded dictionary",
           "[storage][compression][dict_fsst]") {

@@ -59,15 +59,6 @@ SELECT count(*) > 1 FROM pragma_storage_info('db.t2') WHERE segment_type = 'BLOB
 ----
 true
 
-# re-attach so the columns are loaded from the persisted data pointers - the
-# compression function of a column is only known once its segments are appended
-# through ColumnData, which checkpointing in the same session does not do
-statement ok
-DETACH db;
-
-statement ok
-ATTACH '{TEST_DIR}/blob_row_fetch.db' AS db (BLOCK_SIZE 16384);
-
 statement ok
 SET threads=1;
 
