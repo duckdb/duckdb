@@ -60,6 +60,26 @@ public:
 		return handle;
 	}
 
+	//! Get a new Node48 handle initialized with (byte, child) pairs.
+	static NodeHandle New(ART &art, NodePtr &node_ptr, const array_ptr<const uint8_t> bytes,
+	                      const array_ptr<const NodePtr> children) {
+		D_ASSERT(bytes.size() == children.size());
+		D_ASSERT(bytes.size() <= CAPACITY);
+
+		auto handle = New(art, node_ptr);
+		auto &n = handle.Get<Node48>();
+
+		n.count = UnsafeNumericCast<uint8_t>(bytes.size());
+		for (uint8_t i = 0; i < n.count; i++) {
+			D_ASSERT(n.child_index[bytes[i]] == EMPTY_MARKER);
+			D_ASSERT(children[i].HasMetadata());
+			n.child_index[bytes[i]] = i;
+			n.children[i] = children[i];
+		}
+
+		return handle;
+	}
+
 	//! Insert a child at byte.
 	static void InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const NodePtr child_ptr);
 	//! Delete the child at byte.
@@ -103,9 +123,9 @@ public:
 	}
 
 	template <class NODE>
-	static unsafe_optional_ptr<NodePtr> GetChild(NODE &n, const uint8_t byte, const bool unsafe = false) {
+	static unsafe_optional_ptr<NodePtr> GetChild(NODE &n, const uint8_t byte) {
 		if (n.child_index[byte] != Node48::EMPTY_MARKER) {
-			if (!unsafe && !n.children[n.child_index[byte]].HasMetadata()) {
+			if (!n.children[n.child_index[byte]].HasMetadata()) {
 				throw InternalException("empty child for byte %d in Node48::GetChild", byte);
 			}
 			return &n.children[n.child_index[byte]];

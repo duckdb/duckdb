@@ -621,17 +621,17 @@ static bool HasLegacyGeometryKey(const vector<LogicalType> &types, StorageVersio
 }
 
 //! Whether the keys of a column are generated from a converted column rather than from the column itself.
-static bool KeyColumnNeedsConversion(const LogicalType &type, bool legacy_geometry) {
-	return type.id() == LogicalTypeId::VARIANT || (legacy_geometry && type.id() == LogicalTypeId::GEOMETRY);
+bool ART::KeyColumnNeedsConversion(const LogicalType &type, StorageVersion storage_version) {
+	return type.id() == LogicalTypeId::VARIANT ||
+	       (HasLegacyGeometryEncoding(storage_version) && type.id() == LogicalTypeId::GEOMETRY);
 }
 
 template <bool IS_NOT_NULL>
 static void GenerateConvertedKeys(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys,
                                   StorageVersion storage_version) {
-	const auto legacy_geometry = HasLegacyGeometryEncoding(storage_version);
 	bool needs_conversion = false;
 	for (auto &type : input.GetTypes()) {
-		needs_conversion = needs_conversion || KeyColumnNeedsConversion(type, legacy_geometry);
+		needs_conversion = needs_conversion || ART::KeyColumnNeedsConversion(type, storage_version);
 	}
 	if (!needs_conversion) {
 		GenerateKeysInternal<IS_NOT_NULL>(allocator, input, keys);
@@ -640,13 +640,13 @@ static void GenerateConvertedKeys(ArenaAllocator &allocator, DataChunk &input, u
 
 	vector<LogicalType> new_types;
 	for (auto &type : input.GetTypes()) {
-		new_types.push_back(KeyColumnNeedsConversion(type, legacy_geometry) ? LogicalType::BLOB : type);
+		new_types.push_back(ART::KeyColumnNeedsConversion(type, storage_version) ? LogicalType::BLOB : type);
 	}
 	DataChunk converted;
 	converted.Initialize(Allocator::DefaultAllocator(), new_types, input.size());
 	for (idx_t i = 0; i < input.ColumnCount(); i++) {
 		auto &type = input.data[i].GetType();
-		if (!KeyColumnNeedsConversion(type, legacy_geometry)) {
+		if (!ART::KeyColumnNeedsConversion(type, storage_version)) {
 			converted.data[i].Reference(input.data[i]);
 		} else if (type.id() == LogicalTypeId::VARIANT) {
 			CreateVariantComparatorKeys(input.data[i], input.size(), converted.data[i]);

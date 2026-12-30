@@ -10,6 +10,7 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/settings/optimizer.hpp"
@@ -36,9 +37,10 @@ unique_ptr<IndexBuildBindData> ARTBuildBind(IndexBuildBindInput &input) {
 	// We used to not sort for VARCHAR and multi-column indexes with the old sort implementation
 	// The new sorting implementation handles these cases much better and sorting improves performance now
 	bind_data->sorted = true;
+	const auto storage_version = input.table.GetStorage().db.GetStorageManager().GetStorageVersion();
 	for (auto &expr : input.expressions) {
-		// The sort orders VARIANT by its physical layout, which does not match the byte order of the ART keys.
-		if (expr->GetReturnType().id() == LogicalTypeId::VARIANT) {
+		// The sort orders the column, not the keys that are generated from its converted values.
+		if (ART::KeyColumnNeedsConversion(expr->GetReturnType(), storage_version)) {
 			bind_data->sorted = false;
 		}
 	}

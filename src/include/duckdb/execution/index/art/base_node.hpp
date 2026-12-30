@@ -52,6 +52,26 @@ public:
 		return handle;
 	}
 
+	//! Get a new BaseNode handle initialized with sorted (byte, child) pairs.
+	static NodeHandle New(ART &art, NodePtr &node_ptr, const array_ptr<const uint8_t> bytes,
+	                      const array_ptr<const NodePtr> children) {
+		D_ASSERT(bytes.size() == children.size());
+		D_ASSERT(bytes.size() <= CAPACITY);
+
+		NodeHandle handle = New(art, node_ptr);
+		auto &n = handle.Get<BaseNode>();
+
+		n.count = UnsafeNumericCast<uint8_t>(bytes.size());
+		for (uint8_t i = 0; i < n.count; i++) {
+			D_ASSERT(i == 0 || bytes[i] > bytes[i - 1]);
+			D_ASSERT(children[i].HasMetadata());
+			n.key[i] = bytes[i];
+			n.children[i] = children[i];
+		}
+
+		return handle;
+	}
+
 	//! Get the child node at byte, if it exists.
 	static OptionalNodePtr GetChildNode(const BaseNode &n, const uint8_t byte) {
 		for (uint8_t i = 0; i < n.count; i++) {
@@ -81,10 +101,10 @@ public:
 	}
 
 	//! Get the child at byte.
-	static unsafe_optional_ptr<NodePtr> GetChild(BaseNode &n, const uint8_t byte, const bool unsafe = false) {
+	static unsafe_optional_ptr<NodePtr> GetChild(BaseNode &n, const uint8_t byte) {
 		for (uint8_t i = 0; i < n.count; i++) {
 			if (n.key[i] == byte) {
-				if (!unsafe && !n.children[i].HasMetadata()) {
+				if (!n.children[i].HasMetadata()) {
 					throw InternalException("empty child i = %d for byte %d in BaseNode::GetChild", i, byte);
 				}
 				return &n.children[i];

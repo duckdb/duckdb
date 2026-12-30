@@ -23,31 +23,20 @@ namespace duckdb {
 // New and free
 //===--------------------------------------------------------------------===//
 
-void NodePtr::New(ART &art, NodePtr &node_ptr, NType type) {
-	switch (type) {
-	case NType::NODE_7_LEAF:
-		Node7Leaf::New(art, node_ptr);
-		break;
-	case NType::NODE_15_LEAF:
-		Node15Leaf::New(art, node_ptr);
-		break;
-	case NType::NODE_256_LEAF:
-		Node256Leaf::New(art, node_ptr);
-		break;
-	case NType::NODE_4:
-		Node4::New(art, node_ptr);
-		break;
-	case NType::NODE_16:
-		Node16::New(art, node_ptr);
-		break;
-	case NType::NODE_48:
-		Node48::New(art, node_ptr);
-		break;
-	case NType::NODE_256:
-		Node256::New(art, node_ptr);
-		break;
-	default:
-		throw InternalException("Invalid node type for New: %d.", type);
+void NodePtr::New(ART &art, NodePtr &node_ptr, const array_ptr<const uint8_t> bytes,
+                  const array_ptr<const NodePtr> children) {
+	D_ASSERT(bytes.size() == children.size());
+	D_ASSERT(!bytes.empty() && bytes.size() <= Node256::CAPACITY);
+
+	const auto count = bytes.size();
+	if (count <= Node4::CAPACITY) {
+		Node4::New(art, node_ptr, bytes, children);
+	} else if (count <= Node16::CAPACITY) {
+		Node16::New(art, node_ptr, bytes, children);
+	} else if (count <= Node48::CAPACITY) {
+		Node48::New(art, node_ptr, bytes, children);
+	} else {
+		Node256::New(art, node_ptr, bytes, children);
 	}
 }
 
@@ -206,20 +195,20 @@ OptionalNodePtr NodePtr::GetChildNode(const ART &art, const uint8_t byte) const 
 	}
 }
 
-unsafe_optional_ptr<NodePtr> NodePtr::GetChildMutable(NodeHandle &handle, const uint8_t byte, const bool unsafe) {
+unsafe_optional_ptr<NodePtr> NodePtr::GetChildMutable(NodeHandle &handle, const uint8_t byte) {
 	unsafe_optional_ptr<NodePtr> child;
 	switch (handle.GetType()) {
 	case NType::NODE_4:
-		child = Node4::GetChild(handle.Get<Node4>(), byte, unsafe);
+		child = Node4::GetChild(handle.Get<Node4>(), byte);
 		break;
 	case NType::NODE_16:
-		child = Node16::GetChild(handle.Get<Node16>(), byte, unsafe);
+		child = Node16::GetChild(handle.Get<Node16>(), byte);
 		break;
 	case NType::NODE_48:
-		child = Node48::GetChild(handle.Get<Node48>(), byte, unsafe);
+		child = Node48::GetChild(handle.Get<Node48>(), byte);
 		break;
 	case NType::NODE_256:
-		child = Node256::GetChild(handle.Get<Node256>(), byte, unsafe);
+		child = Node256::GetChild(handle.Get<Node256>(), byte);
 		break;
 	default:
 		throw InternalException("Invalid node type for GetChildMutable: %d.", handle.GetType());
@@ -303,17 +292,6 @@ idx_t GetCapacity(NType type) {
 	default:
 		throw InternalException("Invalid node type for GetCapacity: %d.", type);
 	}
-}
-
-NType NodePtr::GetInternalNodeType(idx_t count) {
-	if (count <= Node4::CAPACITY) {
-		return NType::NODE_4;
-	} else if (count <= Node16::CAPACITY) {
-		return NType::NODE_16;
-	} else if (count <= Node48::CAPACITY) {
-		return NType::NODE_48;
-	}
-	return NType::NODE_256;
 }
 
 bool NodePtr::IsInternalNode() const {

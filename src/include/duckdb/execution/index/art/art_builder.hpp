@@ -9,7 +9,7 @@
 #pragma once
 
 #include "duckdb/execution/index/art/art.hpp"
-#include "duckdb/common/stack.hpp"
+#include "duckdb/common/vector.hpp"
 
 namespace duckdb {
 
@@ -21,32 +21,41 @@ public:
 	}
 
 public:
-	//! Initialize the ART builder with the root, which the first entry writes into.
+	//! Initialize the ART builder with the root pointer that Build writes into.
 	void Init(NodePtr &node_ptr, const idx_t end) {
 		root_ptr = node_ptr;
-		s.emplace(NodePtr(), 0, 0, end, 0);
+		s.clear();
+		s.push_back(NodeEntry::Build(0, end, 0));
 	}
 	//! Build the ART starting at the first entry in the stack.
 	ARTConflictType Build();
 
 private:
 	struct NodeEntry {
-		NodeEntry() = delete;
-		NodeEntry(const NodePtr parent_ptr, const uint8_t byte, const idx_t start, const idx_t end, const idx_t depth)
-		    : parent_ptr(parent_ptr), byte(byte), start(start), end(end), depth(depth) {};
+		static NodeEntry Build(const idx_t start, const idx_t end, const idx_t depth) {
+			return NodeEntry(start, end, depth, 0, 0);
+		}
+		static NodeEntry Finalize(const idx_t start, const idx_t prefix_depth, const idx_t depth,
+		                          const idx_t child_count) {
+			return NodeEntry(start, 0, depth, prefix_depth, child_count);
+		}
 
-		//! The parent node, or an empty NodePtr for the root entry.
-		NodePtr parent_ptr;
-		//! The byte of the parent's empty child that receives this entry's subtree.
-		uint8_t byte;
+		bool IsFinalize() const {
+			return child_count != 0;
+		}
+
 		idx_t start;
 		idx_t end;
 		idx_t depth;
-	};
+		idx_t prefix_depth;
+		idx_t child_count;
 
-private:
-	//! Write the subtree's NodePtr into the entry's empty child, or into the root.
-	void SetChild(const NodeEntry &entry, const NodePtr node_ptr);
+	private:
+		NodeEntry(const idx_t start, const idx_t end, const idx_t depth, const idx_t prefix_depth,
+		          const idx_t child_count)
+		    : start(start), end(end), depth(depth), prefix_depth(prefix_depth), child_count(child_count) {
+		}
+	};
 
 private:
 	//! The arena holds any temporary memory allocated during the Build phase.
@@ -59,8 +68,8 @@ private:
 	const unsafe_vector<ARTKey> &row_ids;
 	//! The root of the ART.
 	optional_ptr<NodePtr> root_ptr;
-	//! The stack. While merging, NodeEntry elements are pushed onto of the stack.
-	stack<NodeEntry> s;
+	//! Post-order build stack.
+	unsafe_vector<NodeEntry> s;
 };
 
 } // namespace duckdb

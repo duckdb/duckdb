@@ -119,8 +119,9 @@ public:
 	static constexpr idx_t AND_ROW_ID = 0x00FFFFFFFFFFFFFF;
 
 public:
-	//! Get a new pointer to a node and initialize it.
-	static void New(ART &art, NodePtr &node_ptr, const NType type);
+	//! Get a new pointer to an internal node initialized with sorted (byte, child) pairs.
+	static void New(ART &art, NodePtr &node_ptr, const array_ptr<const uint8_t> bytes,
+	                const array_ptr<const NodePtr> children);
 	//! Free the node.
 	static void FreeNode(ART &art, NodePtr &node_ptr);
 	//! Free the node and its children.
@@ -144,9 +145,7 @@ public:
 	//! Get the child node at byte, if it exists.
 	OptionalNodePtr GetChildNode(const ART &art, const uint8_t byte) const;
 	//! Get the child at byte, if it exists. The caller must retain handle while using the reference.
-	//! If unsafe, also returns empty children (for a Node256, any byte).
-	static unsafe_optional_ptr<NodePtr> GetChildMutable(NodeHandle &handle, const uint8_t byte,
-	                                                    const bool unsafe = false);
+	static unsafe_optional_ptr<NodePtr> GetChildMutable(NodeHandle &handle, const uint8_t byte);
 	//! Get the first child node >= byte, if it exists, and update byte.
 	OptionalNodePtr GetNextChildNode(const ART &art, uint8_t &byte) const;
 	//! Returns true, if the byte exists, else false.
@@ -159,9 +158,6 @@ public:
 	void Verify(ART &art) const;
 	//! Counts each node type.
 	void VerifyAllocations(ART &art, unordered_map<uint8_t, idx_t> &node_counts) const;
-
-	//! Returns the internal node type for a count.
-	static NType GetInternalNodeType(const idx_t count);
 
 	//! Transform the node storage to deprecated storage.
 	static void TransformToDeprecated(ART &art, NodePtr &node_ptr, TransformToDeprecatedState &state);
