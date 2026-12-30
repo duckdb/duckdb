@@ -739,9 +739,11 @@ void FSSTStorage::StringScanPartial(ColumnSegment &segment, ColumnScanState &sta
 
 	auto strings = scan_state.ValidateRange(start, scan_count);
 	if (enable_fsst_vectors) {
-		// The result could outlive the ScanState, so keep the segment block pinned with the result vector
+		// The result could outlive the ScanState, so keep the block with the compressed strings pinned with the
+		// result vector. A flush can move the segment to a copy, so pin the block the scan actually reads.
 		auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
-		StringVector::AddHandle(result, buffer_manager.Pin(state.context, segment.GetBlockHandle()));
+		auto strings_block = scan_state.handle.GetBlockHandle();
+		StringVector::AddHandle(result, buffer_manager.Pin(state.context, strings_block));
 		for (idx_t i = 0; i < scan_count; i++) {
 			auto compressed_string = strings.GetCompressedString(i);
 			result_data[i] = string_t(const_char_ptr_cast(compressed_string.data()),
