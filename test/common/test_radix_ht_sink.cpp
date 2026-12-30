@@ -1416,7 +1416,9 @@ TEST_CASE("A contribution bounds a partition by its exports at every width", "[r
 	REQUIRE(contribution.largest_exported_partition == contribution.exported_bytes);
 }
 
-TEST_CASE("A combine leaves room for the imports of the largest exported partition", "[radix_ht_sink]") {
+// Combines with half an arena to spare beside the arena and its result copy, the largest exported partition at half an
+// arena and the even share at the given tenths of an arena, and tells whether the combine exported
+static bool CombineExportsBesideEvenShare(idx_t even_tenths) {
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();
 	auto &local = fixture.Local();
@@ -1428,8 +1430,10 @@ TEST_CASE("A combine leaves room for the imports of the largest exported partiti
 	}
 	REQUIRE(local.contribution->exported_bytes == 0);
 	const auto arena = local.ht->GetAggregateAllocator()->AllocationSize();
-	REQUIRE(global.ArenaBudget() > 4 * arena);
-	// The arena and its result copy fit with half an arena to spare, but not beside a skewed partition's imports
+	const auto bits = MaxValue(global.config.GetRadixBits(), global.exported_radix_bits.load());
+	const auto partitions = RadixPartitioning::NumberOfPartitions(bits);
+	const auto exported = arena * even_tenths / 10 * partitions / RadixHTConfig::EXPORTED_PARTITION_SKEW_FACTOR;
+	global.total_exported_size += exported;
 	const auto step = local.counted_arena_step;
 	const auto rows = global.ArenaBudget(step) - 2 * arena - arena / 2;
 	global.total_row_size += rows;
@@ -1438,8 +1442,17 @@ TEST_CASE("A combine leaves room for the imports of the largest exported partiti
 	fixture.Combine(0);
 	global.total_row_size -= rows;
 	global.exported_partition_bound = 0;
-	REQUIRE(global.contributions.back()->exported_bytes > 0);
+	global.total_exported_size -= exported;
+	const auto exported_arena = global.contributions.back()->exported_bytes > 0;
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+	return exported_arena;
+}
+
+TEST_CASE("A combine leaves room only for the imports beyond the even share", "[radix_ht_sink]") {
+	// The imports exceed the even share by a tenth of an arena, and three times that fits in the half arena
+	REQUIRE_FALSE(CombineExportsBesideEvenShare(4));
+	// By a fifth of an arena, three times that does not fit
+	REQUIRE(CombineExportsBesideEvenShare(3));
 }
 
 TEST_CASE("A combine exports the last arena of a thread that exported", "[radix_ht_sink]") {
