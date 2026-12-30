@@ -37,7 +37,8 @@ public:
 	case_insensitive_map_t<unique_ptr<ParsedExpression>> options;
 	//! The `FROM <value>` handle expression. Set for REGISTER.
 	unique_ptr<ParsedExpression> handle;
-	//! REGISTER EXTERNAL RESOURCES FROM <source>: the rows (type, handle, name) to register. Set for the plural form.
+	//! REGISTER EXTERNAL RESOURCES FROM <source>: the rows (type, handle, name, optionally teardown) to
+	//! register. Set for the plural form.
 	unique_ptr<TableRef> source;
 
 protected:

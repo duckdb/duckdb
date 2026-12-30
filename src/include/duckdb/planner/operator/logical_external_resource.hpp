@@ -38,7 +38,8 @@ struct BoundExternalResource {
 
 //! LogicalExternalResource represents CREATE / REGISTER / DESTROY EXTERNAL RESOURCE, returning (status, name,
 //! type, handle). With a child, it is REGISTER EXTERNAL RESOURCES FROM <source>: the child yields (type, handle,
-//! name) rows, and the operator returns one such row per source row.
+//! name, teardown) rows - teardown read as NULL when the source has no such column - and the operator returns
+//! one (status, name, type, handle) row per source row.
 class LogicalExternalResource : public LogicalOperator {
 public:
 	static constexpr const LogicalOperatorType TYPE = LogicalOperatorType::LOGICAL_EXTERNAL_RESOURCE;

@@ -16,7 +16,8 @@ namespace duckdb {
 //! PhysicalExternalResource executes CREATE / REGISTER / DESTROY EXTERNAL RESOURCE: it provisions a resource
 //! and registers it in the ExternalResourcesManager, records a handle, or tears one down and deregisters it.
 //! Returns one (status, name, type, handle) row. With a child it is REGISTER EXTERNAL RESOURCES FROM <source>:
-//! the child's (type, handle, name) rows are sunk, recorded together, and returned each with its status.
+//! the child's (type, handle, name, teardown) rows are sunk, recorded together (all or none), and returned
+//! each with its status.
 class PhysicalExternalResource : public PhysicalOperator {
 public:
 	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::EXTERNAL_RESOURCE;

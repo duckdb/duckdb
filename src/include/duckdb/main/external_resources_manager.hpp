@@ -115,8 +115,9 @@ private:
 //! In-memory, instance-scoped manager of external resource instances (shared across connections). The
 //! external resources themselves are durable, but this manager is not: it is the instance's local view of
 //! what it manages, rebuilt across restarts via REGISTER. CREATE claims a name (Add); REGISTER records what it
-//! is given (Record), so two records may share a name - a stale saved listing never fails to load - and a use
-//! of the name (Lookup / Remove) then fails until the records not meant are deregistered by handle.
+//! is given (Record), so two records may share a name - a stale saved listing only fails to load where a row
+//! contradicts a record's stored metadata, see Record - and a use of the name (Lookup / Remove) then fails
+//! until the records not meant are deregistered by handle.
 //! Deliberately not transactional: the resource exists out in the world whether or not the transaction that
 //! registered it commits, so dropping the record on rollback would strand it with nothing left to reap it.
 class ExternalResourcesManager {

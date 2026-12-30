@@ -350,8 +350,8 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 	}
 
 	// Hand back the destroy function as a deleter binding that stays resolvable from any other connection
-	// later (e.g. when DETACH fires it). Callbacks on the default path are left as-is so the returned name is
-	// stable across catalogs/configs.
+	// later (e.g. when DETACH fires it): its full database.schema(s).name, resolved under the type's
+	// search path.
 	auto deleter_function =
 	    ResolveDestroyFunction(DatabaseInstance::GetDatabase(context), &context, *type, "create_external_resource");
 

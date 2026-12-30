@@ -106,8 +106,8 @@ struct AttachOptions {
 	//! runs to tear down the external resource the attachment owns.
 	string deleter_function;
 	Value deleter_payload;
-	//! Type and name of the owned resource, for teardown logging only. The name is the database alias,
-	//! or empty where there is none (CONNECT).
+	//! Type and name of the owned resource: teardown falls back to the type's search path when the deleter
+	//! carries none, and logs under both. The name is the database alias, or empty where there is none (CONNECT).
 	string deleter_resource_type;
 	string deleter_resource_name;
 	//! Registered resource this attachment BORROWS (from `ATTACH/CONNECT TO EXTERNAL RESOURCE <name>`): it binds

@@ -4,7 +4,8 @@ ExternalResourceStatement <- CreateExternalResourceStmt / RegisterExternalResour
 
 CreateExternalResourceStmt <- 'CREATE' ExternalResourceKeyword ExternalResourceType AttachAlias? ExternalResourceCreationOptions?
 RegisterExternalResourceStmt <- 'REGISTER' ExternalResourceKeyword ExternalResourceType AttachAlias? 'FROM' Expression
-# Registers every row of a source with columns type, handle and name (e.g. a saved SHOW ALL EXTERNAL RESOURCES).
+# Registers every row of a source with columns type, handle, name and optionally teardown (e.g. a saved
+# SHOW ALL EXTERNAL RESOURCES).
 RegisterExternalResourcesStmt <- 'REGISTER' 'EXTERNAL' 'RESOURCES' 'FROM' TableRef
 DestroyExternalResourceStmt <- 'DESTROY' ExternalResourceKeyword ColId
 
