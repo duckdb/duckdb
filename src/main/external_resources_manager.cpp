@@ -139,10 +139,16 @@ string ResolveDestroyFunction(DatabaseInstance &db, optional_ptr<ClientContext> 
 string CaptureDeleterSearchPath(ClientContext &context, const string &qualified_deleter, const string &type_name) {
 	auto &db = DatabaseInstance::GetDatabase(context);
 	auto type = ExternalResourceTypeRegistry::Get(db).Lookup(type_name);
-	if (type && !type->destroy_function.empty() &&
-	    ResolveDestroyFunction(db, &context, *type, "register_external_resource") == qualified_deleter) {
-		// The type's own destroy function: no capture, so the type's search path applies.
-		return string();
+	if (type && !type->destroy_function.empty()) {
+		try {
+			if (ResolveDestroyFunction(db, &context, *type, "register_external_resource") == qualified_deleter) {
+				// The type's own destroy function: no capture, so the type's search path applies.
+				return string();
+			}
+		} catch (std::exception &) {
+			// The type's destroy function cannot be resolved (e.g. its search path no longer applies): the
+			// given deleter is not it, and does not depend on the type - capture the deleter's own path.
+		}
 	}
 	auto deleter_catalog = QualifiedName::Parse(qualified_deleter).Catalog();
 	// The deleter runs against the database it lives in: keep the registering connection's entries into that

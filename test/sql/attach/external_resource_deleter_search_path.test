@@ -350,3 +350,42 @@ RESET search_path;
 
 statement ok
 CALL deregister_external_resource('rc');
+
+# A caller-given deleter does not depend on the type's search path: when that path no longer applies (the
+# type's database was detached), the deleter is just not the type's destroy function, and registers fine.
+statement ok
+ATTACH ':memory:' AS provider;
+
+statement ok
+USE provider;
+
+statement ok
+CREATE MACRO sp_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+CALL register_external_resource_type('p@gone', kind := 'catalog', create_function := 'noop_create', destroy_function := 'sp_destroy');
+
+statement ok
+USE rdb;
+
+statement ok
+DETACH provider;
+
+statement ok
+CREATE SEQUENCE own_calls;
+
+statement ok
+CREATE MACRO own_destroy(h) AS TABLE SELECT nextval('own_calls') AS n;
+
+statement ok
+CALL register_external_resource('p@gone', 'rown', MAP {'id': 'own1'}, deleter_function := 'own_destroy');
+
+query TTTT
+DESTROY EXTERNAL RESOURCE rown;
+----
+destroyed	rown	p@gone	{id=own1}
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'own_calls';
+----
+1
