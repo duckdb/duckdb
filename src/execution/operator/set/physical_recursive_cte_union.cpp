@@ -359,9 +359,9 @@ void RecursiveCTEUnionState::RebindRecursiveScans() {
 	}
 }
 
-void RecursiveCTEUnionState::DeclareTables(const ColumnDataCollection &rows) {
+void RecursiveCTEUnionState::DeclareTables() {
 	// The dedup table holds every distinct row, so it is most of a UNION recursion's memory
-	idx_t table_bytes = rows.SizeInBytes();
+	idx_t table_bytes = CurrentInputTable().SizeInBytes() + CurrentOutputTable().SizeInBytes();
 	if (op.recurring_table) {
 		table_bytes += op.recurring_table->SizeInBytes();
 	}
@@ -379,7 +379,7 @@ SourceResultType RecursiveCTEUnionState::GetData(ExecutionContext &context, Data
                                                  const InterruptState &interrupt_state) {
 	if (source_phase == RecursiveCTESourcePhase::INITIAL) {
 		// The consumer of the anchor rows can need memory before the first recursion declares the tables
-		DeclareTables(CurrentOutputTable());
+		DeclareTables();
 		CurrentOutputTable().InitializeScan(scan_state);
 		source.StartIteration(CurrentOutputTable().Count());
 		source_phase = RecursiveCTESourcePhase::SCANNING_UNION;
@@ -414,7 +414,6 @@ SourceResultType RecursiveCTEUnionState::GetData(ExecutionContext &context, Data
 			AdvanceIterationBuffers();
 			ResetCurrentOutputTableForReuse();
 			RebindRecursiveScans();
-			DeclareTables(CurrentInputTable());
 
 			// Pre-grow the dedup HT to avoid costly Resize + ReinsertTuples during the next Sink phase.
 			// current_output.Count() is the count of rows output in the previous iteration — an upper bound
@@ -441,6 +440,7 @@ SourceResultType RecursiveCTEUnionState::GetData(ExecutionContext &context, Data
 					}
 				}
 			}
+			DeclareTables();
 
 			source_phase = RecursiveCTESourcePhase::EXECUTING_RECURSION;
 		}
@@ -461,7 +461,7 @@ SourceResultType RecursiveCTEUnionState::GetData(ExecutionContext &context, Data
 		// set up the scan again
 		source_phase = RecursiveCTESourcePhase::SCANNING_UNION;
 		// The step grew the output and the dedup tables, and the consumer of these rows runs next
-		DeclareTables(CurrentOutputTable());
+		DeclareTables();
 		CurrentOutputTable().InitializeScan(scan_state);
 		source.StartIteration(CurrentOutputTable().Count());
 	}

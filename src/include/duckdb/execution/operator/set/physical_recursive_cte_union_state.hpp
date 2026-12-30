@@ -59,8 +59,8 @@ private:
 	void AdvanceIterationBuffers();
 	void ResetCurrentOutputTableForReuse();
 	void RebindRecursiveScans();
-	//! Declares the memory of the rows to scan and the dedup tables
-	void DeclareTables(const ColumnDataCollection &rows);
+	//! Declares the memory of the input, output and dedup tables
+	void DeclareTables();
 
 private:
 	mutex intermediate_table_lock;

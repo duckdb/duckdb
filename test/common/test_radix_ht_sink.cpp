@@ -2632,6 +2632,28 @@ TEST_CASE("Aggregate state export checks for interrupts", "[radix_ht_sink]") {
 	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
 }
 
+TEST_CASE("A recursion declares the previous step's rows while the consumer reads the next", "[radix_ht_sink]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET memory_limit='1GB'; SET max_streaming_buffer_size='16KB'"));
+	REQUIRE_NO_FAIL(con.Query("SET temp_directory = " + Value(TestCreatePath("recursion_frontiers")).ToSQLString()));
+	auto &manager = TemporaryMemoryManager::Get(con.context->GetContext());
+	auto stream = OpenStream(con, "WITH RECURSIVE r(d, p) AS (SELECT 0, repeat(md5(i::VARCHAR), 8) FROM range(65536) "
+	                              "t(i) UNION ALL SELECT d + 1, reverse(p) FROM r WHERE d = 0) SELECT d, p FROM r");
+	// The anchor holds far more rows than the stream buffers, so the first fetch sees only its declaration
+	REQUIRE(stream->Fetch());
+	const auto anchor = manager.TotalRemainingSize();
+	while (true) {
+		auto rows = stream->Fetch();
+		REQUIRE(rows);
+		if (rows->GetValue(0, 0) == Value::INTEGER(1)) {
+			break;
+		}
+	}
+	// Both steps' rows are still live, and they have the same size
+	REQUIRE(manager.TotalRemainingSize() > anchor + anchor / 2);
+}
+
 TEST_CASE("A recursion leaves a sibling's grant alone", "[radix_ht_sink]") {
 	DuckDB db(nullptr);
 	Connection con(db);
