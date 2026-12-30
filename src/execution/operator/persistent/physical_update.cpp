@@ -199,11 +199,13 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	if (!update_is_del_and_insert) {
 		if (return_chunk) {
 			// (re)reference all output columns first, then validate + set the cardinality. mock_chunk is not reset
-			// here: the NEW image is the scanned row with the assigned columns on top of it, and without a scanned
-			// row the update assigns every table column, so all columns are referenced.
-			D_ASSERT(old_row_columns.empty() || old_row_columns.size() == mock_chunk.ColumnCount());
-			for (idx_t c = 0; c < old_row_columns.size(); c++) {
-				mock_chunk.data[c].Reference(chunk.data[old_row_columns[c]]);
+			// here: the NEW image is the assigned columns plus the scanned values of the other columns, and without
+			// return_columns the update assigns every table column, so all columns are referenced.
+			D_ASSERT(return_columns.empty() || return_columns.size() == mock_chunk.ColumnCount());
+			for (idx_t c = 0; c < return_columns.size(); c++) {
+				if (return_columns[c] != DConstants::INVALID_INDEX) {
+					mock_chunk.data[c].Reference(chunk.data[return_columns[c]]);
+				}
 			}
 			for (idx_t i = 0; i < columns.size(); i++) {
 				mock_chunk.data[columns[i].index].Reference(update_chunk.data[i]);

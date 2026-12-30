@@ -131,30 +131,55 @@ void Binder::BindRowIdColumns(TableCatalogEntry &table, LogicalGet &get, vector<
 	}
 }
 
+//! Appends a reference to the scanned value of a table column to the projection and returns its input-chunk index.
+//! A column that is SET to a constant is not otherwise scanned, so it is added to the scan here.
+static idx_t ProjectScannedColumn(const ColumnDefinition &column, LogicalGet &get, LogicalProjection &proj) {
+	auto &column_ids = get.GetColumnIds();
+	auto logical_index = column.Logical().index;
+	optional_idx get_pos;
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		if (column_ids[i].GetPrimaryIndex() == logical_index) {
+			get_pos = i;
+			break;
+		}
+	}
+	if (!get_pos.IsValid()) {
+		get_pos = column_ids.size();
+		get.AddColumnId(logical_index);
+	}
+	auto input_index = proj.expressions.size();
+	proj.expressions.push_back(make_uniq<BoundColumnRefExpression>(
+	    column.Type(), ColumnBinding(get.table_index, ProjectionIndex(get_pos.GetIndex()))));
+	return input_index;
+}
+
 void Binder::BindOldRowCapture(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj,
                                LogicalUpdate &update) {
 	// Append a reference to each physical column's scanned pre-update value, in table order, recording the
 	// input-chunk index of each so the operator can locate the OLD image without assuming a contiguous layout.
-	// The operator also builds the NEW image of an in-place update from it: a column that is not assigned keeps
-	// its scanned value. rowid is appended afterwards, so it stays the last input column. A column that is SET to
-	// a constant is not otherwise scanned, so we add it to the scan here.
-	auto &column_ids = get.GetColumnIds();
+	// rowid is appended afterwards, so it stays the last input column.
 	for (auto &column : table.GetColumns().Physical()) {
-		auto logical_index = column.Logical().index;
-		optional_idx get_pos;
-		for (idx_t i = 0; i < column_ids.size(); i++) {
-			if (column_ids[i].GetPrimaryIndex() == logical_index) {
-				get_pos = i;
-				break;
-			}
+		update.old_row_columns.push_back(ProjectScannedColumn(column, get, proj));
+	}
+}
+
+//! For an in-place update that returns rows: the returned row takes the columns that the update does not assign from
+//! the scan. Projects them before rowid, reusing the captured OLD row if there is one.
+static void BindReturnColumns(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj,
+                              LogicalUpdate &update) {
+	physical_index_set_t assigned_columns(update.columns.begin(), update.columns.end());
+	if (assigned_columns.size() == table.GetColumns().PhysicalColumnCount()) {
+		return;
+	}
+	for (auto &column : table.GetColumns().Physical()) {
+		auto physical_index = column.Physical();
+		if (assigned_columns.count(physical_index)) {
+			update.return_columns.push_back(DConstants::INVALID_INDEX);
+		} else if (update.capture_old_rows) {
+			update.return_columns.push_back(update.old_row_columns[physical_index.index]);
+		} else {
+			update.return_columns.push_back(ProjectScannedColumn(column, get, proj));
 		}
-		if (!get_pos.IsValid()) {
-			get_pos = column_ids.size();
-			get.AddColumnId(logical_index);
-		}
-		update.old_row_columns.push_back(proj.expressions.size());
-		proj.expressions.push_back(make_uniq<BoundColumnRefExpression>(
-		    column.Type(), ColumnBinding(get.table_index, ProjectionIndex(get_pos.GetIndex()))));
 	}
 }
 
@@ -242,9 +267,12 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	table.BindUpdateConstraints(*this, *get, *proj, *update, context);
 	update->return_chunk = return_chunk;
 
-	// project the scanned (OLD) row before rowid so rowid stays the final input column
-	if (update->capture_old_rows || (read_returned_columns && !update->update_is_del_and_insert)) {
+	// capture the pre-update (OLD) row image before rowid so rowid stays the final input column
+	if (update->capture_old_rows) {
 		BindOldRowCapture(table, *get, *proj, *update);
+	}
+	if (read_returned_columns && !update->update_is_del_and_insert) {
+		BindReturnColumns(table, *get, *proj, *update);
 	}
 
 	// finally bind the row id column and add them to the projection list

@@ -103,6 +103,37 @@ SELECT * FROM t WHERE id = 11
 ----
 11	11	a
 
+# without an index: every column assigned, and a column that is assigned a constant
+statement ok
+CREATE TABLE n (a INTEGER, b VARCHAR, c INTEGER);
+
+statement ok
+INSERT INTO n VALUES (1, 'x', 10), (2, 'y', 20);
+
+query III rowsort
+UPDATE n SET a = a + 1, b = b || '!', c = 0 RETURNING *
+----
+2	x!	0
+3	y!	0
+
+query II rowsort
+UPDATE n SET b = '' RETURNING a, b
+----
+2	(empty)
+3	(empty)
+
+query III rowsort
+UPDATE n SET b = 'z', c = DEFAULT RETURNING c, b, a
+----
+NULL	z	2
+NULL	z	3
+
+query III
+SELECT * FROM n ORDER BY a
+----
+2	z	NULL
+3	z	NULL
+
 # a secondary index on a column that is only read
 statement ok
 CREATE TABLE s (a INTEGER, b INTEGER, c VARCHAR PRIMARY KEY);
@@ -200,41 +231,49 @@ SELECT * FROM alt WHERE id = 7
 
 # more than one row group: every returned row is the stored row
 statement ok
-CREATE TABLE big (id INTEGER PRIMARY KEY, v BIGINT, payload VARCHAR, arr INTEGER[2]);
+ATTACH '{TEST_DIR}/update_returning_in_place_small_groups.db' AS small (ROW_GROUP_SIZE 2048);
 
 statement ok
-INSERT INTO big SELECT i, i, 'p' || i::VARCHAR, [i, i + 1] FROM range(300000) r(i);
+CREATE TABLE small.big (id INTEGER PRIMARY KEY, v BIGINT, payload VARCHAR, arr INTEGER[2]);
 
 statement ok
-CREATE TABLE big_returned AS SELECT * FROM big LIMIT 0;
-
-statement ok
-WITH u AS (UPDATE big SET v = v * 2 + 1 WHERE id % 3 <> 0 RETURNING *) INSERT INTO big_returned SELECT * FROM u;
-
-query II
-SELECT count(*), sum(v) FROM big_returned
-----
-200000	60000200000
+INSERT INTO small.big SELECT i, i, 'p' || i::VARCHAR, [i, i + 1] FROM range(6000) r(i);
 
 query I
-SELECT count(*) FROM (SELECT * FROM big_returned EXCEPT SELECT * FROM big)
+SELECT count(DISTINCT row_group_id) FROM pragma_storage_info('small.big')
+----
+3
+
+statement ok
+CREATE TABLE small.big_returned AS SELECT * FROM small.big LIMIT 0;
+
+statement ok
+WITH u AS (UPDATE small.big SET v = v * 2 + 1 WHERE id % 3 <> 0 RETURNING *) INSERT INTO small.big_returned SELECT * FROM u;
+
+query II
+SELECT count(*), sum(v) FROM small.big_returned
+----
+4000	24004000
+
+query I
+SELECT count(*) FROM (SELECT * FROM small.big_returned EXCEPT SELECT * FROM small.big)
 ----
 0
 
 query II
-SELECT count(*), sum(v) FROM big
+SELECT count(*), sum(v) FROM small.big
 ----
-300000	75000050000
+6000	30001000
 
 query IIII
-SELECT * FROM big WHERE id = 299997
+SELECT * FROM small.big WHERE id = 5997
 ----
-299997	299997	p299997	[299997, 299998]
+5997	5997	p5997	[5997, 5998]
 
 query IIII
-SELECT * FROM big WHERE id = 299998
+SELECT * FROM small.big WHERE id = 5998
 ----
-299998	599997	p299998	[299998, 299999]
+5998	11997	p5998	[5998, 5999]
 
 # the parent of a foreign key: no indexed column is assigned, so no key is checked
 statement ok

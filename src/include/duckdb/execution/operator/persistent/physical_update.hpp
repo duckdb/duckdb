@@ -39,9 +39,11 @@ public:
 	bool return_chunk;
 	//! If set, also emit the pre-update (OLD) row image after the NEW image
 	bool capture_old_rows;
-	//! Input-chunk index of each scanned (OLD) physical column, in physical table order. Set when capture_old_rows,
-	//! and when an in-place update returns rows and reads the columns it does not assign from the scan
+	//! Input-chunk index of each captured OLD physical column, in physical table order (only when capture_old_rows)
 	vector<idx_t> old_row_columns;
+	//! For an in-place update that returns rows: input-chunk index of the scanned value of each physical column, in
+	//! physical table order (INVALID_INDEX for the columns that the update assigns)
+	vector<idx_t> return_columns;
 
 public:
 	InsertionOrderPreservingMap<string> ParamsToString() const override;

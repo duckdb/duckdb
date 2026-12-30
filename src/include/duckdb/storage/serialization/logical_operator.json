@@ -991,6 +991,11 @@
         "id": 208,
         "name": "old_row_columns",
         "type": "vector<idx_t>"
+      },
+      {
+        "id": 210,
+        "name": "return_columns",
+        "type": "vector<idx_t>"
       }
     ],
     "constructor": [
