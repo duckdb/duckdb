@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/planner/cte_write_targets.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -25,6 +26,7 @@ FilterPushdown::FilterPushdown(Optimizer &optimizer, ProjectionMode projection_m
 FilterPushdown::FilterPushdown(const FilterPushdown &parent, ProjectionMode projection_mode)
     : FilterPushdown(parent.optimizer, projection_mode) {
 	cte_state = parent.cte_state;
+	write_targets = parent.write_targets;
 	use_parameter_values = parent.use_parameter_values;
 }
 
@@ -72,7 +74,7 @@ vector<unique_ptr<Expression>> FilterPushdown::ExtractDeferredFilters(unique_ptr
 			}
 			// Only copy single-input WHERE predicates across ordinary inner joins and cross products.
 			if (filter.bindings.size() == 1 && !filter.filter->IsVolatile()) {
-				if (!StatisticsPropagator::CanThrow(optimizer, op, *filter.filter)) {
+				if (!StatisticsPropagator::CanThrow(optimizer, op, *filter.filter, *write_targets)) {
 					continue;
 				}
 				auto prefilter = CreateJoinPrefilter(*filter.filter);
@@ -92,6 +94,9 @@ vector<unique_ptr<Expression>> FilterPushdown::ExtractDeferredFilters(unique_ptr
 
 unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(!combiner.HasFilters());
+	if (!write_targets) {
+		write_targets = make_shared_ptr<CTEWriteTargets>(*op);
+	}
 	if (!BarrierCanPassThrough(op->type)) {
 		// Keep deferred predicates on the rows that survive this operator.
 		auto deferred = ExtractDeferredFilters(op, op->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT

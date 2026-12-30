@@ -15,6 +15,7 @@
 
 namespace duckdb {
 
+class CTEWriteTargets;
 class LogicalComparisonJoin;
 class LogicalGet;
 class LogicalWindow;
@@ -80,6 +81,8 @@ private:
 	ProjectionMode projection_mode;
 	//! Owned by the named later entrypoint; child workers inherit it automatically.
 	optional_ptr<CTEFilterState> cte_state;
+	//! Child workers need the write targets of the entire statement, including sibling CTEs.
+	shared_ptr<const CTEWriteTargets> write_targets;
 	//! Whether the parameters hold the values of the one execution this plan serves, child workers inherit it
 	bool use_parameter_values = false;
 

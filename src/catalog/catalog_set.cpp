@@ -846,12 +846,38 @@ void CatalogSet::Scan(VisibilityBound bound, const std::function<void(CatalogEnt
 	// lock the catalog set
 	lock_guard<mutex> lock(catalog_lock);
 	CatalogTransaction transaction(catalog.GetDatabase(), MAX_TRANSACTION_ID, bound);
+	if (defaults && !defaults->created_all_entries) {
+		for (auto &name : defaults->GetDefaultEntriesWithoutContext()) {
+			if (!map.GetEntry(name)) {
+				auto entry = defaults->CreateDefaultEntry(transaction, name);
+				if (!entry) {
+					throw InternalException("Failed to create default entry for %s", name);
+				}
+				CreateCommittedEntry(std::move(entry));
+			}
+		}
+	}
 	for (auto &kv : map.Entries()) {
 		auto &entry = GetEntryForTransaction(transaction, *kv.second);
 		if (!entry.deleted) {
 			callback(entry);
 		}
 	}
+}
+
+vector<Identifier> CatalogSet::UpdateDefaultGenerator(const vector<Identifier> &names,
+                                                      const std::function<void(DefaultGenerator &)> &update) {
+	lock_guard<mutex> lock(catalog_lock);
+	D_ASSERT(defaults && defaults->LockDuringCreate());
+	vector<Identifier> existing;
+	for (auto &name : names) {
+		if (map.GetEntry(name)) {
+			existing.push_back(name);
+		}
+	}
+	update(*defaults);
+	defaults->created_all_entries = false;
+	return existing;
 }
 
 void CatalogSet::SetDefaultGenerator(unique_ptr<DefaultGenerator> defaults_p) {

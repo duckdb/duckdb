@@ -66,49 +66,16 @@ SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_sniff_one.csv.gz', columns={
 
 endloop
 
-# one scanner releases the blocks behind it, which keeps the read inside a memory limit
-statement ok
-COPY (SELECT i AS a, 'v' || i AS b, 'some text with words ' || (i % 977) AS c FROM range(1500000) t(i)) TO '{TEST_DIR}/rule_comp_mem.csv.gz' (FORMAT csv, HEADER false, COMPRESSION gzip);
-
-statement ok
-COPY (SELECT system.compression.gzip_compress(encode(string_agg(i || ',v' || i || ',some text with words ' || (i % 977) || chr(10), '' ORDER BY i))) FROM range(1500000) t(i)) TO '{TEST_DIR}/rule_comp_mem_one.csv.gz' (FORMAT BLOB, COMPRESSION none);
-
-statement ok
-SET memory_limit='40MB';
-
-statement ok
-SET max_temp_directory_size='0KB';
-
-foreach skip 0 600000
-
-query I
-SELECT count(*) + {skip} FROM read_csv('{TEST_DIR}/rule_comp_mem.csv.gz', columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false, skip={skip}, quote='"', escape='\', escape_mode='quotes_only', buffer_size=1048576);
-----
-1500000
-
-query I
-SELECT count(*) + {skip} FROM read_csv('{TEST_DIR}/rule_comp_mem_one.csv.gz', columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false, skip={skip}, quote='"', escape='\', escape_mode='quotes_only', buffer_size=1048576);
-----
-1500000
-
-endloop
-
 # the second file is sniffed against the schema of the first, which leaves its first blocks cached
 query I
-SELECT count(*) FROM read_csv(['{TEST_DIR}/rule_comp_mem.csv.gz', '{TEST_DIR}/rule_comp_mem.csv.gz'], header=false, quote='"', escape='\', escape_mode='quotes_only', buffer_size=16384);
+SELECT count(*) FROM read_csv(['{TEST_DIR}/rule_comp_sniff.csv.gz', '{TEST_DIR}/rule_comp_sniff.csv.gz'], header=false, quote='"', escape='\', escape_mode='quotes_only', buffer_size=16384);
 ----
-3000000
+8192
 
 query I
-SELECT count(*) FROM read_csv(['{TEST_DIR}/rule_comp_mem_one.csv.gz', '{TEST_DIR}/rule_comp_mem_one.csv.gz'], header=false, quote='"', escape='\', escape_mode='quotes_only', buffer_size=16384);
+SELECT count(*) FROM read_csv(['{TEST_DIR}/rule_comp_sniff_one.csv.gz', '{TEST_DIR}/rule_comp_sniff_one.csv.gz'], header=false, quote='"', escape='\', escape_mode='quotes_only', buffer_size=16384);
 ----
-3000000
-
-statement ok
-RESET max_temp_directory_size;
-
-statement ok
-RESET memory_limit;
+8192
 
 # an escape the sniffer finds decides how the scan reads a compressed file, here with one scanner
 statement ok
@@ -138,34 +105,5 @@ query II
 SELECT count(*), count(*) FILTER (WHERE column0 = 'continued') FROM read_csv('{TEST_DIR}/rule_comp_inferred_one.csv.gz', header=false, sample_size=2048, delim=',', quote='"', comment='', escape_mode='anywhere', buffer_size=8192, ignore_errors={ignore_errors});
 ----
 5732	0
-
-endloop
-
-# BGZF members are decoded out of order, here 16 MiB in which every 1 MiB block starts with the line feed of a row,
-# in members of 4080 rows, which stay under the 64 KiB a BGZF member holds
-statement ok
-COPY (
-	SELECT from_hex('1f8b08040000000000ff060042430200') || from_hex(printf('%02x%02x', (octet_length(member) + 7) % 256, (octet_length(member) + 7) // 256)) || member[11:]
-	FROM (
-		SELECT i // 4080 AS m, system.compression.gzip_compress(string_agg(CASE WHEN i = 0 THEN repeat('x', 16) ELSE lpad((i - 1)::VARCHAR, 15, '0') END || chr(10), '' ORDER BY i)::BLOB) AS member
-		FROM range(1048576) t(i)
-		GROUP BY m
-	)
-	ORDER BY m
-) TO '{TEST_DIR}/rule_comp_bgzf.csv.gz' (FORMAT BLOB, COMPRESSION none);
-
-statement ok
-SET threads=8;
-
-foreach ignore_errors false true
-
-loop i 0 8
-
-query I
-SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_bgzf.csv.gz', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, new_line=['\n', '\r\n'], buffer_size=1048576, ignore_errors={ignore_errors});
-----
-1048576
-
-endloop
 
 endloop

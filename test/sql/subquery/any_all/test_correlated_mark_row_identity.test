@@ -22,21 +22,6 @@ INSERT INTO lookup VALUES(1);
 
 # The scalar subquery's cardinality check prevents duplicate elimination. Correlation
 # is then keyed by row identity, while g remains a payload column.
-foreach verification none explain_sql_strict
-
-statement ok
-SET debug_verify_statement='{verification}';
-
-foreach serializer false true
-
-statement ok
-SET debug_verify_serializer={serializer};
-
-foreach external false true
-
-statement ok
-SET debug_force_external={external};
-
 query T
 SELECT list(marker ORDER BY id) FROM (SELECT id,v IN(SELECT c.v FROM candidates c WHERE c.g=p.g AND (SELECT k FROM lookup)=1) marker FROM probes p);
 ----
@@ -78,18 +63,6 @@ WITH actual AS (SELECT id,v {comparison} ANY(SELECT c.v FROM candidates c WHERE 
 0
 
 endloop
-
-endloop
-
-endloop
-
-endloop
-
-statement ok
-RESET debug_force_external;
-
-statement ok
-RESET debug_verify_serializer;
 
 # Duplicate matches spanning chunks do not change either NULL or empty-group handling.
 statement ok

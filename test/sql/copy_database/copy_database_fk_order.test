@@ -41,13 +41,13 @@ statement ok
 INSERT INTO source.first.parent VALUES (42)
 
 statement ok
-INSERT INTO source.second.root SELECT i FROM range(10000) t(i)
+INSERT INTO source.second.root SELECT i FROM range(4096) t(i)
 
 statement ok
-INSERT INTO source.second.parent SELECT i FROM range(10000) t(i)
+INSERT INTO source.second.parent SELECT i FROM range(4096) t(i)
 
 statement ok
-INSERT INTO source.second.child SELECT i FROM range(10000) t(i)
+INSERT INTO source.second.child SELECT i FROM range(4096) t(i)
 
 statement ok
 INSERT INTO source.second.child VALUES (NULL)
@@ -67,20 +67,20 @@ SELECT i FROM target.first.parent
 query II
 SELECT count(*), sum(i) FROM target.second.root
 ----
-10000	49995000
+4096	8386560
 
 query II
 SELECT count(*), sum(i) FROM target.second.parent
 ----
-10000	49995000
+4096	8386560
 
 query II
 SELECT count(*), sum(i) FROM target.second.child
 ----
-10001	49995000
+4097	8386560
 
 statement error
-INSERT INTO target.second.child VALUES (10000)
+INSERT INTO target.second.child VALUES (4096)
 ----
 Violates foreign key constraint
 

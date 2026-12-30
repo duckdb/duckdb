@@ -2,6 +2,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 #include "json_functions.hpp"
 #include "json_scan.hpp"
 #include "json_schema_inference.hpp"
@@ -43,7 +44,8 @@ struct AutoDetectState {
 	AutoDetectState(ClientContext &context_p, JSONScanData &json_data_p, const vector<OpenFileInfo> &files,
 	                vector<shared_ptr<JSONReader>> &sampled_readers_p, MutableDateFormatMap &date_format_map)
 	    : context(context_p), json_data(json_data_p), files(files), sampled_readers(sampled_readers_p),
-	      date_format_map(date_format_map), files_scanned(0), tuples_scanned(0), bytes_scanned(0), total_file_size(0) {
+	      date_format_map(date_format_map), files_scanned(0), tuples_scanned(0), bytes_scanned(0), total_file_size(0),
+	      sample_truncated(false) {
 	}
 
 	ClientContext &context;
@@ -55,6 +57,7 @@ struct AutoDetectState {
 	atomic<idx_t> tuples_scanned;
 	atomic<idx_t> bytes_scanned;
 	atomic<idx_t> total_file_size;
+	atomic<bool> sample_truncated;
 };
 
 class JSONSchemaTask : public BaseExecutorTask {
@@ -91,6 +94,7 @@ public:
 		reader.InitializeScan(scan_state, JSONFileReadType::SCAN_ENTIRE_FILE);
 
 		auto file_size = reader.GetFileHandle().StoredFileSize();
+		bool has_buffered_values = false;
 		while (remaining != 0) {
 			allocator.Reset();
 			auto buffer_offset_before = scan_state.buffer_offset;
@@ -102,6 +106,7 @@ public:
 			total_tuple_count += read_count;
 
 			const auto next = MinValue<idx_t>(read_count, remaining);
+			has_buffered_values = next < read_count;
 			for (idx_t i = 0; i < next; i++) {
 				const auto &val = scan_state.values[i];
 				if (val) {
@@ -119,6 +124,13 @@ public:
 			                              user_specified_timestamp_format);
 			node.RefineCandidateTypes(scan_state.values, next, string_vector, allocator,
 			                          auto_detect_state.date_format_map, user_specified_timestamp_format);
+		}
+		if (remaining == 0) {
+			// We stopped at sample_size. If input remains, NULL-only nodes may still have non-NULL values later.
+			const bool truncated = has_buffered_values || reader.HasMoreInput(scan_state);
+			if (truncated) {
+				auto_detect_state.sample_truncated = true;
+			}
 		}
 		// release the current buffer, otherwise the sampled reader keeps it alive after the bind
 		scan_state.ClearBufferHandle();
@@ -274,6 +286,7 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 	for (auto &task_node : task_nodes) {
 		JSONStructure::MergeNodes(*node, task_node);
 	}
+	json_data.sample_truncated = auto_detect_state.sample_truncated;
 
 	// set the max threads/estimated per-file cardinality
 	if (auto_detect_state.files_scanned > 0 && auto_detect_state.tuples_scanned > 0) {
@@ -290,10 +303,14 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 
 void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
                                   vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
-                                  vector<Identifier> &names) {
+                                  vector<Identifier> &names, bool sample_truncated) {
 	// Convert structure to logical type
 	auto type = JSONStructure::StructureToType(context, node, options.max_depth, options.field_appearance_threshold,
 	                                           options.map_inference_threshold);
+	if (sample_truncated) {
+		// after the type is chosen: VARCHAR does not match nested types and would turn a MAP into a STRUCT.
+		type = ExpressionBinder::ExchangeType(type, LogicalTypeId::SQLNULL, LogicalType::VARCHAR);
+	}
 
 	// Auto-detect record type
 	if (options.record_type == JSONRecordType::AUTO_DETECT) {
@@ -348,7 +365,8 @@ void JSONScan::AutoDetect(ClientContext &context, JSONScanData &json_data, const
                           vector<Identifier> &names) {
 	json_data.record_type_auto_detected = json_data.options.record_type == JSONRecordType::AUTO_DETECT;
 	auto node = DetectStructure(context, json_data, files, sampled_readers);
-	StructureToColumns(context, json_data.options, *node, json_data.feature_columns, return_types, names);
+	StructureToColumns(context, json_data.options, *node, json_data.feature_columns, return_types, names,
+	                   json_data.sample_truncated);
 	if (json_data.keep_structure) {
 		// keep the structure around so it can be combined with the structures of other files later on
 		json_data.structure = std::move(node);

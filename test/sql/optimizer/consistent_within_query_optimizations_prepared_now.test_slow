@@ -1,0 +1,48 @@
+# name: test/sql/optimizer/consistent_within_query_optimizations_prepared_now.test_slow
+# description: Prepared statements read a fresh current time across executions
+# group: [optimizer]
+
+require icu
+
+statement ok
+ATTACH '{TEST_DIR}/consistent_within_query.duckdb' AS db (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE db.marks AS SELECT now() AS ts FROM range(4096) r(i);
+
+# a prepared statement is planned again at every execution, so now() is taken at the start of each one
+statement ok
+PREPARE older AS SELECT count(*) FROM db.marks WHERE date_diff('millisecond', ts, now()) >= 1000;
+
+statement ok
+SET VARIABLE start_ms = 0;
+
+# a statement that reads no table is planned again only because it calls now() and getvariable()
+statement ok
+PREPARE elapsed AS SELECT epoch_ms(now()) - getvariable('start_ms') >= 1000;
+
+statement ok
+BEGIN;
+
+statement ok
+SET VARIABLE start_ms = epoch_ms(now());
+
+query I
+EXECUTE elapsed;
+----
+false
+
+statement ok
+COMMIT;
+
+sleep 1100 millisecond
+
+query I
+EXECUTE older;
+----
+4096
+
+query I
+EXECUTE elapsed;
+----
+true

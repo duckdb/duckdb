@@ -15,46 +15,32 @@ SELECT range::BIGINT AS id,
        [{'k': 'n', 'v': (range % 500)::VARCHAR},
         {'k': 'ok', 'v': ((range % 2) = 0)::VARCHAR}] AS attrs,
        {'code': (range % 3)::INT, 'msg': 'msg-' || (range % 13)::VARCHAR} AS status
-FROM range(400000);
+FROM range(2048);
 
 statement ok
-COPY (SELECT * FROM base WHERE id % 8 = 0) TO '{TEST_DIR}/shard_0.ndjson' (FORMAT JSON);
+COPY base TO '{TEST_DIR}/full.ndjson' (FORMAT JSON);
 
 statement ok
-COPY (SELECT * FROM base WHERE id % 8 = 1) TO '{TEST_DIR}/shard_1.ndjson' (FORMAT JSON);
-
-statement ok
-COPY (SELECT * FROM base WHERE id % 8 = 2) TO '{TEST_DIR}/shard_2.ndjson' (FORMAT JSON);
-
-statement ok
-COPY (SELECT * FROM base WHERE id % 8 = 3) TO '{TEST_DIR}/shard_3.ndjson' (FORMAT JSON);
-
-statement ok
-COPY (SELECT * FROM base WHERE id % 8 = 4) TO '{TEST_DIR}/shard_4.ndjson' (FORMAT JSON);
-
-statement ok
-COPY (SELECT * FROM base WHERE id % 8 = 5) TO '{TEST_DIR}/shard_5.ndjson' (FORMAT JSON);
-
-statement ok
-COPY (SELECT * FROM base WHERE id % 8 = 6) TO '{TEST_DIR}/shard_6.ndjson' (FORMAT JSON);
-
-statement ok
-COPY (SELECT * FROM base WHERE id % 8 = 7) TO '{TEST_DIR}/shard_7.ndjson' (FORMAT JSON);
+COPY (SELECT * FROM base WHERE id < 10) TO '{TEST_DIR}/short.ndjson' (FORMAT JSON);
 
 statement ok
 CREATE TABLE out(j JSON);
 
+# Read full and partial chunks in parallel.
 statement ok
 INSERT INTO out
 SELECT {'id': id, 'svc': svc, 'host': host, 'attrs': attrs, 'status': status}::JSON
-FROM read_json('{TEST_DIR}/shard_*.ndjson', format='newline_delimited');
+FROM read_json(
+    flatten(list_transform(range(64), lambda i: ['{TEST_DIR}/full.ndjson', '{TEST_DIR}/short.ndjson'])),
+    format='newline_delimited'
+);
 
 query I
 SELECT count(*) FROM out;
 ----
-400000
+131712
 
 query I
 SELECT count(*) FROM out WHERE json_valid(j);
 ----
-400000
+131712

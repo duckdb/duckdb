@@ -17,6 +17,7 @@
       "reason": "Attempting to commit read-only transaction with changes",
       "paths": [
         "test/sql/copy/csv/unquoted_escape/human_eval.test",
+        "test/sql/copy/csv/unquoted_escape/human_eval_reference.test_slow",
         "test/sql/copy/parquet/parquet_encryption_httpfs.test"
       ]
     },

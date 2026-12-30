@@ -9,8 +9,8 @@
     {
         "name": "getvariable",
         "parameters": "variable_name",
-        "description": "",
-        "example": "",
+        "description": "Returns the value of the variable `variable_name`, set with `SET VARIABLE`, or NULL if the variable is not set.",
+        "example": "getvariable('my_variable')",
         "type": "scalar_function",
         "struct": "GetVariableFun"
     },
@@ -49,14 +49,14 @@
         "name": "create_sort_key",
         "parameters": "key1,...",
         "description": "Constructs a binary-comparable sort key based on a set of input parameters and sort qualifiers",
-        "example": "create_sort_key('A', 'DESC')",
+        "example": "create_sort_key('A', 'DESC NULLS LAST')",
         "type": "scalar_function"
     },
     {
         "name": "invoke",
         "parameters": "lambda,arg1,...",
         "description": "Invokes a lambda function with the given arguments",
-        "example": "invoke(x -> x + 1, 5)",
+        "example": "invoke(lambda x: x + 1, 5)",
         "type": "scalar_function"
     },
     {

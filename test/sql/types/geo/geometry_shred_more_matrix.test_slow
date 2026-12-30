@@ -1,0 +1,22 @@
+# name: test/sql/types/geo/geometry_shred_more_matrix.test_slow
+# description: Stress-test GEOMETRY column checkpointing across storage versions, row-group sizes and shredding modes
+# group: [geo]
+
+statement ok
+SET checkpoint_threshold='10gb';
+
+foreach storage_version v1.0.0 v1.5.0
+
+set variable row_count 10000
+
+set variable half_count 5000
+
+set variable shredded_count 6666
+
+set variable combined_count 20000
+
+foreach rgsize 2048 8192
+
+include test/sql/types/geo/geometry_shred_more.test_template
+
+endloop

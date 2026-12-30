@@ -1,0 +1,29 @@
+# name: test/sql/table_function/duckdb_functions_examples_parse.test
+# description: Lists the examples in duckdb_functions() that do not parse or that call a function that does not exist; none are expected
+# group: [table_function]
+
+require json
+
+query III
+WITH serialize_func_examples AS (
+	SELECT DISTINCT function_name
+	,      unnest(examples) AS example
+	,      json_serialize_sql('SELECT ' || example) AS parse_tree
+	FROM duckdb_functions()
+	-- the example of match_recognize is a MATCH_RECOGNIZE clause, not a select-list expression
+	WHERE function_name <> 'match_recognize'
+), called_functions AS (
+	SELECT function_name
+	,      example
+	,      unnest(regexp_extract_all(parse_tree, '"function_name":"([^"]*)"', 1)) AS called
+	FROM serialize_func_examples
+)
+SELECT function_name, example, 'does not parse' AS problem
+FROM serialize_func_examples
+WHERE json_extract(parse_tree, '$.error')::BOOLEAN
+UNION ALL
+SELECT function_name, example, 'calls unknown function ' || called
+FROM called_functions
+WHERE called NOT IN (SELECT lower(function_name) FROM duckdb_functions())
+ORDER BY ALL;
+----

@@ -1,6 +1,8 @@
 #include "duckdb/main/database.hpp"
+#include "duckdb/common/to_string.hpp"
 #include "duckdb/storage/metadata/metadata_manager.hpp"
 
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/serializer/read_stream.hpp"
 #include "duckdb/common/serializer/write_stream.hpp"
 #include "duckdb/main/client_context.hpp"

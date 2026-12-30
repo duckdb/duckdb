@@ -1516,18 +1516,7 @@ DUCKDB_V2_ERROR RegisterVCatalog(duckdb_v2_connection_handle conn, duckdb_v2_vca
 // Runs a statement expected to fail, returning the text of its error, or an empty string if it succeeded.
 std::string ErrorText(duckdb_v2_connection_handle conn, std::string_view sql) {
 	duckdb_v2_error_info_handle err = nullptr;
-	duckdb_v2_result_handle result = nullptr;
-	auto rc = Query(conn, sql, &result, &err);
-	auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
-	while (rc == DUCKDB_V2_ERROR_NONE && status != DUCKDB_V2_RESULT_STEP_STATUS_FINISHED) {
-		duckdb_v2_data_chunk_handle chunk = nullptr;
-		rc = duckdb_v2_result_step(result, &chunk, &status, &err);
-		duckdb_v2_data_chunk_destroy(&chunk);
-		if (rc == DUCKDB_V2_ERROR_NONE && status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
-			rc = duckdb_v2_result_wait(result, &err);
-		}
-	}
-	duckdb_v2_result_destroy(&result);
+	auto rc = RunSql(conn, sql, &err);
 	std::string message;
 	if (rc != DUCKDB_V2_ERROR_NONE && err) {
 		const char *text = nullptr;

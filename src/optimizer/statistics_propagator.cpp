@@ -4,6 +4,7 @@
 #include "duckdb/main/settings/debug.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/planner/cte_write_targets.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator.hpp"
@@ -49,11 +50,12 @@ static bool OwnsTableIndex(const LogicalOperator &op, TableIndex table_index) {
 }
 
 // The statistics of the base table column behind a binding, found through the operators that pass it on unchanged
-unique_ptr<BaseStatistics> StatisticsPropagator::GetBaseColumnStatistics(ClientContext &context, LogicalOperator &op,
-                                                                         ColumnBinding binding) {
+unique_ptr<BaseStatistics>
+StatisticsPropagator::GetBaseColumnStatistics(ClientContext &context, LogicalOperator &op, ColumnBinding binding,
+                                              optional_ptr<const CTEWriteTargets> write_targets) {
 	if (!OwnsTableIndex(op, binding.table_index)) {
 		for (auto &child : op.children) {
-			auto stats = GetBaseColumnStatistics(context, *child, binding);
+			auto stats = GetBaseColumnStatistics(context, *child, binding, write_targets);
 			if (stats) {
 				return stats;
 			}
@@ -66,12 +68,16 @@ unique_ptr<BaseStatistics> StatisticsPropagator::GetBaseColumnStatistics(ClientC
 		if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 			return nullptr;
 		}
-		return GetBaseColumnStatistics(context, *op.children[0], expr.Cast<BoundColumnRefExpression>().Binding());
+		return GetBaseColumnStatistics(context, *op.children[0], expr.Cast<BoundColumnRefExpression>().Binding(),
+		                               write_targets);
 	}
 	if (op.type != LogicalOperatorType::LOGICAL_GET) {
 		return nullptr;
 	}
 	auto &get = op.Cast<LogicalGet>();
+	if (write_targets && !write_targets->CanUseStatistics(get)) {
+		return nullptr;
+	}
 	auto &column_ids = get.GetColumnIds();
 	if (column_index >= column_ids.size()) {
 		return nullptr;
@@ -84,7 +90,8 @@ unique_ptr<BaseStatistics> StatisticsPropagator::GetBaseColumnStatistics(ClientC
 	return stats;
 }
 
-bool StatisticsPropagator::CanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &input, const Expression &expr) {
+bool StatisticsPropagator::CanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &input, const Expression &expr,
+                                    const CTEWriteTargets &write_targets) {
 	if (!expr.CanThrow()) {
 		return false;
 	}
@@ -93,7 +100,7 @@ bool StatisticsPropagator::CanThrow(Optimizer &optimizer, unique_ptr<LogicalOper
 		if (column_statistics.find(ref.Binding()) != column_statistics.end()) {
 			return;
 		}
-		auto stats = GetBaseColumnStatistics(optimizer.context, *input, ref.Binding());
+		auto stats = GetBaseColumnStatistics(optimizer.context, *input, ref.Binding(), write_targets);
 		if (stats) {
 			column_statistics[ref.Binding()] = std::move(stats);
 		}

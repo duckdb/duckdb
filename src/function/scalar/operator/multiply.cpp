@@ -1,4 +1,5 @@
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/types/interval.hpp"
 
 #include "duckdb/common/bignum.hpp"
 #include "duckdb/common/limits.hpp"

@@ -941,3 +941,118 @@ SELECT id FROM copy_row_log ORDER BY id;
 1
 2
 3
+
+# MERGE INTO trigger bodies in FOR EACH ROW triggers are not yet supported
+statement ok
+CREATE TABLE merge_row_src (a INTEGER, b INTEGER);
+
+statement ok
+CREATE TABLE merge_row_dst (a INTEGER, b INTEGER);
+
+statement error
+CREATE TRIGGER trg_merge_ins AFTER INSERT ON merge_row_src FOR EACH ROW
+    MERGE INTO merge_row_dst USING (SELECT 1 AS x) s ON merge_row_dst.a = NEW.a
+    WHEN MATCHED THEN UPDATE SET b = NEW.b;
+----
+Not implemented Error: MERGE INTO trigger bodies in FOR EACH ROW triggers are not yet supported
+
+statement error
+CREATE TRIGGER trg_merge_del AFTER DELETE ON merge_row_src FOR EACH ROW
+    MERGE INTO merge_row_dst USING (SELECT 1 AS x) s ON merge_row_dst.a = OLD.a
+    WHEN MATCHED THEN UPDATE SET b = OLD.b;
+----
+Not implemented Error: MERGE INTO trigger bodies in FOR EACH ROW triggers are not yet supported
+
+statement error
+CREATE TRIGGER trg_merge_cte AFTER INSERT ON merge_row_src FOR EACH ROW
+    WITH cte AS (SELECT 1 AS x)
+    MERGE INTO merge_row_dst USING cte ON merge_row_dst.a = NEW.a
+    WHEN MATCHED THEN UPDATE SET b = NEW.b + cte.x;
+----
+Not implemented Error: MERGE INTO trigger bodies in FOR EACH ROW triggers are not yet supported
+
+# FOR EACH STATEMENT triggers with MERGE INTO bodies continue to work
+statement ok
+INSERT INTO merge_row_dst VALUES (1, 10);
+
+statement ok
+CREATE TRIGGER trg_merge_stmt AFTER INSERT ON merge_row_src REFERENCING NEW TABLE AS nt FOR EACH STATEMENT
+    MERGE INTO merge_row_dst USING nt ON merge_row_dst.a = nt.a
+    WHEN MATCHED THEN UPDATE SET b = nt.b
+    WHEN NOT MATCHED THEN INSERT VALUES (nt.a, nt.b);
+
+statement ok
+INSERT INTO merge_row_src VALUES (1, 20), (2, 30);
+
+query II
+SELECT a, b FROM merge_row_dst ORDER BY a;
+----
+1	20
+2	30
+
+# INSERT ... ON CONFLICT trigger bodies in FOR EACH ROW triggers are not yet supported
+statement ok
+CREATE TABLE upsert_row_src (a INTEGER, b INTEGER);
+
+statement ok
+CREATE TABLE upsert_row_dst (a INTEGER PRIMARY KEY, b INTEGER);
+
+statement error
+CREATE TRIGGER trg_upsert_row AFTER INSERT ON upsert_row_src FOR EACH ROW
+    INSERT INTO upsert_row_dst VALUES (NEW.a, NEW.b) ON CONFLICT (a) DO UPDATE SET b = NEW.b;
+----
+Not implemented Error: INSERT ... ON CONFLICT trigger bodies in FOR EACH ROW triggers are not yet supported
+
+statement error
+CREATE TRIGGER trg_upsert_row_nothing AFTER INSERT ON upsert_row_src FOR EACH ROW
+    INSERT INTO upsert_row_dst VALUES (NEW.a, NEW.b) ON CONFLICT (a) DO NOTHING;
+----
+Not implemented Error: INSERT ... ON CONFLICT trigger bodies in FOR EACH ROW triggers are not yet supported
+
+# FOR EACH ROW trigger cascading into a statement trigger that merges the new rows returns a clean error
+statement ok
+CREATE TABLE cascade_merge_a (i INTEGER);
+
+statement ok
+CREATE TABLE cascade_merge_b (i INTEGER);
+
+statement ok
+CREATE TABLE cascade_merge_c (i INTEGER);
+
+statement ok
+CREATE TRIGGER trg_cascade_merge_b AFTER INSERT ON cascade_merge_b REFERENCING NEW TABLE AS n FOR EACH STATEMENT
+    MERGE INTO cascade_merge_c USING n ON cascade_merge_c.i = n.i
+    WHEN NOT MATCHED THEN INSERT VALUES (n.i);
+
+statement ok
+CREATE TRIGGER trg_cascade_merge_a AFTER INSERT ON cascade_merge_a FOR EACH ROW
+    INSERT INTO cascade_merge_b VALUES (NEW.i);
+
+statement error
+INSERT INTO cascade_merge_a VALUES (1);
+----
+Not implemented Error: MERGE INTO is not supported in correlated subqueries or FOR EACH ROW triggers
+
+# A two-trigger chain whose statement-level MERGE INTO does not reference new rows continues to work
+statement ok
+CREATE TABLE chain_merge_a (i INTEGER, n INTEGER);
+
+statement ok
+CREATE TABLE chain_merge_b (i INTEGER);
+
+statement ok
+CREATE TRIGGER trg_chain_merge_b AFTER INSERT ON chain_merge_b FOR EACH STATEMENT
+    MERGE INTO chain_merge_a USING (SELECT 1 AS i) s ON chain_merge_a.i = s.i
+    WHEN MATCHED THEN UPDATE SET n = 100;
+
+statement ok
+CREATE TRIGGER trg_chain_merge_a AFTER INSERT ON chain_merge_a FOR EACH ROW
+    INSERT INTO chain_merge_b VALUES (NEW.i);
+
+statement ok
+INSERT INTO chain_merge_a VALUES (1, 0);
+
+query II
+SELECT i, n FROM chain_merge_a;
+----
+1	100

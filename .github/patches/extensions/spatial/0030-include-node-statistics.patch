@@ -1,0 +1,12 @@
+diff --git a/src/spatial/index/rtree/rtree_index_plan_scan.cpp b/src/spatial/index/rtree/rtree_index_plan_scan.cpp
+index 9b19ace..053f5a8 100644
+--- a/src/spatial/index/rtree/rtree_index_plan_scan.cpp
++++ b/src/spatial/index/rtree/rtree_index_plan_scan.cpp
+@@ -27,6 +27,7 @@
+ #include "duckdb/planner/operator/logical_projection.hpp"
+ #include "duckdb/planner/operator_extension.hpp"
+ #include "duckdb/storage/data_table.hpp"
++#include "duckdb/storage/statistics/node_statistics.hpp"
+ #include "duckdb/planner/filter/expression_filter.hpp"
+ #include "duckdb/planner/filter/table_filter_functions.hpp"
+ #include "duckdb/main/database.hpp"

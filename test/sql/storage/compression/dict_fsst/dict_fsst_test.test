@@ -13,14 +13,10 @@ select
 		(i % 200)::INTEGER::VARCHAR,
 		2047 // len((i % 200)::INTEGER::VARCHAR)
 	) a
-from range(20000) t(i);
+from range(4096) t(i);
 
 statement ok
 checkpoint;
-
-query I nosort expected_result
-select * from uncompressed_data order by i;
-----
 
 statement ok
 SET force_compression='dict_fsst';
@@ -37,9 +33,17 @@ select count(distinct a) from compressed_data;
 ----
 199
 
-query I nosort expected_result
-select * from compressed_data order by i;
+query III
+SELECT count(*), count(DISTINCT i), count(*) FILTER (WHERE compressed_data.a IS DISTINCT FROM uncompressed_data.a)
+FROM compressed_data FULL JOIN uncompressed_data USING (i);
 ----
+4096	4096	0
+
+query I
+SELECT count(*) > 0
+FROM pragma_storage_info('compressed_data') WHERE lower(compression) = 'dict_fsst';
+----
+true
 
 query I
 select count(distinct a) from compressed_data where contains(a, '11')

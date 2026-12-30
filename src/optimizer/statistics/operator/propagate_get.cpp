@@ -280,7 +280,7 @@ FilterPropagateResult StatisticsPropagator::PropagateTableFilter(LogicalGet &get
 			    vector<ProjectionIndex> {columns[0]});
 		}
 	}
-	if (!replacement && !logical->Equals(*filter.ToExpression(get, columns))) {
+	if (!replacement && !filter.MatchesExpression(*logical, get, columns)) {
 		replacement = TryRewriteScanFilter(context, get, filter, columns, std::move(logical));
 	}
 	return prune_result;
@@ -386,14 +386,14 @@ StatisticsPropagator::PropagateWholeScanPredicate(LogicalGet &get, const Express
 		return propagated;
 	}
 	// Rebind only when inverse binding can recover the original dense slots.
-	auto original = filter.ToExpression(get, columns);
 	unordered_set<ProjectionIndex> unique_columns;
 	for (auto column : columns) {
 		unique_columns.insert(column);
 	}
-	if (unique_columns.size() != columns.size() || logical->Equals(*original)) {
+	if (unique_columns.size() != columns.size() || filter.MatchesExpression(*logical, get, columns)) {
 		return propagated;
 	}
+	auto original = filter.ToExpression(get, columns);
 	// Preserve the execution callbacks of surviving nodes. Derive each literal fold against the
 	// original statistics, independently of any surrounding callback's mutations.
 	bool changed = false;

@@ -1,4 +1,5 @@
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/common/types/interval.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"

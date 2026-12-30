@@ -11,7 +11,7 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/aggregate_function_decl.hpp"
 
 namespace duckdb {
 
@@ -19,7 +19,7 @@ struct VariantGroupObjectFun {
 	static constexpr const char *Name = "variant_group_object";
 	static constexpr const char *Parameters = "key,value";
 	static constexpr const char *Description = "Returns a VARIANT object containing all key, value pairs in the aggregation.";
-	static constexpr const char *Example = "variant_group_object(key, value)";
+	static constexpr const char *Example = "variant_group_object(r_name, r_regionkey::VARIANT)";
 	static constexpr const char *Categories = "variant";
 
 	static AggregateFunction GetFunction();

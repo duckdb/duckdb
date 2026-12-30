@@ -12,6 +12,7 @@
 
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 

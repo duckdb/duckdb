@@ -24,6 +24,7 @@
 namespace duckdb {
 
 class CTEDefinitionScope;
+class CTEWriteTargets;
 class ExpressionFilter;
 
 class Optimizer;
@@ -90,10 +91,12 @@ public:
 	static unique_ptr<BaseStatistics> GetColumnStatistics(ClientContext &context, LogicalGet &get,
 	                                                      const ColumnIndex &column_index);
 	//! Follow pass-through bindings to the base column, allowing for null extension.
-	static unique_ptr<BaseStatistics> GetBaseColumnStatistics(ClientContext &context, LogicalOperator &op,
-	                                                          ColumnBinding binding);
+	static unique_ptr<BaseStatistics>
+	GetBaseColumnStatistics(ClientContext &context, LogicalOperator &op, ColumnBinding binding,
+	                        optional_ptr<const CTEWriteTargets> write_targets = nullptr);
 	//! Check whether an expression can still throw given the bounds of its base columns.
-	static bool CanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &input, const Expression &expr);
+	static bool CanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &input, const Expression &expr,
+	                     const CTEWriteTargets &write_targets);
 	//! Whether the statistics prove that an expression is NULL in every row of a non-empty input
 	static bool HasNoValidValue(optional_ptr<const BaseStatistics> stats);
 	//! Compare two sets of statistics and return whether the comparison is always true or false
@@ -232,7 +235,6 @@ private:
 
 	//! Whether an expression can be removed from the plan without an observable effect
 	static bool IsRemovable(const Expression &expr);
-	bool ExpressionIsConstant(Expression &expr, const Value &val);
 	bool ExpressionIsConstantOrNull(Expression &expr, const Value &val);
 
 	unique_ptr<NodeStatistics> PropagateUnion(LogicalSetOperation &setop, unique_ptr<LogicalOperator> &node_ptr);

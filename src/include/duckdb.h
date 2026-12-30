@@ -5208,12 +5208,13 @@ DUCKDB_C_API duckdb_logical_type duckdb_create_list_type(duckdb_logical_type typ
 #if DUCKDB_API_VERSION_AT_LEAST(0, 10, 1)
 /*!
  * Creates an ARRAY type from its child type. The return type must be destroyed with `duckdb_destroy_logical_type`.
+ * Returns nullptr if `array_size` is 0 or greater than 100000.
  *
  * history:
  * - stable: v0.10.1
  *
  * @param type The child type of the array.
- * @param array_size The number of elements in the array.
+ * @param array_size The number of elements in the array, between 1 and 100000.
  * @return duckdb_logical_type
  */
 DUCKDB_C_API duckdb_logical_type duckdb_create_array_type(duckdb_logical_type type, idx_t array_size);
@@ -9348,14 +9349,14 @@ DUCKDB_C_API duckdb_value duckdb_create_list_value(duckdb_logical_type type, duc
 #if DUCKDB_API_VERSION_AT_LEAST(0, 10, 1)
 /*!
  * Creates an array value from a child (element) type and an array of values of length `value_count`. Must be destroyed
- * with `duckdb_destroy_value`.
+ * with `duckdb_destroy_value`. Returns nullptr if `value_count` is 0 or greater than 100000.
  *
  * history:
  * - stable: v0.10.1
  *
  * @param type The type of the array
  * @param values The values for the array
- * @param value_count The number of values in the array
+ * @param value_count The number of values in the array, between 1 and 100000
  * @return duckdb_value
  */
 DUCKDB_C_API duckdb_value duckdb_create_array_value(duckdb_logical_type type, duckdb_value *values, idx_t value_count);

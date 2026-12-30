@@ -24,7 +24,8 @@
 
 namespace duckdb {
 
-PartialAggregatePushdown::PartialAggregatePushdown(Optimizer &optimizer_p) : optimizer(optimizer_p) {
+PartialAggregatePushdown::PartialAggregatePushdown(Optimizer &optimizer_p, const LogicalOperator &root)
+    : optimizer(optimizer_p), write_targets(root) {
 }
 
 //===--------------------------------------------------------------------===//
@@ -120,11 +121,11 @@ static bool IsSupportedAggregate(const BoundAggregateExpression &expr, bool allo
 }
 
 // Below an inner join a throwing argument would also run on the rows the join removes
-static bool AggregateArgumentsCanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &op) {
+bool PartialAggregatePushdown::AggregateArgumentsCanThrow(unique_ptr<LogicalOperator> &op) {
 	auto &aggr = op->Cast<LogicalAggregate>();
 	for (auto &expr : aggr.expressions) {
 		for (auto &child : expr->Cast<BoundAggregateExpression>().GetChildren()) {
-			if (StatisticsPropagator::CanThrow(optimizer, op->children[0], *child)) {
+			if (StatisticsPropagator::CanThrow(optimizer, op->children[0], *child, write_targets)) {
 				return true;
 			}
 		}
@@ -967,7 +968,7 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 	if (!DEEstimateCollapse(extractor, join, sides, lower_cardinalities, join_cardinality)) {
 		return false;
 	}
-	if (AggregateArgumentsCanThrow(optimizer, op) || !DEBuildLowerSides(optimizer, aggr, aggregates, sides)) {
+	if (AggregateArgumentsCanThrow(op) || !DEBuildLowerSides(optimizer, aggr, aggregates, sides)) {
 		return false;
 	}
 
@@ -1250,8 +1251,7 @@ bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> 
 		return false;
 	}
 	// A preserved side of an outer join keeps every row, so the argument is evaluated on all of them either way.
-	if (join->join_type == JoinType::INNER &&
-	    (ExportedAggregatesCanThrow(*aggr) || AggregateArgumentsCanThrow(optimizer, op))) {
+	if (join->join_type == JoinType::INNER && (ExportedAggregatesCanThrow(*aggr) || AggregateArgumentsCanThrow(op))) {
 		return false;
 	}
 

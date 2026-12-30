@@ -317,15 +317,17 @@ void VariantComparatorFunction(DataChunk &input, ExpressionState &state, Vector 
 //===--------------------------------------------------------------------===//
 // When the input VARIANT is fully shredded onto a single primitive type, every (non-NULL) value lives
 // in the same comparator "bucket" - all of its sort keys share the type-rank prefix - and the values
-// are bounded by the typed min/max of the shredded column. Because the comparator encoding is
-// order-preserving, encoding the typed min/max with the exact same encoding yields valid min/max sort
+// are bounded by the typed min/max of the shredded column. When the statistics order the values like the
+// comparator does, encoding the typed min/max with the exact same encoding yields valid min/max sort
 // keys for the BLOB output: min/max are derived by running the real comparator (CreateVariantComparator)
 // over a cast of the bound to VARIANT, so the derived bounds can never diverge from the runtime encoding.
+// For the other types only the shared type-rank prefix of these keys is kept.
 // A root that resolves to NULL is always a genuine SQL NULL (VARIANT_NULL is reserved for nested values),
 // so its NULL is propagated via validity and never lands in the primitive bucket.
 
 //! Encode a single bound value into its comparator sort key by reusing the exact comparator encoding.
-bool TryEncodeBoundKey(ClientContext &context, const Value &bound, string &result_key) {
+//! With type_rank_only only the type rank is kept, which every key of a value of the same type starts with.
+bool TryEncodeBoundKey(ClientContext &context, const Value &bound, bool type_rank_only, string &result_key) {
 	if (bound.IsNull()) {
 		return false;
 	}
@@ -345,7 +347,48 @@ bool TryEncodeBoundKey(ClientContext &context, const Value &bound, string &resul
 		return false;
 	}
 	result_key = StringValue::Get(key);
+	if (type_rank_only) {
+		result_key.resize(sizeof(data_t));
+	}
 	return true;
+}
+
+//! Whether the statistics of this type order its values like the comparator does
+bool StatisticsFollowComparatorOrder(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::UHUGEINT:
+	case LogicalTypeId::DECIMAL:
+	case LogicalTypeId::BIGNUM:
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::VARCHAR:
+	case LogicalTypeId::BLOB:
+	case LogicalTypeId::UUID:
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+	case LogicalTypeId::TIME:
+	case LogicalTypeId::TIME_NS:
+	case LogicalTypeId::INTERVAL:
+		return true;
+	default:
+		// e.g. TIME_TZ statistics order the local time first, the comparator orders the UTC instant first
+		return false;
+	}
 }
 
 //! Extract the lower/upper bound of the (primitive) typed stats as Values - leaves a bound as NULL when
@@ -402,17 +445,19 @@ unique_ptr<BaseStatistics> VariantComparatorStats(ClientContext &context, Functi
 		// only a primitive shredding maps every value into a single comparator bucket
 		return result.ToUnique();
 	}
+	// typed min/max that are not the extremes in comparator order still give the type rank of every key
+	const bool type_rank_only = !StatisticsFollowComparatorOrder(typed_stats.GetType());
 
 	Value min_bound, max_bound;
 	GetTypedBounds(typed_stats, min_bound, max_bound);
 
 	string min_key;
-	if (TryEncodeBoundKey(context, min_bound, min_key)) {
+	if (TryEncodeBoundKey(context, min_bound, type_rank_only, min_key)) {
 		StringStats::SetMin(result, string_t(min_key.data(), NumericCast<uint32_t>(min_key.size())),
 		                    StringStatsType::TRUNCATED_STATS);
 	}
 	string max_key;
-	if (TryEncodeBoundKey(context, max_bound, max_key)) {
+	if (TryEncodeBoundKey(context, max_bound, type_rank_only, max_key)) {
 		StringStats::SetMax(result, string_t(max_key.data(), NumericCast<uint32_t>(max_key.size())),
 		                    StringStatsType::TRUNCATED_STATS);
 	}

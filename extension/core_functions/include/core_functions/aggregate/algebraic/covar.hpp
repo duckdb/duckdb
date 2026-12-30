@@ -9,8 +9,9 @@
 
 #pragma once
 
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "duckdb/common/operator/add.hpp"
-#include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/aggregate_function_input.hpp"
 
 namespace duckdb {
 

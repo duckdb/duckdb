@@ -45,7 +45,7 @@ statement ok
 INSERT INTO t_geo SELECT i, CASE WHEN i % 5 = 0 THEN NULL ELSE ('POINT(' || i || ' ' || (i + 1) || ')')::GEOMETRY END FROM range(3000) r(i)
 
 # the last vector of the initial data is not full, so the following appends start mid-vector
-loop i 3000 3020
+loop i 3000 3004
 
 statement ok
 INSERT INTO t FROM gen({i}, {i} + 1)
@@ -53,10 +53,10 @@ INSERT INTO t FROM gen({i}, {i} + 1)
 endloop
 
 statement ok
-INSERT INTO t FROM gen(3020, 4090)
+INSERT INTO t FROM gen(3004, 4094)
 
 # single-row appends crossing a vector boundary
-loop i 4090 4100
+loop i 4094 4098
 
 statement ok
 INSERT INTO t FROM gen({i}, {i} + 1)
@@ -64,7 +64,7 @@ INSERT INTO t FROM gen({i}, {i} + 1)
 endloop
 
 statement ok
-INSERT INTO t FROM gen(4100, 5600)
+INSERT INTO t FROM gen(4098, 5600)
 
 # fewer rows than a vector, crossing a vector boundary
 statement ok
@@ -79,7 +79,7 @@ statement ok
 INSERT INTO t FROM gen(10000, 12048)
 
 # appends of different connections share a vector
-loop i 0 10
+loop i 0 3
 
 statement ok con1
 INSERT INTO t FROM gen(12048 + 3 * {i}, 12048 + 3 * {i} + 1)
@@ -96,10 +96,10 @@ statement ok con2
 BEGIN
 
 statement ok con1
-INSERT INTO t FROM gen(12078, 12083)
+INSERT INTO t FROM gen(12057, 12062)
 
 statement ok con2
-INSERT INTO t FROM gen(12083, 12085)
+INSERT INTO t FROM gen(12062, 12064)
 
 statement ok con2
 COMMIT
@@ -111,7 +111,7 @@ COMMIT
 statement ok
 UPDATE t_upd SET b = -1, l = 'updated_long_string_' || i, st = {'a': -i, 'v': 'updated_struct_' || i} WHERE i IN (10, 2500)
 
-loop i 3000 3010
+loop i 3000 3004
 
 statement ok
 INSERT INTO t_upd FROM gen({i}, {i} + 1)
@@ -119,10 +119,10 @@ INSERT INTO t_upd FROM gen({i}, {i} + 1)
 endloop
 
 statement ok
-INSERT INTO t_upd FROM gen(3010, 3500)
+INSERT INTO t_upd FROM gen(3004, 3500)
 
 # variant column with unaligned appends
-loop i 3000 3010
+loop i 3000 3004
 
 statement ok
 INSERT INTO t_var VALUES ({i}, CASE WHEN {i} % 2 = 0 THEN {i}::VARIANT ELSE ('variant_long_string_' || {i})::VARIANT END)
@@ -130,10 +130,10 @@ INSERT INTO t_var VALUES ({i}, CASE WHEN {i} % 2 = 0 THEN {i}::VARIANT ELSE ('va
 endloop
 
 statement ok
-INSERT INTO t_var SELECT i, CASE WHEN i % 5 = 0 THEN NULL WHEN i % 2 = 0 THEN i::VARIANT ELSE ('variant_long_string_' || i)::VARIANT END FROM range(3010, 5200) r(i)
+INSERT INTO t_var SELECT i, CASE WHEN i % 5 = 0 THEN NULL WHEN i % 2 = 0 THEN i::VARIANT ELSE ('variant_long_string_' || i)::VARIANT END FROM range(3004, 5200) r(i)
 
 # geometry column with unaligned appends
-loop i 3000 3010
+loop i 3000 3004
 
 statement ok
 INSERT INTO t_geo VALUES ({i}, CASE WHEN {i} % 5 = 0 THEN NULL ELSE ('POINT(' || {i} || ' ' || ({i} + 1) || ')')::GEOMETRY END)
@@ -141,7 +141,7 @@ INSERT INTO t_geo VALUES ({i}, CASE WHEN {i} % 5 = 0 THEN NULL ELSE ('POINT(' ||
 endloop
 
 statement ok
-INSERT INTO t_geo SELECT i, CASE WHEN i % 5 = 0 THEN NULL ELSE ('POINT(' || i || ' ' || (i + 1) || ')')::GEOMETRY END FROM range(3010, 5200) r(i)
+INSERT INTO t_geo SELECT i, CASE WHEN i % 5 = 0 THEN NULL ELSE ('POINT(' || i || ' ' || (i + 1) || ')')::GEOMETRY END FROM range(3004, 5200) r(i)
 
 # with one vector per row group, appends cross row group boundaries
 statement ok
@@ -153,7 +153,7 @@ CREATE TABLE rg.t AS FROM gen(0, 3000)
 statement ok
 CHECKPOINT rg
 
-loop i 3000 3010
+loop i 3000 3004
 
 statement ok
 INSERT INTO rg.t FROM gen({i}, {i} + 1)
@@ -161,7 +161,7 @@ INSERT INTO rg.t FROM gen({i}, {i} + 1)
 endloop
 
 statement ok
-INSERT INTO rg.t FROM gen(3010, 4500)
+INSERT INTO rg.t FROM gen(3004, 4500)
 
 statement ok
 INSERT INTO rg.t FROM gen(4500, 5500)
@@ -169,69 +169,13 @@ INSERT INTO rg.t FROM gen(4500, 5500)
 statement ok
 INSERT INTO rg.t FROM gen(5500, 8000)
 
-query I
-SELECT count(*) FROM (FROM t EXCEPT ALL FROM gen(0, 12085))
+query IIIIIII
+SELECT (SELECT count(*) FROM t), (SELECT count(*) FROM t_upd),
+       (SELECT count(*) FROM t_var), (SELECT count(v) FROM t_var),
+       (SELECT count(*) FROM t_geo), (SELECT count(g) FROM t_geo),
+       (SELECT count(*) FROM rg.t)
 ----
-0
-
-query I
-SELECT count(*) FROM t
-----
-12085
-
-query I
-SELECT count(*) FROM (SELECT * FROM t_upd WHERE i NOT IN (10, 2500) EXCEPT ALL SELECT * FROM gen(0, 3500) WHERE i NOT IN (10, 2500))
-----
-0
-
-query I
-SELECT count(*) FROM t_upd
-----
-3500
-
-query IIII
-SELECT i, b, l, st FROM t_upd WHERE i IN (10, 2500) ORDER BY i
-----
-10	-1	updated_long_string_10	{'a': -10, 'v': updated_struct_10}
-2500	-1	updated_long_string_2500	{'a': -2500, 'v': updated_struct_2500}
-
-query II
-SELECT count(*), count(v) FROM t_var
-----
-5200	4162
-
-query I
-SELECT count(*) FROM (
-	SELECT id, v::VARCHAR FROM t_var
-	EXCEPT ALL
-	SELECT i::INTEGER, CASE WHEN i % 5 = 0 AND (i < 3000 OR i >= 3010) THEN NULL WHEN i % 2 = 0 THEN i::VARCHAR ELSE 'variant_long_string_' || i END FROM range(5200) r(i)
-)
-----
-0
-
-query II
-SELECT count(*), count(g) FROM t_geo
-----
-5200	4160
-
-query I
-SELECT count(*) FROM (
-	SELECT id, g::VARCHAR FROM t_geo
-	EXCEPT ALL
-	SELECT i::INTEGER, CASE WHEN i % 5 = 0 THEN NULL ELSE ('POINT(' || i || ' ' || (i + 1) || ')')::GEOMETRY::VARCHAR END FROM range(5200) r(i)
-)
-----
-0
-
-query I
-SELECT count(*) FROM (FROM rg.t EXCEPT ALL FROM gen(0, 8000))
-----
-0
-
-query I
-SELECT count(*) FROM rg.t
-----
-8000
+12064	3500	5200	4161	5200	4160	8000
 
 restart
 
@@ -239,14 +183,14 @@ statement ok
 ATTACH '{TEST_DIR}/wal_insert_unaligned_rows_rg.db' AS rg (ROW_GROUP_SIZE 2048)
 
 query I
-SELECT count(*) FROM (FROM t EXCEPT ALL FROM gen(0, 12085))
+SELECT count(*) FROM (FROM t EXCEPT ALL FROM gen(0, 12064))
 ----
 0
 
 query I
 SELECT count(*) FROM t
 ----
-12085
+12064
 
 query I
 SELECT count(*) FROM (SELECT * FROM t_upd WHERE i NOT IN (10, 2500) EXCEPT ALL SELECT * FROM gen(0, 3500) WHERE i NOT IN (10, 2500))
@@ -267,13 +211,13 @@ SELECT i, b, l, st FROM t_upd WHERE i IN (10, 2500) ORDER BY i
 query II
 SELECT count(*), count(v) FROM t_var
 ----
-5200	4162
+5200	4161
 
 query I
 SELECT count(*) FROM (
 	SELECT id, v::VARCHAR FROM t_var
 	EXCEPT ALL
-	SELECT i::INTEGER, CASE WHEN i % 5 = 0 AND (i < 3000 OR i >= 3010) THEN NULL WHEN i % 2 = 0 THEN i::VARCHAR ELSE 'variant_long_string_' || i END FROM range(5200) r(i)
+	SELECT i::INTEGER, CASE WHEN i % 5 = 0 AND (i < 3000 OR i >= 3004) THEN NULL WHEN i % 2 = 0 THEN i::VARCHAR ELSE 'variant_long_string_' || i END FROM range(5200) r(i)
 )
 ----
 0

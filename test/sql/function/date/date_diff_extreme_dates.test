@@ -45,3 +45,14 @@ query I
 SELECT datediff('microsecond', DATE '2000-01-02', DATE '2000-01-01');
 ----
 -86400000000
+
+# Quarter diff with BC dates
+query I
+SELECT date_diff('quarter', DATE '0002-10-01 (BC)', DATE '0002-11-01 (BC)');
+----
+0
+
+query I
+SELECT date_diff('quarter', DATE '0002-12-31 (BC)', DATE '0001-01-01 (BC)');
+----
+1

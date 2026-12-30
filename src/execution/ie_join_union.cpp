@@ -1,4 +1,5 @@
 #include "duckdb/execution/ie_join_union.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
 #include "duckdb/main/client_context.hpp"

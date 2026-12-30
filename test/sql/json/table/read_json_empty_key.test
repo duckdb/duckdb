@@ -1,0 +1,76 @@
+# name: test/sql/json/table/read_json_empty_key.test
+# description: read_json keeps other keys as columns when an object has an empty key
+# group: [table]
+
+require json
+
+# The empty key is a column. Rows without it return NULL.
+query IT
+SELECT "", name FROM read_json('{DATA_DIR}/json/empty_key.ndjson') ORDER BY name;
+----
+1	a
+2	b
+NULL	c
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{DATA_DIR}/json/empty_key.ndjson'));
+----
+(empty)	BIGINT
+name	VARCHAR
+
+# Disabling MAP inference preserves the columns.
+query IT
+SELECT "", name FROM read_json('{DATA_DIR}/json/empty_key.ndjson', map_inference_threshold=-1) ORDER BY name;
+----
+1	a
+2	b
+NULL	c
+
+query IT
+SELECT "", name FROM read_json('{DATA_DIR}/json/empty_key.ndjson', records=true) ORDER BY name;
+----
+1	a
+2	b
+NULL	c
+
+# Only the second file contains the empty key. Match columns by name across files.
+statement ok
+COPY (SELECT 'd' AS name, 4 AS id) TO '{TEST_DIR}/named_keys.ndjson' (FORMAT JSON);
+
+query ITI
+SELECT id, name, "" FROM read_json(['{TEST_DIR}/named_keys.ndjson', '{DATA_DIR}/json/empty_key.ndjson'], union_by_name=true) ORDER BY name;
+----
+NULL	a	1
+NULL	b	2
+NULL	c	NULL
+4	d	NULL
+
+# The empty key is missing in one row, so a strict appearance threshold still infers a MAP.
+query T
+SELECT column_type FROM (DESCRIBE SELECT * FROM read_json('{DATA_DIR}/json/empty_key.ndjson', field_appearance_threshold=1));
+----
+MAP(VARCHAR, JSON)
+
+# A nested object whose only key is empty must survive a v2.0.0 storage round trip.
+statement ok
+COPY (SELECT 1 AS id, MAP {'': 1} AS m) TO '{TEST_DIR}/only_empty.ndjson' (FORMAT JSON);
+
+statement ok
+ATTACH '{TEST_DIR}/only_empty.db' AS saved (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE OR REPLACE TABLE saved.t AS SELECT * FROM read_json('{TEST_DIR}/only_empty.ndjson');
+
+statement ok
+DETACH saved;
+
+statement ok
+ATTACH '{TEST_DIR}/only_empty.db' AS saved (READ_ONLY);
+
+query ITI
+SELECT id, typeof(m), m[''] FROM saved.t;
+----
+1	MAP(VARCHAR, BIGINT)	1
+
+statement ok
+DETACH saved;

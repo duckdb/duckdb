@@ -1,0 +1,11 @@
+diff --git a/test/sql/copy/parquet/parquet_5968.test b/test/sql/copy/parquet/parquet_5968.test_slow
+similarity index 87%
+rename from test/sql/copy/parquet/parquet_5968.test
+rename to test/sql/copy/parquet/parquet_5968.test_slow
+index ed6f625..be780bb 100644
+--- a/test/sql/copy/parquet/parquet_5968.test
++++ b/test/sql/copy/parquet/parquet_5968.test_slow
+@@ -1,2 +1,2 @@
+-# name: test/sql/copy/parquet/parquet_5968.test
++# name: test/sql/copy/parquet/parquet_5968.test_slow
+ # description: Issue #5968: Segmentation fault on reading parquet file

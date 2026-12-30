@@ -1,4 +1,5 @@
 #include "duckdb/storage/table/column_segment.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/main/config.hpp"
