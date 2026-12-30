@@ -256,7 +256,7 @@ shared_ptr<AttachedDatabase> DatabaseInstance::CreateAttachedDatabase(ClientCont
 	return attached_database;
 }
 
-void DatabaseInstance::CreateMainDatabase() {
+Identifier DatabaseInstance::CreateMainDatabase() {
 	AttachInfo info;
 	info.name = Identifier(AttachedDatabase::ExtractDatabaseName(config.options.database_path, GetFileSystem()));
 	info.path = config.options.database_path;
@@ -266,8 +266,9 @@ void DatabaseInstance::CreateMainDatabase() {
 	AttachOptions options(config.options);
 	options.options = config.options.main_database_options;
 	options.is_main_database = true;
-	db_manager->AttachDatabase(*con.context, info, options);
+	auto name = db_manager->AttachDatabase(*con.context, info, options)->GetName();
 	con.Commit();
+	return name;
 }
 
 static void ThrowExtensionSetUnrecognizedOptions(const identifier_map_t<Value> &unrecognized_options) {
@@ -328,12 +329,12 @@ static duckdb_ext_api_v1 CreateAPIv1Wrapper() {
 	return CreateAPIv1();
 }
 
-void DatabaseInstance::Initialize(const char *database_path, DBConfig *user_config) {
-	InitializeInstance(database_path, user_config);
-	if (!db_manager->HasAttachedDatabase()) {
-		CreateMainDatabase();
+void DatabaseInstance::AttachMainDatabase(bool attached_during_initialization) {
+	if (!attached_during_initialization) {
+		db_manager->SetDefaultDatabase(CreateMainDatabase());
+		return;
 	}
-	// The main database is the default; a storage extension may have attached it during startup instead.
+	// a storage extension attached the main database during initialization: it is the oldest one
 	optional_ptr<AttachedDatabase> main_database;
 	for (auto &attached : db_manager->GetDatabases()) {
 		if (attached->IsSystem()) {
@@ -344,12 +345,6 @@ void DatabaseInstance::Initialize(const char *database_path, DBConfig *user_conf
 		}
 	}
 	db_manager->SetDefaultDatabase(main_database->GetName());
-	StartScheduler();
-}
-
-void DatabaseInstance::InitializeEmpty(DBConfig *user_config) {
-	InitializeInstance(nullptr, user_config);
-	StartScheduler();
 }
 
 void DatabaseInstance::StartScheduler() {
@@ -427,10 +422,15 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 }
 
 DuckDB::DuckDB(const char *path, DBConfig *new_config) : instance(make_shared_ptr<DatabaseInstance>()) {
-	instance->Initialize(path, new_config);
+	instance->InitializeInstance(path, new_config);
+	// a database a linked extension attaches while loading is not the main database
+	const bool attached_during_initialization = instance->db_manager->HasAttachedDatabase();
+	// linked extensions come before the main database: replaying its WAL can need their casts
 	if (instance->config.options.load_extensions) {
 		ExtensionHelper::LoadAllExtensions(*this);
 	}
+	instance->AttachMainDatabase(attached_during_initialization);
+	instance->StartScheduler();
 	instance->db_manager->FinalizeStartup();
 }
 
@@ -439,11 +439,12 @@ DuckDB::DuckDB(const string &path, DBConfig *config) : DuckDB(path.c_str(), conf
 
 shared_ptr<DuckDB> DuckDB::CreateEmpty(DBConfig *config) {
 	auto instance = make_shared_ptr<DatabaseInstance>();
-	instance->InitializeEmpty(config);
+	instance->InitializeInstance(nullptr, config);
 	auto db = make_shared_ptr<DuckDB>(*instance);
 	if (instance->config.options.load_extensions) {
 		ExtensionHelper::LoadAllExtensions(*db);
 	}
+	instance->StartScheduler();
 	return db;
 }
 

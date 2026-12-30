@@ -143,7 +143,9 @@ void TaskSchedulerPool::RelaunchThreads(TaskScheduler &scheduler, bool destroy) 
 	}
 
 	if (threads.size() == new_thread_count) {
-		current_thread_count = threads.size() + (pool_type == TaskSchedulerType::REGULAR ? external_threads : 0);
+		current_thread_count = pool_type == TaskSchedulerType::REGULAR
+		                           ? MaxValue<idx_t>(threads.size() + external_threads, 1)
+		                           : threads.size();
 		return;
 	}
 	// allocate what the new workers need before stopping the running ones: if this fails, the old pool and its thread
@@ -187,7 +189,9 @@ void TaskSchedulerPool::RelaunchThreads(TaskScheduler &scheduler, bool destroy) 
 			break;
 		}
 	}
-	current_thread_count = threads.size() + (pool_type == TaskSchedulerType::REGULAR ? external_threads : 0);
+	current_thread_count = pool_type == TaskSchedulerType::REGULAR
+	                           ? MaxValue<idx_t>(threads.size() + external_threads, 1)
+	                           : threads.size();
 	// On destroy the scheduler flushes fallback allocations after joining all pools.
 	if (!destroy) {
 		BlockAllocator::Get(db).FlushAll();
