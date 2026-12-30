@@ -1328,9 +1328,7 @@ void StringValueScanner::ResumeParse() {
 }
 
 void StringValueScanner::Flush(DataChunk &insert_chunk) {
-	bool continue_processing;
 	do {
-		continue_processing = false;
 		auto &process_result = ParseChunk();
 		if (IsSuspended()) {
 			// Suspended on a buffer load
@@ -1426,23 +1424,8 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 			result.borked_rows.clear();
 		}
 		insert_chunk.SetChildCardinality(insert_chunk.size());
-		if (insert_chunk.size() == 0 && cur_buffer_handle) {
-			idx_t to_pos;
-			if (iterator.IsBoundarySet()) {
-				to_pos = iterator.GetEndPos();
-				if (to_pos > cur_buffer_handle->actual_size) {
-					to_pos = cur_buffer_handle->actual_size;
-				}
-			} else {
-				to_pos = cur_buffer_handle->actual_size;
-			}
-			if (iterator.pos.buffer_pos < to_pos) {
-				// If a chunk is complete with errors, we might get to this situation where we must proceed with the
-				// scanning
-				continue_processing = true;
-			}
-		}
-	} while (continue_processing);
+		// when every row of the chunk is rejected, the scan goes on
+	} while (insert_chunk.size() == 0 && !FinishedIterator());
 }
 
 void StringValueScanner::Initialize() {
