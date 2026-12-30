@@ -80,3 +80,19 @@ SELECT d * 9, d * -10, d * 0 FROM decimal_literal
 89999999999999.91	-99999999999999.90	0.00
 -89999999999999.91	99999999999999.90	0.00
 NULL	NULL	NULL
+
+# a constant is only sized by its digits when that removes the overflow check
+query I
+SELECT 123456.789 * 10000000000
+----
+1234567890000000.000
+
+query I
+SELECT (d * 2 + d) FROM (SELECT 1000000.00::DECIMAL(15,2) AS d)
+----
+3000000.00
+
+query II
+SELECT typeof(1.5 * 2), typeof(d * 100) FROM (SELECT 1.00::DECIMAL(5,2) AS d)
+----
+DECIMAL(12,1)	DECIMAL(15,2)

@@ -1324,12 +1324,32 @@ void NarrowConstantIntegers(const INPUT &input, vector<LogicalType> &types) {
 	}
 }
 
+//! Sizes constants by their digits only where that removes the overflow check: a narrower product that still needs
+//! the check would be clamped to a smaller type and overflow on values that fit before
+template <class INPUT>
+LogicalType ResolveDecimalMultiply(const INPUT &input, vector<LogicalType> &types, bool &check_overflow) {
+	const auto width_limit = input.GetDecimalWidthLimit();
+	LogicalType result_type = DecimalMultiplyResultType(width_limit, types, check_overflow);
+	if (!check_overflow || !width_limit.size_constants_by_value) {
+		return result_type;
+	}
+	vector<LogicalType> &narrowed_types = types;
+	NarrowConstantIntegers(input, narrowed_types);
+	bool narrowed_check_overflow;
+	LogicalType narrowed_result_type = DecimalMultiplyResultType(width_limit, narrowed_types, narrowed_check_overflow);
+	if (narrowed_check_overflow) {
+		return result_type;
+	}
+	types = std::move(narrowed_types);
+	check_overflow = false;
+	return narrowed_result_type;
+}
+
 void DecimalMultiplyResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	auto &bound_function = input.GetBoundFunction();
 	bool check_overflow;
 	auto argument_types = input.GetArgumentTypes();
-	NarrowConstantIntegers(input, argument_types);
-	auto result_type = DecimalMultiplyResultType(input.GetDecimalWidthLimit(), argument_types, check_overflow);
+	auto result_type = ResolveDecimalMultiply(input, argument_types, check_overflow);
 	auto result_width = DecimalType::GetWidth(result_type);
 	// since our scale is the summation of our input scales, we do not need to cast to the result scale
 	// however, we might need to cast to the correct internal type
@@ -1365,8 +1385,7 @@ void DecimalMultiplyResolveTypes(ResolveScalarFunctionTypesInput &input) {
 unique_ptr<FunctionData> BindDecimalMultiply(BindScalarFunctionInput &input) {
 	auto bind_data = make_uniq<DecimalArithmeticBindData>();
 	auto input_types = input.GetBoundFunction().GetLogicalArguments();
-	NarrowConstantIntegers(input, input_types);
-	DecimalMultiplyResultType(input.GetDecimalWidthLimit(), input_types, bind_data->check_overflow);
+	ResolveDecimalMultiply(input, input_types, bind_data->check_overflow);
 	return std::move(bind_data);
 }
 
