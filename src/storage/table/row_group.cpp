@@ -677,8 +677,7 @@ void RowGroup::CommitDropColumn(const idx_t column_index, CommitDropState &drop_
 	if (!ColumnIsLoaded(column_index)) {
 		lock_guard<mutex> l(row_group_lock);
 		if (!columns[column_index]) {
-			// dropping needs only the column's block ids - deserialize without the row-count check,
-			// so a column whose persisted count is corrupted can still be dropped
+			// dropping needs only the block ids, so the row count is not checked
 			auto unloaded_column = DeserializeColumn(column_index);
 			unloaded_column->VisitBlockIds(dropper);
 			return;
