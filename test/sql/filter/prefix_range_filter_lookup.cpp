@@ -40,7 +40,7 @@ TEST_CASE("Sparse prefix ranges respect inclusive bounds across build lanes", "[
 	constexpr int32_t BLOCK = 4096;
 	constexpr int32_t LEFT = 64 * BLOCK - 1;
 	constexpr int32_t RIGHT = 128 * BLOCK + 65;
-	constexpr int32_t MAX_KEY = 256 * BLOCK;
+	constexpr int32_t MAX_KEY = 256 * BLOCK + 2;
 	const auto bitmap_bytes = PrefixRangeFilter::ExactBitmapSize(MAX_KEY);
 	const vector<Value> keys {Value::INTEGER(0), Value::INTEGER(LEFT), Value(LogicalType::INTEGER),
 	                          Value::INTEGER(RIGHT), Value::INTEGER(MAX_KEY)};
@@ -75,6 +75,9 @@ TEST_CASE("Sparse prefix ranges respect inclusive bounds across build lanes", "[
 		// Both bounds are in the same block, with a full word between them.
 		REQUIRE(lookup(128 * BLOCK, 128 * BLOCK + 128) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 		REQUIRE(lookup(128 * BLOCK + 128, 129 * BLOCK - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+		// The upper bound is in the first word of the last block, just before or at its only key.
+		REQUIRE(lookup(255 * BLOCK, MAX_KEY - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+		REQUIRE(lookup(255 * BLOCK, MAX_KEY) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 	}
 
 	// The summary is only built below four rows per block.
