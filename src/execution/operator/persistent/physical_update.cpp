@@ -23,13 +23,14 @@
 namespace duckdb {
 
 PhysicalUpdate::PhysicalUpdate(PhysicalPlan &physical_plan, vector<LogicalType> types, DuckTableEntry &tableref,
-                               DataTable &table, vector<PhysicalIndex> columns,
-                               vector<unique_ptr<Expression>> expressions,
+                               DataTable &table, vector<PhysicalIndex> referenced_columns,
+                               vector<PhysicalIndex> columns_to_update, vector<unique_ptr<Expression>> expressions,
                                vector<unique_ptr<Expression>> bound_defaults,
                                vector<unique_ptr<BoundConstraint>> bound_constraints, idx_t estimated_cardinality,
                                bool return_chunk, bool capture_old_rows, vector<idx_t> old_row_columns)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::UPDATE, std::move(types), estimated_cardinality),
-      tableref(tableref), table(table), columns(std::move(columns)), expressions(std::move(expressions)),
+      tableref(tableref), table(table), referenced_columns(std::move(referenced_columns)),
+      columns_to_update(std::move(columns_to_update)), expressions(std::move(expressions)),
       bound_defaults(std::move(bound_defaults)), bound_constraints(std::move(bound_constraints)),
       return_chunk(return_chunk), capture_old_rows(capture_old_rows), old_row_columns(std::move(old_row_columns)) {
 }
@@ -183,7 +184,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	for (idx_t i = 0; i < expressions.size(); i++) {
 		// Default expression, set to the default value of the column.
 		if (expressions[i]->GetExpressionType() == ExpressionType::VALUE_DEFAULT) {
-			l_state.default_executor->ExecuteExpression(columns[i].index, update_chunk.data[i]);
+			l_state.default_executor->ExecuteExpression(referenced_columns[i].index, update_chunk.data[i]);
 			continue;
 		}
 
@@ -200,8 +201,8 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 		if (return_chunk) {
 			// (re)reference all output columns first, then validate + set the cardinality. mock_chunk is not reset
 			// here, but with return_chunk the update projects every table column, so all columns are referenced.
-			for (idx_t i = 0; i < columns.size(); i++) {
-				mock_chunk.data[columns[i].index].Reference(update_chunk.data[i]);
+			for (idx_t i = 0; i < referenced_columns.size(); i++) {
+				mock_chunk.data[referenced_columns[i].index].Reference(update_chunk.data[i]);
 			}
 			mock_chunk.CheckCardinality(update_chunk.size());
 		}
@@ -236,7 +237,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	if (update_count != update_chunk.size()) {
 		// like an in-place update, check every match, also those that are not written
 		ConstraintState constraint_state(tableref, bound_constraints);
-		table.VerifyUpdateConstraints(constraint_state, context.client, update_chunk, columns);
+		table.VerifyUpdateConstraints(constraint_state, context.client, update_chunk, referenced_columns);
 		update_chunk.Slice(sel, update_count);
 		del_row_ids.Slice(row_ids, sel, update_count);
 	}
@@ -249,8 +250,8 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 
 	// Arrange the columns in the standard table order, then validate + set the cardinality from the referenced
 	// columns. The del+insert path projects every table column (it re-inserts the full row), so all are referenced.
-	for (idx_t i = 0; i < columns.size(); i++) {
-		mock_chunk.data[columns[i].index].Reference(update_chunk.data[i]);
+	for (idx_t i = 0; i < referenced_columns.size(); i++) {
+		mock_chunk.data[referenced_columns[i].index].Reference(update_chunk.data[i]);
 	}
 	mock_chunk.CheckCardinality(update_count);
 
@@ -295,7 +296,7 @@ void PhysicalUpdate::StageUpdates(ExecutionContext &context, GlobalSinkState &gs
 	if (l_state.staged_count == 0 && RowIdsAreSorted(row_ids, updates.size())) {
 		// already clustered (e.g. updates driven by a scan of the table) - staging would not help
 		auto &update_state = l_state.GetUpdateState(table, tableref, context.client);
-		table.Update(update_state, context.client, tableref, row_ids, columns, updates);
+		table.Update(update_state, context.client, tableref, row_ids, referenced_columns, columns_to_update, updates);
 		return;
 	}
 	auto &sort = *g_state.staged_sort;
@@ -360,7 +361,8 @@ void PhysicalUpdate::FlushStagedUpdates(ExecutionContext &context, GlobalSinkSta
 				sorted_updates.data[c].Reference(sorted_chunk.data[c]);
 			}
 			sorted_updates.CheckCardinality(sorted_chunk.size());
-			table.Update(update_state, context.client, tableref, sorted_chunk.data.back(), columns, sorted_updates);
+			table.Update(update_state, context.client, tableref, sorted_chunk.data.back(), referenced_columns,
+			             columns_to_update, sorted_updates);
 		}
 		if (result == SourceResultType::FINISHED) {
 			break;

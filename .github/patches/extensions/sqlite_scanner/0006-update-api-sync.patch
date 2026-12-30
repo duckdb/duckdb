@@ -1,0 +1,12 @@
+diff --git a/src/storage/sqlite_update.cpp b/src/storage/sqlite_update.cpp
+--- a/src/storage/sqlite_update.cpp
++++ b/src/storage/sqlite_update.cpp
+@@ -127,7 +127,7 @@
+ 	}
+ 	// the values are bound as the types SQLite stores (e.g. dates as strings)
+ 	auto &inner_plan = AddCastToSQLiteTypes(context, planner, plan);
+-	auto &update = planner.Make<SQLiteUpdate>(op, op.table, std::move(op.columns));
++	auto &update = planner.Make<SQLiteUpdate>(op, op.table, std::move(op.columns_to_update));
+ 	update.children.push_back(inner_plan);
+ 	return update;
+ }

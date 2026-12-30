@@ -1,0 +1,24 @@
+diff --git a/src/storage/ducklake_update.cpp b/src/storage/ducklake_update.cpp
+--- a/src/storage/ducklake_update.cpp
++++ b/src/storage/ducklake_update.cpp
+@@ -195,13 +195,13 @@
+ 	                                             copy_input.encryption_key, false);
+ 
+ 	// build update expressions (physical columns only, no partition cols, no casts)
+-	vector<unique_ptr<Expression>> expressions(op.columns.size());
+-	for (idx_t i = 0; i < op.columns.size(); i++) {
+-		expressions[op.columns[i].index] = op.expressions[i]->Copy();
+-	}
+-
+-	auto &update_op =
+-	    planner.Make<DuckLakeUpdate>(table, op.columns, child_plan, delete_op, expressions).Cast<DuckLakeUpdate>();
++	vector<unique_ptr<Expression>> expressions(op.referenced_columns.size());
++	for (idx_t i = 0; i < op.referenced_columns.size(); i++) {
++		expressions[op.referenced_columns[i].index] = op.expressions[i]->Copy();
++	}
++
++	auto &update_op = planner.Make<DuckLakeUpdate>(table, op.referenced_columns, child_plan, delete_op, expressions)
++	                      .Cast<DuckLakeUpdate>();
+ 
+ 	// set output types we use physical column types + BIGINT row_id
+ 	vector<LogicalType> update_output_types;

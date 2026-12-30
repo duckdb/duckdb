@@ -318,6 +318,60 @@ SELECT * FROM table4;
 7	8	9
 1	10	3
 
+# RETURNING must not turn a non-key update into a delete and insert
+statement ok
+CREATE TABLE returning_parent (id INTEGER PRIMARY KEY, value INTEGER);
+
+statement ok
+CREATE TABLE returning_child (parent_id INTEGER REFERENCES returning_parent(id));
+
+statement ok
+INSERT INTO returning_parent VALUES (1, 10);
+
+statement ok
+INSERT INTO returning_child VALUES (1);
+
+query I
+UPDATE returning_parent SET value = 11 WHERE id = 1 RETURNING value;
+----
+11
+
+query II
+MERGE INTO returning_parent USING (VALUES (1, 13)) s(id, value) ON returning_parent.id = s.id WHEN MATCHED THEN UPDATE SET value = s.value RETURNING *;
+----
+1	13
+
+query II
+INSERT INTO returning_parent VALUES (1, 14) ON CONFLICT (id) DO UPDATE SET value = excluded.value RETURNING *;
+----
+1	14
+
+query II
+SELECT * FROM returning_parent ORDER BY id;
+----
+1	14
+
+# CHECK over key and non-key columns must also stay in place when only non-key columns are updated
+statement ok
+CREATE TABLE returning_parent2 (id INTEGER PRIMARY KEY, value INTEGER, CHECK (value > id));
+
+statement ok
+CREATE TABLE returning_child2 (parent_id INTEGER REFERENCES returning_parent2(id));
+
+statement ok
+INSERT INTO returning_parent2 VALUES (1, 10);
+
+statement ok
+INSERT INTO returning_child2 VALUES (1);
+
+statement ok
+UPDATE returning_parent2 SET value = 15 WHERE id = 1;
+
+query II
+SELECT * FROM returning_parent2;
+----
+1	15
+
 query I
 SELECT count(*) FROM table1;
 ----

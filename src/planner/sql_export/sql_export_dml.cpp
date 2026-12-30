@@ -199,7 +199,8 @@ static LogicalPlanSQLExportResult ExportUpdateNode(LogicalUpdate &op, LogicalPla
 	}
 	auto &child_fields = child.GetValue().relation.fields;
 	auto row_id_count = row_id.GetValue().count;
-	if (op.expressions.size() != op.columns.size() || child_fields.size() < op.columns.size() + row_id_count) {
+	if (op.expressions.size() != op.referenced_columns.size() ||
+	    child_fields.size() < op.referenced_columns.size() + row_id_count) {
 		return LogicalPlanSQLExportResult::Failure(
 		    {UnsupportedDML(path, "dml_row_id", "The updated row-id column was not found in the exported source")});
 	}
@@ -212,12 +213,18 @@ static LogicalPlanSQLExportResult ExportUpdateNode(LogicalUpdate &op, LogicalPla
 		set_expressions.push_back(*expression);
 	}
 	auto set_info = make_uniq<UpdateSetInfo>();
-	for (idx_t i = 0; i < op.columns.size(); i++) {
-		auto exported = context.ExportExpression(op, set_expressions, i, expression_context, path);
+	for (const auto &col : op.columns_to_update) {
+		auto it = std::find(op.referenced_columns.begin(), op.referenced_columns.end(), col);
+		if (it == op.referenced_columns.end()) {
+			return LogicalPlanSQLExportResult::Failure(
+			    {UnsupportedDML(path, "update_columns", "Updated column was not found in referenced columns")});
+		}
+		auto expr_idx = NumericCast<idx_t>(it - op.referenced_columns.begin());
+		auto exported = context.ExportExpression(op, set_expressions, expr_idx, expression_context, path);
 		if (exported.HasError()) {
 			return LogicalPlanSQLExportResult::Failure(exported);
 		}
-		set_info->columns.push_back(op.table.GetColumns().GetColumn(op.columns[i]).Name());
+		set_info->columns.push_back(op.table.GetColumns().GetColumn(col).Name());
 		set_info->expressions.push_back(std::move(exported.GetValue()));
 	}
 	set_info->condition = make_uniq<ComparisonExpression>(
@@ -301,18 +308,30 @@ static LogicalPlanSQLExportResult ExportMergeNode(LogicalMergeInto &op, LogicalP
 			}
 			switch (bound_action->action_type) {
 			case MergeActionType::MERGE_UPDATE: {
-				if (bound_action->columns.size() != bound_action->expressions.size()) {
+				if (bound_action->referenced_columns.size() != bound_action->expressions.size()) {
 					return LogicalPlanSQLExportResult::Failure({UnsupportedDML(
 					    path, "merge_update", "The MERGE update action does not pair its columns and expressions")});
 				}
 				auto set_info = make_uniq<UpdateSetInfo>();
-				for (idx_t i = 0; i < bound_action->columns.size(); i++) {
+				vector<unique_ptr<ParsedExpression>> exported_values;
+				exported_values.reserve(bound_action->referenced_columns.size());
+				for (idx_t i = 0; i < bound_action->referenced_columns.size(); i++) {
 					auto value = export_input();
 					if (value.HasError()) {
 						return LogicalPlanSQLExportResult::Failure(value);
 					}
-					set_info->columns.push_back(op.table.GetColumns().GetColumn(bound_action->columns[i]).Name());
-					set_info->expressions.push_back(std::move(value.GetValue()));
+					exported_values.push_back(std::move(value.GetValue()));
+				}
+				for (const auto &col : bound_action->columns_to_update) {
+					auto it = std::find(bound_action->referenced_columns.begin(),
+					                    bound_action->referenced_columns.end(), col);
+					if (it == bound_action->referenced_columns.end()) {
+						return LogicalPlanSQLExportResult::Failure({UnsupportedDML(
+						    path, "merge_update", "The MERGE update column was not found in referenced columns")});
+					}
+					auto expr_idx = NumericCast<idx_t>(it - bound_action->referenced_columns.begin());
+					set_info->columns.push_back(op.table.GetColumns().GetColumn(col).Name());
+					set_info->expressions.push_back(std::move(exported_values[expr_idx]));
 				}
 				if (set_info->columns.empty()) {
 					// an update without assignments is expressed as DO NOTHING

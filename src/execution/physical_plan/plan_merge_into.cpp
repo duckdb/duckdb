@@ -66,11 +66,11 @@ unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, Logica
 			defaults.push_back(def->Copy());
 		}
 		auto &action_input = PlanMergeActionSource(planner, plan, condition, *result);
-		result->op = planner.Make<PhysicalUpdate>(std::move(return_types), op.table.Cast<DuckTableEntry>(),
-		                                          op.table.GetStorage(), std::move(action.columns),
-		                                          std::move(action.expressions), std::move(defaults),
-		                                          std::move(bound_constraints), cardinality, op.return_chunk,
-		                                          /*capture_old_rows=*/false, /*old_row_columns=*/vector<idx_t>());
+		result->op = planner.Make<PhysicalUpdate>(
+		    std::move(return_types), op.table.Cast<DuckTableEntry>(), op.table.GetStorage(),
+		    std::move(action.referenced_columns), std::move(action.columns_to_update), std::move(action.expressions),
+		    std::move(defaults), std::move(bound_constraints), cardinality, op.return_chunk, /*capture_old_rows=*/false,
+		    /*old_row_columns=*/vector<idx_t>());
 		auto &cast_update = result->op->Cast<PhysicalUpdate>();
 		cast_update.update_is_del_and_insert = action.update_is_del_and_insert;
 		result->op->children.push_back(action_input);
@@ -224,10 +224,10 @@ static unique_ptr<MergeIntoOperator> PlanGenericMergeIntoAction(ClientContext &c
 			if (action.expressions[i]->GetExpressionType() != ExpressionType::VALUE_DEFAULT) {
 				continue;
 			}
-			auto storage_idx = op.table.GetColumns().GetColumn(action.columns[i]).StorageOid();
+			auto storage_idx = op.table.GetColumns().GetColumn(action.referenced_columns[i]).StorageOid();
 			action.expressions[i] = op.bound_defaults[storage_idx]->Copy();
 		}
-		CastActionExpressionsToColumnTypes(context, op.table, action.expressions, action.columns);
+		CastActionExpressionsToColumnTypes(context, op.table, action.expressions, action.referenced_columns);
 		for (auto &expr : action.expressions) {
 			update_expressions.push_back(
 			    make_uniq<BoundReferenceExpression>(expr->GetReturnType(), select_list.size()));
@@ -240,7 +240,8 @@ static unique_ptr<MergeIntoOperator> PlanGenericMergeIntoAction(ClientContext &c
 		auto &action_input = PlanMergeActionSource(planner, plan, condition, *result);
 
 		LogicalUpdate update(op.table);
-		update.columns = std::move(action.columns);
+		update.referenced_columns = std::move(action.referenced_columns);
+		update.columns_to_update = std::move(action.columns_to_update);
 		update.expressions = std::move(update_expressions);
 		update.update_is_del_and_insert = action.update_is_del_and_insert;
 		update.bound_constraints = CopyBoundConstraints(op);
