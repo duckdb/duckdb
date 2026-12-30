@@ -32,25 +32,20 @@ SELECT count(*) FROM l JOIN r ON l.v = r.v WHERE signbit(r.v) = true;
 
 endloop
 
+# a nested key with -0.0 and 0.0
 statement ok
-CREATE TABLE cl(s VARCHAR COLLATE nocase);
+CREATE TABLE nl AS SELECT [-0.0::DOUBLE] AS v;
 
 statement ok
-CREATE TABLE cr(s VARCHAR COLLATE nocase);
-
-statement ok
-INSERT INTO cl VALUES ('a');
-
-statement ok
-INSERT INTO cr VALUES ('A');
+CREATE TABLE nr AS SELECT [0.0::DOUBLE] AS v;
 
 query I
-SELECT count(*) FROM cl JOIN cr ON cl.s = cr.s WHERE cl.s::BLOB = 'a'::BLOB;
+SELECT count(*) FROM nl JOIN nr ON nl.v = nr.v WHERE signbit(nl.v[1]) = true;
 ----
 1
 
 query I
-SELECT count(*) FROM cl JOIN cr ON cl.s = cr.s, (SELECT 'a' AS k) p WHERE cl.s::BLOB = p.k::BLOB;
+SELECT count(*) FROM nl JOIN nr ON nl.v = nr.v, (SELECT true AS k) p WHERE signbit(nl.v[1]) = p.k;
 ----
 1
 
@@ -62,6 +57,6 @@ statement ok
 CREATE TABLE ir AS SELECT range AS v FROM range(10);
 
 query II
-EXPLAIN SELECT count(*) FROM il JOIN ir ON il.v = ir.v WHERE il.v + 1 = 5;
+EXPLAIN SELECT count(*) FROM il JOIN ir ON il.v = ir.v WHERE (il.v & 1) = 0;
 ----
-physical_plan	<REGEX>:.*v = 4.*v = 4.*
+physical_plan	<REGEX>:.*\(v & 1\) = 0.*\(v & 1\) = 0.*

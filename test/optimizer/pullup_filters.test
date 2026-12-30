@@ -71,26 +71,17 @@ EXPLAIN SELECT COUNT(*) FROM (SELECT * FROM vals1, vals2) tbl1, (SELECT * FROM v
 ----
 physical_plan	<REGEX>:.*= 5.*= 5.*= 5.*= 5.*
 
-## INTERSECT: filters stay on their input, rows that INTERSECT considers equal need not be identical
+## INTERSECT: pull up filters from LHS
 query II
 EXPLAIN SELECT * FROM (SELECT * FROM vals1, vals2 WHERE i=3 AND k=5 INTERSECT SELECT * FROM vals1, vals2) tbl1;
 ----
-physical_plan	<REGEX>:((.*= 3.*= 5.*)|(.*= 5.*= 3.*))
+physical_plan	<REGEX>:((.*= 3.*= 5.*= 3.*= 5.*)|(.*= 5.*= 3.*= 5.*= 3.*))
 
-query II
-EXPLAIN SELECT * FROM (SELECT * FROM vals1, vals2 WHERE i=3 AND k=5 INTERSECT SELECT * FROM vals1, vals2) tbl1;
-----
-physical_plan	<!REGEX>:((.*= 3.*= 5.*= 3.*= 5.*)|(.*= 5.*= 3.*= 5.*= 3.*))
-
+## INTERSECT: pull up filters from RHS
 query II
 EXPLAIN SELECT * FROM (SELECT * FROM vals1, vals2 INTERSECT SELECT * FROM vals1, vals2 WHERE i=3 AND k=5) tbl1;
 ----
-physical_plan	<REGEX>:((.*= 3.*= 5.*)|(.*= 5.*= 3.*))
-
-query II
-EXPLAIN SELECT * FROM (SELECT * FROM vals1, vals2 INTERSECT SELECT * FROM vals1, vals2 WHERE i=3 AND k=5) tbl1;
-----
-physical_plan	<!REGEX>:((.*= 3.*= 5.*= 3.*= 5.*)|(.*= 5.*= 3.*= 5.*= 3.*))
+physical_plan	<REGEX>:((.*= 3.*= 5.*= 3.*= 5.*)|(.*= 5.*= 3.*= 5.*= 3.*))
 
 statement ok
 create table orders as select range o_orderkey from range(10)

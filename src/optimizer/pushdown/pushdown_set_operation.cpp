@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -24,22 +25,53 @@ static void ReplaceSetOpBindings(vector<ColumnBinding> &bindings, Filter &filter
 	    });
 }
 
+bool FilterPushdown::CanCopyToOtherSetOperationInput(
+    const Expression &filter, const vector<LogicalType> &left_types, const vector<LogicalType> &right_types,
+    const std::function<optional_idx(const BoundColumnRefExpression &)> &column_index) {
+	if (filter.IsVolatile() || filter.CanThrow() || filter.HasParameter() || ExpressionBarrier::Contains(filter)) {
+		return false;
+	}
+	bool can_copy = true;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(filter, [&](const BoundColumnRefExpression &colref) {
+		auto index = column_index(colref);
+		if (!index.IsValid() || index.GetIndex() >= left_types.size() || index.GetIndex() >= right_types.size() ||
+		    !colref.GetReturnType().EqualValuesAreIdentical() ||
+		    !left_types[index.GetIndex()].EqualValuesAreIdentical() ||
+		    !right_types[index.GetIndex()].EqualValuesAreIdentical()) {
+			can_copy = false;
+		}
+	});
+	return can_copy;
+}
+
 unique_ptr<LogicalOperator> FilterPushdown::PushdownSetOperation(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_UNION || op->type == LogicalOperatorType::LOGICAL_EXCEPT ||
 	         op->type == LogicalOperatorType::LOGICAL_INTERSECT);
 	auto &setop = op->Cast<LogicalSetOperation>();
+	vector<LogicalType> left_types;
+	vector<LogicalType> right_types;
+	if (op->type != LogicalOperatorType::LOGICAL_UNION) {
+		op->children[0]->ResolveOperatorTypes();
+		op->children[1]->ResolveOperatorTypes();
+		left_types = op->children[0]->types;
+		right_types = op->children[1]->types;
+	}
+	auto setop_column_index = [](const BoundColumnRefExpression &colref) {
+		return optional_idx(colref.Binding().column_index);
+	};
 
 	for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
 		auto &child = op->children[child_idx];
 		auto child_bindings = child->GetColumnBindings();
 
 		FilterPushdown child_pushdown(optimizer, convert_mark_joins, projection_mode);
-		// a filter on the result of EXCEPT and INTERSECT only applies to their left child
-		if (child_idx > 0 && op->type != LogicalOperatorType::LOGICAL_UNION) {
-			child = child_pushdown.Rewrite(std::move(child));
-			continue;
-		}
 		for (auto &original_filter : filters) {
+			// a filter on the result of EXCEPT and INTERSECT applies to their left child
+			if (child_idx > 0 && op->type != LogicalOperatorType::LOGICAL_UNION &&
+			    !CanCopyToOtherSetOperationInput(*original_filter->filter, left_types, right_types,
+			                                     setop_column_index)) {
+				continue;
+			}
 			// first create a copy of the filter
 			auto filter = make_uniq<Filter>();
 			filter->filter = original_filter->filter->Copy();

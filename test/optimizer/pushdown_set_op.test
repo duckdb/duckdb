@@ -43,11 +43,10 @@ explain select * from (select 42 intersect select 42) tbl(i) where i=42;
 ----
 logical_opt	<REGEX>:.*INTERSECT.*
 
-# the filter only reaches the left input, so the empty right input is not proven
 query II
 explain select * from (select 42 intersect all select 43) tbl(i) where i=42;
 ----
-logical_opt	<REGEX>:.*INTERSECT.*
+logical_opt	<!REGEX>:.*INTERSECT.*
 
 query II
 explain select * from (select 43 intersect all select 42) tbl(i) where i=42;
@@ -59,11 +58,10 @@ explain select * from (select 42 except select 42) tbl(i) where i=42;
 ----
 logical_opt	<REGEX>:.*EXCEPT.*
 
-# the filter only reaches the left input, so the empty right input is not proven
 query II
 explain select * from (select 42 except all select 43) tbl(i) where i=42;
 ----
-logical_opt	<REGEX>:.*EXCEPT.*
+logical_opt	<!REGEX>:.*EXCEPT.*
 
 query II
 explain select * from (select 43 except all select 42) tbl(i) where i=42;
@@ -163,3 +161,73 @@ query I
 SELECT s FROM setop_r INTERSECT SELECT s FROM setop_l WHERE s = 'a';
 ----
 A
+
+# a filter can tell -0.0 and 0.0 apart, so it does not reach the right input
+query I
+SELECT * FROM (SELECT -0.0::DOUBLE AS v EXCEPT SELECT 0.0::DOUBLE) WHERE signbit(v) = true;
+----
+
+query I
+SELECT * FROM (SELECT -0.0::DOUBLE AS v INTERSECT SELECT 0.0::DOUBLE) WHERE signbit(v) = true;
+----
+-0.0
+
+# a filter that can throw is not evaluated on rows of the right input
+query I
+SELECT * FROM (SELECT '1' AS s EXCEPT SELECT 'x') WHERE s::INTEGER = 1;
+----
+1
+
+query I
+SELECT * FROM (SELECT '1' AS s INTERSECT SELECT 'x') WHERE s::INTEGER = 1;
+----
+
+# INTERVAL: '1 month' and '30 days' are equal but not identical
+query I
+SELECT * FROM (SELECT INTERVAL 1 MONTH AS v EXCEPT SELECT INTERVAL 30 DAY) WHERE month(v) = 1;
+----
+
+query I
+SELECT * FROM (SELECT INTERVAL 1 MONTH AS v INTERSECT SELECT INTERVAL 30 DAY) WHERE month(v) = 1;
+----
+1 month
+
+# a filter of the right input of INTERSECT is not pulled up when it can tell equal rows apart
+query I
+SELECT * FROM (SELECT s FROM setop_r INTERSECT SELECT s FROM setop_l WHERE s::BLOB = 'a'::BLOB);
+----
+A
+
+query I
+SELECT * FROM (SELECT -0.0::DOUBLE AS v INTERSECT SELECT * FROM (SELECT 0.0::DOUBLE AS v) WHERE signbit(v) = false);
+----
+-0.0
+
+# default_collation applies to the inputs of the set operation
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TABLE dl(s VARCHAR);
+
+statement ok
+CREATE TABLE dr(s VARCHAR);
+
+statement ok
+INSERT INTO dl VALUES ('a');
+
+statement ok
+INSERT INTO dr VALUES ('A');
+
+query I
+SELECT count(*) FROM (SELECT s FROM dl EXCEPT SELECT s FROM dr) WHERE s::BLOB = 'a'::BLOB;
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT s FROM dl INTERSECT SELECT s FROM dr) WHERE s::BLOB = 'a'::BLOB;
+----
+1
+
+statement ok
+RESET default_collation;

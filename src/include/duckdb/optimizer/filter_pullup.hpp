@@ -56,6 +56,8 @@ private:
 	unique_ptr<LogicalOperator> PullupSetOperation(unique_ptr<LogicalOperator> op);
 	//! Pullup filter in both sides of a join
 	unique_ptr<LogicalOperator> PullupBothSide(unique_ptr<LogicalOperator> op);
+	//! Pull up filters from the left child of INTERSECT, and those of its right child that also hold for the left
+	unique_ptr<LogicalOperator> PullupIntersect(unique_ptr<LogicalOperator> op);
 
 	//! Finish pull up at this operator
 	unique_ptr<LogicalOperator> FinishPullup(unique_ptr<LogicalOperator> op);
