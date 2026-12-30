@@ -124,15 +124,15 @@ private:
 struct KeyRowIdOutput {
 	ArenaAllocator &arena;
 	unsafe_vector<ARTKey> &keys;
-	unsafe_vector<ARTKey> &row_id_keys;
+	unsafe_vector<row_t> &row_ids;
 	const idx_t capacity;
 	idx_t count = 0;
 	const_data_ptr_t key_data = nullptr;
 	idx_t key_len = 0;
 
-	KeyRowIdOutput(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys,
+	KeyRowIdOutput(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, unsafe_vector<row_t> &row_ids,
 	               const idx_t capacity)
-	    : arena(arena), keys(keys), row_id_keys(row_id_keys), capacity(capacity) {
+	    : arena(arena), keys(keys), row_ids(row_ids), capacity(capacity) {
 	}
 
 	idx_t Count() const {
@@ -148,7 +148,7 @@ struct KeyRowIdOutput {
 			return false;
 		}
 		keys[count] = ARTKey::CreateARTKeyFromBytes(arena, key_data, key_len);
-		row_id_keys[count] = ARTKey::CreateARTKey<row_t>(arena, rid);
+		row_ids[count] = rid;
 		count++;
 		return true;
 	}

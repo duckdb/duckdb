@@ -1,6 +1,5 @@
 #include "duckdb/execution/index/art/base_leaf.hpp"
 
-#include "duckdb/execution/index/art/art_key.hpp"
 #include "duckdb/execution/index/art/base_node.hpp"
 #include "duckdb/execution/index/art/leaf.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
@@ -70,7 +69,7 @@ void Node7Leaf::InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte) {
 }
 
 void Node7Leaf::DeleteByte(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent_ptr, const uint8_t byte,
-                           const ARTKey &row_id) {
+                           const row_t row_id) {
 	idx_t remainder;
 	{
 		auto n7_handle = DeleteByteInternal(art, node_ptr_handle.Get(), byte);
@@ -84,7 +83,7 @@ void Node7Leaf::DeleteByte(ART &art, NodePtrHandle node_ptr_handle, NodePtr &par
 		D_ASSERT(node_ptr_handle.Get().GetGateStatus() == GateStatus::GATE_NOT_SET);
 
 		// Get the remaining row ID.
-		remainder = UnsafeNumericCast<idx_t>(row_id.GetRowId()) & AND_LAST_BYTE;
+		remainder = UnsafeNumericCast<idx_t>(row_id) & AND_LAST_BYTE;
 		remainder |= UnsafeNumericCast<idx_t>(n7.key[0]);
 	}
 	// Free the prefix (nodes) and inline the remainder.

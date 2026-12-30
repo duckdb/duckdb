@@ -21,8 +21,10 @@ namespace duckdb {
 
 class ARTKey {
 public:
-	ARTKey();
-	ARTKey(data_ptr_t data, idx_t len);
+	ARTKey() : len(0), data(nullptr) {
+	}
+	ARTKey(data_ptr_t data, idx_t len) : len(len), data(data) {
+	}
 	ARTKey(ArenaAllocator &allocator, idx_t len);
 
 	idx_t len;
@@ -32,6 +34,12 @@ public:
 	template <class T>
 	static inline ARTKey CreateARTKey(ArenaAllocator &allocator, T value) {
 		auto data = ARTKey::CreateData<T>(allocator, value);
+		return ARTKey(data, sizeof(value));
+	}
+
+	template <class T>
+	static inline ARTKey CreateARTKey(data_t (&data)[sizeof(T)], T value) {
+		Radix::EncodeData<T>(data, value);
 		return ARTKey(data, sizeof(value));
 	}
 

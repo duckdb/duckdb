@@ -139,7 +139,7 @@ public:
 	//! and must hold no other pins on nodes below parent_ptr, which this call may free.
 	//! At the root, parent_ptr is node_ptr_handle's NodePtr itself.
 	static void DeleteChild(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent_ptr, const uint8_t byte,
-	                        const GateStatus status, const ARTKey &row_id);
+	                        const GateStatus status, const row_t row_id);
 
 	//! Get the child node at byte, if it exists.
 	OptionalNodePtr GetChildNode(const ART &art, const uint8_t byte) const;

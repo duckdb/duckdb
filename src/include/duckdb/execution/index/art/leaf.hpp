@@ -43,8 +43,7 @@ public:
 	static void New(NodePtr &node_ptr, const row_t row_id);
 
 	//! Merge two inlined leaf nodes.
-	static void MergeInlined(ArenaAllocator &arena, ART &art, NodePtr &left_ptr, NodePtr &right_ptr, GateStatus status,
-	                         idx_t depth);
+	static void MergeInlined(ART &art, NodePtr &left_ptr, NodePtr &right_ptr, GateStatus status, idx_t depth);
 
 	//! Transforms a deprecated leaf to a nested leaf.
 	static void TransformToNested(ART &art, NodePtr &node_ptr);

@@ -62,7 +62,17 @@ public:
 	//! LookupInLeaf returns true if the rowid is in the leaf:
 	//! 1) If the leaf is an inlined leaf, check if the rowid matches.
 	//! 2) If the leaf is a gate node, perform a search in the nested ART for the rowid.
-	static bool LookupInLeaf(const ART &art, const NodePtr &node_ptr, const ARTKey &rowid) {
+	static bool LookupInLeaf(const ART &art, const NodePtr &node_ptr, const row_t row_id) {
+		if (!node_ptr.HasMetadata()) {
+			return false;
+		}
+		if (node_ptr.GetType() == NType::LEAF_INLINED) {
+			return node_ptr.GetRowId() == row_id;
+		}
+
+		data_t row_id_data[sizeof(row_t)];
+		Radix::EncodeData<row_t>(row_id_data, row_id);
+
 		NodePtr current_ptr(node_ptr);
 		idx_t depth = 0;
 
@@ -70,7 +80,7 @@ public:
 			const auto type = current_ptr.GetType();
 			switch (type) {
 			case NType::LEAF_INLINED: {
-				return current_ptr.GetRowId() == rowid.GetRowId();
+				return current_ptr.GetRowId() == row_id;
 			}
 			case NType::LEAF: {
 				throw InternalException("Invalid node type (LEAF) for ARTOperator::LookupInLeaf.");
@@ -79,7 +89,7 @@ public:
 			case NType::NODE_15_LEAF:
 			case NType::NODE_256_LEAF: {
 				D_ASSERT(depth + 1 == PrefixHandle::ROW_ID_SIZE);
-				const auto byte = rowid[PrefixHandle::ROW_ID_COUNT];
+				const auto byte = row_id_data[PrefixHandle::ROW_ID_COUNT];
 				return current_ptr.HasByte(art, byte);
 			}
 			case NType::NODE_4:
@@ -87,7 +97,7 @@ public:
 			case NType::NODE_48:
 			case NType::NODE_256: {
 				D_ASSERT(depth < PrefixHandle::ROW_ID_SIZE);
-				auto child_ptr = current_ptr.GetChildNode(art, rowid[depth]);
+				auto child_ptr = current_ptr.GetChildNode(art, row_id_data[depth]);
 				if (child_ptr) {
 					// Continue in the child.
 					current_ptr = child_ptr.Get();
@@ -102,7 +112,7 @@ public:
 				auto data = handle.GetPtr();
 				NodePtr child_ptr = ConstPrefixHandle::ChildRef(art, handle);
 				for (idx_t i = 0; i < data[art.PrefixCount()]; i++) {
-					if (data[i] != rowid[depth]) {
+					if (data[i] != row_id_data[depth]) {
 						// The key and the prefix don't match.
 						return false;
 					}
@@ -122,26 +132,29 @@ public:
 	//! Starts at depth (in the key).
 	//! status indicates if the insert happens inside a gate or not.
 	//! The caller must keep the storage containing node_ptr valid for the duration of the call.
-	static ARTConflictType Insert(ArenaAllocator &arena, ART &art, NodePtr &node_ptr, const ARTKey &key, idx_t depth,
-	                              const ARTKey &row_id, GateStatus status, DeleteIndexInfo delete_index_info,
+	static ARTConflictType Insert(ART &art, NodePtr &node_ptr, const ARTKey &key, idx_t depth, const row_t row_id,
+	                              GateStatus status, DeleteIndexInfo delete_index_info,
 	                              const IndexAppendMode append_mode) {
+		D_ASSERT(status != GateStatus::GATE_SET || key.GetRowId() == row_id);
 		// Keep the containing node pinned while active_node_ptr_ref refers to its child pointer.
 		optional<NodeHandle> parent_node_handle;
 		reference<NodePtr> active_node_ptr_ref(node_ptr);
 		reference<const ARTKey> active_key_ref(key);
+		data_t row_id_data[sizeof(row_t)];
+		ARTKey row_id_key;
 
 		// Early-out, if the node is empty.
 		if (!node_ptr.HasMetadata()) {
 			D_ASSERT(depth == 0);
 			if (status == GateStatus::GATE_SET) {
-				Leaf::New(node_ptr, row_id.GetRowId());
+				Leaf::New(node_ptr, row_id);
 				return ARTConflictType::NO_CONFLICT;
 			}
 
 			// Empty keys (NULLs) must be filtered by callers.
 			D_ASSERT(key.len != 0);
 			auto chain = PrefixHandle::New(art, key, depth, key.len);
-			Leaf::New(chain.tail.Child(art), row_id.GetRowId());
+			Leaf::New(chain.tail.Child(art), row_id);
 			node_ptr = chain.root_ptr;
 			return ARTConflictType::NO_CONFLICT;
 		}
@@ -151,14 +164,14 @@ public:
 			if (!active_node_ptr.HasMetadata()) {
 				throw InternalException("node without metadata in ARTOperator::Insert");
 			}
-			auto &active_key = active_key_ref.get();
 
 			// status is GATE_SET, if we've passed a gate in the previous iteration.
 			// In that case, we have not adjusted the reference.
 			if (status == GateStatus::GATE_NOT_SET && active_node_ptr.IsGate(art)) {
 				if (!art.IsUnique()) {
 					// Enter a gate.
-					active_key_ref = row_id;
+					row_id_key = ARTKey::CreateARTKey<row_t>(row_id_data, row_id);
+					active_key_ref = row_id_key;
 					depth = 0;
 					status = GateStatus::GATE_SET;
 					continue;
@@ -169,7 +182,7 @@ public:
 				// was created by the current commit, and this insert appends the same key a second time, e.g.,
 				// for a deferred constraint. That is a constraint violation, provided that the gate holds the row
 				// this commit deleted. Otherwise, the index is corrupted.
-				if (GateContainsDeletedRow(arena, art, active_node_ptr, key, delete_index_info)) {
+				if (GateContainsDeletedRow(art, active_node_ptr, key, delete_index_info)) {
 					return ARTConflictType::CONSTRAINT;
 				}
 				throw FatalException("Corrupted unique ART index %s: encountered an existing gated leaf in unique "
@@ -177,10 +190,11 @@ public:
 				                     art.name);
 			}
 
+			auto &active_key = active_key_ref.get();
 			const auto type = active_node_ptr.GetType();
 			switch (type) {
 			case NType::LEAF_INLINED: {
-				return InsertIntoInlined(arena, art, active_node_ptr, key, row_id, depth, status, delete_index_info,
+				return InsertIntoInlined(art, active_node_ptr, key, row_id, depth, status, delete_index_info,
 				                         append_mode);
 			}
 			case NType::LEAF: {
@@ -211,7 +225,7 @@ public:
 						continue;
 					}
 				}
-				InsertIntoNode(art, active_node_ptr, key, row_id, depth, status);
+				InsertIntoNode(art, active_node_ptr, active_key, row_id, depth, status);
 				return ARTConflictType::NO_CONFLICT;
 			}
 			case NType::PREFIX: {
@@ -250,10 +264,23 @@ public:
 		}
 	}
 
+	//! Insert a row ID into a nested leaf (inside a gate) starting at depth.
+	static ARTConflictType InsertRowId(ART &art, NodePtr &node_ptr, const row_t row_id, const idx_t depth = 0,
+	                                   const IndexAppendMode append_mode = IndexAppendMode::DEFAULT) {
+		if (!node_ptr.HasMetadata()) {
+			D_ASSERT(depth == 0);
+			Leaf::New(node_ptr, row_id);
+			return ARTConflictType::NO_CONFLICT;
+		}
+		data_t row_id_data[sizeof(row_t)];
+		auto row_id_key = ARTKey::CreateARTKey<row_t>(row_id_data, row_id);
+		return Insert(art, node_ptr, row_id_key, depth, row_id, GateStatus::GATE_SET, DeleteIndexInfo(), append_mode);
+	}
+
 	//! Delete a key and its row ID.
 	//! Assumes that deletion starts at the root of the tree.
 	//! The caller must keep the storage containing node_ptr valid for the duration of the call.
-	static bool Delete(ART &art, NodePtr &node_ptr, const ARTKey &key, const ARTKey &row_id) {
+	static bool Delete(ART &art, NodePtr &node_ptr, const ARTKey &key, const row_t row_id) {
 		// If we need to compress a Node4 into a one-way node,
 		// then we need the previous prefix before the Node4.
 		// The four handles form a fixed-size window: pins never accumulate with the depth of the descent.
@@ -266,6 +293,8 @@ public:
 		auto parent = NodePtrHandle::Unpinned(node_ptr);
 		auto current = NodePtrHandle::Unpinned(node_ptr);
 		reference<const ARTKey> current_key_ref(key);
+		data_t row_id_data[sizeof(row_t)];
+		ARTKey row_id_key;
 
 		idx_t grandparent_depth = 0;
 		idx_t parent_depth = 0;
@@ -287,7 +316,8 @@ public:
 			// Enter gate.
 			if (status == GateStatus::GATE_NOT_SET && current.Get().IsGate(art)) {
 				status = GateStatus::GATE_SET;
-				current_key_ref = row_id;
+				row_id_key = ARTKey::CreateARTKey<row_t>(row_id_data, row_id);
+				current_key_ref = row_id_key;
 				depth = 0;
 				continue;
 			}
@@ -295,7 +325,7 @@ public:
 			const auto type = current.Get().GetType();
 			switch (type) {
 			case NType::LEAF_INLINED: {
-				if (current.Get().GetRowId() != row_id.GetRowId()) {
+				if (current.Get().GetRowId() != row_id) {
 					return false;
 				}
 				if (!passed_internal_node && parent.Get().GetType() == NType::PREFIX) {
@@ -387,8 +417,8 @@ public:
 
 private:
 	//! Returns true, if the gate contains the row ID that a delete index stores for the key.
-	static bool GateContainsDeletedRow(ArenaAllocator &arena, const ART &art, const NodePtr &gate_ptr,
-	                                   const ARTKey &key, DeleteIndexInfo delete_index_info) {
+	static bool GateContainsDeletedRow(const ART &art, const NodePtr &gate_ptr, const ARTKey &key,
+	                                   DeleteIndexInfo delete_index_info) {
 		if (!delete_index_info.delete_indexes) {
 			return false;
 		}
@@ -398,22 +428,21 @@ private:
 			if (!delete_leaf_ptr || delete_leaf_ptr.Get().GetType() != NType::LEAF_INLINED) {
 				continue;
 			}
-			auto deleted_row_id = ARTKey::CreateARTKey<row_t>(arena, delete_leaf_ptr.Get().GetRowId());
-			if (LookupInLeaf(art, gate_ptr, deleted_row_id)) {
+			if (LookupInLeaf(art, gate_ptr, delete_leaf_ptr.Get().GetRowId())) {
 				return true;
 			}
 		}
 		return false;
 	}
 
-	static ARTConflictType InsertIntoInlined(ArenaAllocator &arena, ART &art, NodePtr &node_ptr, const ARTKey &key,
-	                                         const ARTKey &row_id, const idx_t depth, const GateStatus status,
+	static ARTConflictType InsertIntoInlined(ART &art, NodePtr &node_ptr, const ARTKey &key, const row_t row_id,
+	                                         const idx_t depth, const GateStatus status,
 	                                         DeleteIndexInfo delete_index_info, const IndexAppendMode append_mode) {
 		NodePtr row_id_node_ptr;
-		Leaf::New(row_id_node_ptr, row_id.GetRowId());
+		Leaf::New(row_id_node_ptr, row_id);
 
 		if (!art.IsUnique() || append_mode == IndexAppendMode::INSERT_DUPLICATES) {
-			Leaf::MergeInlined(arena, art, node_ptr, row_id_node_ptr, status, depth);
+			Leaf::MergeInlined(art, node_ptr, row_id_node_ptr, status, depth);
 			return ARTConflictType::NO_CONFLICT;
 		}
 
@@ -436,7 +465,7 @@ private:
 				}
 
 				// The deleted key and its row ID match the current key and its row ID.
-				Leaf::MergeInlined(arena, art, node_ptr, row_id_node_ptr, status, depth);
+				Leaf::MergeInlined(art, node_ptr, row_id_node_ptr, status, depth);
 				return ARTConflictType::NO_CONFLICT;
 			}
 		}
@@ -446,14 +475,15 @@ private:
 		return ARTConflictType::CONSTRAINT;
 	}
 
-	static void InsertIntoNode(ART &art, NodePtr &node_ptr, const ARTKey &key, const ARTKey &row_id, const idx_t depth,
+	static void InsertIntoNode(ART &art, NodePtr &node_ptr, const ARTKey &key, const row_t row_id, const idx_t depth,
 	                           const GateStatus status) {
 		if (status == GateStatus::GATE_SET) {
 			// Inside gates, we compress prefixes that only have an inlined
 			// row ID as their child.
+			D_ASSERT(key.len == sizeof(row_t));
 			NodePtr row_id_node_ptr;
-			Leaf::New(row_id_node_ptr, row_id.GetRowId());
-			NodePtr::InsertChild(art, node_ptr, row_id[depth], row_id_node_ptr);
+			Leaf::New(row_id_node_ptr, row_id);
+			NodePtr::InsertChild(art, node_ptr, key[depth], row_id_node_ptr);
 			return;
 		}
 
@@ -462,16 +492,16 @@ private:
 			// Outside of gates, we create a prefix for the inlined leaf.
 			auto count = key.len - depth - 1;
 			auto chain = PrefixHandle::New(art, key, depth + 1, count);
-			Leaf::New(chain.tail.Child(art), row_id.GetRowId());
+			Leaf::New(chain.tail.Child(art), row_id);
 			leaf_ptr = chain.root_ptr;
 		} else {
-			Leaf::New(leaf_ptr, row_id.GetRowId());
+			Leaf::New(leaf_ptr, row_id);
 		}
 
 		NodePtr::InsertChild(art, node_ptr, key[depth], leaf_ptr);
 	}
 
-	static void InsertIntoPrefix(ART &art, NodePtr &node_ptr, const ARTKey &key, const ARTKey &row_id, const idx_t pos,
+	static void InsertIntoPrefix(ART &art, NodePtr &node_ptr, const ARTKey &key, const row_t row_id, const idx_t pos,
 	                             const uint8_t byte, const idx_t depth, const GateStatus status) {
 		const auto cast_pos = UnsafeNumericCast<uint8_t>(pos);
 

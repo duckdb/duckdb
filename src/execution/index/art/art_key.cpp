@@ -7,12 +7,6 @@ namespace duckdb {
 // ARTKey
 //===--------------------------------------------------------------------===//
 
-ARTKey::ARTKey() : len(0), data(nullptr) {
-}
-
-ARTKey::ARTKey(const data_ptr_t data, idx_t len) : len(len), data(data) {
-}
-
 ARTKey::ARTKey(ArenaAllocator &allocator, idx_t len) : len(len) {
 	data = allocator.Allocate(len);
 }
