@@ -214,6 +214,7 @@ static constexpr RecoveryRuleCase RECOVERY_RULE_CASES[] = {
     {"ExtractWithComma", RecoveryRuleCaseKind::VALID, "SELECT EXTRACT(year FROM d) FROM t"},
     {"PositionWithComma", RecoveryRuleCaseKind::FIRES, "SELECT POSITION('a', b) FROM t"},
     {"PositionWithComma", RecoveryRuleCaseKind::VALID, "SELECT POSITION('a' IN b) FROM t"},
+    {"PositionWithComma", RecoveryRuleCaseKind::OVERLAPS, "WITH position ('s', t) AS (SELECT 1, 2) SELECT * FROM position"},
     {"SubstringFromTo", RecoveryRuleCaseKind::FIRES, "SELECT SUBSTRING(b FROM 1 TO 2) FROM t"},
     {"SubstringFromTo", RecoveryRuleCaseKind::VALID, "SELECT SUBSTRING(b FROM 1 FOR 2) FROM t"},
     {"StructFieldWithEquals", RecoveryRuleCaseKind::FIRES, "SELECT {'a' => 1}"},

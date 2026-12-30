@@ -9,12 +9,16 @@ require no_alternative_verify
 statement ok
 SET threads = 1
 
-# i and k ascend, so their zonemaps let the table scan skip row groups - p makes the row groups large
+# i and k ascend, so their zonemaps let the table scan skip row groups.
+# Keep the payload hard to compress even in HASH_ZERO builds.
+statement ok
+CREATE MACRO fixture_payload(i) AS md5_number_lower(i::VARCHAR);
+
 statement ok
 ATTACH '{TEST_DIR}/rd_schema_pushdown.db' AS rd (ROW_GROUP_SIZE 8192, BLOCK_SIZE 16384)
 
 statement ok
-CREATE TABLE rd.t AS SELECT i::INTEGER i, i::BIGINT k, hash(i) p, hash(i + 1) q FROM range(40960) r(i)
+CREATE TABLE rd.t AS SELECT i::INTEGER i, i::BIGINT k, fixture_payload(i) p, fixture_payload(i + 1) q FROM range(40960) r(i)
 
 statement ok
 DETACH rd
@@ -65,7 +69,7 @@ statement ok
 SET profiling_output = '{TEST_DIR}/rd_schema_pushdown_all.json'
 
 query III
-SELECT count(*), sum(i), bit_xor(p) = (SELECT bit_xor(hash(i)) FROM range(40960) r(i)) FROM mapped
+SELECT count(*), sum(i), bit_xor(p) = (SELECT bit_xor(fixture_payload(i)) FROM range(40960) r(i)) FROM mapped
 ----
 40960	838840320	true
 
@@ -80,7 +84,7 @@ statement ok
 SET profiling_output = '{TEST_DIR}/rd_schema_pushdown_direct.json'
 
 query III
-SELECT count(*), sum(i), bit_xor(p) = hash(40959) FROM mapped WHERE k = 40959
+SELECT count(*), sum(i), bit_xor(p) = fixture_payload(40959) FROM mapped WHERE k = 40959
 ----
 1	40959	true
 
@@ -95,7 +99,7 @@ statement ok
 SET profiling_output = '{TEST_DIR}/rd_schema_pushdown_both.json'
 
 query III
-SELECT count(*), sum(i), bit_xor(p) = (SELECT bit_xor(hash(i)) FROM range(40950, 40960) r(i))
+SELECT count(*), sum(i), bit_xor(p) = (SELECT bit_xor(fixture_payload(i)) FROM range(40950, 40960) r(i))
 FROM mapped WHERE i >= 40950 AND k > 39960
 ----
 10	409545	true
@@ -105,7 +109,7 @@ PRAGMA disable_profiling
 
 # a filter on the converted column only is applied after the conversion
 query III
-SELECT count(*), sum(i), bit_xor(p) = (SELECT bit_xor(hash(i)) FROM range(40950, 40960) r(i))
+SELECT count(*), sum(i), bit_xor(p) = (SELECT bit_xor(fixture_payload(i)) FROM range(40950, 40960) r(i))
 FROM mapped WHERE i >= 40950
 ----
 10	409545	true
@@ -135,7 +139,7 @@ statement ok
 SET profiling_output = '{TEST_DIR}/rd_schema_pushdown_plain.json'
 
 query II
-SELECT count(*), bit_xor(p) = hash(40959) FROM read_duckdb('{TEST_DIR}/rd_schema_pushdown.db') WHERE i = 40959
+SELECT count(*), bit_xor(p) = fixture_payload(40959) FROM read_duckdb('{TEST_DIR}/rd_schema_pushdown.db') WHERE i = 40959
 ----
 1	true
 
@@ -153,7 +157,7 @@ statement ok
 ATTACH '{TEST_DIR}/rd_schema_pushdown_wide.db' AS rd (ROW_GROUP_SIZE 8192, BLOCK_SIZE 16384)
 
 statement ok
-CREATE TABLE rd.t AS SELECT (i + 40960)::BIGINT i, i::BIGINT k, hash(i) p, hash(i + 1) q FROM range(40960) r(i)
+CREATE TABLE rd.t AS SELECT (i + 40960)::BIGINT i, i::BIGINT k, fixture_payload(i) p, fixture_payload(i + 1) q FROM range(40960) r(i)
 
 statement ok
 DETACH rd
@@ -169,13 +173,13 @@ SELECT count(*), typeof(any_value(i)) FROM two_files WHERE p IS NOT NULL
 
 # the row is in the file whose column is converted
 query II
-SELECT i, p = hash(5) FROM two_files WHERE i = 5
+SELECT i, p = fixture_payload(5) FROM two_files WHERE i = 5
 ----
 5	true
 
 # the row is in the file that stores the scan type
 query II
-SELECT i, p = hash(40959) FROM two_files WHERE i = 81919
+SELECT i, p = fixture_payload(40959) FROM two_files WHERE i = 81919
 ----
 81919	true
 
@@ -187,7 +191,7 @@ EXPLAIN SELECT i, k, p FROM mapped ORDER BY i DESC LIMIT 2
 physical_plan	<REGEX>:.*SEMI.*
 
 query III
-SELECT i, k, p = hash(i) FROM mapped ORDER BY i DESC LIMIT 2
+SELECT i, k, p = fixture_payload(i) FROM mapped ORDER BY i DESC LIMIT 2
 ----
 40959	40959	true
 40958	40958	true
@@ -198,7 +202,7 @@ EXPLAIN SELECT i, p FROM two_files ORDER BY i LIMIT 2
 physical_plan	<REGEX>:.*SEMI.*
 
 query II
-SELECT i, p = hash(i) FROM two_files ORDER BY i LIMIT 2
+SELECT i, p = fixture_payload(i) FROM two_files ORDER BY i LIMIT 2
 ----
 0	true
 1	true

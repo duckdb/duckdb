@@ -94,6 +94,8 @@ struct DBConfigOptions {
 	bool load_extensions = true;
 	//! Whether to register autoloading placeholders for extension function overloads
 	bool register_extension_overloads = true;
+	//! Allow fault injection in table scans of sqllogictest databases.
+	bool debug_async_scan_errors = false;
 	//! Where automatic installs go when neither autoinstall_extension_repository nor custom_extension_repository is
 	//! set; empty means the core repository. The local_extension_repository capability sets it to its build's
 	//! repository

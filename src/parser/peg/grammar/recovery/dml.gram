@@ -60,7 +60,7 @@ DeleteStar <- 'DELETE' @ '*' => "DELETE removes whole rows and takes no column l
 
 # fires: DELETE a, b FROM t
 # valid: DELETE FROM t
-DeleteColumnList <- 'DELETE' @ Identifier ',' => "DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ..."
+DeleteColumnList <- 'DELETE' @ Identifier (',' Identifier)+ 'FROM' => "DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ..."
 
 # fires: DELETE t FROM t JOIN t2 ON t.a = t2.a
 # valid: DELETE FROM t USING t2 WHERE t.a = t2.a

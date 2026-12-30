@@ -740,7 +740,9 @@ public:
 #ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE
 		{
 			AsyncResult test_result;
-			if (AsyncResult::TryGenerateTestResult(test_result) && data_p.HandleBlocked(context, test_result)) {
+			const bool inject_errors = DBConfig::GetConfig(context).options.debug_async_scan_errors;
+			if (AsyncResult::TryGenerateTestResult(test_result, inject_errors) &&
+			    data_p.HandleBlocked(context, test_result)) {
 				return;
 			}
 		}

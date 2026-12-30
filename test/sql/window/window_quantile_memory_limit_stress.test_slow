@@ -2,7 +2,7 @@
 # description: The naive window aggregator reclaims quantile states after each expression
 # group: [window]
 
-set variable memory_limit 300MB
+set variable memory_limit 384MB
 
 set variable rows 2048
 

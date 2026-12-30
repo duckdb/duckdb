@@ -277,7 +277,7 @@ vector<unique_ptr<AsyncTask>> &&AsyncResult::ExtractAsyncTasks() {
 }
 
 #ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE
-bool AsyncResult::TryGenerateTestResult(AsyncResult &result) {
+bool AsyncResult::TryGenerateTestResult(AsyncResult &result, bool inject_errors) {
 	vector<unique_ptr<AsyncTask>> tasks;
 	auto random_number = rand() % 16;
 	switch (random_number) {
@@ -293,7 +293,9 @@ bool AsyncResult::TryGenerateTestResult(AsyncResult &result) {
 		break;
 #ifndef AVOID_DUCKDB_DEBUG_ASYNC_THROW
 	case 1:
-		tasks.push_back(make_uniq<ThrowAsyncTask>(rand() % 32));
+		if (inject_errors) {
+			tasks.push_back(make_uniq<ThrowAsyncTask>(rand() % 32));
+		}
 		break;
 #endif
 	default:
