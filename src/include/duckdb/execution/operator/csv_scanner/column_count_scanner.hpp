@@ -57,6 +57,8 @@ public:
 	idx_t empty_lines = 0;
 	//! If the comment of the current line starts where a value starts
 	bool comment_starts_value = false;
+	//! If a quoted value had more than one line
+	bool quoted_new_line = false;
 	//! Adds a Value to the result
 	static inline void AddValue(ColumnCountResult &result, idx_t buffer_pos);
 	//! Adds a Row to the result

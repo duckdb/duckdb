@@ -153,6 +153,44 @@ bool CSVSniffer::DialectFitsSetColumns() const {
 	return !found_row || (!ignore_errors && !null_padding);
 }
 
+void CSVSniffer::SetQuotesOfLaterFile(const CSVStateMachineOptions &first_file) {
+	auto &later_file = options.dialect_options.state_machine_options;
+	auto quoted_options = later_file;
+	// Behind the sample an open quote gives an error, with ignore_errors it would take rows
+	bool has_quotes = first_file.quote != '\0' && !options.ignore_errors.GetValue();
+	quoted_options.quote.Set(has_quotes ? first_file.quote.GetValue() : '\"', false);
+	quoted_options.escape.Set(has_quotes ? first_file.escape.GetValue() : '\"', false);
+	const auto buffer = buffer_manager->GetBuffer(0);
+	if (later_file.quote.IsSetByUser() || later_file.escape.IsSetByUser() || later_file.quote != '\0' ||
+	    (buffer->is_last_buffer && !memchr(buffer->Ptr(), quoted_options.quote.GetValue(), buffer->actual_size))) {
+		return;
+	}
+	const auto count_rows = [&](const CSVStateMachineOptions &machine_options) {
+		auto machine = make_shared_ptr<CSVStateMachine>(options, machine_options, state_machine_cache);
+		const auto start =
+		    BaseScanner::SkipCSVRows(buffer_manager, machine, options.dialect_options.skip_rows.GetValue());
+		ColumnCountScanner scan(buffer_manager, machine, detection_error_handler, CSVReaderOptions::sniff_size, start);
+		idx_t count = 1;
+		for (idx_t chunk = 0; chunk < options.sample_size_chunks && !scan.FinishedFile(); chunk++) {
+			auto &rows = scan.ParseChunk();
+			// A quoted value of more than one line can start and end with quotes of the text
+			if (rows.error || rows.quoted_new_line) {
+				return idx_t(0);
+			}
+			for (idx_t i = 0; i < rows.result_position; i++) {
+				count += !set_columns.IsCandidateUnacceptable(rows[i].number_of_columns, false, false,
+				                                              rows[i].last_value_always_empty);
+			}
+		}
+		has_quotes |= scan.ever_quoted;
+		return count;
+	};
+	const idx_t quoted_rows = count_rows(quoted_options);
+	if (has_quotes && quoted_rows >= count_rows(later_file)) {
+		later_file = quoted_options;
+	}
+}
+
 bool CSVSniffer::FirstCommentTakesRows() {
 	auto machine_options = options.dialect_options.state_machine_options;
 	const auto buffer = buffer_manager->GetBuffer(0);
@@ -275,10 +313,12 @@ bool CSVSniffer::SniffLaterFile() {
 
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 	if (set_columns.IsSet()) {
+		const auto first_file = options.dialect_options.state_machine_options;
 		const bool own_dialect = !DialectFitsSetColumns() && SniffLaterFile();
 		if (!own_dialect && FirstCommentTakesRows()) {
 			options.dialect_options.state_machine_options.comment.Set('\0', false);
 		}
+		SetQuotesOfLaterFile(first_file);
 		return SnifferResult(*set_columns.types, *set_columns.names);
 	}
 	auto min_sniff_res = MinimalSniff();

@@ -156,7 +156,7 @@ bool ColumnCountResult::EmptyLine(ColumnCountResult &result, idx_t buffer_pos) {
 }
 
 void ColumnCountResult::QuotedNewLine(ColumnCountResult &result) {
-	// nop
+	result.quoted_new_line = true;
 }
 
 ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manager,

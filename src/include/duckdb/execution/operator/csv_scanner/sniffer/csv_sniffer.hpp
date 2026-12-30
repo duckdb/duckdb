@@ -137,6 +137,8 @@ private:
 	void SetResultOptions() const;
 	//! If the first rows of this file have the given columns with the dialect of the first file
 	bool DialectFitsSetColumns() const;
+	//! Takes the quotes of the first file, or double quotes, if they leave no fewer rows with the given columns
+	void SetQuotesOfLaterFile(const CSVStateMachineOptions &first_file);
 	//! If the comment that was guessed for the first file takes rows or text of this file
 	bool FirstCommentTakesRows();
 	//! Runs the full sniffer for a file that the dialect of the first file does not fit, returns if a dialect fits
