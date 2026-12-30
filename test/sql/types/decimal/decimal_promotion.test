@@ -61,3 +61,22 @@ query I
 SELECT multiply_left * multiply_right FROM decimal_stats_overflow
 ----
 199999999999999999999999999999999999998
+
+# multiplying by an integer literal only widens by the digits of its value
+statement ok
+CREATE TABLE decimal_literal(d DECIMAL(15,2));
+
+statement ok
+INSERT INTO decimal_literal VALUES (9999999999999.99), (-9999999999999.99), (NULL);
+
+query III
+SELECT typeof(d * 2), typeof(-10 * d), typeof(d * 2 + d) FROM decimal_literal LIMIT 1
+----
+DECIMAL(16,2)	DECIMAL(17,2)	DECIMAL(17,2)
+
+query III
+SELECT d * 9, d * -10, d * 0 FROM decimal_literal
+----
+89999999999999.91	-99999999999999.90	0.00
+-89999999999999.91	99999999999999.90	0.00
+NULL	NULL	NULL

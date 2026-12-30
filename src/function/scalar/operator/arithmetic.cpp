@@ -1307,10 +1307,28 @@ LogicalType DecimalMultiplyResultType(const DecimalWidthLimit &decimal_width_lim
 	                            NumericCast<uint32_t>(result_scale));
 }
 
+//! The value of a constant integer is known, so a product only needs room for its digits
+template <class INPUT>
+void NarrowConstantIntegers(const INPUT &input, vector<LogicalType> &types) {
+	for (idx_t i = 0; i < types.size(); i++) {
+		if (!types[i].IsIntegral()) {
+			continue;
+		}
+		auto constant = input.TryGetConstant(i);
+		if (!constant || constant->IsNull()) {
+			continue;
+		}
+		auto digits = constant->ToString();
+		auto digit_count = NumericCast<uint32_t>(digits.size() - (digits[0] == '-' ? 1 : 0));
+		types[i] = LogicalType::DECIMAL(digit_count, 0);
+	}
+}
+
 void DecimalMultiplyResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	auto &bound_function = input.GetBoundFunction();
 	bool check_overflow;
 	auto argument_types = input.GetArgumentTypes();
+	NarrowConstantIntegers(input, argument_types);
 	auto result_type = DecimalMultiplyResultType(input.GetDecimalWidthLimit(), argument_types, check_overflow);
 	auto result_width = DecimalType::GetWidth(result_type);
 	// since our scale is the summation of our input scales, we do not need to cast to the result scale
@@ -1346,7 +1364,8 @@ void DecimalMultiplyResolveTypes(ResolveScalarFunctionTypesInput &input) {
 //! The overflow check is derived from the types the function was called with, before they were cast
 unique_ptr<FunctionData> BindDecimalMultiply(BindScalarFunctionInput &input) {
 	auto bind_data = make_uniq<DecimalArithmeticBindData>();
-	auto &input_types = input.GetBoundFunction().GetLogicalArguments();
+	auto input_types = input.GetBoundFunction().GetLogicalArguments();
+	NarrowConstantIntegers(input, input_types);
 	DecimalMultiplyResultType(input.GetDecimalWidthLimit(), input_types, bind_data->check_overflow);
 	return std::move(bind_data);
 }
