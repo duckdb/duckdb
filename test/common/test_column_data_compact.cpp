@@ -455,6 +455,62 @@ TEST_CASE("Selected dictionary strings share their heap across repeated rows", "
 	REQUIRE(row == 2 * count);
 }
 
+TEST_CASE("Identity dictionary selections fall back safely for long strings", "[column_data_compact]") {
+	if (STANDARD_VECTOR_SIZE < 4) {
+		return;
+	}
+	DuckDB db(":memory:");
+	auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
+	ColumnDataCollection collection(buffer_manager, {LogicalType::VARCHAR});
+	ColumnDataAppendState state;
+	collection.InitializeAppend(state);
+
+	const idx_t count = STANDARD_VECTOR_SIZE;
+	const auto payload = [](idx_t i) {
+		auto value = to_string(i);
+		value.resize(4096, 'x');
+		return value;
+	};
+	auto dictionary = DictionaryVector::CreateReusableDictionary(LogicalType::VARCHAR, count);
+	dictionary->id.clear();
+	{
+		auto writer = FlatVector::Writer<string_t>(dictionary->data, count);
+		for (idx_t i = 0; i < count; i++) {
+			writer.WriteValue(string_t(payload(i)));
+		}
+	}
+	DataChunk input;
+	collection.InitializeScanChunk(input);
+	input.data[0].Dictionary(std::move(dictionary), SelectionVector(), count);
+	input.CheckCardinality(count);
+
+	idx_t begin = 0;
+	idx_t end = count;
+	SECTION("whole chunk") {
+		collection.Append(state, input);
+	}
+	SECTION("identity selection") {
+		collection.Append(state, input, SelectionVector(), count);
+	}
+	SECTION("batch with a non-zero offset") {
+		begin = count / 4;
+		end = 3 * count / 4;
+		ColumnDataCollection::AppendBatch(input, SelectionVector(), count, {{collection, state, begin, end}});
+	}
+
+	REQUIRE(collection.Count() == end - begin);
+	idx_t row = begin;
+	for (auto &chunk : collection.Chunks()) {
+		REQUIRE(chunk.data[0].GetVectorType() == VectorType::FLAT_VECTOR);
+		for (auto entry : chunk.data[0].Values<string_t>()) {
+			REQUIRE(entry.IsValid());
+			REQUIRE(entry.GetValue().GetString() == payload(row));
+			row++;
+		}
+	}
+	REQUIRE(row == end);
+}
+
 TEST_CASE("Compact string entries survive block relocation", "[column_data_compact]") {
 	if (STANDARD_VECTOR_SIZE < 1024) {
 		// the shapes below assume full-size vectors
