@@ -15,6 +15,14 @@ using namespace duckdb;
 
 namespace {
 
+void WaitForBlockedSink(QueryResultStream<TestFormat> &stream) {
+	Deadline deadline;
+	while (!stream.GetBufferedData().HasBlockedSink()) {
+		REQUIRE(!IsTerminal(stream.ExecuteTask()));
+		REQUIRE(!deadline.Passed());
+	}
+}
+
 struct DrainReport {
 	idx_t row_count = 0;
 	idx_t unit_count = 0;
@@ -100,14 +108,14 @@ TEST_CASE("A producer parks while several sliced units are still pending in its 
 		auto handle = SubmitFormatted(con, "SELECT i FROM range(20000) t(i)", 300);
 		DrainWatchdog watchdog(con);
 		QueryResultStream<TestFormat> stream(std::move(handle));
+		// With several units in the first chunk, the producer parks before the consumer starts draining.
+		if (STANDARD_VECTOR_SIZE >= 2 * 300) {
+			WaitForBlockedSink(stream);
+			REQUIRE(stream.FormatState().max_pending_units > 1);
+		}
 		auto report = Drain(stream);
 		RequireAscending(report.rows, 20000);
 		REQUIRE(report.unit_count >= 20000 / 300);
-		// A chunk of at least two units makes every append finish several units, so below that a park is down to timing
-		if (STANDARD_VECTOR_SIZE >= 2 * 300) {
-			REQUIRE(report.saw_blocked_sink);
-			REQUIRE(stream.FormatState().max_pending_units > 1);
-		}
 		// A re-delivered chunk resumes the drain, so a producer never carries one append's units into the next
 		REQUIRE(stream.FormatState().max_pending_units <= STANDARD_VECTOR_SIZE / 300 + 1);
 	}
@@ -228,11 +236,7 @@ TEST_CASE("An interrupt while a producer holds a unit ends the stream", "[api][q
 	QueryResultStream<TestFormat> stream(std::move(handle));
 
 	// Cancel once a producer is parked holding a finished unit it could not hand over
-	Deadline deadline;
-	while (!stream.GetBufferedData().HasBlockedSink()) {
-		REQUIRE(!IsTerminal(stream.ExecuteTask()));
-		REQUIRE(!deadline.Passed());
-	}
+	WaitForBlockedSink(stream);
 	con.Interrupt();
 
 	while (stream.Fetch()) {
