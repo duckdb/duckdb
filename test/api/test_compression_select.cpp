@@ -3,6 +3,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
@@ -23,6 +24,8 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
+
+#include <thread>
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
@@ -608,6 +611,8 @@ TEST_CASE("Malformed RLE batches fail before unchecked run access", "[storage][c
 	SECTION("skip") {
 		state.offset_in_column = row_count;
 		REQUIRE_THROWS_WITH(segment->Skip(state), Catch::Contains("Corrupted RLE segment:"));
+		// A failed validation is not cached
+		REQUIRE_THROWS_WITH(segment->Skip(state), Catch::Contains("Corrupted RLE segment:"));
 	}
 	SECTION("filter validates beyond the requested vector") {
 		auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(0));
@@ -616,6 +621,54 @@ TEST_CASE("Malformed RLE batches fail before unchecked run access", "[storage][c
 		idx_t selected_count = 1;
 		REQUIRE_THROWS_WITH(segment->Filter(state, 1, result, selection, selected_count, *filter, *filter_state),
 		                    Catch::Contains("Corrupted RLE segment:"));
+	}
+}
+
+TEST_CASE("RLE skip checkpoints handle empty runs and repeated forward skips", "[storage][compression][rle]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto function = RLEFun::GetFunction(PhysicalType::INT32);
+	vector<uint16_t> counts(256, 0);
+	vector<int32_t> expected;
+	for (idx_t i = 0; i < 64; i++) {
+		counts[i] = 2;
+		expected.insert(expected.end(), 2, NumericCast<int32_t>(i + 1));
+	}
+	// Runs 64..127 stay empty, creating duplicate checkpoint offsets [128, 128, 320].
+	for (idx_t i = 128; i < 192; i++) {
+		counts[i] = 3;
+		expected.insert(expected.end(), 3, NumericCast<int32_t>(i + 1));
+	}
+	for (idx_t i = 192; i < 256; i++) {
+		counts[i] = 2;
+		expected.insert(expected.end(), 2, NumericCast<int32_t>(i + 1));
+	}
+	const idx_t row_count = expected.size();
+	auto segment = MakeRLETestSegment(db, function, counts, row_count);
+
+	for (const idx_t target : {idx_t(0), idx_t(127), idx_t(128), idx_t(129), idx_t(320), row_count - 1}) {
+		ColumnScanState state(nullptr, *con.context);
+		segment->InitializeScan(state);
+		if (target > 0) {
+			state.offset_in_column = target;
+			segment->Skip(state);
+		}
+		Vector result(LogicalType::INTEGER, 1);
+		segment->Scan(state, 1, result, 0, ScanVectorType::SCAN_FLAT_VECTOR);
+		REQUIRE(result.GetValue(0) == Value::INTEGER(expected[target]));
+	}
+
+	ColumnScanState state(nullptr, *con.context);
+	segment->InitializeScan(state);
+	for (const idx_t target :
+	     {idx_t(5), idx_t(10), idx_t(127), idx_t(129), idx_t(131), idx_t(320), idx_t(325), row_count - 1}) {
+		state.offset_in_column = target;
+		segment->Skip(state);
+		Vector result(LogicalType::INTEGER, 1);
+		segment->Scan(state, 1, result, 0, ScanVectorType::SCAN_FLAT_VECTOR);
+		REQUIRE(result.GetValue(0) == Value::INTEGER(expected[target]));
+		state.offset_in_column = target + 1;
+		state.internal_index = target + 1;
 	}
 }
 
@@ -667,5 +720,69 @@ TEST_CASE("Constant selection preserves the surrounding flat result", "[storage]
 				REQUIRE(values[i].GetValue() == int32_t(i));
 			}
 		}
+	}
+}
+
+TEST_CASE("RLE skips read the block that the scan has pinned", "[storage][compression][rle]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto function = RLEFun::GetFunction(PhysicalType::INT32);
+	auto segment = MakeRLETestSegment(db, function, vector<uint16_t>(128, 2), 256);
+	ColumnScanState state(nullptr, *con.context);
+	segment->InitializeScan(state);
+
+	// Flushing a merged partial block moves the segment while the scan is open
+	const uint32_t new_offset = 4096;
+	auto &buffers = BufferManager::GetBufferManager(*db.instance);
+	auto source = buffers.Pin(segment->GetBlockHandle());
+	auto target = buffers.Allocate(MemoryTag::BASE_TABLE, &buffers.GetTemporaryBlockManager(), false);
+	memcpy(target.GetDataMutable() + new_offset, source.Ptr(), *segment->GetDataSize());
+	segment->Finalize(target.GetBlockHandle(), new_offset);
+
+	state.offset_in_column = 200;
+	segment->Skip(state);
+	Vector result(LogicalType::INTEGER, 1);
+	segment->Scan(state, 1, result, 0, ScanVectorType::SCAN_FLAT_VECTOR);
+	REQUIRE(result.GetValue(0) == Value::INTEGER(101));
+}
+
+TEST_CASE("Concurrent first skips of an RLE segment find their rows", "[storage][compression][rle]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto function = RLEFun::GetFunction(PhysicalType::INT32);
+	constexpr idx_t THREAD_COUNT = 8;
+	const vector<uint16_t> counts(16384, 2);
+	const idx_t row_count = counts.size() * 2;
+
+	for (idx_t round = 0; round < 64; round++) {
+		auto segment = MakeRLETestSegment(db, function, counts, row_count);
+		atomic<idx_t> waiting {THREAD_COUNT};
+		atomic<idx_t> correct {0};
+		vector<std::thread> threads;
+		for (idx_t t = 0; t < THREAD_COUNT; t++) {
+			threads.emplace_back([&, t] {
+				ColumnScanState state(nullptr, *con.context);
+				segment->InitializeScan(state);
+				state.offset_in_column = row_count / THREAD_COUNT * (t + 1) - 1;
+				waiting--;
+				while (waiting > 0) {
+					std::this_thread::yield();
+				}
+				try {
+					segment->Skip(state);
+					Vector result(LogicalType::INTEGER, 1);
+					segment->Scan(state, 1, result, 0, ScanVectorType::SCAN_FLAT_VECTOR);
+					if (result.GetValue(0) == Value::INTEGER(NumericCast<int32_t>(state.offset_in_column / 2 + 1))) {
+						correct++;
+					}
+				} catch (...) {
+					// The skip or the scan failed, so this thread does not count as correct.
+				}
+			});
+		}
+		for (auto &thread : threads) {
+			thread.join();
+		}
+		REQUIRE(correct == THREAD_COUNT);
 	}
 }

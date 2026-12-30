@@ -1,0 +1,163 @@
+# name: test/sql/storage/compression/rle/rle_skip_checkpoints.test
+# description: Test RLE skip checkpoints across point lookups, forward skips, and boundary run counts
+# group: [rle]
+
+load {TEST_DIR}/rle_skip_checkpoints.db
+
+statement ok
+SET force_compression = 'rle';
+
+statement ok
+CREATE TABLE t(id INTEGER PRIMARY KEY, v BIGINT, n INTEGER);
+
+statement ok
+INSERT INTO t SELECT i, (i // 3) * 10, CASE WHEN i % 7 = 0 THEN NULL ELSE i // 5 END FROM range(50000) tbl(i);
+
+foreach nruns 63 64 65
+
+statement ok
+CREATE TABLE t_{nruns}(id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO t_{nruns} SELECT i, i // 2 FROM range({nruns} * 2) tbl(i);
+
+endloop
+
+statement ok
+CREATE TABLE t_maxrun(id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO t_maxrun
+SELECT i, 1 FROM range(65535) tbl(i)
+UNION ALL
+SELECT 65535 + i, (i // 2) + 2 FROM range(1000) tbl(i);
+
+statement ok
+CREATE TABLE t_long AS SELECT i AS id, i // 500 AS v FROM range(50000) tbl(i);
+
+statement ok
+CHECKPOINT;
+
+query I
+SELECT bool_and(compression = 'RLE') FROM pragma_storage_info('t') WHERE column_name IN ('v', 'n') AND segment_type IN ('BIGINT', 'INTEGER');
+----
+true
+
+# Point lookups right after CHECKPOINT (before restart) around 64-run checkpoint boundaries (rows 192, 384, 49920)
+query III
+SELECT id, v, n FROM t WHERE id = 0;
+----
+0	0	NULL
+
+query III
+SELECT id, v, n FROM t WHERE id = 191;
+----
+191	630	38
+
+query III
+SELECT id, v, n FROM t WHERE id = 192;
+----
+192	640	38
+
+query III
+SELECT id, v, n FROM t WHERE id = 193;
+----
+193	640	38
+
+query III
+SELECT id, v, n FROM t WHERE id = 49920;
+----
+49920	166400	9984
+
+query III
+SELECT id, v, n FROM t WHERE id = 49999;
+----
+49999	166660	9999
+
+restart
+
+# Point lookups on reloaded persistent segments
+query III
+SELECT id, v, n FROM t WHERE id = 49999;
+----
+49999	166660	9999
+
+query III
+SELECT id, v, n FROM t WHERE id = 384;
+----
+384	1280	76
+
+query III
+SELECT id, v, n FROM t WHERE id = 385;
+----
+385	1280	NULL
+
+query III
+SELECT id, v, n FROM t WHERE id = 192;
+----
+192	640	38
+
+# Multi-row lookup crossing multiple checkpoints and landing on exact checkpoint boundaries
+query III
+SELECT count(*), bool_and(v = (id // 3) * 10), bool_and(n IS NOT DISTINCT FROM CASE WHEN id % 7 = 0 THEN NULL ELSE id // 5 END)
+FROM t
+WHERE id IN (0, 1, 191, 192, 193, 383, 384, 385, 25000, 49919, 49920, 49921, 49999);
+----
+13	true	true
+
+# Large forward skips across many checkpoints within a scan
+query III
+SELECT count(*), bool_and(v = (id // 3) * 10), bool_and(n IS NOT DISTINCT FROM CASE WHEN id % 7 = 0 THEN NULL ELSE id // 5 END)
+FROM t
+WHERE id % 4096 = 192;
+----
+13	true	true
+
+# Short forward skips staying within the current 64-run checkpoint window
+query II
+SELECT count(*), bool_and(v = id // 500) FROM t_long WHERE id % 4096 = 192;
+----
+13	true
+
+# Exact 63, 64, and 65 run segments
+foreach nruns 63 64 65
+
+query II
+SELECT count(*), bool_and(v = id // 2)
+FROM t_{nruns}
+WHERE id IN (0, 1, {nruns} * 2 - 2, {nruns} * 2 - 1);
+----
+4	true
+
+query I
+SELECT v = id // 2 FROM t_{nruns} WHERE id = {nruns} * 2 - 1;
+----
+true
+
+endloop
+
+# Run reaching rle_count_t::max (65535) followed by many runs across checkpoints
+query II
+SELECT id, v FROM t_maxrun WHERE id = 65534;
+----
+65534	1
+
+query II
+SELECT id, v FROM t_maxrun WHERE id = 65535;
+----
+65535	2
+
+query II
+SELECT id, v FROM t_maxrun WHERE id = 66534;
+----
+66534	501
+
+statement ok
+SET debug_force_fetch_row = true;
+
+query III
+SELECT count(*), bool_and(v = (id // 3) * 10), bool_and(n IS NOT DISTINCT FROM CASE WHEN id % 7 = 0 THEN NULL ELSE id // 5 END)
+FROM t
+WHERE id % 137 = 0;
+----
+365	true	true
