@@ -335,7 +335,9 @@ void Planner::CreatePlan(SQLStatement &statement) {
 	properties.bound_all_parameters = !bound_parameters.rebind && parameters_resolved;
 
 	if (mode == PlanningMode::FULL) {
-		Planner::VerifyPlan(context, plan, bound_parameters.GetParametersPtr(), /* plan_is_optimized = */ false);
+		// a LogicalPlanStatement can carry an already optimized plan, which a re-bind cannot reproduce
+		const bool plan_is_optimized = statement.type == StatementType::LOGICAL_PLAN_STATEMENT;
+		Planner::VerifyPlan(context, plan, bound_parameters.GetParametersPtr(), plan_is_optimized);
 	}
 
 	// set up a map of parameter number -> value entries

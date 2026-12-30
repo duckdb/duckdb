@@ -124,3 +124,51 @@ TEST_CASE("Per-file open options survive plan serialization", "[api][multi_file]
 		VerifyPlanReadsFile(con, std::move(deserialized));
 	}
 }
+
+TEST_CASE("Optimized logical plan statements are not re-bound by the serialization verifier",
+          "[api][multi_file][serialization]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &context = *con.context;
+	auto dir = TestCreatePath("pruned_plan_serialization");
+	REQUIRE_NO_FAIL(
+	    con.Query("COPY (SELECT 1 i, 1 p UNION ALL SELECT 2, 2) TO '" + dir + "' (FORMAT CSV, PARTITION_BY (p))"));
+
+	// plan and optimize with verification still disabled, the partition filter prunes the file list
+	auto OptimizeQuery = [&](const string &query) {
+		unique_ptr<LogicalOperator> plan;
+		context.RunFunctionInTransaction([&]() {
+			Parser parser(context);
+			parser.ParseQuery(query);
+			REQUIRE(parser.statements.size() == 1);
+			Planner planner(context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			planner.Optimize();
+			planner.plan->ResolveOperatorTypes();
+			plan = std::move(planner.plan);
+		});
+		return plan;
+	};
+	auto plan = OptimizeQuery("SELECT i FROM read_csv('" + dir + "/p=*/*.csv', hive_partitioning=true) WHERE p = 1");
+
+	// pruning left only the first partition's file
+	auto &bind_data = GetMultiFileBindData(*plan);
+	REQUIRE(bind_data.file_list);
+	auto files = bind_data.file_list->GetAllFiles();
+	REQUIRE(files.size() == 1);
+	REQUIRE(files[0].path.find("p=1") != string::npos);
+
+	// executing the optimized plan with the verifier on must not re-expand the glob
+	REQUIRE_NO_FAIL(con.Query("SET debug_verify_serializer=true"));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+
+	// a cast pushed into the scan during optimization must not fail the round trip either
+	REQUIRE_NO_FAIL(con.Query("SET debug_verify_serializer=false"));
+	auto cast_plan = OptimizeQuery("SELECT i::VARCHAR d FROM read_csv('" + dir + "/p=1/*.csv')");
+	REQUIRE_NO_FAIL(con.Query("SET debug_verify_serializer=true"));
+	auto cast_result = con.Query(make_uniq<LogicalPlanStatement>(std::move(cast_plan)));
+	REQUIRE_NO_FAIL(*cast_result);
+	REQUIRE(CHECK_COLUMN(cast_result, 0, {"1"}));
+}
