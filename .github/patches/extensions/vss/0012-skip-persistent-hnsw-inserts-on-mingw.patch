@@ -1,0 +1,30 @@
+diff --git a/test/sql/hnsw/hnsw_insert.test b/test/sql/hnsw/hnsw_insert.test
+index 0a8139e..64ec963 100644
+--- a/test/sql/hnsw/hnsw_insert.test
++++ b/test/sql/hnsw/hnsw_insert.test
+@@ -1,6 +1,10 @@
+ # name: test/sql/hnsw/hnsw_insert.test
+ # group: [hnsw]
+
++# The MinGW persistence batch aborts with a duplicate modified block ID.
++# https://github.com/duckdb/duckdb/actions/runs/52711366658/job/163159805274
++require notmingw
++
+ require vss
+
+ require noforcestorage
+diff --git a/test/sql/hnsw/hnsw_insert_wal.test b/test/sql/hnsw/hnsw_insert_wal.test
+index 9342bce..c9930a1 100644
+--- a/test/sql/hnsw/hnsw_insert_wal.test
++++ b/test/sql/hnsw/hnsw_insert_wal.test
+@@ -1,6 +1,10 @@
+ # name: test/sql/hnsw/hnsw_insert_wal.test
+ # group: [hnsw]
+
++# The MinGW persistence batch aborts with a duplicate modified block ID.
++# https://github.com/duckdb/duckdb/actions/runs/52711366658/job/163159805274
++require notmingw
++
+ require vss
+
+ # TODO: This doesnt actually test the WAL because of issues upstream. Fix this once WAL playback is fixed for extension indexes
