@@ -775,10 +775,14 @@ TEST_CASE("Constant arguments go through a registered cast that replaces its sou
 	CastFunctionSet::Get(*connection.context)
 	    .RegisterCastFunction(LogicalType::INTEGER, LogicalType::DOUBLE,
 	                          BoundCastInfo(IntegerToDoubleSlicingSourceCast));
-	// the cast of the field of a constant STRUCT runs on one row and slices that field
-	auto result = connection.Query("SELECT CAST({'a': 60::INTEGER} AS STRUCT(a DOUBLE)).a");
+	// the nested field shares its buffer with the column x, which is stored after the cast
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE numbers AS SELECT i::INTEGER AS y FROM range(60, 3060) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE kept AS "
+	                                 "SELECT * FROM (SELECT y, min(y) OVER () AS x FROM numbers) "
+	                                 "WHERE CAST({'s': {'a': x}} AS STRUCT(s STRUCT(a DOUBLE))).s.a + y >= 0"));
+	auto result = connection.Query("SELECT sum(x) FROM kept");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(CHECK_COLUMN(result, 0, {60.0}));
+	REQUIRE(CHECK_COLUMN(result, 0, {180000}));
 
 	// a cast that leaves a sequence in its source
 	DuckDB sequence_db;
