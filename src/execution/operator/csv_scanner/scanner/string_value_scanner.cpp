@@ -356,18 +356,7 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 				is_null = IsValueNull(null_str_ptr[i], value_ptr, size);
 			}
 			if (is_null) {
-				bool empty = false;
-				if (cur_col_id < state_machine.options.force_not_null.size()) {
-					empty = state_machine.options.force_not_null[cur_col_id];
-				}
-				if (empty) {
-					if (parse_types[chunk_col_id].type_id != LogicalTypeId::VARCHAR) {
-						// If it is not a varchar, empty values are not accepted, we must error.
-						current_errors.Insert(CAST_ERROR, cur_col_id, chunk_col_id, last_position);
-					} else {
-						static_cast<string_t *>(vector_ptr[chunk_col_id])[number_of_rows] = string_t();
-					}
-				} else {
+				if (!AddForcedNotNull(cur_col_id, chunk_col_id, last_position)) {
 					if (chunk_col_id == number_of_columns) {
 						// We check for a weird case, where we ignore an extra value, if it is a null value
 						return;
@@ -671,20 +660,31 @@ void StringValueResult::AddUnterminatedQuoteNull() {
 		cur_col_id++;
 		return;
 	}
-	bool empty = false;
-	if (cur_col_id < state_machine.options.force_not_null.size()) {
-		empty = state_machine.options.force_not_null[cur_col_id];
-	}
-	if (empty && parse_types[chunk_col_id].type_id == LogicalTypeId::VARCHAR) {
-		static_cast<string_t *>(vector_ptr[chunk_col_id])[number_of_rows] = string_t();
-	} else if (empty) {
-		// a forced empty string does not convert into another type
-		current_errors.Insert(CAST_ERROR, cur_col_id, chunk_col_id, last_position);
-	} else {
+	if (!AddForcedNotNull(cur_col_id, chunk_col_id, last_position)) {
 		validity_mask[chunk_col_id]->SetInvalid(static_cast<idx_t>(number_of_rows));
 	}
 	cur_col_id++;
 	chunk_col_id++;
+}
+
+bool StringValueResult::AddForcedNotNull(const idx_t col_idx, const idx_t chunk_idx,
+                                         const LinePosition &error_position) {
+	const auto &options = state_machine.options;
+	if (col_idx >= options.force_not_null.size() || !options.force_not_null[col_idx]) {
+		return false;
+	}
+	const auto type_id = parse_types[chunk_idx].type_id;
+	if (type_id == LogicalTypeId::VARCHAR) {
+		static_cast<string_t *>(vector_ptr[chunk_idx])[number_of_rows] = string_t();
+		return true;
+	}
+	// a forced empty string does not convert into another type
+	current_errors.Insert(CAST_ERROR, col_idx, chunk_idx, error_position);
+	if (!options.IgnoreErrors()) {
+		current_errors.ModifyErrorMessageOfLastError("Could not convert string \"\" to '" +
+		                                             LogicalTypeIdToString(type_id) + "'");
+	}
+	return true;
 }
 
 void StringValueResult::AddOpenQuotedValue(const idx_t buffer_pos) {
@@ -998,10 +998,7 @@ void StringValueResult::CheckForceNotNullPadding() {
 		if (projecting_columns && !projected_columns[col_idx]) {
 			continue;
 		}
-		if (force_not_null[col_idx] && parse_types[chunk_idx].type_id != LogicalTypeId::VARCHAR) {
-			// a forced empty string does not convert into another type
-			current_errors.Insert(CAST_ERROR, col_idx, chunk_idx, last_position);
-		}
+		AddForcedNotNull(col_idx, chunk_idx, last_position);
 		chunk_idx++;
 	}
 }
@@ -1222,22 +1219,14 @@ bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_
 			empty_is_null = result.null_str_size[i] == 0;
 		}
 		if (empty_is_null) {
-			bool empty = false;
-			if (!result.state_machine.options.force_not_null.empty()) {
-				empty = result.state_machine.options.force_not_null[0];
-			}
-			if (empty && result.parse_types[0].type_id == LogicalTypeId::VARCHAR) {
-				static_cast<string_t *>(result.vector_ptr[0])[result.number_of_rows] = string_t();
-			} else if (empty) {
-				// a forced empty string does not convert into another type
-				result.current_errors.Insert(CAST_ERROR, 0, 0, line_start);
+			if (!result.AddForcedNotNull(0, 0, line_start)) {
+				result.validity_mask[0]->SetInvalid(static_cast<idx_t>(result.number_of_rows));
+			} else if (result.parse_types[0].type_id != LogicalTypeId::VARCHAR) {
 				if (result.current_errors.HandleErrors(result)) {
 					result.InvalidateUnwrittenColumns(0);
 				} else {
 					result.validity_mask[0]->SetInvalid(static_cast<idx_t>(result.number_of_rows));
 				}
-			} else {
-				result.validity_mask[0]->SetInvalid(static_cast<idx_t>(result.number_of_rows));
 			}
 			result.StoreLinePosition();
 			result.number_of_rows++;

@@ -431,6 +431,8 @@ public:
 	inline void SetLastPositionAfterNewline(idx_t buffer_pos);
 	//! Keeps the position of the current row for the error messages of Flush
 	inline void StoreLinePosition();
+	//! Reads the missing value of a "force_not_null" column as an empty string, an error for other types than text
+	bool AddForcedNotNull(const idx_t col_idx, const idx_t chunk_idx, const LinePosition &error_position);
 	//! Records an error for each missing column that is not text and that "force_not_null" fills
 	inline void CheckForceNotNullPadding();
 	//! Marks the columns of a borked row that were never written as NULL
