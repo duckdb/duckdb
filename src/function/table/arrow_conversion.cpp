@@ -304,13 +304,13 @@ static void ArrowToDuckDBArray(Vector &vector, ArrowArray &array, idx_t chunk_of
 			ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(child_vector, child_array, chunk_offset, child_state,
 			                                                       child_count, child_type,
 			                                                       NumericCast<int64_t>(child_offset));
-			// flattening the array later reads the child's full capacity, beyond the dictionary's selection vector
-			child_vector.Flatten(child_count);
 		} else {
 			ArrowToDuckDBConversion::ColumnArrowToDuckDB(child_vector, child_array, chunk_offset, child_state,
 			                                             child_count, child_type, NumericCast<int64_t>(child_offset));
 		}
 	}
+	// flattening the array later reads the child's full capacity, beyond a dictionary's selection vector
+	child_vector.Flatten(child_count);
 }
 
 static void ArrowToDuckDBMapVerify(Vector &vector, idx_t count) {
@@ -1409,6 +1409,7 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 		ArrowToDuckDBConversion::SetValidityMask(*base_vector, *array.dictionary, chunk_offset, dict_length, 0, 0,
 		                                         has_nulls);
 		FlatVector::Validity(*base_vector).SetInvalid(dict_length);
+		auto owned_values = FlatVector::GetData(*base_vector);
 		auto &dictionary_type = arrow_type.GetDictionary();
 		auto arrow_physical_type = dictionary_type.GetPhysicalType();
 		;
@@ -1428,6 +1429,15 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 		default:
 			throw NotImplementedException("ArrowArrayPhysicalType not recognized");
 		};
+		// a zero-copy conversion points the vector at the Arrow buffer, which has no slot for the NULL entry
+		if (base_vector->GetVectorType() == VectorType::FLAT_VECTOR &&
+		    FlatVector::GetData(*base_vector) != owned_values) {
+			if (dict_length > 0) {
+				memcpy(owned_values, FlatVector::GetData(*base_vector),
+				       dict_length * GetTypeIdSize(base_vector->GetType().InternalType()));
+			}
+			FlatVector::SetData(*base_vector, owned_values);
+		}
 		array_state.AddDictionary(std::move(base_vector), array.dictionary);
 	}
 	auto offset_type = arrow_type.GetDuckType();

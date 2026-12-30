@@ -236,3 +236,33 @@ TEST_CASE("Arrow scan of fixed-size ARRAY(dict int32) with nonzero array offset"
 	                    "SELECT (CASE WHEN r = 0 THEN [NULL, 20, 30] ELSE [10, 20, 30] END)::INT[3] "
 	                    "FROM range(4) t(r)"));
 }
+
+TEST_CASE("Arrow scan of LIST(dict int32) with only NULLs and an empty dictionary", "[arrow]") {
+	DictChild child(4, {0, 1, 2, 3});
+	child.dict_array.length = 0;
+	child.dict_buffers[1] = nullptr;
+	ListColumn col(child, 4, 0);
+	REQUIRE(ScanMatches(col.schema, col.array, "SELECT [NULL::INT] FROM range(4)"));
+}
+
+TEST_CASE("Arrow scan of LIST(STRUCT(dict int32)) with NULL structs beyond the vector size", "[arrow]") {
+	DictChild child(6144, {});
+	ListColumn col(child, 2048, 0, 3, /*wrap_struct=*/true);
+	std::vector<uint8_t> validity(6144 / 8, 0xFF);
+	validity[6000 / 8] &= uint8_t(~(1u << (6000 % 8)));
+	col.struct_buffers[0] = validity.data();
+	col.struct_array.null_count = 1;
+	REQUIRE(
+	    ScanMatches(col.schema, col.array,
+	                "SELECT CASE WHEN r = 2000 THEN [NULL, {'item': 20}, {'item': 30}] "
+	                "ELSE [{'item': 10}, {'item': 20}, {'item': 30}] END::STRUCT(item INT)[] FROM range(2048) t(r)"));
+}
+
+TEST_CASE("Arrow scan of fixed-size ARRAY(STRUCT(dict int32))", "[arrow]") {
+	DictChild child(12, {});
+	ListColumn col(child, 4, 0, 3, /*wrap_struct=*/true);
+	col.schema.format = "+w:3";
+	col.array.n_buffers = 1;
+	REQUIRE(ScanMatches(col.schema, col.array,
+	                    "SELECT [{'item': 10}, {'item': 20}, {'item': 30}]::STRUCT(item INT)[3] FROM range(4)"));
+}
