@@ -646,9 +646,11 @@ bool ColumnDataCopyCompressedStrings(ColumnDataMetaData &meta_data, const Vector
 	} else {
 		D_ASSERT(source.GetVectorType() == VectorType::DICTIONARY_VECTOR);
 		// The size check above limits the dictionary to less than half a vector.
-		string_t dictionary[(STANDARD_VECTOR_SIZE + 1) / 2];
+		constexpr idx_t MAX_DICTIONARY_SIZE = (STANDARD_VECTOR_SIZE + 1) / 2;
+		string_t dictionary[MAX_DICTIONARY_SIZE];
 		auto heap_ptr = char_ptr_cast(base_heap_ptr);
 		const auto dictionary_size = DictionaryVector::DictionarySize(source).GetIndex();
+		D_ASSERT(dictionary_size <= MAX_DICTIONARY_SIZE);
 		const auto strings = UnifiedVectorFormat::GetData<string_t>(source_data);
 		for (idx_t i = 0; i < dictionary_size; i++) {
 			if (!source_data.validity.RowIsValid(i)) {

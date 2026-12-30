@@ -433,10 +433,17 @@ TEST_CASE("Selected dictionary strings share their heap across repeated rows", "
 
 		// Selected appends bypass compact storage. The second append straddles two output chunks.
 		auto sel = SelectionVector::Incremental(1, count);
+		const auto source_pointer = input.data[0].Values<string_t>()[sel.get_index(0)].GetValue().GetPointer();
 		ColumnDataAppendState state;
 		collection.InitializeAppend(state);
 		collection.Append(state, input, sel, count);
 		collection.Append(state, input, sel, count);
+
+		auto first_chunk = collection.Chunks().begin();
+		auto strings = (*first_chunk).data[0].Values<string_t>();
+		const auto stored_pointer = strings[0].GetValue().GetPointer();
+		REQUIRE((stored_pointer != source_pointer));
+		REQUIRE((stored_pointer == strings[values.size()].GetValue().GetPointer()));
 	}
 
 	idx_t row = 0;
@@ -445,10 +452,6 @@ TEST_CASE("Selected dictionary strings share their heap across repeated rows", "
 		for (idx_t i = 0; i < chunk.size(); i++) {
 			const auto &expected = values[((row + i) % count + 1) % values.size()];
 			REQUIRE(Value::NotDistinctFrom(chunk.GetValue(0, i), expected));
-		}
-		if (row == 0) {
-			auto strings = chunk.data[0].Values<string_t>();
-			REQUIRE(strings[0].GetValue().GetPointer() == strings[values.size()].GetValue().GetPointer());
 		}
 		row += chunk.size();
 	}
