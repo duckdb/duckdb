@@ -261,6 +261,9 @@ statement ok
 CREATE SCHEMA b;
 
 statement ok
+CREATE SCHEMA d;
+
+statement ok
 CREATE SEQUENCE a.s_calls;
 
 statement ok
@@ -270,16 +273,16 @@ statement ok
 SET schema = 'a';
 
 statement ok
-CREATE MACRO main.s_destroy(h) AS TABLE SELECT nextval('s_calls') AS n;
+CREATE MACRO d.s_destroy(h) AS TABLE SELECT nextval('s_calls') AS n;
 
 statement ok
-CALL register_external_resource('t@sc', 'rs', MAP {'id': 's1'}, deleter_function := 's_destroy');
+CALL register_external_resource('t@sc', 'rs', MAP {'id': 's1'}, deleter_function := 'd.s_destroy');
 
 statement ok
 SET schema = 'b';
 
 statement error
-CALL register_external_resource('t@sc', 'rs', MAP {'id': 's1'}, deleter_function := 's_destroy');
+CALL register_external_resource('t@sc', 'rs', MAP {'id': 's1'}, deleter_function := 'd.s_destroy');
 ----
 <REGEX>:.*already registered.*its teardown runs under search path.*this registration's would run under.*A record cannot be changed in place.*
 

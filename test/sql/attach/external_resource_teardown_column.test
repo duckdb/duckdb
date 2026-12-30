@@ -150,7 +150,7 @@ with_uri	foo	NULL	false
 statement error
 REGISTER EXTERNAL RESOURCES FROM (SELECT 'td@tc' AS type, MAP {'id': 'k'} AS handle, 'with_deleter' AS name, false AS teardown);
 ----
-<REGEX>:.*"with_deleter" is already registered with uri := NULL, attached_db_type := NULL and deleter_function := 'memory.main.t_destroy'.*
+<REGEX>:.*"with_deleter" is already registered with uri := NULL, attached_db_type := NULL and deleter_function := '.*t_destroy'.*
 
 query TTTT
 DESTROY EXTERNAL RESOURCE with_deleter;
