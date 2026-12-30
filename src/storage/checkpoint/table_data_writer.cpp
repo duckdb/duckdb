@@ -33,6 +33,7 @@ TableDataWriter::TableDataWriter(TableCatalogEntry &table_p, Context &context_p)
 		require_legacy_start_row = true;
 	}
 	can_persist_rowid_gaps = storage_compatibility.CanPersistRowIdGaps();
+	can_persist_trailing_rowid_gaps = storage_compatibility.CanPersistTrailingRowIdGaps();
 }
 
 TableDataWriter::~TableDataWriter() {
@@ -203,6 +204,8 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 		}
 	}
 
+	// rows appended since the table was snapshotted keep their row ids
+	next_row_id = MaxValue<idx_t>(next_row_id, min_next_row_id);
 	D_ASSERT(next_row_id >= total_rows);
 	// Now begin the metadata as a unit
 	// Pointer to the table itself goes to the metadata stream.

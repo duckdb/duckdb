@@ -75,6 +75,8 @@ struct CollectionCheckpointSnapshot {
 	idx_t segment_count = 0;
 	//! The row group count recorded by the first append that saw this checkpoint, if any
 	optional_idx row_group_count;
+	//! The row id the first append after the checkpointed row groups gets
+	idx_t next_row_id = 0;
 };
 
 //! The rewritten row groups, installed by InstallCheckpoint
@@ -104,7 +106,7 @@ public:
 
 	void Initialize(PersistentCollectionData &data);
 	void Initialize(PersistentTableData &data);
-	void InitializeEmpty();
+	void InitializeEmpty(idx_t next_row_id = 0);
 	void FinalizeCheckpoint(MetaBlockPointer pointer, const vector<MetaBlockPointer> &existing_pointers);
 
 	bool IsEmpty() const;

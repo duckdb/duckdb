@@ -49,6 +49,8 @@ public:
 	IndexStorageInfo ExtractIndexStorageInfo(const Identifier &name);
 	bool AppendRequiresNewRowGroup(RowGroupCollection &collection, optional_idx checkpoint_id);
 	optional_idx CheckpointRowGroupCount(const CheckpointOptions &options) const;
+	//! The checkpoint installed its row groups, which can be fewer than it started with
+	void SetCheckpointRowGroupCount(idx_t row_group_count);
 	void VerifyIndexBuffers() const;
 
 	Identifier GetSchemaName();

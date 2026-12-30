@@ -154,30 +154,33 @@ Cannot CHECKPOINT
 statement ok con1
 ROLLBACK
 
-# an open transaction with CREATE TABLE AS keeps a checkpoint from vacuuming, as an insert does
+# before v2.1.0 an open transaction with CREATE TABLE AS keeps a checkpoint from vacuuming, as an insert does
+statement ok
+ATTACH '{TEST_DIR}/create_table_checkpoint_lock_v2_0.db' AS old (STORAGE_VERSION 'v2.0.0')
+
 statement ok
 SET max_vacuum_tasks=99
 
 statement ok
-CREATE TABLE vacuumed AS SELECT i FROM range(1000000) t(i)
+CREATE TABLE old.vacuumed AS SELECT i FROM range(1000000) t(i)
 
 statement ok
-CHECKPOINT
+CHECKPOINT old
 
 statement ok
-DELETE FROM vacuumed WHERE i % 2 = 0
+DELETE FROM old.vacuumed WHERE i % 2 = 0
 
 statement ok con1
 BEGIN TRANSACTION
 
 statement ok con1
-CREATE TABLE ctas_during_vacuum AS SELECT i FROM vacuumed WHERE i < 1000
+CREATE TABLE old.ctas_during_vacuum AS SELECT i FROM old.vacuumed WHERE i < 1000
 
 statement ok
-CHECKPOINT
+CHECKPOINT old
 
 query I
-SELECT COUNT(DISTINCT row_group_id) > 6 FROM pragma_storage_info('vacuumed')
+SELECT COUNT(DISTINCT row_group_id) > 6 FROM pragma_storage_info('old.vacuumed')
 ----
 true
 
@@ -185,14 +188,14 @@ statement ok con1
 COMMIT
 
 statement ok
-CHECKPOINT
+CHECKPOINT old
 
 query I
-SELECT COUNT(DISTINCT row_group_id) <= 6 FROM pragma_storage_info('vacuumed')
+SELECT COUNT(DISTINCT row_group_id) <= 6 FROM pragma_storage_info('old.vacuumed')
 ----
 true
 
 query II
-SELECT COUNT(*), SUM(i) FROM ctas_during_vacuum
+SELECT COUNT(*), SUM(i) FROM old.ctas_during_vacuum
 ----
 500	250000

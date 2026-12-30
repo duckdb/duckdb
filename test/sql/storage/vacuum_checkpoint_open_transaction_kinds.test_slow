@@ -1,0 +1,68 @@
+# name: test/sql/storage/vacuum_checkpoint_open_transaction_kinds.test_slow
+# description: An open insert with vacuum_rebuild_indexes and an open delete keep a checkpoint from vacuuming
+# group: [storage]
+
+require skip_reload
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+ATTACH '{TEST_DIR}/kinds_rebuild.db' AS rebuild (STORAGE_VERSION 'v2.1.0', vacuum_rebuild_indexes 1)
+
+statement ok
+ATTACH '{TEST_DIR}/kinds_delete.db' AS del (STORAGE_VERSION 'v2.1.0', vacuum_rebuild_indexes 0)
+
+statement ok
+ATTACH '{TEST_DIR}/kinds_insert.db' AS ins (STORAGE_VERSION 'v2.1.0', vacuum_rebuild_indexes 0)
+
+foreach db rebuild del ins
+
+statement ok
+CREATE TABLE {db}.t (i INTEGER PRIMARY KEY)
+
+statement ok
+INSERT INTO {db}.t SELECT range FROM range(400000)
+
+statement ok
+CHECKPOINT {db}
+
+statement ok
+DELETE FROM {db}.t WHERE i >= 245760 OR i % 2 = 0
+
+endloop
+
+statement ok con_rebuild
+BEGIN
+
+statement ok con_rebuild
+INSERT INTO rebuild.t VALUES (-1)
+
+statement ok con_del
+BEGIN
+
+statement ok con_del
+DELETE FROM del.t WHERE i = 1
+
+statement ok con_ins
+BEGIN
+
+statement ok con_ins
+INSERT INTO ins.t VALUES (-1)
+
+foreach db rebuild del ins
+
+statement ok
+CHECKPOINT {db}
+
+endloop
+
+# only the open insert without vacuum_rebuild_indexes lets the checkpoint merge the four row groups
+query II rowsort
+SELECT 'rebuild', COUNT(DISTINCT row_group_id) FROM pragma_storage_info('rebuild.t')
+UNION ALL SELECT 'del', COUNT(DISTINCT row_group_id) FROM pragma_storage_info('del.t')
+UNION ALL SELECT 'ins', COUNT(DISTINCT row_group_id) FROM pragma_storage_info('ins.t')
+----
+del	4
+ins	1
+rebuild	4

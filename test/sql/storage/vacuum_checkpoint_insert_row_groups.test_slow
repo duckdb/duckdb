@@ -1,0 +1,106 @@
+# name: test/sql/storage/vacuum_checkpoint_insert_row_groups.test_slow
+# description: Inserts that commit while a vacuuming checkpoint is still running, after it replaced the row groups of their table
+# group: [storage]
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+# a checkpoint of an in-memory database replaces the row groups of one table before it works on the next one
+statement ok
+ATTACH ':memory:' AS db
+
+statement ok
+CREATE TABLE db.a (i INTEGER, s VARCHAR);
+
+statement ok
+CREATE TABLE db.b (i INTEGER, s VARCHAR);
+
+# four row groups each
+statement ok
+INSERT INTO db.a SELECT i, 'base' FROM range(400000) t(i);
+
+statement ok
+INSERT INTO db.b SELECT i, 'base' FROM range(400000) t(i);
+
+statement ok
+CHECKPOINT db
+
+# the last two row groups are deleted completely, the first two keep half of their rows
+statement ok
+DELETE FROM db.a WHERE i >= 245760 OR i % 2 = 0
+
+statement ok
+DELETE FROM db.b WHERE i >= 245760 OR i % 2 = 0
+
+# after it vacuumed the row groups of a table, the checkpoint sleeps for four seconds before it replaces them
+statement ok
+SET debug_checkpoint_scan_sleep_ms=4000
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CHECKPOINT db
+
+sleep 1000 millisecond
+
+# the checkpoint sleeps before it replaces the row groups of the first table: these rows start a row group behind them
+onlyif threadid=1
+statement ok
+INSERT INTO db.a VALUES (0, 'early')
+
+onlyif threadid=1
+statement ok
+INSERT INTO db.b VALUES (0, 'early')
+
+sleep 5000 millisecond
+
+# the checkpoint has replaced the row groups of the first table and sleeps before it replaces those of the second
+loop i 0 20
+
+onlyif threadid=1
+statement ok
+INSERT INTO db.a VALUES (-1 - {i}, 'new')
+
+onlyif threadid=1
+statement ok
+INSERT INTO db.b VALUES (-1 - {i}, 'new')
+
+endloop
+
+endloop
+
+statement ok
+SET debug_checkpoint_scan_sleep_ms=0
+
+query II
+SELECT COUNT(*), SUM(i) FROM db.a
+----
+122901	15099494190
+
+query II
+SELECT COUNT(*), SUM(i) FROM db.b
+----
+122901	15099494190
+
+# the merged row group of a table is followed by the rows inserted before its row groups were replaced, and by at
+# most one more row group for the rows inserted afterwards while the checkpoint was still running
+foreach tbl a b
+
+query II
+SELECT count(*) <= 3, sum(c) FROM (SELECT row_group_id, max(count) AS c FROM pragma_storage_info('db.{tbl}') GROUP BY ALL)
+----
+true	122901
+
+query I
+SELECT max(count) FROM pragma_storage_info('db.{tbl}') WHERE row_group_id = 0
+----
+122880
+
+# the inserted rows keep the row ids they got behind the row groups the checkpoint dropped
+query II
+SELECT count(*), count(*) FILTER (rowid = 400000 - i) FROM db.{tbl} WHERE s <> 'base'
+----
+21	21
+
+endloop

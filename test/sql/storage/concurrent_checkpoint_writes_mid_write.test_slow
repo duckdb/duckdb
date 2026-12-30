@@ -52,7 +52,7 @@ SET debug_checkpoint_scan_sleep_ms=8000
 concurrentloop threadid 0 5
 
 # thread 4 is a reader that needs the state from before the insert below, so that this is a concurrent checkpoint (a
-# full checkpoint holds the vacuum lock and blocks every writer)
+# full checkpoint holds the vacuum lock and blocks the delete)
 onlyif threadid=4
 statement ok
 BEGIN TRANSACTION

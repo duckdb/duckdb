@@ -25,7 +25,7 @@ DatabaseModificationType CreateInfo::GetModifications() const {
 		if (HasIndexConstraint(table_info)) {
 			return DatabaseModificationType::CREATE_CATALOG_ENTRY;
 		}
-		// no checkpoint lock, but like INSERT ... SELECT, CREATE TABLE AS keeps checkpoints from vacuuming meanwhile
+		// no checkpoint lock: CREATE TABLE AS writes its rows like INSERT ... SELECT
 		if (table_info.query) {
 			return DatabaseModificationType::INSERT_DATA;
 		}
