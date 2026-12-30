@@ -6,6 +6,7 @@
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/types/value_map.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "core_functions/scalar/map_functions.hpp"
 
@@ -58,6 +59,8 @@ void MapConcatFunction(DataChunk &args, ExpressionState &state, Vector &result) 
 		// so we cant start the next row before we have finished the one before it
 		vector<MapKeyIndexPair> index_to_map;
 		vector<Value> keys_list;
+		// The position of each key in keys_list
+		value_map_t<idx_t> key_positions;
 		bool all_null = true;
 		for (idx_t map_idx = 0; map_idx < map_count; map_idx++) {
 			if (args.data[map_idx].GetType().id() == LogicalTypeId::SQLNULL) {
@@ -78,15 +81,14 @@ void MapConcatFunction(DataChunk &args, ExpressionState &state, Vector &result) 
 			for (idx_t list_idx = 0; list_idx < entry.length; list_idx++) {
 				auto key_index = entry.offset + list_idx;
 				auto key = keys.GetValue(key_index);
-				auto entry = std::find(keys_list.begin(), keys_list.end(), key);
-				if (entry == keys_list.end()) {
+				auto inserted = key_positions.emplace(key, keys_list.size());
+				if (inserted.second) {
 					// Result list does not contain this value yet
-					keys_list.push_back(key);
+					keys_list.push_back(std::move(key));
 					index_to_map.emplace_back(map_idx, key_index);
 				} else {
 					// Result list already contains this, update where to find the value at
-					auto distance = std::distance(keys_list.begin(), entry);
-					auto &mapping = *(index_to_map.begin() + distance);
+					auto &mapping = index_to_map[inserted.first->second];
 					mapping.key_index = key_index;
 					mapping.map_index = map_idx;
 				}
