@@ -64,7 +64,13 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 	}
 	result.InternalAddRow();
 	result.last_position = cur_position;
-	if (!result.states.EmptyLastValue()) {
+	bool empty_last_value = result.states.EmptyLastValue();
+	if (result.state_machine.options.columns_set) {
+		// A comment line does not tell how the rows end, and the file can end behind the last delimiter
+		empty_last_value =
+		    empty_last_value || result.cur_line_starts_as_comment || result.states.IsState(CSVState::DELIMITER);
+	}
+	if (!empty_last_value) {
 		idx_t col_count_idx = result.result_position;
 		for (idx_t i = 0; i < result.result_position + 1; i++) {
 			if (!result.column_counts[col_count_idx].last_value_always_empty) {

@@ -338,7 +338,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		// Not acceptable
 		return;
 	}
-	idx_t header_idx = 0;
+	idx_t header_idx = first_row;
 	for (idx_t row = 0; row < sniffed_column_counts.result_position; row++) {
 		if (!sniffed_column_counts[row].is_comment &&
 		    set_columns.IsCandidateUnacceptable(sniffed_column_counts[row].number_of_columns,
@@ -451,11 +451,14 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	    set_columns.IsSet() && !successful_candidates.empty() &&
 	    successful_candidates.front()->GetStateMachine().state_machine_options.comment != '\0';
 
+	// A single line next to guessed comments does not tell that all rows end with a delimiter
+	const bool single_line = comment_rows > 0 && !comment_set_by_user && consistent_rows == 1;
+
 	// For our columns to match, we either don't have them manually set, or they match in value with the sniffed value
-	const bool columns_match_set =
-	    num_cols == set_columns.Size() ||
-	    (num_cols == set_columns.Size() + 1 && sniffed_column_counts[first_row].last_value_always_empty) ||
-	    !set_columns.IsSet();
+	const bool columns_match_set = num_cols == set_columns.Size() ||
+	                               (num_cols == set_columns.Size() + 1 && !single_line &&
+	                                sniffed_column_counts[first_row].last_value_always_empty) ||
+	                               !set_columns.IsSet();
 
 	max_columns_found_error = num_cols > max_columns_found_error ? num_cols : max_columns_found_error;
 

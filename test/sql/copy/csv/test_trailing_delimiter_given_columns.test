@@ -67,3 +67,59 @@ query III
 SELECT count(*), min(a), max(a) FROM read_csv('{TEST_DIR}/trailing_header.csv', columns = {'a': 'INTEGER', 'b': 'INTEGER'});
 ----
 2999	1	2999
+
+# a comment between or behind the rows does not tell how the rows end
+foreach lines '1|2|','#_note','3|4|' '1|2|','3|4|','#_note' '#_note','a|b','1|2|','3|4|' 'a|b','1|2|','#_note','#_note','3|4|'
+
+statement ok
+COPY (SELECT unnest([{lines}])) TO '{TEST_DIR}/trailing_comment.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+query II
+FROM read_csv('{TEST_DIR}/trailing_comment.csv', columns = {'a': 'INTEGER', 'b': 'INTEGER'}, comment = '#');
+----
+1	2
+3	4
+
+query II
+FROM read_csv('{TEST_DIR}/trailing_comment.csv', columns = {'a': 'INTEGER', 'b': 'INTEGER'});
+----
+1	2
+3	4
+
+endloop
+
+statement ok
+COPY (SELECT unnest(['x,', '# note', 'y,'])) TO '{TEST_DIR}/trailing_comment_text.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+query I
+FROM read_csv('{TEST_DIR}/trailing_comment_text.csv', header = false, columns = {'name': 'VARCHAR'}, comment = '#');
+----
+x
+y
+
+# only the header has the delimiter, and all rows start with the character of a comment
+statement ok
+COPY (SELECT unnest(['a|b|', '#1|2', '#3|4'])) TO '{TEST_DIR}/trailing_only_header.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+foreach options header=true ignore_errors=true null_padding=true
+
+statement error
+FROM read_csv('{TEST_DIR}/trailing_only_header.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, {options});
+----
+Error when sniffing file
+
+endloop
+
+# the file ends behind the delimiter of a quoted value
+statement ok
+COPY (SELECT '# note\x0Aa|b\x0A1|"x|y"|\x0A2|"z"|'::BLOB) TO '{TEST_DIR}/trailing_quoted_end.csv' (FORMAT BLOB);
+
+foreach options comment='#' comment='#',ignore_errors=true
+
+query II
+FROM read_csv('{TEST_DIR}/trailing_quoted_end.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, {options});
+----
+1	x|y
+2	z
+
+endloop
