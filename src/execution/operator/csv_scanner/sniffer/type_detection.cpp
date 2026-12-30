@@ -482,6 +482,12 @@ bool CSVSniffer::ReadsCommentedLines(ColumnCountScanner &candidate, const char c
 		if (FlatVector::IsNull(lines.data[0], row_idx) || !StartsWithComment(first_values[row_idx], comment)) {
 			continue;
 		}
+		bool first_char_nl = false;
+		const auto &position = result->line_positions_per_row[row_idx];
+		if (!StartsWithComment(position.ReconstructCurrentLine(first_char_nl, result->buffer_handles, true), comment)) {
+			// a quoted value starts no comment
+			continue;
+		}
 		if (!HasSetTypes(lines, row_idx)) {
 			found_comment = true;
 		} else if (!FlatVector::IsNull(last_column, row_idx)) {

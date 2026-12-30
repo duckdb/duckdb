@@ -198,3 +198,26 @@ FROM read_csv('{TEST_DIR}/guessed_comment_open_quote.csv', header = false, colum
 ----
 1	pen
 3	pad
+
+# a quoted value that starts with the character is no comment
+foreach note '#_note' '#_a,b'
+
+statement ok
+COPY (SELECT unnest(['name,amount', '"pen",1', '"#ink",2', {note}, '"cup",3'])) TO '{TEST_DIR}/guessed_comment_quoted.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_quoted.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'});
+----
+pen	1
+#ink	2
+cup	3
+
+endloop
+
+statement ok
+COPY (SELECT unnest(['name,amount', '"pen",1', '"#ink",2', '# a,b', '#cup,3'])) TO '{TEST_DIR}/guessed_comment_quoted.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_quoted.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'});
+----
+Could not convert string "b" to 'INTEGER'
