@@ -143,7 +143,7 @@ struct BitXorFun {
 struct BitstringAggFun {
 	static constexpr const char *Name = "bitstring_agg";
 	static constexpr const char *Parameters = "arg\001arg,min,max";
-	static constexpr const char *Description = "Returns a bitstring with a bit for each value from the minimum to the maximum of `arg`, set for the values that occur.\001Returns a bitstring with a bit for each value from `min` to `max`, set for the values of `arg` that occur.";
+	static constexpr const char *Description = "Returns a bitstring with a bit for each value between the bounds in the column statistics of `arg`, set for the values that occur. Raises an error if there are no such statistics.\001Returns a bitstring with a bit for each value from `min` to `max`, set for the values of `arg` that occur.";
 	static constexpr const char *Example = "bitstring_agg(n_regionkey)\001bitstring_agg(n_regionkey, 0, 9)";
 	static constexpr const char *Categories = "\001";
 

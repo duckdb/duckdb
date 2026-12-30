@@ -19,7 +19,7 @@ namespace duckdb {
 struct HistogramFun {
 	static constexpr const char *Name = "histogram";
 	static constexpr const char *Parameters = "arg\001arg,bins";
-	static constexpr const char *Description = "Returns a MAP with each distinct value of `arg` and the number of times it occurs.\001Returns a MAP with the number of values of `arg` per bin: each value is counted in the first of the `bins` it does not exceed; values above the last bin are counted under the maximum value of their type.";
+	static constexpr const char *Description = "Returns a MAP with each distinct value of `arg` and the number of times it occurs.\001Returns a MAP with the number of values of `arg` per bin: each value is counted in the smallest of the `bins` it does not exceed; values above every bin are counted in an extra bin if the type has one (see `is_histogram_other_bin`).";
 	static constexpr const char *Example = "histogram(l_shipmode)\001histogram(p_size, [10, 20, 30, 40])";
 	static constexpr const char *Categories = "\001";
 
