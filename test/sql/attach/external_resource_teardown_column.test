@@ -152,6 +152,20 @@ REGISTER EXTERNAL RESOURCES FROM (SELECT 'td@tc' AS type, MAP {'id': 'k'} AS han
 ----
 <REGEX>:.*"with_deleter" is already registered with uri := NULL, attached_db_type := NULL and deleter_function := '.*t_destroy'.*
 
+# Registration is all rows or none: a mid-batch row with such a conflict leaves the other rows unregistered.
+statement error
+REGISTER EXTERNAL RESOURCES FROM (VALUES
+    ('td@tc', MAP {'id': 'x1'}, 'before_conflict', NULL),
+    ('td@tc', MAP {'id': 'k'}, 'with_deleter', false),
+    ('td@tc', MAP {'id': 'x2'}, 'after_conflict', NULL)) t(type, handle, name, teardown);
+----
+<REGEX>:.*"with_deleter" is already registered.*Nothing was registered.*
+
+query I
+SELECT count(*) FROM duckdb_external_resources() WHERE name IN ('before_conflict', 'after_conflict');
+----
+0
+
 query TTTT
 DESTROY EXTERNAL RESOURCE with_deleter;
 ----
@@ -166,3 +180,42 @@ query TTTT
 DESTROY EXTERNAL RESOURCE with_db_type;
 ----
 deregistered	with_db_type	td@tc	{id=j}
+
+# A refused row in the middle of a batch registers none of it: the records stay as the batch found them.
+statement ok
+CREATE MACRO s_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+CALL register_external_resource_type('s@tc', kind := 'catalog', create_function := 'noop_create', destroy_function := 's_destroy');
+
+statement ok
+REGISTER EXTERNAL RESOURCE 's@tc' AS two FROM MAP {'id': '2'};
+
+statement error
+REGISTER EXTERNAL RESOURCES FROM (VALUES
+    ('s@tc', MAP {'id': '1'}, 'one', false),
+    ('s@tc', MAP {'id': '2'}, 'two', false),
+    ('s@tc', MAP {'id': '3'}, 'three', false)) t(type, handle, name, teardown);
+----
+<REGEX>:.*external resource "two" is already registered by REGISTER.*Nothing was registered.*
+
+query TT
+SELECT name, teardown FROM duckdb_external_resources() WHERE type = 's@tc';
+----
+two	true
+
+# A corrected retry picks up where the batch left off: the records it found are unchanged.
+query TTTT rowsort
+REGISTER EXTERNAL RESOURCES FROM (VALUES
+    ('s@tc', MAP {'id': '1'}, 'one', false),
+    ('s@tc', MAP {'id': '3'}, 'three', false)) t(type, handle, name, teardown);
+----
+registered	one	s@tc	{id=1}
+registered	three	s@tc	{id=3}
+
+query TT rowsort
+SELECT name, teardown FROM duckdb_external_resources() WHERE type = 's@tc';
+----
+one	false
+three	false
+two	true

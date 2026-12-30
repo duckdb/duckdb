@@ -1,6 +1,7 @@
 #include "duckdb/execution/operator/helper/physical_external_resource.hpp"
 
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/operator/helper/launch_external_resource.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -20,34 +21,28 @@ static constexpr const char *STATUS_DEREGISTERED = "deregistered";
 
 //! REGISTER records (name, type, handle) and nothing else: no type lookup, no status call, no autoload. The
 //! type is resolved, and the handle checked, when the registration is used (ATTACH / CONNECT / DESTROY), so a
-//! registration works before the providing extension is available. An identical record is a no-op. The
-//! handle is normalized in place, so the caller echoes what was recorded. A `teardown` of false records the
-//! resource without a deleter, as the listing it was saved from said; any other value defers to the type.
+//! registration works before the providing extension is available. A `teardown` of false records the resource
+//! without a deleter, as the listing it was saved from said; any other value defers to the type. The handle is
+//! the normalized one, so the caller echoes what gets recorded.
+static ExternalResource RegisteredResource(string name, string type, const Value &normalized_handle,
+                                           const Value &teardown) {
+	ExternalResource resource;
+	resource.name = std::move(name);
+	resource.type = std::move(type);
+	resource.handle = normalized_handle;
+	resource.deleter_payload = normalized_handle;
+	resource.lazy = teardown.IsNull() || BooleanValue::Get(teardown);
+	return resource;
+}
+
+//! Record the single REGISTER form's row. An identical (or covered, see RecordAll) record is a no-op.
 static const char *RecordExternalResource(ClientContext &client, const string &name, const string &type, Value &handle,
                                           const Value &teardown) {
 	handle = ExternalResourcesManager::NormalizeHandle(handle);
-	auto &manager = ExternalResourcesManager::Get(client);
-	ExternalResource resource;
-	resource.name = name;
-	resource.type = type;
-	resource.handle = handle;
-	resource.deleter_payload = handle;
-	bool no_teardown = !teardown.IsNull() && !BooleanValue::Get(teardown);
-	resource.lazy = !no_teardown;
-	if (no_teardown) {
-		// A record that already has no teardown covers this row whichever way it got there: a listing shows
-		// teardown = false both for a record registered without a deleter (with or without a uri) and for a
-		// lazy record whose type derives none, so the listing re-registers as the no-op it is everywhere
-		// else, and the record keeps the metadata the listing does not carry.
-		auto existing = manager.Find(name, type, handle);
-		if (existing) {
-			auto effective = TeardownValue(client, *existing);
-			if (!effective.IsNull() && !BooleanValue::Get(effective)) {
-				return STATUS_PRE_EXISTING;
-			}
-		}
-	}
-	return manager.Record(std::move(resource)) ? STATUS_REGISTERED : STATUS_PRE_EXISTING;
+	vector<ExternalResource> rows;
+	rows.push_back(RegisteredResource(name, type, handle, teardown));
+	auto recorded = ExternalResourcesManager::Get(client).RecordAll(client, std::move(rows));
+	return recorded[0] ? STATUS_REGISTERED : STATUS_PRE_EXISTING;
 }
 
 //! Provision it (CREATE), then record it under its name.
@@ -162,8 +157,9 @@ unique_ptr<GlobalSourceState> PhysicalExternalResource::GetGlobalSourceState(Cli
 	return make_uniq<RegisterExternalResourcesSourceState>();
 }
 
-//! Register the rows: every row is checked before any is recorded, so a malformed row registers nothing. Then
-//! each row is recorded (an identical record is left in place) and returned with what happened to it.
+//! Register the rows, all or none: every row is checked before any is recorded, so a malformed row registers
+//! nothing, and the records are replaced in one step (RecordAll), so a refused row registers nothing either.
+//! Each row is returned with what happened to it (an identical record is left in place).
 static void RegisterExternalResourcesFromRows(ClientContext &client, ColumnDataCollection &rows,
                                               ColumnDataCollection &result) {
 	D_ASSERT(rows.ColumnCount() == 4);
@@ -177,6 +173,7 @@ static void RegisterExternalResourcesFromRows(ClientContext &client, ColumnDataC
 	ColumnDataScanState scan;
 	rows.InitializeScan(scan);
 	idx_t row_number = 0;
+	vector<ExternalResource> resources;
 	while (rows.Scan(scan, chunk)) {
 		for (idx_t i = 0; i < chunk.size(); i++) {
 			row_number++;
@@ -197,28 +194,37 @@ static void RegisterExternalResourcesFromRows(ClientContext &client, ColumnDataC
 				    "REGISTER EXTERNAL RESOURCES: row %llu (%s) has no name. Nothing was registered", row_number,
 				    describe(StringValue::Get(type), handle));
 			}
+			auto teardown = chunk.GetValue(teardown_column, i);
+			resources.push_back(RegisteredResource(StringValue::Get(name), StringValue::Get(type),
+			                                       ExternalResourcesManager::NormalizeHandle(handle), teardown));
 		}
+	}
+
+	vector<bool> recorded;
+	try {
+		recorded = ExternalResourcesManager::Get(client).RecordAll(client, resources);
+	} catch (std::exception &ex) {
+		throw InvalidInputException("%s. Nothing was registered", ErrorData(ex).RawMessage());
 	}
 
 	DataChunk output;
 	output.Initialize(Allocator::Get(client), result.Types());
-	rows.InitializeScan(scan);
-	while (rows.Scan(scan, chunk)) {
-		for (idx_t i = 0; i < chunk.size(); i++) {
-			auto name = chunk.GetValue(name_column, i);
-			auto type = chunk.GetValue(type_column, i);
-			auto handle = chunk.GetValue(handle_column, i);
-			auto teardown = chunk.GetValue(teardown_column, i);
-			auto recorded =
-			    RecordExternalResource(client, StringValue::Get(name), StringValue::Get(type), handle, teardown);
-			output.data[0].Append(Value(recorded));
-			output.data[1].Append(name);
-			output.data[2].Append(type);
-			output.data[3].Append(handle);
+	idx_t emitted = 0;
+	for (idx_t row = 0; row < resources.size(); row++) {
+		output.data[0].Append(Value(recorded[row] ? STATUS_REGISTERED : STATUS_PRE_EXISTING));
+		output.data[1].Append(Value(resources[row].name));
+		output.data[2].Append(Value(resources[row].type));
+		output.data[3].Append(resources[row].handle);
+		if (++emitted == STANDARD_VECTOR_SIZE) {
+			output.CheckCardinality(emitted);
+			result.Append(output);
+			output.Reset();
+			emitted = 0;
 		}
-		output.CheckCardinality(chunk.size());
+	}
+	if (emitted > 0) {
+		output.CheckCardinality(emitted);
 		result.Append(output);
-		output.Reset();
 	}
 }
 

@@ -131,6 +131,11 @@ public:
 	//! different metadata (uri, attached_db_type, deleter_function) throws - a record cannot be changed in
 	//! place - except for a lazy record, which carries no metadata and defers to what is stored.
 	bool Record(ExternalResource instance);
+	//! Record the REGISTER statement's rows - (name, type, handle) plus lazy-ness, no other metadata - all or
+	//! none: the batch is checked and recorded on a copy under one lock, so a row Record() refuses leaves no
+	//! earlier row behind. Returns per row what Record() returns, except that a non-lazy row (teardown = false)
+	//! an existing record without a teardown already covers reads as a no-op rather than a metadata change.
+	vector<bool> RecordAll(ClientContext &context, vector<ExternalResource> resources);
 	//! Remove the single record matching the selector: the name, narrowed by the type (when non-empty) and the
 	//! handle (when non-NULL). Returns it if exactly one matches, nullptr if none; throws if several match,
 	//! listing the deregister call for each.

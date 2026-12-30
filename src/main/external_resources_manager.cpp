@@ -240,15 +240,20 @@ ExternalResourcesManager &ExternalResourcesManager::Get(ClientContext &context) 
 	return ExternalResourcesManager::Get(*context.db);
 }
 
-void ExternalResourcesManager::Add(ExternalResource instance) {
+//! Shared by every way in: the instance validated and its handles normalized.
+static void PrepareRecord(ExternalResource &instance) {
 	if (instance.name.empty()) {
 		throw InvalidInputException("an external resource instance must have a name");
 	}
 	if (instance.type.empty()) {
 		throw InvalidInputException("external resource \"%s\": a type is required", instance.name);
 	}
-	instance.handle = NormalizeHandle(instance.handle);
-	instance.deleter_payload = NormalizeHandle(instance.deleter_payload);
+	instance.handle = ExternalResourcesManager::NormalizeHandle(instance.handle);
+	instance.deleter_payload = ExternalResourcesManager::NormalizeHandle(instance.deleter_payload);
+}
+
+void ExternalResourcesManager::Add(ExternalResource instance) {
+	PrepareRecord(instance);
 	lock_guard<mutex> guard(lock);
 	for (auto &existing : instances) {
 		if (existing.name == instance.name) {
@@ -278,16 +283,8 @@ static string DeregisterCall(const ExternalResource &record) {
 	                          record.handle.ToSQLString());
 }
 
-bool ExternalResourcesManager::Record(ExternalResource instance) {
-	if (instance.name.empty()) {
-		throw InvalidInputException("an external resource instance must have a name");
-	}
-	if (instance.type.empty()) {
-		throw InvalidInputException("external resource \"%s\": a type is required", instance.name);
-	}
-	instance.handle = NormalizeHandle(instance.handle);
-	instance.deleter_payload = NormalizeHandle(instance.deleter_payload);
-	lock_guard<mutex> guard(lock);
+//! Record() on a vector of records: the caller holds the lock, or owns the vector.
+static bool RecordInstance(vector<ExternalResource> &instances, ExternalResource instance) {
 	for (auto &existing : instances) {
 		if (!SameRecord(existing, instance)) {
 			continue;
@@ -334,6 +331,12 @@ bool ExternalResourcesManager::Record(ExternalResource instance) {
 	return true;
 }
 
+bool ExternalResourcesManager::Record(ExternalResource instance) {
+	PrepareRecord(instance);
+	lock_guard<mutex> guard(lock);
+	return RecordInstance(instances, std::move(instance));
+}
+
 //! Whether the record matches the selector: the name, and when given, the type and the handle.
 static bool MatchesSelector(const ExternalResource &record, const string &name, const string &type,
                             const Value &handle) {
@@ -374,6 +377,37 @@ static int64_t FindUnique(const vector<ExternalResource> &instances, const strin
 		                            name, candidates.size(), StringUtil::Join(candidates, "; "));
 	}
 	return found;
+}
+
+vector<bool> ExternalResourcesManager::RecordAll(ClientContext &context, vector<ExternalResource> resources) {
+	for (auto &resource : resources) {
+		PrepareRecord(resource);
+	}
+	lock_guard<mutex> guard(lock);
+	// Checked and recorded on a copy, replacing the records only once every row passed: a refused row then
+	// leaves no earlier row behind, and a corrected retry starts from the state the batch found.
+	auto updated = instances;
+	vector<bool> recorded;
+	recorded.reserve(resources.size());
+	for (auto &resource : resources) {
+		if (!resource.lazy) {
+			// A row with teardown = false: a record that already has no teardown covers it whichever way it
+			// got there - a listing shows teardown = false both for a record registered without a deleter
+			// (with or without a uri) and for a lazy record whose type derives none - so the row re-registers
+			// as the no-op it is everywhere else, and the record keeps the metadata the row does not carry.
+			auto index = FindUnique(updated, resource.name, resource.type, resource.handle);
+			if (index >= 0) {
+				auto effective = TeardownValue(context, updated[static_cast<idx_t>(index)]);
+				if (!effective.IsNull() && !BooleanValue::Get(effective)) {
+					recorded.push_back(false);
+					continue;
+				}
+			}
+		}
+		recorded.push_back(RecordInstance(updated, std::move(resource)));
+	}
+	instances = std::move(updated);
+	return recorded;
 }
 
 unique_ptr<ExternalResource> ExternalResourcesManager::Remove(const string &name, const string &type,
