@@ -105,10 +105,41 @@ public:
 		return CannotHaveNull();
 	}
 	inline bool CheckAllValid(idx_t count) const {
-		return CountValid(count) == count;
+		if (CannotHaveNull() || count == 0) {
+			return true;
+		}
+		const auto full_entries = count / BITS_PER_VALUE;
+		for (idx_t entry_idx = 0; entry_idx < full_entries; entry_idx++) {
+			if (!AllValid(validity_mask[entry_idx])) {
+				return false;
+			}
+		}
+		const auto ragged = count % BITS_PER_VALUE;
+		if (ragged != 0) {
+			const auto ragged_mask = EntryWithValidBits(ragged);
+			return (validity_mask[full_entries] & ragged_mask) == ragged_mask;
+		}
+		return true;
 	}
 	inline bool CheckAllInvalid(idx_t count) const {
-		return CountValid(count) == 0;
+		if (count == 0) {
+			return true;
+		}
+		if (CannotHaveNull()) {
+			return false;
+		}
+		const auto full_entries = count / BITS_PER_VALUE;
+		for (idx_t entry_idx = 0; entry_idx < full_entries; entry_idx++) {
+			if (!NoneValid(validity_mask[entry_idx])) {
+				return false;
+			}
+		}
+		const auto ragged = count % BITS_PER_VALUE;
+		if (ragged != 0) {
+			const auto ragged_mask = EntryWithValidBits(ragged);
+			return (validity_mask[full_entries] & ragged_mask) == 0;
+		}
+		return true;
 	}
 
 	inline bool CheckAllValid(idx_t to, idx_t from) const {
@@ -124,23 +155,9 @@ public:
 	}
 	//! Drops a mask that marks its whole capacity valid, so that readers take their no-NULL paths
 	inline void ResetIfAllValid() {
-		if (!validity_mask) {
-			return;
+		if (validity_mask && CheckAllValid(capacity)) {
+			Reset(capacity);
 		}
-		const auto full_entries = capacity / BITS_PER_VALUE;
-		for (idx_t entry_idx = 0; entry_idx < full_entries; entry_idx++) {
-			if (!AllValid(validity_mask[entry_idx])) {
-				return;
-			}
-		}
-		const auto ragged = capacity % BITS_PER_VALUE;
-		if (ragged != 0) {
-			const auto ragged_mask = EntryWithValidBits(ragged);
-			if ((validity_mask[full_entries] & ragged_mask) != ragged_mask) {
-				return;
-			}
-		}
-		Reset(capacity);
 	}
 
 	idx_t CountValid(const idx_t count) const {

@@ -5,9 +5,11 @@
 #include "duckdb/common/types/vector_cache.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/fsst_vector.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 
 #include <atomic>
 #include <thread>
@@ -304,5 +306,223 @@ TEST_CASE("DropAllValidMasks drops only masks that mark every row valid", "[vect
 		REQUIRE(dictionary.GetVectorType() == VectorType::DICTIONARY_VECTOR);
 		FlatVector::DropAllValidMasks(dictionary);
 		REQUIRE(has_mask(source));
+	}
+}
+
+TEST_CASE("ValidityMask CheckAllValid and CheckAllInvalid handle word and ragged boundaries", "[vector_buffer]") {
+	SECTION("count == 0") {
+		ValidityMask unallocated(4);
+		REQUIRE(unallocated.CheckAllValid(0));
+		REQUIRE(unallocated.CheckAllInvalid(0));
+
+		ValidityMask allocated(4);
+		allocated.EnsureWritable();
+		REQUIRE(allocated.CheckAllValid(0));
+		REQUIRE(allocated.CheckAllInvalid(0));
+	}
+	SECTION("64-bit ValidityMask across word boundaries") {
+		for (idx_t count : {idx_t(1), idx_t(63), idx_t(64), idx_t(65), idx_t(130)}) {
+			INFO(count);
+			ValidityMask mask(count + 1);
+			REQUIRE(mask.CheckAllValid(count));
+			REQUIRE_FALSE(mask.CheckAllInvalid(count));
+
+			mask.EnsureWritable();
+			// Set a NULL past count to ensure ragged tail checks ignore bits >= count.
+			mask.SetInvalid(count);
+			REQUIRE(mask.CheckAllValid(count));
+			REQUIRE_FALSE(mask.CheckAllInvalid(count));
+
+			for (idx_t pos : {idx_t(0), count / 2, count - 1}) {
+				mask.SetInvalid(pos);
+				REQUIRE_FALSE(mask.CheckAllValid(count));
+				REQUIRE(mask.CheckAllInvalid(count) == (count == 1));
+				mask.SetValid(pos);
+			}
+
+			mask.SetAllInvalid(count);
+			mask.SetValid(count);
+			REQUIRE_FALSE(mask.CheckAllValid(count));
+			REQUIRE(mask.CheckAllInvalid(count));
+
+			for (idx_t pos : {idx_t(0), count / 2, count - 1}) {
+				mask.SetValid(pos);
+				REQUIRE_FALSE(mask.CheckAllInvalid(count));
+				REQUIRE(mask.CheckAllValid(count) == (count == 1));
+				mask.SetInvalid(pos);
+			}
+		}
+		ValidityMask exact_word(ValidityMask::BITS_PER_VALUE);
+		exact_word.EnsureWritable();
+		REQUIRE(exact_word.CheckAllValid(ValidityMask::BITS_PER_VALUE));
+		REQUIRE_FALSE(exact_word.CheckAllInvalid(ValidityMask::BITS_PER_VALUE));
+		exact_word.SetAllInvalid(ValidityMask::BITS_PER_VALUE);
+		REQUIRE_FALSE(exact_word.CheckAllValid(ValidityMask::BITS_PER_VALUE));
+		REQUIRE(exact_word.CheckAllInvalid(ValidityMask::BITS_PER_VALUE));
+	}
+	SECTION("8-bit TemplatedValidityMask across byte boundaries") {
+		for (idx_t count : {idx_t(1), idx_t(7), idx_t(8), idx_t(9), idx_t(15)}) {
+			INFO(count);
+			TemplatedValidityMask<uint8_t> mask(count + 1);
+			REQUIRE(mask.CheckAllValid(count));
+			REQUIRE_FALSE(mask.CheckAllInvalid(count));
+
+			mask.EnsureWritable();
+			mask.SetInvalid(count);
+			REQUIRE(mask.CheckAllValid(count));
+			REQUIRE_FALSE(mask.CheckAllInvalid(count));
+
+			mask.SetInvalid(count - 1);
+			REQUIRE_FALSE(mask.CheckAllValid(count));
+			REQUIRE(mask.CheckAllInvalid(count) == (count == 1));
+
+			mask.SetAllInvalid(count);
+			mask.SetValid(count);
+			REQUIRE(mask.CheckAllInvalid(count));
+			REQUIRE_FALSE(mask.CheckAllValid(count));
+
+			mask.SetValid(count - 1);
+			REQUIRE_FALSE(mask.CheckAllInvalid(count));
+			REQUIRE(mask.CheckAllValid(count) == (count == 1));
+		}
+		TemplatedValidityMask<uint8_t> exact_byte(TemplatedValidityMask<uint8_t>::BITS_PER_VALUE);
+		exact_byte.EnsureWritable();
+		REQUIRE(exact_byte.CheckAllValid(TemplatedValidityMask<uint8_t>::BITS_PER_VALUE));
+		REQUIRE_FALSE(exact_byte.CheckAllInvalid(TemplatedValidityMask<uint8_t>::BITS_PER_VALUE));
+		exact_byte.SetAllInvalid(TemplatedValidityMask<uint8_t>::BITS_PER_VALUE);
+		REQUIRE_FALSE(exact_byte.CheckAllValid(TemplatedValidityMask<uint8_t>::BITS_PER_VALUE));
+		REQUIRE(exact_byte.CheckAllInvalid(TemplatedValidityMask<uint8_t>::BITS_PER_VALUE));
+	}
+}
+
+TEST_CASE("VectorOperations NULL checks across vector types", "[vector_buffer]") {
+	SECTION("empty vectors") {
+		Vector empty_flat(LogicalType::BIGINT, idx_t(4));
+		FlatVector::SetSize(empty_flat, 0);
+		REQUIRE_FALSE(VectorOperations::HasNull(empty_flat));
+		REQUIRE_FALSE(VectorOperations::HasNotNull(empty_flat));
+		REQUIRE(VectorOperations::CountNotNull(empty_flat) == 0);
+
+		Vector empty_no_buffer(LogicalType::BIGINT, data_ptr_t(nullptr), 0);
+		REQUIRE_FALSE(VectorOperations::HasNull(empty_no_buffer));
+		REQUIRE_FALSE(VectorOperations::HasNotNull(empty_no_buffer));
+		REQUIRE(VectorOperations::CountNotNull(empty_no_buffer) == 0);
+
+		Vector empty_null_const(Value(LogicalType::BIGINT), count_t(0));
+		REQUIRE_FALSE(VectorOperations::HasNull(empty_null_const));
+		REQUIRE_FALSE(VectorOperations::HasNotNull(empty_null_const));
+		REQUIRE(VectorOperations::CountNotNull(empty_null_const) == 0);
+	}
+	SECTION("flat vectors") {
+		for (idx_t count : {idx_t(1), idx_t(63), idx_t(64), idx_t(65), idx_t(130)}) {
+			INFO(count);
+			Vector vec(LogicalType::BIGINT, count + 1);
+			FlatVector::SetSize(vec, count);
+			REQUIRE_FALSE(VectorOperations::HasNull(vec));
+			REQUIRE(VectorOperations::HasNotNull(vec));
+			REQUIRE(VectorOperations::CountNotNull(vec) == count);
+
+			auto &validity = FlatVector::ValidityMutable(vec);
+			validity.EnsureWritable();
+			validity.SetInvalid(count);
+			REQUIRE_FALSE(VectorOperations::HasNull(vec));
+			REQUIRE(VectorOperations::HasNotNull(vec));
+			REQUIRE(VectorOperations::CountNotNull(vec) == count);
+
+			validity.SetInvalid(count - 1);
+			REQUIRE(VectorOperations::HasNull(vec));
+			REQUIRE(VectorOperations::HasNotNull(vec) == (count > 1));
+			REQUIRE(VectorOperations::CountNotNull(vec) == count - 1);
+
+			validity.SetAllInvalid(count);
+			validity.SetValid(count);
+			REQUIRE(VectorOperations::HasNull(vec));
+			REQUIRE_FALSE(VectorOperations::HasNotNull(vec));
+			REQUIRE(VectorOperations::CountNotNull(vec) == 0);
+		}
+	}
+	SECTION("constant vectors") {
+		Vector non_null_const(Value::BIGINT(42), count_t(10));
+		REQUIRE_FALSE(VectorOperations::HasNull(non_null_const));
+		REQUIRE(VectorOperations::HasNotNull(non_null_const));
+		REQUIRE(VectorOperations::CountNotNull(non_null_const) == 10);
+
+		Vector null_const(Value(LogicalType::BIGINT), count_t(10));
+		REQUIRE(VectorOperations::HasNull(null_const));
+		REQUIRE_FALSE(VectorOperations::HasNotNull(null_const));
+		REQUIRE(VectorOperations::CountNotNull(null_const) == 0);
+	}
+	SECTION("sequence vectors") {
+		Vector seq(LogicalType::BIGINT);
+		seq.Sequence(10, 2, 100);
+		REQUIRE_FALSE(VectorOperations::HasNull(seq));
+		REQUIRE(VectorOperations::HasNotNull(seq));
+		REQUIRE(VectorOperations::CountNotNull(seq) == 100);
+		REQUIRE(seq.GetVectorType() == VectorType::SEQUENCE_VECTOR);
+	}
+	SECTION("fsst vectors") {
+		Vector fsst(LogicalType::VARCHAR, idx_t(65));
+		buffer_ptr<void> dummy_decoder;
+		FSSTVector::Create(fsst, dummy_decoder, 0, 65);
+		FSSTVector::SetCount(fsst, 65);
+		REQUIRE_FALSE(VectorOperations::HasNull(fsst));
+		REQUIRE(VectorOperations::HasNotNull(fsst));
+		REQUIRE(VectorOperations::CountNotNull(fsst) == 65);
+		REQUIRE(fsst.GetVectorType() == VectorType::FSST_VECTOR);
+
+		FSSTVector::Validity(fsst).SetInvalid(64);
+		REQUIRE(VectorOperations::HasNull(fsst));
+		REQUIRE(VectorOperations::HasNotNull(fsst));
+		REQUIRE(VectorOperations::CountNotNull(fsst) == 64);
+		REQUIRE(fsst.GetVectorType() == VectorType::FSST_VECTOR);
+
+		FSSTVector::Validity(fsst).SetAllInvalid(65);
+		REQUIRE(VectorOperations::HasNull(fsst));
+		REQUIRE_FALSE(VectorOperations::HasNotNull(fsst));
+		REQUIRE(VectorOperations::CountNotNull(fsst) == 0);
+		REQUIRE(fsst.GetVectorType() == VectorType::FSST_VECTOR);
+	}
+	SECTION("dictionary vectors") {
+		Vector all_valid_source(LogicalType::BIGINT, idx_t(3));
+		FlatVector::SetSize(all_valid_source, 3);
+		SelectionVector sel_all_valid(2);
+		sel_all_valid.set_index(0, 0);
+		sel_all_valid.set_index(1, 2);
+		Vector dict_all_valid(all_valid_source, sel_all_valid, 2);
+		REQUIRE(dict_all_valid.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+		REQUIRE_FALSE(VectorOperations::HasNull(dict_all_valid));
+		REQUIRE(VectorOperations::HasNotNull(dict_all_valid));
+		REQUIRE(VectorOperations::CountNotNull(dict_all_valid) == 2);
+
+		Vector source(LogicalType::BIGINT, idx_t(3));
+		FlatVector::SetSize(source, 3);
+		FlatVector::ValidityMutable(source).SetInvalid(1);
+
+		SelectionVector sel_no_null(2);
+		sel_no_null.set_index(0, 0);
+		sel_no_null.set_index(1, 2);
+		Vector dict_no_null(source, sel_no_null, 2);
+		REQUIRE(dict_no_null.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+		REQUIRE_FALSE(VectorOperations::HasNull(dict_no_null));
+		REQUIRE(VectorOperations::HasNotNull(dict_no_null));
+		REQUIRE(VectorOperations::CountNotNull(dict_no_null) == 2);
+
+		SelectionVector sel_mixed(2);
+		sel_mixed.set_index(0, 0);
+		sel_mixed.set_index(1, 1);
+		Vector dict_mixed(source, sel_mixed, 2);
+		REQUIRE(dict_mixed.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+		REQUIRE(VectorOperations::HasNull(dict_mixed));
+		REQUIRE(VectorOperations::HasNotNull(dict_mixed));
+		REQUIRE(VectorOperations::CountNotNull(dict_mixed) == 1);
+
+		SelectionVector sel_all_null(2);
+		sel_all_null.set_index(0, 1);
+		sel_all_null.set_index(1, 1);
+		Vector dict_all_null(source, sel_all_null, 2);
+		REQUIRE(dict_all_null.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+		REQUIRE(VectorOperations::HasNull(dict_all_null));
+		REQUIRE_FALSE(VectorOperations::HasNotNull(dict_all_null));
+		REQUIRE(VectorOperations::CountNotNull(dict_all_null) == 0);
 	}
 }
