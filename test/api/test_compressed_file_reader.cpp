@@ -610,7 +610,7 @@ TEST_CASE("Block executors run replacement callbacks on built-in codecs", "[api]
 	ScalarFunction compress(*native_compress);
 	ScalarFunction decompress(*native_decompress);
 	compress.SetFunctionCallback(replacement);
-	decompress.SetFunctionCallback(replacement);
+	decompress.SetFunctionCallback(ReverseBytes);
 
 	BlockCompressionExecutor compressor(*con.context, compress, optional<int32_t>());
 	BlockDecompressionExecutor decompressor(*con.context, decompress);
@@ -618,8 +618,7 @@ TEST_CASE("Block executors run replacement callbacks on built-in codecs", "[api]
 	string output(input.size(), '\0');
 	REQUIRE_THROWS_WITH(compressor.Compress(const_data_ptr_cast(input.data()), input.size()),
 	                    Catch::Contains("replacement codec callback ran"));
-	REQUIRE_THROWS_WITH(decompressor.Decompress(const_data_ptr_cast(input.data()), input.size(),
-	                                            data_ptr_cast(&output[0]), output.size()),
-	                    Catch::Contains("replacement codec callback ran"));
+	decompressor.Decompress(const_data_ptr_cast(input.data()), input.size(), data_ptr_cast(&output[0]), output.size());
+	REQUIRE(output == "cba");
 	con.Rollback();
 }
