@@ -40,9 +40,10 @@ public:
 	//! Whether a filter on the rows of one input of EXCEPT or INTERSECT also holds for the matching rows of the other,
 	//! which requires that rows the set operation considers equal are identical for the filter. column_index maps a
 	//! column reference of the filter to its position in the inputs.
-	static bool CanCopyToOtherSetOperationInput(const Expression &filter, const vector<LogicalType> &left_types,
-	                                            const vector<LogicalType> &right_types,
-	                                            const std::function<optional_idx(const BoundColumnRefExpression &)> &column_index);
+	static bool
+	CanCopyToOtherSetOperationInput(const Expression &filter, const vector<LogicalType> &left_types,
+	                                const vector<LogicalType> &right_types,
+	                                const std::function<optional_idx(const BoundColumnRefExpression &)> &column_index);
 
 	struct Filter {
 		unordered_set<TableIndex> bindings;
