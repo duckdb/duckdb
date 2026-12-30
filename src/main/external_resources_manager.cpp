@@ -45,6 +45,24 @@ ResourceDeleter::ResourceDeleter(DatabaseInstance &db, string deleter_function_p
       deleter_search_path(std::move(deleter_search_path_p)) {
 }
 
+//! The connection's search path entries, each with its catalog name, so the rendered path keeps meaning the
+//! same databases on any connection.
+static vector<CatalogSearchEntry> QualifiedSearchEntries(ClientContext &context) {
+	auto &search_path = *ClientData::Get(context).catalog_search_path;
+	auto entries = search_path.GetSetPaths();
+	if (entries.empty()) {
+		entries.push_back(search_path.GetDefault());
+	}
+	auto default_catalog = DatabaseManager::TryGetDefaultDatabase(context);
+	vector<CatalogSearchEntry> qualified;
+	for (auto &entry : entries) {
+		auto catalog = entry.GetCatalog().empty() ? default_catalog : entry.GetCatalog();
+		qualified.push_back(CatalogSearchEntry::FromSchemaPath(std::move(catalog), entry.GetSchemaPath(),
+		                                                       entry.DefaultSchemaPrecedence()));
+	}
+	return qualified;
+}
+
 string ResourceDeleter::DeleteSQL() const {
 	if (deleter_function.empty()) {
 		return string();
@@ -72,14 +90,17 @@ void ResourceDeleter::Delete() {
 	try {
 		if (!deleter_search_path.empty()) {
 			ApplySearchPath(*con, deleter_search_path, "the deleter's captured", "external resource teardown");
-			applied_path = deleter_search_path;
 		} else {
 			auto type = ExternalResourceTypeRegistry::Get(db).Lookup(resource_type);
 			if (type) {
 				ApplyTypeSearchPath(*con, *type, "external resource teardown");
-				applied_path = type->search_path;
 			}
 		}
+		// The retry hint names the path this teardown runs under - the applied one, or this connection's
+		// default - with the database name in each entry, so the retry resolves the deleter's body the same
+		// way from any database. A path that did not apply is left out: it would only fail the retry's SET,
+		// while the query alone may still work.
+		applied_path = CatalogSearchEntry::ListToString(QualifiedSearchEntries(*con->context));
 		auto result = con->Query(sql);
 		if (result->HasError()) {
 			error = result->GetError();
@@ -90,9 +111,7 @@ void ResourceDeleter::Delete() {
 	DUCKDB_LOG(db, ExternalResourceLogType, resource_type, resource_name, string("destroy"), error,
 	           Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, vector<Value>(), vector<Value>()));
 	if (!error.empty()) {
-		// A failed teardown is a leak, so fail loudly and say how to retry it manually. The retry statement
-		// carries the search path only when this teardown applied it: a path that did not apply would only
-		// fail the retry's SET, while the query alone may still work.
+		// A failed teardown is a leak, so fail loudly and say how to retry it manually.
 		auto retry = applied_path.empty() ? sql : "SET search_path = " + Value(applied_path).ToSQLString() + "; " + sql;
 		throw IOException("external resource teardown failed: %s. The resource was NOT torn down; run `%s;` "
 		                  "to retry the teardown",
@@ -153,20 +172,12 @@ string CaptureDeleterSearchPath(ClientContext &context, const string &qualified_
 	auto deleter_catalog = QualifiedName::Parse(qualified_deleter).Catalog();
 	// The deleter runs against the database it lives in: keep the registering connection's entries into that
 	// database, each stored with its catalog name so it keeps meaning that database wherever teardown runs.
-	auto &search_path = *ClientData::Get(context).catalog_search_path;
-	auto entries = search_path.GetSetPaths();
-	if (entries.empty()) {
-		entries.push_back(search_path.GetDefault());
-	}
-	auto default_catalog = DatabaseManager::TryGetDefaultDatabase(context);
 	vector<CatalogSearchEntry> captured;
-	for (auto &entry : entries) {
-		auto catalog = entry.GetCatalog().empty() ? default_catalog : entry.GetCatalog();
-		if (catalog != deleter_catalog) {
+	for (auto &entry : QualifiedSearchEntries(context)) {
+		if (entry.GetCatalog() != deleter_catalog) {
 			continue;
 		}
-		captured.push_back(CatalogSearchEntry::FromSchemaPath(std::move(catalog), entry.GetSchemaPath(),
-		                                                      entry.DefaultSchemaPrecedence()));
+		captured.push_back(std::move(entry));
 	}
 	if (captured.empty()) {
 		// The connection was not looking at the deleter's database at all: its own default schema, rather
