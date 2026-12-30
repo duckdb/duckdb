@@ -56,7 +56,6 @@ blacklist = [
     "ConsumerMode",
     "ConsumerReadState",
     "DataflowDependencyMode",
-    "DeferFilters",
     "ExchangeLogEvent",
     "ExternalInputEventState",
     "MetaPipelineDependencyMode",

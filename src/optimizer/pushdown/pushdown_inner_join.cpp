@@ -39,8 +39,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 		return FinishPushdown(std::move(op));
 	}
 	// Hold back throwing WHERE predicates before ON conditions enter the filter list.
-	auto deferred_filters = ExtractDeferredFilters(HasComputedEqualityKey(*op) ? DeferFilters::COMPUTED_JOIN_KEY
-	                                                                           : DeferFilters::SINGLE_INPUT);
+	auto deferred_filters = ExtractDeferredFilters(op, HasComputedEqualityKey(*op) ? DeferFilters::COMPUTED_JOIN_KEY
+	                                                                               : DeferFilters::SINGLE_INPUT);
 	// inner join: gather all the conditions of the inner join and add to the filter list
 	if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
 		auto &any_join = join.Cast<LogicalAnyJoin>();

@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -9,6 +10,8 @@
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 
 namespace duckdb {
@@ -46,25 +49,43 @@ bool FilterPushdown::BarrierCanPassThrough(LogicalOperatorType type) {
 	}
 }
 
-vector<unique_ptr<Expression>> FilterPushdown::ExtractDeferredFilters(DeferFilters mode) {
-	// Keep fallible conjuncts together: an earlier one can guard a later computed join key.
-	bool defer_throwing = mode == DeferFilters::COMPUTED_JOIN_KEY;
-	if (mode == DeferFilters::SINGLE_INPUT) {
-		for (auto &filter : filters) {
-			if (filter->bindings.size() == 1 && filter->filter->CanThrow() && !filter->filter->IsVolatile()) {
-				defer_throwing = true;
-				break;
-			}
-		}
-	}
+static unique_ptr<Expression> CreateJoinPrefilter(const Expression &predicate) {
+	// Reject FALSE and NULL, but pass errors through for the original predicate to raise on matching rows.
+	auto reject_null =
+	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BOOLEAN, predicate.Copy(),
+	                                       make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
+	auto attempt =
+	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_TRY, LogicalType::BOOLEAN, std::move(reject_null));
+	return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BOOLEAN,
+	                                          std::move(attempt),
+	                                          make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+}
+
+vector<unique_ptr<Expression>> FilterPushdown::ExtractDeferredFilters(unique_ptr<LogicalOperator> &op,
+                                                                      DeferFilters mode) {
 	vector<unique_ptr<Expression>> result;
 	for (idx_t i = 0; i < filters.size(); i++) {
 		auto &filter = *filters[i];
-		if (filter.has_barrier || (defer_throwing && filter.filter->CanThrow() &&
-		                           (mode == DeferFilters::COMPUTED_JOIN_KEY || !filter.filter->IsVolatile()))) {
-			result.push_back(std::move(filter.filter));
-			filters.erase_at(i--);
+		if (!filter.has_barrier) {
+			if (mode == DeferFilters::BARRIERS || !filter.filter->CanThrow()) {
+				continue;
+			}
+			// Only copy single-input WHERE predicates across ordinary inner joins and cross products.
+			if (filter.bindings.size() == 1 && !filter.filter->IsVolatile()) {
+				if (!StatisticsPropagator::CanThrow(optimizer, op, *filter.filter)) {
+					continue;
+				}
+				auto prefilter = CreateJoinPrefilter(*filter.filter);
+				result.push_back(std::move(filter.filter));
+				filter.filter = std::move(prefilter);
+				continue;
+			}
+			if (mode != DeferFilters::COMPUTED_JOIN_KEY) {
+				continue;
+			}
 		}
+		result.push_back(std::move(filter.filter));
+		filters.erase_at(i--);
 	}
 	return result;
 }
@@ -73,9 +94,9 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 	D_ASSERT(!combiner.HasFilters());
 	if (!BarrierCanPassThrough(op->type)) {
 		// Keep deferred predicates on the rows that survive this operator.
-		auto deferred =
-		    ExtractDeferredFilters(op->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ? DeferFilters::SINGLE_INPUT
-		                                                                                  : DeferFilters::BARRIERS);
+		auto deferred = ExtractDeferredFilters(op, op->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT
+		                                               ? DeferFilters::SINGLE_INPUT
+		                                               : DeferFilters::BARRIERS);
 		if (!deferred.empty()) {
 			auto result = Rewrite(std::move(op));
 			return AddLogicalFilter(std::move(result), std::move(deferred));

@@ -757,9 +757,6 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 				    });
 			}
 			unary_filters.push_back(*op);
-			for (auto &expression : op->expressions) {
-				has_throwing_predicate |= expression->CanThrow();
-			}
 		}
 		op = op->children[0].get();
 	}

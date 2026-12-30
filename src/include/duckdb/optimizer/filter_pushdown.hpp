@@ -121,9 +121,9 @@ private:
 	unique_ptr<LogicalOperator> PushdownSecureView(unique_ptr<LogicalOperator> op);
 	//! Push down into the statement of a LogicalPrepare
 	unique_ptr<LogicalOperator> PushdownPrepare(unique_ptr<LogicalOperator> op);
-	enum class DeferFilters : uint8_t { BARRIERS, SINGLE_INPUT, COMPUTED_JOIN_KEY };
+	enum class DeferFilters { BARRIERS, SINGLE_INPUT, COMPUTED_JOIN_KEY };
 	//! Extract predicates whose evaluation must stay above this operator
-	vector<unique_ptr<Expression>> ExtractDeferredFilters(DeferFilters mode);
+	vector<unique_ptr<Expression>> ExtractDeferredFilters(unique_ptr<LogicalOperator> &op, DeferFilters mode);
 	// Pushdown an inner join
 	unique_ptr<LogicalOperator> PushdownInnerJoin(unique_ptr<LogicalOperator> op,
 	                                              unordered_set<TableIndex> &left_bindings,

@@ -24,6 +24,21 @@ query I
 SELECT a.k FROM a CROSS JOIN b WHERE a.s::INTEGER > 1;
 ----
 
+# Only the WHERE cast can throw. Neither a NULL key nor an empty build can match it.
+statement ok
+INSERT INTO b VALUES (NULL);
+
+query I
+SELECT a.k FROM a JOIN b ON a.k + 1 = b.k WHERE a.s::INTEGER > 1;
+----
+
+query I
+SELECT a.k FROM a JOIN (SELECT k FROM b WHERE k % 2 = 0) t ON a.k + 1 = t.k WHERE a.s::INTEGER > 1;
+----
+
+statement ok
+DELETE FROM b;
+
 # Duplicate matches and an unmatched bad key inside the range of b.
 statement ok
 INSERT INTO b VALUES (0), (2), (2);
