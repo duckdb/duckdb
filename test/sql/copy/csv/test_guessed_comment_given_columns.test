@@ -34,6 +34,15 @@ FROM read_csv('{TEST_DIR}/guessed_comment_typo.csv', columns = {'a': 'VARCHAR', 
 ----
 Could not convert string "x13" to 'INTEGER'
 
+# this row can be the first line
+statement ok
+COPY (SELECT unnest(['#ink,12', '#cup,x13', 'pen,11'])) TO '{TEST_DIR}/guessed_comment_typo.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_typo.csv', columns = {'a': 'VARCHAR', 'b': 'INTEGER'});
+----
+Could not convert string "x13" to 'INTEGER'
+
 # a guessed comment does not leave the header alone
 foreach lines '#ink,12','#cup,x13' '#ink,x12' '#ink,12','#cup,1,3'
 

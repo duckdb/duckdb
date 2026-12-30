@@ -485,8 +485,7 @@ bool CSVSniffer::ReadsCommentedLines(ColumnCountScanner &candidate, const char c
 	auto &last_column = lines.data[set_columns.Size() - 1];
 	auto &header = options.dialect_options.header;
 	bool found_comment = false;
-	// the first line is read as a header unless the user says there is none
-	for (idx_t row_idx = header.IsSetByUser() && !header.GetValue() ? 0 : 1; row_idx < lines.size(); row_idx++) {
+	for (idx_t row_idx = header.IsSetByUser() && header.GetValue() ? 1 : 0; row_idx < lines.size(); row_idx++) {
 		if (FlatVector::IsNull(lines.data[0], row_idx) || !StartsWithComment(first_values[row_idx], comment)) {
 			continue;
 		}
@@ -497,7 +496,8 @@ bool CSVSniffer::ReadsCommentedLines(ColumnCountScanner &candidate, const char c
 			continue;
 		}
 		if (!HasSetTypes(lines, row_idx)) {
-			found_comment = true;
+			// the first line can be the header
+			found_comment = found_comment || row_idx > 0 || header.IsSetByUser();
 		} else if (!FlatVector::IsNull(last_column, row_idx)) {
 			// next to this row, a line that does not have the types is a row with a wrong value
 			return true;
