@@ -36,6 +36,28 @@ jobs:
       - name: Preliminary checks on CI
         run: echo "Event name is ${{ github.event_name }}"
 
+  python-ci-tests:
+    name: Python CI Tests
+    needs: check-draft
+    runs-on: ${{ github.repository == 'duckdb/duckdb' && 'namespace-profile-linux-slim' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    env:
+      GEN: ninja
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install CI test tools
+        run: python3 scripts/ci/retry.py --timeout 2m -- make -j4 prepare_tools
+
+      - name: Run Python CI tests
+        run: make test_ci
+
   msvc-only-debug:
     name: Windows MSVC-only Debug
     needs: check-draft
