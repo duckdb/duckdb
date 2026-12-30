@@ -354,10 +354,14 @@ public:
 	}
 	//! Whether the file ended inside an open quote, also one the embedded quote toggle opened with its last byte
 	inline bool FileEndsInsideQuotes() const {
+		return EndsInsideQuotes(states);
+	}
+	//! Whether a read of the file that ends in end_states ends inside an open quote
+	inline bool EndsInsideQuotes(const CSVStates &end_states) const {
 		// an escape that is the last byte of the file was read inside quotes as well
-		return states.IsQuotedCurrent() || states.IsState(CSVState::ESCAPE) ||
-		       states.IsState(CSVState::ESCAPE_NO_FIELD) ||
-		       (embedded_quote_fields && states.IsState(CSVState::FIELD_QUOTE));
+		return end_states.IsQuotedCurrent() || end_states.IsState(CSVState::ESCAPE) ||
+		       end_states.IsState(CSVState::ESCAPE_NO_FIELD) ||
+		       (embedded_quote_fields && end_states.IsState(CSVState::FIELD_QUOTE));
 	}
 	//! Reads the field a record end inside an open quote left in progress as NULL
 	void AddUnterminatedQuoteNull();
@@ -568,12 +572,13 @@ private:
 	//! How the bytes before the start read on, false when that is not known
 	bool BytesBeforeStart(CSVBufferEnd &before_start) const;
 	//! From a given initial state, it skips until we reach the until_state, through a broken row when the initial
-	//! state is exact
+	//! state is exact, end_states receives the states behind the last byte it read
 	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator, bool &quoted,
-	                    bool exact = false) const;
+	                    bool exact = false, optional_ptr<CSVStates> end_states = nullptr) const;
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
-	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false) const;
+	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false,
+	                    optional_ptr<CSVStates> end_states = nullptr) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 
 	StringValueResult result;

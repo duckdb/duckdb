@@ -2246,8 +2246,9 @@ bool StringValueScanner::FirstValueEndsOnQuote(CSVIterator iterator) const {
 }
 
 bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator,
-                                        bool &quoted, bool exact) const {
-	CSVStates current_state;
+                                        bool &quoted, bool exact, optional_ptr<CSVStates> end_states) const {
+	CSVStates local_states;
+	auto &current_state = end_states ? *end_states : local_states;
 	current_state.Initialize(initial_state);
 	bool first_column = true;
 	// a carriage return before the start is not a row end of this search
@@ -2355,12 +2356,15 @@ bool StringValueScanner::IsRowValid(CSVIterator &current_iterator) const {
 	return true;
 }
 
-ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact) const {
+ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact,
+                                        optional_ptr<CSVStates> end_states) const {
 	auto current_iterator = iterator;
 	current_iterator.SetStart(start_pos);
 	current_iterator.SetEnd(end_pos);
 	bool quoted = false;
-	if (SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted, exact)) {
+	CSVStates local_states;
+	auto &skip_end = end_states ? *end_states : local_states;
+	if (SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted, exact, skip_end)) {
 		auto iterator_start = current_iterator;
 		idx_t current_pos = current_iterator.pos.buffer_pos;
 		current_iterator.SetEnd(iterator.GetEndPos());
@@ -2369,6 +2373,14 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 				quoted = FirstValueEndsOnQuote(iterator_start);
 			}
 			return {true, current_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos, quoted};
+		}
+	} else {
+		const auto &options = state_machine_strict->state_machine_options;
+		const bool open_quote_is_error = !options.UnterminatedAsValue() && !options.LineRecords();
+		if (result.EndsInsideQuotes(skip_end) && open_quote_is_error &&
+		    !state_machine->options.ignore_errors.GetValue()) {
+			// An unfinished quoted try does not establish a row boundary
+			return {false, start_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos, quoted};
 		}
 	}
 	return {false, current_iterator.pos.buffer_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos,

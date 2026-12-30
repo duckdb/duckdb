@@ -1,0 +1,133 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_error_row_at_last_range_start.test
+# description: A parallel read raises the error of a row right behind the first line break of the last scanner range
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# 512 rows fill the first buffer of 4096 bytes, the last range holds a row, a row with one value and a last row
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || '5;6' || getvariable('crlf') || '9' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/wrong_count.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/wrong_count.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+CSV Error on Line: 514
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/wrong_count.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, parallel=false)
+----
+CSV Error on Line: 514
+
+# the range end is inside a buffer
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/wrong_count.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096)
+----
+CSV Error on Line: 514
+
+# the rows around the row with the error are all read
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/wrong_count.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ignore_errors=true)
+----
+514
+
+# a value that cannot be cast, with \r\n and with \n
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || '5;6' || getvariable('crlf') || 'x;9' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/cast.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(a) FROM read_csv('{TEST_DIR}/cast.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=4096)
+----
+CSV Error on Line: 514
+
+query II
+SELECT count(a), sum(a) FROM read_csv('{TEST_DIR}/cast.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=4096, ignore_errors=true)
+----
+514	631821
+
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(10), 585) || '5;6' || chr(10) || 'x;9' || chr(10) || '8;9' || chr(10))::BLOB)
+    TO '{TEST_DIR}/cast_line_feed.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(a) FROM read_csv('{TEST_DIR}/cast_line_feed.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=4096)
+----
+CSV Error on Line: 587
+
+# the last value is quoted and ends the file, a toggled quote opens and closes at any place of a value
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || '5;6' || getvariable('crlf') || 'x;9' ||
+    getvariable('crlf') || '8;"9"')::BLOB) TO '{TEST_DIR}/cast_quote_toggle.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(a) FROM read_csv('{TEST_DIR}/cast_quote_toggle.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=4096,
+    embedded_quotes='toggle', unescaped_quote='ignore')
+----
+CSV Error on Line: 514
+
+# invalid UTF-8 in the last row, the second buffer of 14 bytes starts with the line break of the second row
+statement ok
+COPY (SELECT ('1,ok,x' || getvariable('crlf') || '2,ok,z' || getvariable('crlf') || '3,')::BLOB || '\xFF'::BLOB ||
+    ('bad,y' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/invalid_utf8.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(b) FROM read_csv('{TEST_DIR}/invalid_utf8.csv', auto_detect=false, delim=',', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'VARCHAR'}, buffer_size=14)
+----
+CSV Error on Line: 3
+
+# a last range that holds the end of the last row and nothing else reads no row
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '5;6789012' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/last_row_tail.csv' (FORMAT BLOB)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE b = '6789012') FROM read_csv('{TEST_DIR}/last_row_tail.csv',
+    auto_detect=false, delim=';', quote='"', escape='"', new_line='\r\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+512	1
+
+# a quote that is never closed in front of the last range is an error
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '5;"67890123' || getvariable('crlf') || 'x' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/open_quote.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/open_quote.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+CSV Error on Line: 512
+
+# the same quote starts a value that ends in front of the last line break
+query II
+SELECT count(*), max(length(b)) FROM read_csv('{TEST_DIR}/open_quote.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    escape_mode='anywhere', column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value')
+----
+512	11
+
+# with ignore_errors the row of the open quote is skipped and the bytes behind its first line break are not read
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '5;"67890123' || getvariable('crlf') || 'x' ||
+    chr(13) || 'y' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/open_quote_carriage_return.csv' (FORMAT BLOB)
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/open_quote_carriage_return.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    ignore_errors=true)
+----
+511
