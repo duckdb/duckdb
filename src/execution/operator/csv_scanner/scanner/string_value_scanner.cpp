@@ -838,6 +838,7 @@ bool LineError::HandleErrors(StringValueResult &result) {
 	if ((ignore_errors || skip_sniffing) && is_error_in_line && !result.figure_out_new_line) {
 		result.RemoveLastLine();
 		Reset();
+		skipped_lines++;
 		return true;
 	}
 	// Reconstruct CSV Line
@@ -2377,14 +2378,42 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	} else {
 		const auto &options = state_machine_strict->state_machine_options;
 		const bool open_quote_is_error = !options.UnterminatedAsValue() && !options.LineRecords();
-		if (result.EndsInsideQuotes(skip_end) && open_quote_is_error &&
-		    !state_machine->options.ignore_errors.GetValue()) {
+		if (result.EndsInsideQuotes(skip_end) && open_quote_is_error && !state_machine->options.IgnoreErrors()) {
 			// An unfinished quoted try does not establish a row boundary
 			return {false, start_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos, quoted};
 		}
 	}
 	return {false, current_iterator.pos.buffer_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos,
 	        quoted};
+}
+
+bool StringValueScanner::MostRowsValid(CSVIterator first_row, const idx_t end_pos) const {
+	if (first_row.pos.buffer_pos >= end_pos) {
+		return false;
+	}
+	first_row.SetEnd(end_pos);
+	constexpr idx_t result_size = 1;
+	auto scan_finder =
+	    make_uniq<StringValueScanner>(LINE_FINDER_ID, buffer_manager, state_machine_strict,
+	                                  make_shared_ptr<CSVErrorHandler>(), csv_file_scan, false, first_row, result_size);
+	auto &errors = scan_finder->result.current_errors;
+	errors.IgnoreErrors();
+	// The row that ends at the end position also ends a value in quotes
+	idx_t errors_and_last_row = 1;
+	idx_t valid_rows = 0;
+	try {
+		// A row can end in front of its line feed
+		while (valid_rows < CSVReaderOptions::sniff_size &&
+		       scan_finder->iterator.pos.buffer_idx == first_row.pos.buffer_idx &&
+		       scan_finder->iterator.pos.buffer_pos + 1 < end_pos && scan_finder->ParseChunk().number_of_rows > 0) {
+			valid_rows++;
+		}
+	} catch (const Exception &e) {
+		// A row that cannot be read on from
+		errors_and_last_row++;
+	}
+	// Some lines of a value in quotes can look like valid rows
+	return valid_rows > 3 * (errors_and_last_row + errors.SkippedLines());
 }
 
 bool StringValueScanner::BytesBeforeStart(CSVBufferEnd &before_start) const {
@@ -2515,6 +2544,7 @@ void StringValueScanner::SetStart() {
 	// At this point we have 3 options:
 	// 1. We are at the start of a valid line
 	ValidRowInfo best_row = TryRow(unquoted_start, iterator.pos.buffer_pos, iterator.GetEndPos(), exact_start);
+	const bool keeps_rejects = !best_row.is_valid && state_machine->options.store_rejects.GetValue();
 	// 2. We are in the middle of a quoted value, a search from an exact state needs no guess
 	if (state_machine->dialect_options.state_machine_options.quote.GetValue() != '\0' && !exact_start) {
 		idx_t end_pos = iterator.GetEndPos();
@@ -2543,6 +2573,15 @@ void StringValueScanner::SetStart() {
 			if (best_row.start_pos < escape_row.start_pos) {
 				best_row = escape_row;
 			}
+		}
+	}
+	if (keeps_rejects) {
+		// Rows with errors between valid ones are no part of a value in quotes, they are rejects of this scanner
+		auto first_row = iterator;
+		bool quoted = false;
+		if (SkipUntilState(unquoted_start, CSVState::RECORD_SEPARATOR, first_row, quoted, exact_start) &&
+		    MostRowsValid(first_row, best_row.start_pos)) {
+			best_row = {true, first_row.pos.buffer_pos, first_row.pos.buffer_idx, first_row.pos.buffer_pos, false};
 		}
 	}
 	if (!best_row.is_valid) {

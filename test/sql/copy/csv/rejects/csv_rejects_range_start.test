@@ -1,0 +1,82 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_range_start.test
+# description: A row with an error at the start of a scanner range is rejected, and the rows behind it are read
+# group: [rejects]
+
+foreach threads 1 2 8
+
+statement ok
+SET threads = {threads};
+
+# the row with the error stands at the start of the last range, or in front of or behind it
+foreach row 22 42 43 44
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '"bolt",1000' WHEN {row} THEN '7' ELSE 'washer,' || (1000 + i) END FROM range(60) t(i)) TO '{TEST_DIR}/rejects_range_start.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT count(*), sum(amount) + {row} FROM read_csv('{TEST_DIR}/rejects_range_start.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, store_rejects = true, buffer_size = 1024, max_line_size = 32);
+----
+59	60770
+
+query II
+SELECT line - {row}, csv_line FROM reject_errors;
+----
+1	7
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop
+
+# a later value ends with a quote, so the row can also be part of a value in quotes
+foreach row 23 46 47 48
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '"a,b",00000' WHEN {row} THEN 'tube,x0000' WHEN 55 THEN '12",00055' ELSE 'pipe,' || lpad(i::VARCHAR, 5, '0') END FROM range(60) t(i)) TO '{TEST_DIR}/rejects_range_quote.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT count(*), sum(amount) + {row} FROM read_csv('{TEST_DIR}/rejects_range_quote.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, store_rejects = true, buffer_size = 1024, max_line_size = 32);
+----
+59	1770
+
+query II
+SELECT line - {row}, csv_line FROM reject_errors;
+----
+1	tube,x0000
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop
+
+# the lines of a value in quotes are neither rows nor rejects
+foreach row 18 19 20 21 40 41 42
+
+statement ok
+COPY (SELECT unnest(CASE i WHEN 0 THEN ['"a,b",00000'] WHEN {row} THEN ['"three', 'lines', 'with,7', 'of text",' || i] ELSE ['pipe,' || lpad(i::VARCHAR, 5, '0')] END) FROM range(60) t(i)) TO '{TEST_DIR}/rejects_range_value.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT count(*), sum(amount) FROM read_csv('{TEST_DIR}/rejects_range_value.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, store_rejects = true, buffer_size = 1024, max_line_size = 48);
+----
+60	1770
+
+query I
+SELECT count(*) FROM reject_errors;
+----
+0
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop
+
+endloop

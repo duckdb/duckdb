@@ -125,8 +125,19 @@ public:
 	void SetError() {
 		is_error_in_line = true;
 	}
+	//! Skip and count the lines with errors from now on
+	void IgnoreErrors() {
+		ignore_errors = true;
+	}
+	idx_t SkippedLines() const {
+		return skipped_lines;
+	}
 	//! Dirty hack for adding cast message
 	void ModifyErrorMessageOfLastError(string error_message) {
+		if (ignore_errors) {
+			// The error is not stored
+			return;
+		}
 		D_ASSERT(!current_errors.empty() && current_errors.back().type == CSVErrorType::CAST_ERROR);
 		current_errors.back().error_message = std::move(error_message);
 	}
@@ -164,6 +175,7 @@ private:
 	bool is_error_in_line;
 	bool ignore_errors;
 	idx_t scan_id;
+	idx_t skipped_lines = 0;
 };
 
 struct ParseTypeInfo {
@@ -577,6 +589,8 @@ private:
 	                    bool exact = false, optional_ptr<CSVStates> end_states = nullptr) const;
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
+	//! If most rows from a row start up to an end position are valid
+	bool MostRowsValid(CSVIterator first_row, const idx_t end_pos) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false,
 	                    optional_ptr<CSVStates> end_states = nullptr) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
