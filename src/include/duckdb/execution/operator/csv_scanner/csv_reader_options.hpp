@@ -83,6 +83,8 @@ struct CSVReaderOptions {
 	vector<Identifier> name_list;
 	//! If the names and types were set by the columns parameter
 	bool columns_set = false;
+	//! If this is a later file of a scan that the dialect of the first file does not fit
+	bool needs_own_dialect = false;
 	//! Types considered as candidates for auto-detection ordered by ascending specificity (~ from low to high)
 	vector<LogicalType> auto_type_candidates = {LogicalType::VARCHAR,   LogicalType::DOUBLE, LogicalType::BIGNUM,
 	                                            LogicalType::HUGEINT,   LogicalType::BIGINT, LogicalType::TIMESTAMP_TZ,
@@ -179,6 +181,8 @@ struct CSVReaderOptions {
 
 	//! If we can safely ignore errors (i.e., they are being ignored and not being stored in a rejects table)
 	bool IgnoreErrors() const;
+	//! If the given columns tell comments from rows, with ignore_errors only for a given comment or a later file
+	bool ColumnsTellComments() const;
 
 	void SetNewline(const string &input);
 	void SetNewlineTerminators(const vector<string> &terminators);

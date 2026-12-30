@@ -206,6 +206,11 @@ void CSVReaderOptions::SetNewlineTerminators(const vector<string> &terminators) 
 	dialect_options.state_machine_options.new_line_terminators.Set(terminator_bits);
 }
 
+bool CSVReaderOptions::ColumnsTellComments() const {
+	const bool comment_given = dialect_options.state_machine_options.comment.IsSetByUser();
+	return columns_set && (comment_given || needs_own_dialect || !ignore_errors.GetValue());
+}
+
 bool CSVReaderOptions::IgnoreErrors() const {
 	return ignore_errors.GetValue() && !store_rejects.GetValue();
 }

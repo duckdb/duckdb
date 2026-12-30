@@ -1295,12 +1295,6 @@ bool StringValueScanner::FinishedIterator() const {
 	return iterator.done;
 }
 
-void StringValueScanner::SkipUTF8Validation() {
-	for (idx_t col_idx = 0; result.parse_types && col_idx < result.number_of_columns; col_idx++) {
-		result.parse_types[col_idx].validate_utf8 = false;
-	}
-}
-
 StringValueResult &StringValueScanner::ParseChunk() {
 	if (suspended) {
 		// Resuming a chunk that suspended on a buffer load, we keep the parsed rows until here

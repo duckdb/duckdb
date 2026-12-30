@@ -90,8 +90,10 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 		// A comment line does not tell how the rows end, a given comment or the end can stand behind the last delimiter
 		auto &comment = result.state_machine.options.dialect_options.state_machine_options.comment;
 		const bool comment_for_value = comment.IsSetByUser() && result.comment && result.comment_starts_value;
-		empty_last_value = empty_last_value || result.cur_line_starts_as_comment || comment_for_value ||
-		                   result.states.IsState(CSVState::DELIMITER);
+		const bool comment_line =
+		    result.cur_line_starts_as_comment && result.state_machine.options.ColumnsTellComments();
+		empty_last_value =
+		    empty_last_value || comment_line || comment_for_value || result.states.IsState(CSVState::DELIMITER);
 	}
 	if (!empty_last_value) {
 		idx_t col_count_idx = result.result_position;
@@ -170,17 +172,15 @@ ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manag
 	result.cur_buffer_idx = iterator.pos.buffer_idx;
 }
 
-unique_ptr<StringValueScanner>
-ColumnCountScanner::UpgradeToStringValueScanner(const shared_ptr<CSVErrorHandler> &own_error_handler) {
-	auto &scan_error_handler = own_error_handler ? own_error_handler : error_handler;
+unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner() {
 	idx_t rows_to_skip = state_machine->dialect_options.skip_rows.GetValue();
 	auto iterator = SkipCSVRows(buffer_manager, state_machine, rows_to_skip);
 	if (iterator.done) {
 		CSVIterator it {};
-		return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, scan_error_handler, nullptr, true, it,
+		return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, error_handler, nullptr, true, it,
 		                                     result_size);
 	}
-	return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, scan_error_handler, nullptr, true, iterator,
+	return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, error_handler, nullptr, true, iterator,
 	                                     result_size);
 }
 

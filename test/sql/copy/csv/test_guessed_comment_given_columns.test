@@ -18,9 +18,14 @@ FROM items;
 #2	ink
 3	pad
 
-# the line is no row of these columns
-query II
+# the line has the given columns, so it is a row with a wrong value
+statement error
 FROM read_csv('{TEST_DIR}/guessed_comment.csv', header = false, columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
+----
+Could not convert string "#2" to 'INTEGER'
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment.csv', header = false, columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, comment = '#');
 ----
 1	pen
 3	pad
@@ -67,12 +72,17 @@ query II
 FROM read_csv('{TEST_DIR}/guessed_comment_note.csv', columns = {'a': 'VARCHAR', 'b': 'INTEGER'});
 ----
 
-# the only line that is left is a row
+# a comment with the given columns has to be given as well
 statement ok
 COPY (SELECT unnest(['pen,11', '# a,b'])) TO '{TEST_DIR}/guessed_comment_one_row.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
-query II
+statement error
 FROM read_csv('{TEST_DIR}/guessed_comment_one_row.csv', columns = {'a': 'VARCHAR', 'b': 'INTEGER'});
+----
+Could not convert string "b" to 'INTEGER'
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_one_row.csv', columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, comment = '#');
 ----
 pen	11
 
@@ -156,19 +166,23 @@ FROM read_csv('{TEST_DIR}/guessed_comment_zone.csv', header = false, columns = {
 pen	2024-01-13 03:04:05+00
 #ink	2024-01-14 03:04:05+00
 
-# a line in another encoding is a row of text columns and no row of these
+# a line in another encoding is a row as well
 statement ok
 COPY (SELECT '# caf\xE9,x\x0A1,pen\x0A'::BLOB) TO '{TEST_DIR}/guessed_comment_latin.csv' (FORMAT BLOB);
 
-query II
-FROM read_csv('{TEST_DIR}/guessed_comment_latin.csv', header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'});
-----
-1	pen
+foreach type INTEGER VARCHAR
 
 statement error
-FROM read_csv('{TEST_DIR}/guessed_comment_latin.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+FROM read_csv('{TEST_DIR}/guessed_comment_latin.csv', header = false, columns = {'a': '{type}', 'b': 'VARCHAR'});
 ----
 This file is not utf-8 encoded
+
+endloop
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_latin.csv', header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, comment = '#');
+----
+1	pen
 
 # nor does it take the rows next to it away
 foreach lines '#_caf\xE9,x\x0A#ink,2' '#ink,2\x0A#_caf\xE9,x'
@@ -226,7 +240,7 @@ pen	1
 ink	2
 
 query II
-FROM read_csv('{TEST_DIR}/guessed_comment_quotes.csv', header = false, columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, ignore_errors = true);
+FROM read_csv('{TEST_DIR}/guessed_comment_quotes.csv', header = false, columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, ignore_errors = true, comment = '#');
 ----
 pen	1
 ink	2
@@ -236,21 +250,24 @@ TRUNCATE stock;
 
 endloop
 
-# the line with the comment is no row of these columns and leaves its quote open
+# the line with the comment leaves its quote open
 statement ok
 COPY (SELECT unnest(['1,"pen"', '#2,"ink', '3,"pad"'])) TO '{TEST_DIR}/guessed_comment_open_quote.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
-query II
+statement error
 FROM read_csv('{TEST_DIR}/guessed_comment_open_quote.csv', header = false, columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
+----
+Could not convert string "#2" to 'INTEGER'
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_open_quote.csv', header = false, columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, comment = '#');
 ----
 1	pen
 3	pad
 
 # a quoted value that starts with the character is no comment
-foreach note '#_note' '#_a,b'
-
 statement ok
-COPY (SELECT unnest(['name,amount', '"pen",1', '"#ink",2', {note}, '"cup",3'])) TO '{TEST_DIR}/guessed_comment_quoted.csv' (HEADER false, QUOTE '', DELIMITER '|');
+COPY (SELECT unnest(['name,amount', '"pen",1', '"#ink",2', '# note', '"cup",3'])) TO '{TEST_DIR}/guessed_comment_quoted.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
 query II
 FROM read_csv('{TEST_DIR}/guessed_comment_quoted.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'});
@@ -259,15 +276,23 @@ pen	1
 #ink	2
 cup	3
 
-endloop
+foreach line '"cup",3' '#cup,3'
 
 statement ok
-COPY (SELECT unnest(['name,amount', '"pen",1', '"#ink",2', '# a,b', '#cup,3'])) TO '{TEST_DIR}/guessed_comment_quoted.csv' (HEADER false, QUOTE '', DELIMITER '|');
+COPY (SELECT unnest(['name,amount', '"pen",1', '"#ink",2', '# a,b', {line}])) TO '{TEST_DIR}/guessed_comment_quoted.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
 statement error
 FROM read_csv('{TEST_DIR}/guessed_comment_quoted.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'});
 ----
 Could not convert string "b" to 'INTEGER'
+
+endloop
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_quoted.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, comment = '#');
+----
+pen	1
+#ink	2
 
 # a row with NULL in its first or last column is a row as well
 foreach row '#N/A,2' '#ink,#N/A' '#ink,'

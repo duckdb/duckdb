@@ -101,7 +101,7 @@ y
 statement ok
 COPY (SELECT unnest(['a|b|', '#1|2', '#3|4'])) TO '{TEST_DIR}/trailing_only_header.csv' (HEADER false, QUOTE '', DELIMITER ';');
 
-foreach options header=true ignore_errors=true null_padding=true
+foreach options header=true null_padding=true
 
 statement error
 FROM read_csv('{TEST_DIR}/trailing_only_header.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, {options});

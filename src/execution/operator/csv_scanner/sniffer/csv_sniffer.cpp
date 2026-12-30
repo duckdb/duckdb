@@ -153,6 +153,27 @@ bool CSVSniffer::DialectFitsSetColumns() const {
 	return !found_row || (!ignore_errors && !null_padding);
 }
 
+bool CSVSniffer::FirstCommentTakesRows() {
+	auto machine_options = options.dialect_options.state_machine_options;
+	const auto buffer = buffer_manager->GetBuffer(0);
+	const char comment = machine_options.comment.GetValue();
+	if (options.ignore_errors.GetValue() || machine_options.comment.IsSetByUser() || comment == '\0' ||
+	    (buffer->is_last_buffer && !memchr(buffer->Ptr(), comment, buffer->actual_size))) {
+		return false;
+	}
+	if (!machine_options.new_line.IsSetByUser()) {
+		machine_options.new_line.Set(DetectNewLineDelimiter(*buffer_manager), false);
+	}
+	auto comment_machine = make_shared_ptr<CSVStateMachine>(options, machine_options, state_machine_cache);
+	machine_options.comment.Set('\0', false);
+	auto plain_machine = make_shared_ptr<CSVStateMachine>(options, machine_options, state_machine_cache);
+	auto &skip_rows = options.dialect_options.skip_rows;
+	const auto start =
+	    BaseScanner::SkipCSVRows(buffer_manager, plain_machine, skip_rows.IsSetByUser() ? skip_rows.GetValue() : 0);
+	const ColumnCountScanner scanner(buffer_manager, comment_machine, detection_error_handler, 1, start);
+	return GuessedCommentTakesRows(scanner, start);
+}
+
 AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	// Return Types detected
 	vector<LogicalType> return_types;
@@ -219,7 +240,8 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	return {detected_types, names, sniffed_column_counts.result_position > 1};
 }
 
-void CSVSniffer::SniffLaterFile() {
+bool CSVSniffer::SniffLaterFile() {
+	options.needs_own_dialect = true;
 	auto &date_format = options.dialect_options.date_format;
 	vector<LogicalTypeId> found_formats;
 	for (auto &format : date_format) {
@@ -229,10 +251,12 @@ void CSVSniffer::SniffLaterFile() {
 			found_formats.push_back(format.first);
 		}
 	}
+	bool found_dialect = true;
 	try {
 		SniffCSV();
 	} catch (const InvalidInputException &) {
 		// No dialect fits, the scan reports the rows that do not have the given columns
+		found_dialect = false;
 		if (buffer_manager->file_handle->compression_type != FileCompressionType::UNCOMPRESSED) {
 			buffer_manager->ResetBufferManager();
 		}
@@ -241,12 +265,14 @@ void CSVSniffer::SniffLaterFile() {
 	for (auto &type : found_formats) {
 		date_format[type] = CSVOption<StrpTimeFormat>(date_format[type].GetValue());
 	}
+	return found_dialect;
 }
 
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 	if (set_columns.IsSet()) {
-		if (!DialectFitsSetColumns()) {
-			SniffLaterFile();
+		const bool own_dialect = !DialectFitsSetColumns() && SniffLaterFile();
+		if (!own_dialect && FirstCommentTakesRows()) {
+			options.dialect_options.state_machine_options.comment.Set('\0', false);
 		}
 		return SnifferResult(*set_columns.types, *set_columns.names);
 	}

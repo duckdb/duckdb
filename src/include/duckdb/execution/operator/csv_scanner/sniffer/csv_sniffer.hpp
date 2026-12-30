@@ -100,12 +100,10 @@ public:
 
 	//! If a string_t value can be cast to a type. Type sniffing keeps strict_boolean on so that values like `y` or
 	//! `on` don't make a column BOOLEAN, but user-provided BOOLEAN columns accept all values the non-strict cast does.
-	//! Without strict the other types accept what the scan casts as well.
 	static bool CanYouCastIt(ClientContext &context, const string_t value, const LogicalType &type,
 	                         const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
-	                         const char thousands_separator, const bool strict_boolean = true,
-	                         const bool strict = true);
-	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size, const bool strict = true);
+	                         const char thousands_separator, const bool strict_boolean = true);
+	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size);
 
 	idx_t LinesSniffed() const;
 
@@ -139,8 +137,10 @@ private:
 	void SetResultOptions() const;
 	//! If the first rows of this file have the given columns with the dialect of the first file
 	bool DialectFitsSetColumns() const;
-	//! Runs the full sniffer for a file that the dialect of the first file does not fit
-	void SniffLaterFile();
+	//! If the comment that was guessed for the first file takes rows or text of this file
+	bool FirstCommentTakesRows();
+	//! Runs the full sniffer for a file that the dialect of the first file does not fit, returns if a dialect fits
+	bool SniffLaterFile();
 
 	//! ------------------------------------------------------//
 	//! ----------------- Dialect Detection ----------------- //
@@ -155,23 +155,17 @@ private:
 	//! 2. Analyzes if a dialect candidate is a good candidate to be considered, if so, it adds it to the candidates
 	void AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner>, CandidateStats &stats,
 	                             vector<unique_ptr<ColumnCountScanner>> &successful_candidates);
-	//! 3. Refine Candidates over remaining chunks
-	void RefineCandidates();
+	//! 3. Refine Candidates over remaining chunks, returns if one of them fits every chunk
+	bool RefineCandidates();
 
 	//! Checks if candidate still produces good values for the next chunk
 	bool RefineCandidateNextChunk(ColumnCountScanner &candidate, const bool same_columns) const;
 
-	//! If a line has values of the given types
-	bool HasSetTypes(DataChunk &lines, const idx_t row_idx) const;
-
-	//! If a candidate without a comment reads the lines that start with a comment character as rows
-	bool ReadsCommentedLines(ColumnCountScanner &candidate, const char comment) const;
-
 	//! If a guessed comment starts where a given text column has its value
 	bool GuessedCommentTakesText(const ColumnCountResult &result, const bool first_chunk) const;
 
-	//! If a guessed comment leaves only a header of a file where other lines have the given columns
-	bool GuessedCommentTakesRows(ColumnCountScanner &candidate) const;
+	//! If a guessed comment takes a line of the sample that has the given columns without it, or text of another line
+	bool GuessedCommentTakesRows(const ColumnCountScanner &candidate, const CSVIterator &start) const;
 
 	//! ------------------------------------------------------//
 	//! ------------------- Type Detection ------------------ //

@@ -491,9 +491,6 @@ public:
 
 	StringValueResult &ParseChunk() override;
 
-	//! Reads values that are no UTF-8 without an error
-	void SkipUTF8Validation();
-
 	//! Flushes the result to the insert_chunk
 	void Flush(DataChunk &insert_chunk);
 
