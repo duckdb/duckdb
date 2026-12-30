@@ -1,0 +1,112 @@
+# name: test/sql/insert/insert_given_rows.test
+# description: Rows, errors and plans of inserts of given rows, which skip most optimizers
+# group: [insert]
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+CREATE TABLE t (
+	i INTEGER CHECK (i < 100),
+	s VARCHAR DEFAULT 'none' NOT NULL,
+	l INTEGER[] DEFAULT [1, 2],
+	d DATE,
+	g INTEGER GENERATED ALWAYS AS (i + 1)
+);
+
+statement ok
+INSERT INTO t VALUES (1, 'a', [3], '2020-01-01');
+
+statement ok
+INSERT INTO t VALUES ('2', 'a' || 'b', NULL, DATE '2020-01-31' + 1), (1 + 2, DEFAULT, DEFAULT, NULL);
+
+statement ok
+INSERT INTO t (d, i) VALUES (NULL, 4), ('2020-01-04', 5::BIGINT);
+
+query III
+INSERT INTO t (i) VALUES (6), (7) RETURNING g, s, i;
+----
+7	none	6
+8	none	7
+
+statement ok
+INSERT INTO t (i) VALUES (NULL);
+
+statement error
+INSERT INTO t (i) VALUES (8), ('x');
+----
+Could not convert string 'x' to INT32
+
+statement error
+INSERT INTO t (i) VALUES (8), (100);
+----
+CHECK constraint failed
+
+statement error
+INSERT INTO t (i, s) VALUES (8, NULL);
+----
+NOT NULL constraint failed
+
+query IIIII
+SELECT * FROM t ORDER BY i;
+----
+1	a	[3]	2020-01-01	2
+2	ab	NULL	2020-02-01	3
+3	none	[1, 2]	NULL	4
+4	none	[1, 2]	NULL	5
+5	none	[1, 2]	2020-01-04	6
+6	none	[1, 2]	NULL	7
+7	none	[1, 2]	NULL	8
+NULL	none	[1, 2]	NULL	NULL
+
+statement ok
+CREATE TABLE p (id INTEGER DEFAULT nextval('seq'), a INTEGER, b VARCHAR, UNIQUE (a));
+
+statement ok
+PREPARE given AS INSERT INTO p VALUES (0, $1, $2);
+
+statement ok
+EXECUTE given(1, 'one');
+
+statement ok
+EXECUTE given('2', NULL);
+
+statement error
+EXECUTE given(2, 'two');
+----
+Duplicate key
+
+statement ok
+PREPARE given_default AS INSERT INTO p (b, a) VALUES ($1, $2);
+
+statement ok
+EXECUTE given_default('three', 3);
+
+statement ok
+EXECUTE given_default('four', 4);
+
+query III
+SELECT * FROM p ORDER BY a;
+----
+0	1	one
+0	2	NULL
+1	3	three
+2	4	four
+
+query II
+EXPLAIN INSERT INTO t (i, s) VALUES (1, 'a'), (2, 'b'), (3, 'c');
+----
+physical_plan	<REGEX>:.*~3 rows.*~3 rows.*
+
+query II
+EXPLAIN INSERT INTO p VALUES (1, 1, 'a');
+----
+physical_plan	<REGEX>:.*~1 row.*
+
+query II
+EXPLAIN INSERT INTO p VALUES (1, 1, 'a');
+----
+physical_plan	<!REGEX>:.*Projection.*
+
+statement ok
+EXPLAIN PREPARE from_table AS INSERT INTO p SELECT * FROM p;

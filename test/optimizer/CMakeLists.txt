@@ -16,6 +16,7 @@ add_library_unity(
   filter_pushdown_existing_filters.cpp
   filter_pushdown_join_projection.cpp
   function_invocation_serialization.cpp
+  given_rows.cpp
   join_filter_optimizer_hooks.cpp
   join_order_conflict_detector.cpp
   join_order_enumeration.cpp
