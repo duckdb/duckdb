@@ -295,6 +295,31 @@ DefaultFunctionGenerator::DefaultFunctionGenerator(Catalog &catalog, SchemaCatal
     : DefaultGenerator(catalog), schema(schema) {
 }
 
+void DefaultFunctionGenerator::RegisterExtensionFunctions(
+    vector<Identifier> names, std::function<unique_ptr<CatalogEntry>(const Identifier &)> create_entry) {
+	if (create_extension_entry) {
+		throw InternalException("The default functions already hold the function list of an extension");
+	}
+	extension_names = std::move(names);
+	create_extension_entry = std::move(create_entry);
+}
+
+void DefaultFunctionGenerator::ClearExtensionFunctions() {
+	extension_names.clear();
+	create_extension_entry = nullptr;
+}
+
+unique_ptr<CatalogEntry> DefaultFunctionGenerator::CreateDefaultEntry(CatalogTransaction transaction,
+                                                                      const Identifier &entry_name) {
+	if (create_extension_entry) {
+		auto entry = create_extension_entry(entry_name);
+		if (entry) {
+			return entry;
+		}
+	}
+	return DefaultGenerator::CreateDefaultEntry(transaction, entry_name);
+}
+
 unique_ptr<CatalogEntry> DefaultFunctionGenerator::CreateDefaultEntry(ClientContext &context,
                                                                       const Identifier &entry_name) {
 	auto info = GetDefaultFunction(schema.name, entry_name);
@@ -305,7 +330,7 @@ unique_ptr<CatalogEntry> DefaultFunctionGenerator::CreateDefaultEntry(ClientCont
 }
 
 vector<Identifier> DefaultFunctionGenerator::GetDefaultEntries() {
-	vector<Identifier> result;
+	auto result = extension_names;
 	for (idx_t index = 0; internal_macros[index].name != nullptr; index++) {
 		if (StringUtil::Lower(internal_macros[index].name) != internal_macros[index].name) {
 			throw InternalException("Default macro name %s should be lowercase", internal_macros[index].name);

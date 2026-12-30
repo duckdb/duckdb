@@ -254,6 +254,10 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 			return nullptr;
 		}
 	}
+	return AddEntry(transaction, CreateFunctionEntry(info), info.on_conflict);
+}
+
+unique_ptr<StandardEntry> DuckSchemaEntry::CreateFunctionEntry(CreateFunctionInfo &info) {
 	unique_ptr<StandardEntry> function;
 	switch (info.type) {
 	case CatalogType::SCALAR_FUNCTION_ENTRY:
@@ -286,7 +290,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 		throw InternalException("Unknown function type \"%s\"", CatalogTypeToString(info.type));
 	}
 	function->internal = info.internal;
-	return AddEntry(transaction, std::move(function), info.on_conflict);
+	return function;
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::AddEntry(CatalogTransaction transaction, unique_ptr<StandardEntry> entry,

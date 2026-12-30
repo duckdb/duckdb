@@ -1,0 +1,75 @@
+diff --git a/src/catalog/rest/api/api_utils.cpp b/src/catalog/rest/api/api_utils.cpp
+index 37ea596b1e56e15b77ba5229cd420d92ac0f188c..bcb6ed2b438be0a82089e8e88b4a91b4139b7dae 100644
+--- a/src/catalog/rest/api/api_utils.cpp
++++ b/src/catalog/rest/api/api_utils.cpp
+@@ -47,9 +47,7 @@ unique_ptr<HTTPResponse> APIUtils::Request(RequestType request_type, ClientConte
+ 	case RequestType::POST_REQUEST: {
+ 		PostRequestInfo post_request(request_url, headers, params, reinterpret_cast<const_data_ptr_t>(data.data()),
+ 		                             data.size());
+-		auto response = perform_request(post_request);
+-		response->body = post_request.buffer_out;
+-		return response;
++		return perform_request(post_request);
+ 	}
+ 	case RequestType::HEAD_REQUEST: {
+ 		HeadRequestInfo head_request(request_url, headers, params);
+diff --git a/src/catalog/rest/storage/aws.cpp b/src/catalog/rest/storage/aws.cpp
+index 99e25b9093309a498a855ccd5746dd03dea600ae..4d7ee2d5df44a209d3630ed01fa11c5a01133105 100644
+--- a/src/catalog/rest/storage/aws.cpp
++++ b/src/catalog/rest/storage/aws.cpp
+@@ -281,11 +281,7 @@ unique_ptr<HTTPResponse> AWSInput::Request(RequestType request_type, ClientConte
+ 	case RequestType::POST_REQUEST: {
+ 		PostRequestInfo post_request(request_url, res, params, reinterpret_cast<const_data_ptr_t>(data.c_str()),
+ 		                             data.size());
+-		auto x = perform_request(post_request);
+-		if (x) {
+-			x->body = post_request.buffer_out;
+-		}
+-		return x;
++		return perform_request(post_request);
+ 	}
+ 	default:
+ 		throw NotImplementedException("Cannot make request of type %s", EnumUtil::ToString(request_type));
+diff --git a/test/native_catalog/catalog_transport.cpp b/test/native_catalog/catalog_transport.cpp
+index d4fe986fb4879842b1f2543074f48005d1688a59..43546f6d4eb1c33b231f429fd9a695b6e58ace94 100644
+--- a/test/native_catalog/catalog_transport.cpp
++++ b/test/native_catalog/catalog_transport.cpp
+@@ -22,20 +22,16 @@ public:
+ 	}
+ 	unique_ptr<HTTPResponse> Get(GetRequestInfo &info) override {
+ 		auto result = Request("GET", info, "");
+-		if (info.response_handler && !info.response_handler(*result)) {
+-			throw IOException("Native catalog response callback rejected response");
++		string body = std::move(result->body);
++		result->body.clear();
++		if (info.OnResponseHeaders(std::move(result)) && !body.empty()) {
++			info.OnResponseContent(const_data_ptr_cast(body.data()), body.size());
+ 		}
+-		if (info.content_handler &&
+-		    !info.content_handler(reinterpret_cast<const_data_ptr_t>(result->body.data()), result->body.size())) {
+-			throw IOException("Native catalog content callback rejected response");
+-		}
+-		return result;
++		return info.FinalizeResponse();
+ 	}
+ 	unique_ptr<HTTPResponse> Post(PostRequestInfo &info) override {
+-		auto result = Request(info.send_post_as_get_request ? "GET" : "POST", info,
+-		                      string(reinterpret_cast<const char *>(info.buffer_in), info.buffer_in_len));
+-		info.buffer_out = result->body;
+-		return result;
++		return Request(info.send_post_as_get_request ? "GET" : "POST", info,
++		               string(reinterpret_cast<const char *>(info.buffer_in), info.buffer_in_len));
+ 	}
+ 	unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) override {
+ 		return Request("HEAD", info, "");
+@@ -198,9 +194,7 @@ static unique_ptr<HTTPResponse> ProtocolRequest(ClientContext &context, const ve
+ 	if (method == "POST") {
+ 		PostRequestInfo request(url, headers, params, reinterpret_cast<const_data_ptr_t>(body.data()), body.size());
+ 		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+-		auto result = session.Request(request);
+-		result->body = request.buffer_out;
+-		return result;
++		return session.Request(request);
+ 	}
+ 	if (method == "DELETE") {
+ 		DeleteRequestInfo request(url, headers, params);

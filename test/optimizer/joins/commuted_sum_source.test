@@ -11,7 +11,10 @@ statement ok
 CREATE TABLE tie_c AS SELECT i % 20 AS d FROM range(6000) t(i);
 
 statement ok
-ANALYZE;
+ANALYZE tie_a;
+
+statement ok
+ANALYZE tie_c;
 
 statement ok
 COPY (SELECT range AS pos FROM range(6000)) TO '{TEST_DIR}/tie_positions.parquet' (FORMAT PARQUET);
@@ -84,7 +87,13 @@ statement ok
 CREATE TABLE c AS SELECT (i % 20)::INTEGER AS pos FROM range(1000) t(i);
 
 statement ok
-ANALYZE;
+ANALYZE x;
+
+statement ok
+ANALYZE y;
+
+statement ok
+ANALYZE c;
 
 statement ok
 CREATE VIEW a AS SELECT x.pos, row_number() OVER () AS rn FROM x JOIN y ON x.pos = y.pos;

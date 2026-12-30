@@ -11,7 +11,8 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
 
 namespace duckdb {
 
@@ -233,7 +234,7 @@ struct ArrayLengthFun {
 	static constexpr const char *Name = "array_length";
 	static constexpr const char *Parameters = "list::ANY[]\001list::ANY[],dimension::ANY";
 	static constexpr const char *Description = "Returns the length of the `list`.\001`array_length` for lists with dimensions other than 1 not implemented";
-	static constexpr const char *Example = "array_length([1, 2, 3])\001";
+	static constexpr const char *Example = "array_length([1, 2, 3])\001array_length([1, 2, 3], 1)";
 	static constexpr const char *Categories = "list\001";
 
 	static ScalarFunctionSet GetFunctions();
@@ -358,7 +359,7 @@ struct RegexpReplaceFun {
 struct RegexpExtractFun {
 	static constexpr const char *Name = "regexp_extract";
 	static constexpr const char *Parameters = "string::VARCHAR,regex::VARCHAR\001string::VARCHAR,regex::VARCHAR,group::INTEGER\001string::VARCHAR,regex::VARCHAR,options::VARCHAR\001string::VARCHAR,regex::VARCHAR,group::INTEGER,options::VARCHAR\001string::VARCHAR,regex::VARCHAR,name_list::VARCHAR[]\001string::VARCHAR,regex::VARCHAR,name_list::VARCHAR[],options::VARCHAR";
-	static constexpr const char *Description = "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values. A set of optional regex `options` can be set.";
+	static constexpr const char *Description = "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values, or `string` as every value with option `k`. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values, or `string` as every value with option `k`. A set of optional regex `options` can be set.";
 	static constexpr const char *Example = "regexp_extract('abcde', '[a-z]{3}')\001regexp_extract('abc', '([a-z])(b)', 1)\001regexp_extract('aaaBBBCC', '[A-Z][A-Z]', 'i')\001regexp_extract('ABC', '([a-z])(b)', 1, 'i')\001regexp_extract('2023-04-15', '(\\d+)-(\\d+)-(\\d+)', ['y', 'm', 'd'])\001regexp_extract('John Doe', '([a-z]+) ([a-z]+)', ['first_name', 'last_name'], 'i')";
 	static constexpr const char *Categories = "regex\001regex\001regex\001regex\001regex\001regex";
 
@@ -398,7 +399,7 @@ struct PathJoinFun {
 struct HivePartitionComponentFun {
 	static constexpr const char *Name = "hive_partition_component";
 	static constexpr const char *Parameters = "name,value";
-	static constexpr const char *Description = "Returns the hive partition directory for a partition column and its value, e.g. name=value. The name and the value are escaped like url_encode does, a NULL value becomes __HIVE_DEFAULT_PARTITION__.";
+	static constexpr const char *Description = "Returns the hive partition directory for a partition column and its value, e.g. name=value. The name and the value are escaped like url_encode does, a NULL value becomes __HIVE_DEFAULT_PARTITION__ and a NULL name returns NULL.";
 	static constexpr const char *Example = "hive_partition_component('year', 2024)";
 	static constexpr const char *Categories = "string";
 
@@ -408,8 +409,8 @@ struct HivePartitionComponentFun {
 struct LikeFun {
 	static constexpr const char *Name = "~~";
 	static constexpr const char *Parameters = "string,pattern";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Operator form of `LIKE`: returns whether `string` matches `pattern`, where `%` matches any sequence of characters and `_` matches any single character.";
+	static constexpr const char *Example = "'hello' ~~ 'h_l%'";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -418,8 +419,8 @@ struct LikeFun {
 struct NotLikeFun {
 	static constexpr const char *Name = "!~~";
 	static constexpr const char *Parameters = "string,pattern";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Operator form of `NOT LIKE`: returns whether `string` does not match `pattern`, where `%` matches any sequence of characters and `_` matches any single character.";
+	static constexpr const char *Example = "'hello' !~~ 'h%'";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -428,8 +429,8 @@ struct NotLikeFun {
 struct GlobPatternFun {
 	static constexpr const char *Name = "~~~";
 	static constexpr const char *Parameters = "string,pattern";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Operator form of `GLOB`: returns whether `string` matches `pattern`, where `*` matches any sequence of characters, `?` matches any single character and `[...]` matches any one of the listed characters.";
+	static constexpr const char *Example = "'hello' ~~~ 'h?l*'";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -438,8 +439,8 @@ struct GlobPatternFun {
 struct ILikeFun {
 	static constexpr const char *Name = "~~*";
 	static constexpr const char *Parameters = "string,pattern";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Operator form of `ILIKE`: returns whether `string` matches `pattern`, ignoring case, where `%` matches any sequence of characters and `_` matches any single character.";
+	static constexpr const char *Example = "'HELLO' ~~* 'h%'";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -448,8 +449,8 @@ struct ILikeFun {
 struct NotILikeFun {
 	static constexpr const char *Name = "!~~*";
 	static constexpr const char *Parameters = "string,pattern";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Operator form of `NOT ILIKE`: returns whether `string` does not match `pattern`, ignoring case, where `%` matches any sequence of characters and `_` matches any single character.";
+	static constexpr const char *Example = "'HELLO' !~~* 'h%'";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();

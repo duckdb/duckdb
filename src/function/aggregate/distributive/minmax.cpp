@@ -1,3 +1,5 @@
+#include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog.hpp"

@@ -1,0 +1,169 @@
+diff --git a/test/sql/add_files/add_files_deprecated_parquet_stats.test b/test/sql/add_files/add_files_deprecated_parquet_stats.test
+index 3c58ad88f..fa44e12b1 100644
+--- a/test/sql/add_files/add_files_deprecated_parquet_stats.test
++++ b/test/sql/add_files/add_files_deprecated_parquet_stats.test
+@@ -10,16 +10,25 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+ 
+ test-env DATA_PATH {TEST_DIR}
+ 
++# DuckDB's test data, from a DuckDB build or from an extension build with a duckdb submodule
++statement ok
++SET VARIABLE parquet_testing = (
++	SELECT parse_dirpath(file) FROM glob('{BUILD_DIR}/../../data/parquet-testing/fixed.parquet')
++	UNION ALL
++	SELECT parse_dirpath(file) FROM glob('{BUILD_DIR}/../../duckdb/data/parquet-testing/fixed.parquet')
++	LIMIT 1
++)
++
+ statement ok
+ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/add_files_deprecated_parquet_stats')
+ 
+ # INT96 timestamps of parquet-mr 1.8.1, whose footer has a min after its max
+ statement ok
+ CREATE TABLE dl.users AS
+-SELECT registration_dttm, id, comments FROM 'duckdb/data/parquet-testing/userdata1.parquet' LIMIT 0
++SELECT registration_dttm, id, comments FROM read_parquet(getvariable('parquet_testing') || '/userdata1.parquet') LIMIT 0
+ 
+ statement ok
+-CALL ducklake_add_data_files('dl', 'users', 'duckdb/data/parquet-testing/userdata1.parquet',
++CALL ducklake_add_data_files('dl', 'users', getvariable('parquet_testing') || '/userdata1.parquet',
+                              ignore_extra_columns => true)
+ 
+ query III
+@@ -43,10 +52,10 @@ true
+ 
+ # INT96 timestamps whose footer has a min that is not the smallest value
+ statement ok
+-CREATE TABLE dl.events AS SELECT event_timestamp FROM 'duckdb/data/parquet-testing/aws_kinesis.parquet' LIMIT 0
++CREATE TABLE dl.events AS SELECT event_timestamp FROM read_parquet(getvariable('parquet_testing') || '/aws_kinesis.parquet') LIMIT 0
+ 
+ statement ok
+-CALL ducklake_add_data_files('dl', 'events', 'duckdb/data/parquet-testing/aws_kinesis.parquet',
++CALL ducklake_add_data_files('dl', 'events', getvariable('parquet_testing') || '/aws_kinesis.parquet',
+                              ignore_extra_columns => true)
+ 
+ query II
+@@ -56,11 +65,11 @@ SELECT min(event_timestamp), max(event_timestamp) FROM dl.events
+ 
+ # a decimal in a fixed length byte array of parquet-mr 1.8.2, whose footer has 2.00 as the min
+ statement ok
+-CREATE TABLE dl.decimals AS FROM 'duckdb/data/parquet-testing/decimal/fixed_length_decimal.parquet' LIMIT 0
++CREATE TABLE dl.decimals AS FROM read_parquet(getvariable('parquet_testing') || '/decimal/fixed_length_decimal.parquet') LIMIT 0
+ 
+ statement ok
+ CALL ducklake_add_data_files('dl', 'decimals',
+-                             'duckdb/data/parquet-testing/decimal/fixed_length_decimal.parquet')
++                             getvariable('parquet_testing') || '/decimal/fixed_length_decimal.parquet')
+ 
+ query II
+ SELECT min(value), max(value) FROM dl.decimals
+diff --git a/test/sql/add_files/add_files_invalid_utf8_stats.test b/test/sql/add_files/add_files_invalid_utf8_stats.test
+index b1601f459..79a30abd9 100644
+--- a/test/sql/add_files/add_files_invalid_utf8_stats.test
++++ b/test/sql/add_files/add_files_invalid_utf8_stats.test
+@@ -10,21 +10,30 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+ 
+ test-env DATA_PATH {TEST_DIR}
+ 
++# DuckDB's test data, from a DuckDB build or from an extension build with a duckdb submodule
++statement ok
++SET VARIABLE parquet_testing = (
++	SELECT parse_dirpath(file) FROM glob('{BUILD_DIR}/../../data/parquet-testing/fixed.parquet')
++	UNION ALL
++	SELECT parse_dirpath(file) FROM glob('{BUILD_DIR}/../../duckdb/data/parquet-testing/fixed.parquet')
++	LIMIT 1
++)
++
+ statement ok
+ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/add_files_invalid_utf8_stats')
+ 
+ # the max of the footer is the first 32 bytes of the largest of three values, which ends inside a character
+ statement ok
+ CREATE TABLE dl.t AS
+-SELECT tenant_code, location FROM 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet' LIMIT 0
++SELECT tenant_code, location FROM read_parquet(getvariable('parquet_testing') || '/invalid_utf8_stats.parquet') LIMIT 0
+ 
+ statement ok
+-CALL ducklake_add_data_files('dl', 't', 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet',
++CALL ducklake_add_data_files('dl', 't', getvariable('parquet_testing') || '/invalid_utf8_stats.parquet',
+                              ignore_extra_columns => true)
+ 
+ statement ok
+ CREATE TABLE native AS
+-SELECT tenant_code, location FROM 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet'
++SELECT tenant_code, location FROM read_parquet(getvariable('parquet_testing') || '/invalid_utf8_stats.parquet')
+ 
+ statement ok
+ SET VARIABLE largest = (SELECT max(location) FROM native)
+diff --git a/test/sql/add_files/add_files_stats_exactness.test b/test/sql/add_files/add_files_stats_exactness.test
+index f979eb7f1..51559f6a4 100644
+--- a/test/sql/add_files/add_files_stats_exactness.test
++++ b/test/sql/add_files/add_files_stats_exactness.test
+@@ -10,6 +10,15 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/add_files_stats_exactness.db
+ 
+ test-env DATA_PATH {TEST_DIR}
+ 
++# DuckDB's test data, from a DuckDB build or from an extension build with a duckdb submodule
++statement ok
++SET VARIABLE parquet_testing = (
++	SELECT parse_dirpath(file) FROM glob('{BUILD_DIR}/../../data/parquet-testing/fixed.parquet')
++	UNION ALL
++	SELECT parse_dirpath(file) FROM glob('{BUILD_DIR}/../../duckdb/data/parquet-testing/fixed.parquet')
++	LIMIT 1
++)
++
+ statement ok
+ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_stats_exactness/', METADATA_CATALOG 'metadata');
+ 
+@@ -64,10 +73,10 @@ SELECT length(min_value), length(max_value), min_is_exact::BOOLEAN, max_is_exact
+ # the deprecated min and max of an old writer bound a signed integer, not an INT96 timestamp or a string
+ statement ok
+ CREATE TABLE ducklake.old_writer AS
+-SELECT id, registration_dttm, comments FROM 'duckdb/data/parquet-testing/userdata1.parquet' LIMIT 0
++SELECT id, registration_dttm, comments FROM read_parquet(getvariable('parquet_testing') || '/userdata1.parquet') LIMIT 0
+ 
+ statement ok
+-CALL ducklake_add_data_files('ducklake', 'old_writer', 'duckdb/data/parquet-testing/userdata1.parquet',
++CALL ducklake_add_data_files('ducklake', 'old_writer', getvariable('parquet_testing') || '/userdata1.parquet',
+                              ignore_extra_columns => true)
+ 
+ query IIIII
+@@ -84,10 +93,10 @@ registration_dttm	NULL	NULL	NULL	NULL
+ # a newer writer has min_value and max_value, which bound a string but not an INT96 timestamp
+ statement ok
+ CREATE TABLE ducklake.newer_writer AS
+-SELECT stringval, timestampval FROM 'duckdb/data/parquet-testing/data-types.parquet' LIMIT 0
++SELECT stringval, timestampval FROM read_parquet(getvariable('parquet_testing') || '/data-types.parquet') LIMIT 0
+ 
+ statement ok
+-CALL ducklake_add_data_files('ducklake', 'newer_writer', 'duckdb/data/parquet-testing/data-types.parquet',
++CALL ducklake_add_data_files('ducklake', 'newer_writer', getvariable('parquet_testing') || '/data-types.parquet',
+                              ignore_extra_columns => true)
+ 
+ query IIIII
+@@ -122,10 +131,10 @@ NULL	NULL	NULL	NULL
+ # a max that is no valid UTF-8 is no bound, the min of the same column stays
+ statement ok
+ CREATE TABLE ducklake.invalid_utf8 AS
+-SELECT location FROM 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet' LIMIT 0
++SELECT location FROM read_parquet(getvariable('parquet_testing') || '/invalid_utf8_stats.parquet') LIMIT 0
+ 
+ statement ok
+-CALL ducklake_add_data_files('ducklake', 'invalid_utf8', 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet',
++CALL ducklake_add_data_files('ducklake', 'invalid_utf8', getvariable('parquet_testing') || '/invalid_utf8_stats.parquet',
+                              ignore_extra_columns => true)
+ 
+ query IIII
+@@ -138,10 +147,10 @@ Chicago, Illinois	NULL	false	NULL
+ 
+ # a min that is no valid UTF-8 is no bound either, both statistics of this file end inside a character
+ statement ok
+-CREATE TABLE ducklake.invalid_both AS SELECT * FROM 'duckdb/data/parquet-testing/invalid.parquet' LIMIT 0
++CREATE TABLE ducklake.invalid_both AS SELECT * FROM read_parquet(getvariable('parquet_testing') || '/invalid.parquet') LIMIT 0
+ 
+ statement ok
+-CALL ducklake_add_data_files('ducklake', 'invalid_both', 'duckdb/data/parquet-testing/invalid.parquet')
++CALL ducklake_add_data_files('ducklake', 'invalid_both', getvariable('parquet_testing') || '/invalid.parquet')
+ 
+ query II
+ SELECT s.min_value, s.max_value

@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
@@ -10,6 +11,7 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/function/table/native_scan_job.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/settings/execution.hpp"
 #include "duckdb/parallel/task_executor.hpp"

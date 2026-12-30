@@ -930,7 +930,8 @@ TEST_CASE("An EXECUTE after a search path change binds the statement once", "[ap
 	REQUIRE_NO_FAIL(con.Query("PREPARE q_value AS SELECT length($1::VARCHAR) + i FROM one"));
 	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
 	REQUIRE_NO_FAIL(con.Query("EXECUTE q_value('abc')"));
-	auto &stored = ClientData::Get(*con.context).prepared_statements[Identifier("q_value")];
+	auto stored = ClientData::Get(*con.context).prepared_statements.Find(Identifier("q_value"));
+	REQUIRE(stored);
 	auto &slot = *stored->value_map[Identifier("1")];
 	REQUIRE(slot.GetValue().IsNull());
 
@@ -941,7 +942,8 @@ TEST_CASE("An EXECUTE after a search path change binds the statement once", "[ap
 	    con.Query("PREPARE q_pushed AS SELECT count(*) FROM duckdb_tables() WHERE table_name = $1::VARCHAR"));
 	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
 	REQUIRE_NO_FAIL(con.Query("EXECUTE q_pushed('x')"));
-	auto &pushed = ClientData::Get(*con.context).prepared_statements[Identifier("q_pushed")];
+	auto pushed = ClientData::Get(*con.context).prepared_statements.Find(Identifier("q_pushed"));
+	REQUIRE(pushed);
 	REQUIRE(!pushed->physical_plan);
 	REQUIRE(pushed->value_map[Identifier("1")]->GetValue().IsNull());
 }
@@ -1320,5 +1322,44 @@ TEST_CASE("Test PhysicalExpressionScan non-foldable VALUES at 2048 and 2049 rows
 		int64_t expected_sum = static_cast<int64_t>(row_count * (row_count - 1) / 2);
 		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(static_cast<int64_t>(row_count))}));
 		REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(expected_sum)}));
+	}
+}
+
+TEST_CASE("Test dropping a prepared statement handle while its submitted query is in flight", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// PhysicalPrepare, PhysicalDrop and duckdb_prepared_statements() touch ClientData::prepared_statements from
+	// pipeline worker threads, while ~PreparedStatement erases the handle's own registration from the client
+	// thread with the submitted query still in flight; all must serialize on the map's lock.
+	// The plain run rarely hits the window; a ThreadSanitizer build reports the race reliably.
+	// With a single worker thread the race cannot occur, so set the thread count explicitly.
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	for (idx_t i = 0; i < 500; i++) {
+		auto prepare = con.Prepare("PREPARE p AS SELECT ?::INT IS NULL");
+		REQUIRE(!prepare->HasError());
+		duckdb::identifier_map_t<BoundParameterData> values;
+		QueryParameters parameters;
+		auto result = prepare->Submit(values, parameters);
+		// dropping the handle does not end the submitted query
+		prepare.reset();
+		result->Complete();
+		REQUIRE(!result->HasError());
+		REQUIRE_NO_FAIL(con.Query("EXECUTE p(1)"));
+	}
+	for (idx_t i = 0; i < 50; i++) {
+		REQUIRE_NO_FAIL(con.Query("PREPARE q AS SELECT 1"));
+		for (auto &sql : {"DEALLOCATE q", "SELECT count(*) FROM duckdb_prepared_statements()"}) {
+			auto submitted = con.Prepare(sql);
+			// the victim's destructor races the submitted query's map access
+			auto victim = con.Prepare("SELECT 42");
+			REQUIRE(!submitted->HasError());
+			REQUIRE(!victim->HasError());
+			duckdb::identifier_map_t<BoundParameterData> values;
+			QueryParameters parameters;
+			auto result = submitted->Submit(values, parameters);
+			victim.reset();
+			result->Complete();
+			REQUIRE(!result->HasError());
+		}
 	}
 }

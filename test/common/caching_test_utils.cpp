@@ -1,4 +1,5 @@
 #include "test_helpers.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "caching_test_utils.hpp"
 
 #include "duckdb/common/algorithm.hpp"

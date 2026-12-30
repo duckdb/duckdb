@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/types/interval.hpp"
 #include "bound_file_system.hpp"
 #include "duckdb/common/compression/compressed_file_handle.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
@@ -408,6 +409,9 @@ TEST_CASE("Test file operations", "[file_system]") {
 	REQUIRE(file_metadata.file_size == 4096);
 	REQUIRE(file_metadata.file_type == FileType::FILE_TYPE_REGULAR);
 	REQUIRE(file_metadata.last_modification_time > timestamp_t {-1});
+	REQUIRE(fs.GetFileSize(*handle) == file_metadata.file_size);
+	REQUIRE(fs.GetLastModifiedTime(*handle) == file_metadata.last_modification_time);
+	REQUIRE(fs.GetFileType(*handle) == file_metadata.file_type);
 
 	// read the 10 integers back
 	REQUIRE_NOTHROW(handle->Read(FsTestContext(), (void *)test_data, sizeof(int64_t) * INTEGER_COUNT, 0));
@@ -1181,6 +1185,24 @@ TEST_CASE("Path parses and correctly structures fields", "[file_system]") {
 		CHECK_THROWS(Path::FromString(R"(\\\\ab)"));
 		CHECK_THROWS(Path::FromString(R"(\\foo\)"));
 		CHECK_THROWS(Path::FromString(R"(\\foo\\)"));
+
+		// '/' and '\' are interchangeable
+		for (auto &path : {R"(//foo/bar/a/b)", R"(\\foo/bar/a/b)", R"(//foo\bar\a/b)", R"(/\foo/bar\a\b)"}) {
+			CAPTURE(path);
+			output = Path::FromString(path);
+			CHECK(output.GetScheme() == R"(\\)");
+			CHECK(output.GetAuthority() == R"(foo\bar)");
+			CHECK(output.GetAnchor() == R"(\)");
+			CHECK(output.IsAbsolute());
+			CHECK(output.GetPath() == R"(a\b)");
+		}
+
+		CHECK_THROWS(Path::FromString("//foo/"));
+		CHECK_THROWS(Path::FromString("//foo//"));
+
+		// these don't name a server and a share, so they are still local paths
+		CHECK(Path::FromString("//foo").ToString() == "/foo");
+		CHECK(Path::FromString("///foo/bar").ToString() == "/foo/bar");
 	}
 #endif
 }
@@ -1428,6 +1450,11 @@ TEST_CASE("Path::JoinPath table-based tests", "[file_system]") {
 		    make_tuple(OK_, R"(\\?\UNC\server\share)", R"(sub\.\dir)",  R"(\\?\UNC\server\share\sub\dir)"),
 		    make_tuple(OK_, R"(\\?\c:\sub)", R"(dir)",                  R"(\\?\C:\sub\dir)"),
 
+		    // UNC with forward slashes
+		    make_tuple(OK_, "//server/share", "sub",                    R"(\\server\share\sub)"),
+		    make_tuple(OK_, "//server/share", R"(\\server\share\sub)",  R"(\\server\share\sub)"),
+		    make_tuple(OK_, "//?/UNC/server/share", "sub",              R"(\\?\UNC\server\share\sub)"),
+
 		    // '..' dropping at front of abs path
 		    make_tuple(OK_, R"(\\server\share)", R"(..\sibling)", R"(\\server\share\sibling)"),
 
@@ -1491,6 +1518,7 @@ TEST_CASE("Path attributes", "[file_system]") {
 			    make_tuple(R"(C:\foo)",          ABS, LOCAL_),
 			    make_tuple(R"(C:foo)",           REL, LOCAL_),
 			    make_tuple(R"(\\server\share)",  ABS, REMOTE),
+			    make_tuple("//server/share",     ABS, REMOTE),
 			    make_tuple(R"(\\?\C:\foo)",      ABS, LOCAL_),
 			}));
 		}
@@ -1632,6 +1660,33 @@ string GenString(idx_t len) {
 	}
 	REQUIRE(res.length() == len);
 	return res;
+}
+
+TEST_CASE("Glob on UNC paths with either separator on Windows", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto dir = TestMakeAbsolute(TestCreatePath("unc_glob"), FileSystem::GetWorkingDirectory());
+	fs.CreateDirectory(dir);
+	CreateDummyFile(fs.JoinPath(dir, "a.csv"));
+	CreateDummyFile(fs.JoinPath(dir, "b.csv"));
+
+	// reach the same directory through the administrative share of its drive, e.g. \\localhost\C$
+	auto unc_dir = StringUtil::Replace(dir, "/", "\\");
+	REQUIRE(unc_dir[1] == ':');
+	unc_dir = R"(\\localhost\)" + unc_dir.substr(0, 1) + "$" + unc_dir.substr(2);
+	if (!fs.DirectoryExists(unc_dir)) {
+		// the share is only available to administrators
+		return;
+	}
+	auto forward_unc_dir = StringUtil::Replace(unc_dir, "\\", "/");
+
+	REQUIRE(fs.Glob(unc_dir + R"(\*.csv)").size() == 2);
+	REQUIRE(fs.Glob(forward_unc_dir + "/*.csv").size() == 2);
+	REQUIRE(fs.Glob(unc_dir + "/*.csv").size() == 2);
+
+	// directories are created on the share and not on the local drive
+	auto nested = fs.JoinPath(forward_unc_dir, "x/y");
+	fs.CreateDirectoriesRecursive(nested);
+	REQUIRE(fs.DirectoryExists(fs.JoinPath(dir, "x/y")));
 }
 
 TEST_CASE("Test long paths on Windows", "[file_system]") {

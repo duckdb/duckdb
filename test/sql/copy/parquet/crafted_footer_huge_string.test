@@ -1,0 +1,26 @@
+# name: test/sql/copy/parquet/crafted_footer_huge_string.test
+# description: A footer string longer than the file, or than the footer itself, is rejected before its buffer is allocated
+# group: [parquet]
+
+require parquet
+
+statement error
+SELECT * FROM parquet_metadata('{DATA_DIR}/parquet-testing/broken/crafted_footer_huge_string.parquet');
+----
+<REGEX>:.*Exceeded size limit.*
+
+statement error
+SELECT * FROM parquet_schema('{DATA_DIR}/parquet-testing/broken/crafted_footer_huge_string.parquet');
+----
+<REGEX>:.*Exceeded size limit.*
+
+statement error
+SELECT * FROM '{DATA_DIR}/parquet-testing/broken/crafted_footer_huge_string.parquet';
+----
+<REGEX>:.*Exceeded size limit.*
+
+# the declared string fits in the file but not in the footer
+statement error
+SELECT * FROM parquet_metadata('{DATA_DIR}/parquet-testing/broken/crafted_footer_string_beyond_footer.parquet');
+----
+<REGEX>:.*Exceeded size limit.*
