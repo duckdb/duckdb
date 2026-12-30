@@ -306,3 +306,9 @@ TEST_CASE("DropAllValidMasks drops only masks that mark every row valid", "[vect
 		REQUIRE(has_mask(source));
 	}
 }
+
+TEST_CASE("GetValue rejects a VARCHAR entry that is not valid UTF-8", "[vector_buffer]") {
+	Vector vector(LogicalType::VARCHAR, 1);
+	FlatVector::Writer<string_t>(vector, 1).WriteValue(string_t("\xff", 1));
+	REQUIRE_THROWS_WITH(vector.GetValue(0), Catch::Contains("Invalid unicode"));
+}
