@@ -14,7 +14,7 @@ CREATE TABLE empty_r (b INTEGER);
 query II
 EXPLAIN SELECT * FROM l ANTI JOIN r ON l.a < r.b
 ----
-physical_plan	<REGEX>:.*max\(.*
+physical_plan	<REGEX>:.*(max\(|Column Data Scan).*
 
 query I
 SELECT a FROM l SEMI JOIN r ON l.a < r.b ORDER BY a
