@@ -1,0 +1,197 @@
+# name: test/sql/storage/optimistic_write/optimistic_write_shredded_append.test
+# description: Issue #30735 - Appending after a bulk insert into a transaction-local table must not append to an already-flushed or shredded row group
+# group: [optimistic_write]
+
+statement ok
+SET threads = 2;
+
+statement ok
+SET variant_minimum_shredding_size = 100;
+
+statement ok
+SET geometry_minimum_shredding_size = 100;
+
+statement ok
+ATTACH '{TEST_DIR}/optimistic_write_shredded_append.db' AS d (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'latest');
+
+# 1. PhysicalBatchInsert with VARIANT (small insert -> bulk insert -> small insert in one transaction)
+statement ok
+CREATE TABLE d.s_var AS SELECT {'a': i}::VARIANT AS v FROM range(3500) r(i);
+
+statement ok
+CREATE TABLE d.t_var (v VARIANT);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO d.t_var VALUES (1);
+
+statement ok
+INSERT INTO d.t_var FROM d.s_var;
+
+statement ok
+INSERT INTO d.t_var VALUES (2);
+
+statement ok
+COMMIT;
+
+query IIII
+SELECT count(*), count(*) FILTER (WHERE v::VARCHAR = '1'), count(*) FILTER (WHERE v::VARCHAR = '2'), sum(v.a::BIGINT) FROM d.t_var;
+----
+3502	1	1	6123250
+
+# 2. PhysicalBatchInsert with VARIANT and a PRIMARY KEY index
+statement ok
+CREATE TABLE d.s_var_pk AS SELECT i::INTEGER AS k, {'a': i}::VARIANT AS v FROM range(3500) r(i);
+
+statement ok
+CREATE TABLE d.t_var_pk (k INTEGER PRIMARY KEY, v VARIANT);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO d.t_var_pk VALUES (-1, 1);
+
+statement ok
+INSERT INTO d.t_var_pk FROM d.s_var_pk;
+
+statement ok
+INSERT INTO d.t_var_pk VALUES (-2, 2);
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), sum(v.a::BIGINT) FROM d.t_var_pk;
+----
+3502	6123250
+
+query II
+SELECT k, v::VARCHAR FROM d.t_var_pk WHERE k IN (-1, -2, 3499) ORDER BY k;
+----
+-2	2
+-1	1
+3499	{'a': 3499}
+
+# 3. PhysicalInsert MergeCollectionsEvent path (preserve_insertion_order = false, threads = 4)
+statement ok
+SET threads = 4;
+
+statement ok
+SET preserve_insertion_order = false;
+
+statement ok
+CREATE TABLE d.s_pio (v VARIANT);
+
+loop i 0 4
+
+statement ok
+INSERT INTO d.s_pio SELECT {'a': r.i}::VARIANT FROM range(1000) r(i);
+
+statement ok
+CHECKPOINT d;
+
+endloop
+
+statement ok
+CREATE TABLE d.t_pio (v VARIANT);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO d.t_pio VALUES (1);
+
+statement ok
+INSERT INTO d.t_pio FROM d.s_pio;
+
+statement ok
+INSERT INTO d.t_pio VALUES (2);
+
+statement ok
+COMMIT;
+
+query IIII
+SELECT count(*), count(*) FILTER (WHERE v::VARCHAR = '1'), count(*) FILTER (WHERE v::VARCHAR = '2'), sum(v.a::BIGINT) FROM d.t_pio;
+----
+4002	1	1	1998000
+
+statement ok
+SET preserve_insertion_order = true;
+
+statement ok
+SET threads = 2;
+
+# 4. PhysicalBatchInsert with shredded GEOMETRY column
+statement ok
+CREATE TABLE d.s_geo AS SELECT ('POINT(' || i || ' ' || i || ')')::GEOMETRY AS g FROM range(3500) r(i);
+
+statement ok
+CREATE TABLE d.t_geo (g GEOMETRY);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO d.t_geo VALUES ('POINT(-1 -1)'::GEOMETRY);
+
+statement ok
+INSERT INTO d.t_geo FROM d.s_geo;
+
+statement ok
+INSERT INTO d.t_geo VALUES ('POINT(-2 -2)'::GEOMETRY);
+
+statement ok
+COMMIT;
+
+query III
+SELECT count(*), count(*) FILTER (WHERE g::VARCHAR = 'POINT (-1 -1)'), count(*) FILTER (WHERE g::VARCHAR = 'POINT (-2 -2)') FROM d.t_geo;
+----
+3502	1	1
+
+# 5. Indexed INTEGER table after a flushed local merge
+statement ok
+SET preserve_insertion_order = false;
+
+statement ok
+CREATE TABLE d.s_int_pk AS SELECT i::INTEGER AS k, i::INTEGER AS v FROM range(5000) r(i);
+
+statement ok
+CREATE TABLE d.t_int_pk (k INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO d.t_int_pk FROM d.s_int_pk;
+
+statement ok
+INSERT INTO d.t_int_pk VALUES (-1, -1);
+
+statement ok
+COMMIT;
+
+statement ok
+SET preserve_insertion_order = true;
+
+query II
+SELECT count(*), sum(v) FROM d.t_int_pk;
+----
+5001	12497499
+
+# Verify persistence across checkpoint and reopen
+statement ok
+CHECKPOINT d;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/optimistic_write_shredded_append.db' AS d (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'latest');
+
+query IIIII
+SELECT (SELECT count(*) FROM d.t_var), (SELECT count(*) FROM d.t_var_pk), (SELECT count(*) FROM d.t_pio), (SELECT count(*) FROM d.t_geo), (SELECT count(*) FROM d.t_int_pk);
+----
+3502	3502	4002	3502	5001
