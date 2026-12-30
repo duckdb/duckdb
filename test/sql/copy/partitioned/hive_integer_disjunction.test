@@ -136,3 +136,14 @@ query I
 SELECT currval('file_calls');
 ----
 3
+
+# Both surviving conjuncts must precede the cast that relies on the kind filter.
+statement ok
+COPY (SELECT * FROM (VALUES (1, 'number', '42'), (1, 'text', 'abc')) v(id, kind, val))
+TO '{TEST_DIR}/items.csv' (FORMAT CSV);
+
+query T
+SELECT val FROM read_csv('{TEST_DIR}/items.csv', columns = {'id': 'INTEGER', 'kind': 'VARCHAR', 'val': 'VARCHAR'})
+WHERE (id > 3000000000 OR (id = 1 AND kind = 'number')) AND val::INTEGER = 42;
+----
+42

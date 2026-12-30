@@ -215,11 +215,18 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		for (auto &filter : filters) {
 			// File selection may happen before row filters reach statistics propagation.
 			SimplifyFileDisjunction(optimizer.context, filter->filter);
-			expressions.push_back(std::move(filter->filter));
+			if (filter->filter->GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
+				expressions.push_back(std::move(filter->filter));
+				continue;
+			}
+			// Keep all conjuncts of the surviving arm ahead of later filters that may throw.
+			auto &conjuncts = filter->filter->Cast<BoundConjunctionExpression>().GetChildrenMutable();
+			LogicalFilter::SplitPredicates(conjuncts);
+			for (auto &conjunct : conjuncts) {
+				expressions.push_back(std::move(conjunct));
+			}
 		}
 		filters.clear();
-		// Removing an OR arm can expose an AND with a partition predicate.
-		LogicalFilter::SplitPredicates(expressions);
 
 		get.function.pushdown_complex_filter(optimizer.context, get, get.bind_data.get(), expressions);
 
