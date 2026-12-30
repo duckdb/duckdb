@@ -1,5 +1,5 @@
 # name: test/sql/topn/test_top_n_row_group_pruner_local_storage.test
-# description: ORDER BY + OFFSET must not prune row groups separately from committed and transaction-local storage
+# description: ORDER BY + OFFSET prunes row groups independently for committed and transaction-local storage
 # group: [topn]
 
 load {TEST_DIR}/top_n_row_group_pruner_local_storage.duckdb
@@ -152,7 +152,7 @@ CHECKPOINT db;
 restart
 
 statement ok
-ATTACH '{TEST_DIR}/top_n_row_group_pruner_local_storage_data.duckdb' AS db;
+ATTACH '{TEST_DIR}/top_n_row_group_pruner_local_storage_data.duckdb' AS db (ROW_GROUP_SIZE 2048);
 
 statement ok
 BEGIN TRANSACTION;
@@ -358,6 +358,13 @@ SELECT k, id FROM db.nulls_multi ORDER BY k NULLS FIRST, id DESC LIMIT 2 OFFSET 
 ----
 20000	20000
 20001	20001
+
+# Descending order with NULLS FIRST after skipping both committed and local NULL-only row groups
+query II
+SELECT k, id FROM db.nulls_multi ORDER BY k DESC NULLS FIRST, id LIMIT 2 OFFSET 4096;
+----
+22047	22047
+22046	22046
 
 statement ok
 ROLLBACK;
