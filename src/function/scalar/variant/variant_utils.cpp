@@ -58,8 +58,8 @@ VariantDecimalData VariantUtils::DecodeDecimalData(const UnifiedVariantVectorDat
 	auto data = const_data_ptr_cast(blob.GetData());
 	auto ptr = data + byte_offset;
 
-	auto width = VarintDecode<uint32_t>(ptr);
-	auto scale = VarintDecode<uint32_t>(ptr);
+	auto width = VarintDecode<uint32_t>(ptr, data + blob_size);
+	auto scale = VarintDecode<uint32_t>(ptr, data + blob_size);
 	VariantUtils::VerifyDecimalType(width, scale);
 	auto value_ptr = ptr;
 	VariantUtils::Available(blob_size, NumericCast<idx_t>(value_ptr - data), 0);
@@ -72,9 +72,10 @@ string_t VariantUtils::DecodeWideDecimalData(const UnifiedVariantVectorData &var
 	auto &blob = variant.GetData(row);
 	auto data = const_data_ptr_cast(blob.GetData());
 	auto ptr = decimal.value_ptr;
-	VariantUtils::Available(blob.GetSize(), NumericCast<idx_t>(ptr - data), 1);
-	auto length = VarintDecode<uint32_t>(ptr);
-	VariantUtils::Available(blob.GetSize(), NumericCast<idx_t>(ptr - data), length);
+	auto blob_size = blob.GetSize();
+	VariantUtils::Available(blob_size, NumericCast<idx_t>(ptr - data), 1);
+	auto length = VarintDecode<uint32_t>(ptr, data + blob_size);
+	VariantUtils::Available(blob_size, NumericCast<idx_t>(ptr - data), length);
 	return string_t(reinterpret_cast<const char *>(ptr), length);
 }
 
@@ -86,7 +87,7 @@ string_t VariantUtils::DecodeStringData(const UnifiedVariantVectorData &variant,
 	auto data = const_data_ptr_cast(blob.GetData());
 	auto ptr = data + byte_offset;
 
-	auto length = VarintDecode<uint32_t>(ptr);
+	auto length = VarintDecode<uint32_t>(ptr, data + blob_size);
 	VariantUtils::Available(blob_size, NumericCast<idx_t>(ptr - data), length);
 	return string_t(reinterpret_cast<const char *>(ptr), length);
 }
@@ -102,10 +103,10 @@ VariantNestedData VariantUtils::DecodeNestedData(const UnifiedVariantVectorData 
 	auto ptr = data + byte_offset;
 
 	VariantNestedData result;
-	result.child_count = VarintDecode<uint32_t>(ptr);
+	result.child_count = VarintDecode<uint32_t>(ptr, data + blob_size);
 	if (result.child_count) {
 		VariantUtils::Available(blob_size, NumericCast<idx_t>(ptr - data), 1);
-		result.children_idx = VarintDecode<uint32_t>(ptr);
+		result.children_idx = VarintDecode<uint32_t>(ptr, data + blob_size);
 	} else {
 		result.children_idx = 0;
 	}
@@ -403,15 +404,16 @@ bool VariantUtils::Verify(const Vector &variant, const SelectionVector &sel_p, i
 				D_ASSERT(value_type_id != static_cast<uint8_t>(VariantLogicalType::VARIANT_NULL));
 			}
 
+			auto blob_end = const_data_ptr_cast(blob.GetData()) + blob.GetSize();
 			auto blob_data = const_data_ptr_cast(blob.GetData()) + value_byte_offset;
 			switch (static_cast<VariantLogicalType>(value_type_id)) {
 			case VariantLogicalType::OBJECT:
 			case VariantLogicalType::ARRAY: {
-				auto length = VarintDecode<uint32_t>(blob_data);
+				auto length = VarintDecode<uint32_t>(blob_data, blob_end);
 				if (!length) {
 					break;
 				}
-				auto children_start_index = VarintDecode<uint32_t>(blob_data);
+				auto children_start_index = VarintDecode<uint32_t>(blob_data, blob_end);
 				D_ASSERT(children_start_index + length <= children_list_entry.length);
 
 				//! Verify the validity of array/object key_ids

@@ -52,6 +52,7 @@ set(TEST_COMMON_ENCODING
     test_hugeint_constexpr.cpp
     test_numeric_utils.cpp
     test_swar.cpp
+    test_varint.cpp
     test_aggregate_hll.cpp)
 set_source_files_properties(${TEST_COMMON_ENCODING} PROPERTIES UNITY_GROUP
                                                                encoding)

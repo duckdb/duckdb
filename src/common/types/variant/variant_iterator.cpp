@@ -22,7 +22,7 @@ string_t DecodeStringData(const string_t &blob, uint32_t byte_offset) {
 	VariantUtils::Available(blob_size, byte_offset, 1);
 	auto data = const_data_ptr_cast(blob.GetData());
 	auto ptr = data + byte_offset;
-	auto length = VarintDecode<uint32_t>(ptr);
+	auto length = VarintDecode<uint32_t>(ptr, data + blob_size);
 	VariantUtils::Available(blob_size, NumericCast<idx_t>(ptr - data), length);
 	return string_t(reinterpret_cast<const char *>(ptr), length);
 }
@@ -33,8 +33,8 @@ VariantDecimalData DecodeDecimalData(const string_t &blob, uint32_t byte_offset)
 	VariantUtils::Available(blob_size, byte_offset, 1);
 	auto data = const_data_ptr_cast(blob.GetData());
 	auto ptr = data + byte_offset;
-	auto width = VarintDecode<uint32_t>(ptr);
-	auto scale = VarintDecode<uint32_t>(ptr);
+	auto width = VarintDecode<uint32_t>(ptr, data + blob_size);
+	auto scale = VarintDecode<uint32_t>(ptr, data + blob_size);
 	VariantUtils::VerifyDecimalType(width, scale);
 	VariantUtils::Available(blob_size, NumericCast<idx_t>(ptr - data), 0);
 	return VariantDecimalData(width, scale, ptr);
@@ -47,10 +47,10 @@ VariantNestedData DecodeNestedData(const string_t &blob, uint32_t byte_offset) {
 	auto data = const_data_ptr_cast(blob.GetData());
 	auto ptr = data + byte_offset;
 	VariantNestedData result;
-	result.child_count = VarintDecode<uint32_t>(ptr);
+	result.child_count = VarintDecode<uint32_t>(ptr, data + blob_size);
 	if (result.child_count) {
 		VariantUtils::Available(blob_size, NumericCast<idx_t>(ptr - data), 1);
-		result.children_idx = VarintDecode<uint32_t>(ptr);
+		result.children_idx = VarintDecode<uint32_t>(ptr, data + blob_size);
 	} else {
 		result.children_idx = 0;
 	}
@@ -429,6 +429,14 @@ const_data_ptr_t VariantNode::GetDataPointer() const {
 	D_ASSERT(kind == Kind::SHREDDED);
 	auto &content = *shredded_format;
 	return content.unified.data + content.unified.sel->get_index(shredded_index) * content.type_size;
+}
+
+void VariantNode::VerifyPayload(const_data_ptr_t payload, idx_t size) const {
+	if (kind != Kind::UNSHREDDED) {
+		return;
+	}
+	auto &blob = state->unshredded.GetBlob(row);
+	VariantUtils::Available(blob.GetSize(), NumericCast<idx_t>(payload - const_data_ptr_cast(blob.GetData())), size);
 }
 
 string_t VariantNode::GetString() const {

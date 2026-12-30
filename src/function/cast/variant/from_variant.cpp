@@ -161,7 +161,7 @@ struct VariantDirectConversion {
 		}
 		VariantUtils::Available(blob_size, byte_offset, 1);
 		auto ptr = value + byte_offset;
-		auto length = VarintDecode<idx_t>(ptr);
+		auto length = VarintDecode<idx_t>(ptr, value + blob_size);
 		VariantUtils::Available(blob_size, NumericCast<uint32_t>(ptr - value), length);
 		ret = StringVector::AddStringOrBlob(payload.vec, reinterpret_cast<const char *>(ptr), length);
 		return true;
@@ -183,8 +183,8 @@ struct VariantDecimalConversion {
 		}
 		VariantUtils::Available(blob_size, byte_offset, 1);
 		auto ptr = value + byte_offset;
-		auto width = VarintDecode<idx_t>(ptr);
-		auto scale = VarintDecode<idx_t>(ptr);
+		auto width = VarintDecode<idx_t>(ptr, value + blob_size);
+		auto scale = VarintDecode<idx_t>(ptr, value + blob_size);
 
 		if (width != payload.width || scale != payload.scale) {
 			error = StringUtil::Format("Can't convert from VARIANT(DECIMAL(%d, %d))", width, scale);
@@ -193,7 +193,7 @@ struct VariantDecimalConversion {
 		if constexpr (std::is_same<T, string_t>::value) {
 			// the BIGNUM blob of a decimal wider than 38 digits
 			VariantUtils::Available(blob_size, NumericCast<uint32_t>(ptr - value), 1);
-			auto length = VarintDecode<idx_t>(ptr);
+			auto length = VarintDecode<idx_t>(ptr, value + blob_size);
 			VariantUtils::Available(blob_size, NumericCast<uint32_t>(ptr - value), length);
 			ret = StringVector::AddStringOrBlob(payload.vec, reinterpret_cast<const char *>(ptr), length);
 		} else {
