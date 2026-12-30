@@ -554,14 +554,18 @@ enum class IndexScanResult : uint8_t { COMPLETED, DECLINED, ROW_LIMIT_EXCEEDED }
 IndexScanResult ScanIndex(const IndexScanTableInput &input, const IndexType &index_type, const BoundIndex &index,
                           const vector<IndexScanKey> &scan_keys, Vector &scan_row_ids, unsafe_vector<row_t> &row_ids,
                           optional_idx &row_limit) {
-	IndexScanInitInput init_input {input.context,    index,         index_type.index_info.get(), scan_keys,
-	                               input.table_rows, optional_idx()};
+	IndexScanInitInput init_input {input.context,    index,          index_type.index_info.get(), scan_keys,
+	                               input.table_rows, input.row_limit};
 	auto state = index_type.scan_init(init_input);
 	if (!state) {
 		return IndexScanResult::DECLINED;
 	}
 	if (!row_limit.IsValid()) {
 		row_limit = init_input.row_limit;
+	}
+	// The cap the scan was given and the limit its index type sets both apply; the lower one bounds the scan.
+	if (input.row_limit.IsValid() && (!row_limit.IsValid() || input.row_limit.GetIndex() < row_limit.GetIndex())) {
+		row_limit = input.row_limit;
 	}
 	const auto max_rows = row_limit.IsValid() ? row_limit.GetIndex() : NumericLimits<idx_t>::Maximum();
 
@@ -594,7 +598,7 @@ bool IndexScan::HasScanCallbacks(const IndexType &index_type) {
 }
 
 bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index_type, IndexEntry &entry,
-                        unsafe_vector<row_t> &row_ids) {
+                        unsafe_vector<row_t> &row_ids, optional_idx *used_row_limit) {
 	row_ids.clear();
 
 	// writers are excluded while the handle is held; other scans are not
@@ -632,6 +636,9 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 		}
 	}
 	SortAndDeduplicate(row_ids);
+	if (used_row_limit) {
+		*used_row_limit = row_limit;
+	}
 	return true;
 }
 

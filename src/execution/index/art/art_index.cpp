@@ -195,7 +195,10 @@ unique_ptr<IndexScanState> ARTScanInit(IndexScanInitInput &input) {
 	const auto scan_percentage = Settings::Get<IndexScanPercentageSetting>(input.context);
 	const auto scan_max_count = Settings::Get<IndexScanMaxCountSetting>(input.context);
 	const auto rows_from_percentage = LossyNumericCast<idx_t>(double(input.table_rows) * scan_percentage);
-	const auto row_limit = MaxValue(scan_max_count, rows_from_percentage);
+	const auto type_row_limit = MaxValue(scan_max_count, rows_from_percentage);
+	// a caller can cap the scan below the limit of the index type
+	const auto row_limit =
+	    input.row_limit.IsValid() ? MinValue(type_row_limit, input.row_limit.GetIndex()) : type_row_limit;
 	input.row_limit = row_limit;
 	// one row past the limit shows that the limit is exceeded
 	const auto capacity = row_limit == NumericLimits<idx_t>::Maximum() ? row_limit : row_limit + 1;
