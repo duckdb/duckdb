@@ -1398,6 +1398,32 @@ TEST_CASE("A combine exports its arena once the retained arenas leave no room fo
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
+TEST_CASE("A combine leaves room for the imports of the largest exported partition", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	fixture.SetPayload(Value(string(2048, 'p')));
+	const idx_t rounds = 4 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 2048) + 1;
+	for (idx_t i = 0; i < rounds; i++) {
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+	}
+	REQUIRE(local.contribution->exported_bytes == 0);
+	const auto arena = local.ht->GetAggregateAllocator()->AllocationSize();
+	REQUIRE(global.ArenaBudget() > 4 * arena);
+	// The arena and its result copy fit with half an arena to spare, but not beside a skewed partition's imports
+	const auto step = local.counted_arena_step;
+	const auto rows = global.ArenaBudget(step) - 2 * arena - arena / 2;
+	global.total_row_size += rows;
+	global.exported_partition_bound = arena / 2;
+	REQUIRE(2 * arena <= global.ArenaBudget(step));
+	fixture.Combine(0);
+	global.total_row_size -= rows;
+	global.exported_partition_bound = 0;
+	REQUIRE(global.contributions.back()->exported_bytes > 0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
 TEST_CASE("A combine exports the last arena of a thread that exported", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();
