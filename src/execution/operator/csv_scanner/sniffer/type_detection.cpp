@@ -450,8 +450,15 @@ bool CSVSniffer::HasSetTypes(DataChunk &lines, const idx_t row_idx) const {
 	string separator;
 	for (idx_t col_idx = 0; col_idx < set_columns.Size(); col_idx++) {
 		auto &type = (*set_columns.types)[col_idx];
-		auto &value = FlatVector::GetData<string_t>(lines.data[col_idx])[row_idx];
+		auto value = FlatVector::GetData<string_t>(lines.data[col_idx])[row_idx];
 		const bool is_null = FlatVector::IsNull(lines.data[col_idx], row_idx);
+		string valid_value;
+		if (!is_null && !Value::StringIsValid(value.GetData(), value.GetSize())) {
+			// a line in another encoding is a row as well, the scan reports it
+			valid_value = value.GetString();
+			FullLinePosition::SanitizeError(valid_value);
+			value = valid_value;
+		}
 		// the format of a date is not known yet
 		const bool is_date = type.id() == LogicalTypeId::DATE || type.id() == LogicalTypeId::TIMESTAMP;
 		if (!CanYouCastIt(buffer_manager->context, value, type, options.dialect_options, is_null,
@@ -466,11 +473,11 @@ bool CSVSniffer::HasSetTypes(DataChunk &lines, const idx_t row_idx) const {
 bool CSVSniffer::ReadsCommentedLines(ColumnCountScanner &candidate, const char comment) const {
 	// the type detection reads the lines again and reports their errors
 	auto scanner = candidate.UpgradeToStringValueScanner(make_shared_ptr<CSVErrorHandler>(true));
+	scanner->SkipUTF8Validation();
 	optional_ptr<StringValueResult> result;
 	try {
 		result = scanner->ParseChunk();
 	} catch (const InvalidInputException &) {
-		// a line that is no UTF-8 is no row
 		return false;
 	}
 	auto &lines = result->ToChunk();

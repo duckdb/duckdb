@@ -127,14 +127,32 @@ FROM read_csv('{TEST_DIR}/guessed_comment_sign.csv', header = false, columns = {
 pen	1
 #ink	2
 
-# a line that is no UTF-8 is no row
+# a line in another encoding is a row of text columns and no row of these
 statement ok
 COPY (SELECT '# caf\xE9,x\x0A1,pen\x0A'::BLOB) TO '{TEST_DIR}/guessed_comment_latin.csv' (FORMAT BLOB);
 
 query II
-FROM read_csv('{TEST_DIR}/guessed_comment_latin.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+FROM read_csv('{TEST_DIR}/guessed_comment_latin.csv', header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'});
 ----
 1	pen
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_latin.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+This file is not utf-8 encoded
+
+# nor does it take the rows next to it away
+foreach lines '#_caf\xE9,x\x0A#ink,2' '#ink,2\x0A#_caf\xE9,x'
+
+statement ok
+COPY (SELECT ('pen,1\x0A' || {lines} || '\x0A')::BLOB) TO '{TEST_DIR}/guessed_comment_latin.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_latin.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'});
+----
+This file is not utf-8 encoded
+
+endloop
 
 # behind the first rows no dialect reads the file
 statement ok
