@@ -220,7 +220,15 @@ struct ICUDatePart : public ICUDateFunc {
 		millis += ExtractField(calendar, CAL_ZONE_OFFSET);
 		millis += ExtractField(calendar, CAL_DST_OFFSET);
 
-		return Date::EpochToDate(millis / Interval::MSECS_PER_SEC);
+		// Round down: a DST transition can move a skipped midnight later, and dates before 1970 are negative
+		constexpr int64_t msecs_per_day = Interval::MSECS_PER_SEC * Interval::SECS_PER_DAY;
+		auto days = millis / msecs_per_day;
+		if (millis % msecs_per_day < 0) {
+			days--;
+		}
+		date_t result;
+		result.days = static_cast<int32_t>(days);
+		return result;
 	}
 
 	static const char *MonthName(Calendar *calendar, const uint64_t micros) {
