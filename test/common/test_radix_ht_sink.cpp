@@ -1398,6 +1398,24 @@ TEST_CASE("A combine exports its arena once the retained arenas leave no room fo
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
+TEST_CASE("A contribution bounds a partition by its exports at every width", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true, LogicalType::VARCHAR, 1);
+	auto &global = fixture.Global();
+	auto ht = fixture.radix->CreateHT(*fixture.con.context, global.config.sink_capacity, 0);
+	RadixHTContribution contribution;
+	// One group, so both exports reach the same final partition
+	fixture.Keys(0, 1);
+	fixture.SetPayload(Value(string(128, 'x')));
+	for (const idx_t bits : {idx_t(2), idx_t(3)}) {
+		ht->AddChunk(fixture.chunk, fixture.payload, fixture.filter);
+		contribution.Append(*ht);
+		contribution.Export(*fixture.con.context, *global.spill_plan, STANDARD_VECTOR_SIZE, bits);
+		ht->ReleaseAggregateAllocator();
+	}
+	REQUIRE(contribution.exported_bytes > 0);
+	REQUIRE(contribution.largest_exported_partition == contribution.exported_bytes);
+}
+
 TEST_CASE("A combine leaves room for the imports of the largest exported partition", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();

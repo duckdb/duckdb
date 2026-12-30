@@ -45,10 +45,12 @@ public:
 
 	//! Bytes exported by this local contribution.
 	idx_t exported_bytes = 0;
-	//! The bytes of the largest partition this contribution exported
+	//! The bytes of the largest partition this contribution exported, summed over the widths
 	idx_t largest_exported_partition = 0;
 
 private:
+	//! The bytes of the largest partition this contribution exported at each width
+	array<idx_t, RadixPartitioning::MAX_RADIX_BITS + 1> largest_partition_by_width {};
 	//! Groups indexed by the last table appended to this contribution.
 	idx_t indexed_groups = 0;
 };
