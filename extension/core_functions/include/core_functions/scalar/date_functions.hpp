@@ -18,10 +18,10 @@ namespace duckdb {
 
 struct AgeFun {
 	static constexpr const char *Name = "age";
-	static constexpr const char *Parameters = "timestamp1,timestamp2";
-	static constexpr const char *Description = "Subtract arguments, resulting in the time difference between the two timestamps";
-	static constexpr const char *Example = "age(TIMESTAMP '2001-04-10', TIMESTAMP '1992-09-20')";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "timestamp\001timestamp1,timestamp2";
+	static constexpr const char *Description = "Subtracts `timestamp` from the current date at midnight, resulting in the time difference.\001Subtracts `timestamp2` from `timestamp1`, resulting in the time difference between the two timestamps.";
+	static constexpr const char *Example = "age(TIMESTAMP '2001-04-10')\001age(TIMESTAMP '2001-04-10', TIMESTAMP '1992-09-20')";
+	static constexpr const char *Categories = "\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -304,10 +304,10 @@ struct MakeTimeFun {
 
 struct MakeTimestampFun {
 	static constexpr const char *Name = "make_timestamp";
-	static constexpr const char *Parameters = "year,month,day,hour,minute,seconds";
-	static constexpr const char *Description = "The timestamp for the given parts";
-	static constexpr const char *Example = "make_timestamp(1992, 9, 20, 13, 34, 27.123456)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "micros\001year,month,day,hour,minute,seconds";
+	static constexpr const char *Description = "Returns the TIMESTAMP value that is `micros` microseconds after 1970-01-01 00:00:00.\001Returns the TIMESTAMP value for the given parts.";
+	static constexpr const char *Example = "make_timestamp(1667810584123456)\001make_timestamp(1992, 9, 20, 13, 34, 27.123456)";
+	static constexpr const char *Categories = "\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -434,20 +434,20 @@ struct SecondsFun {
 
 struct TimeBucketFun {
 	static constexpr const char *Name = "time_bucket";
-	static constexpr const char *Parameters = "bucket_width,timestamp,origin";
-	static constexpr const char *Description = "Truncate TIMESTAMPTZ by the specified interval bucket_width. Buckets are aligned relative to origin TIMESTAMPTZ. The origin defaults to 2000-01-03 00:00:00+00 for buckets that do not include a month or year interval, and to 2000-01-01 00:00:00+00 for month and year buckets";
-	static constexpr const char *Example = "time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00-07', TIMESTAMP '1992-04-01 00:00:00-07')";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "bucket_width,timestamp\001bucket_width,timestamp,origin\001bucket_width,timestamp,offset::INTERVAL\001bucket_width,timestamp,timezone::VARCHAR";
+	static constexpr const char *Description = "Truncates `timestamp` to the start of its bucket of width `bucket_width`. Buckets are aligned to 2000-01-03 00:00:00+00 for buckets that do not include a month or year interval, and to 2000-01-01 00:00:00+00 for month and year buckets.\001Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to `origin`.\001Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to the default origin shifted by `offset`. The default origin is 2000-01-03 00:00:00+00 for buckets that do not include a month or year interval, and 2000-01-01 00:00:00+00 for month and year buckets.\001Truncates the TIMESTAMP WITH TIME ZONE `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned in the time zone `timezone`.";
+	static constexpr const char *Example = "time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00')\001time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00', TIMESTAMP '1992-04-01 00:00:00')\001time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00', INTERVAL '1 day')\001time_bucket(INTERVAL '1 day', TIMESTAMPTZ '1992-04-20 15:26:00+00', 'America/Los_Angeles')";
+	static constexpr const char *Categories = "\001\001\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
 
 struct TimezoneFun {
 	static constexpr const char *Name = "timezone";
-	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the timezone component from a date or timestamp";
-	static constexpr const char *Example = "timezone(timestamp '2021-08-03 11:59:44.123456')";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "ts\001timezone::VARCHAR,timestamp\001timezone::VARCHAR,timestamp::TIME WITH TIME ZONE\001timezone::VARCHAR,date::DATE\001offset::INTERVAL,time_tz";
+	static constexpr const char *Description = "Extracts the time zone offset of `ts`, in seconds: for a TIMESTAMP WITH TIME ZONE in the current `TimeZone` setting, for a TIME WITH TIME ZONE its own offset, 0 for a TIMESTAMP or TIME. Not implemented for DATE and INTERVAL.\001Converts between local time in the time zone `timezone` and TIMESTAMP WITH TIME ZONE: a TIMESTAMP `timestamp` is read as local time in `timezone`, a TIMESTAMP WITH TIME ZONE `timestamp` is returned as local time in `timezone`.\001Converts the TIME WITH TIME ZONE `timestamp` to the current offset of the time zone `timezone`.\001Reads `date` at midnight local time in the time zone `timezone` and returns it as a TIMESTAMP WITH TIME ZONE.\001Converts the TIME WITH TIME ZONE `time_tz` to the time zone offset `offset`.";
+	static constexpr const char *Example = "timezone(TIMESTAMPTZ '2021-08-03 11:59:44.123456+02')\002timezone(TIMESTAMP '2021-08-03 11:59:44.123456')\001timezone('America/Denver', TIMESTAMP '2021-08-03 11:59:44')\002timezone('America/Denver', TIMESTAMPTZ '2021-08-03 11:59:44+00')\001timezone('America/Denver', TIMETZ '11:59:44+00')\001timezone('America/Denver', DATE '2021-08-03')\001timezone(INTERVAL '2 hours', TIMETZ '11:59:44+00')";
+	static constexpr const char *Categories = "\001\001\001\001";
 
 	static ScalarFunctionSet GetFunctions();
 };

@@ -28,10 +28,10 @@ struct ApproxCountDistinctFun {
 
 struct ArgMinFun {
 	static constexpr const char *Name = "arg_min";
-	static constexpr const char *Parameters = "arg,val,N";
-	static constexpr const char *Description = "Finds the row with the minimum val. Calculates the non-NULL arg expression at that row.";
-	static constexpr const char *Example = "arg_min(ps_suppkey, ps_supplycost)\002arg_min(ps_suppkey, ps_supplycost, 3)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "arg,val\001arg,val,N";
+	static constexpr const char *Description = "Finds the row with the minimum `val`. Calculates the non-NULL `arg` expression at that row.\001Finds the `N` rows with the minimum `val`. Calculates the non-NULL `arg` expression at those rows and returns them as a list, starting with the minimum.";
+	static constexpr const char *Example = "arg_min(ps_suppkey, ps_supplycost)\001arg_min(ps_suppkey, ps_supplycost, 3)";
+	static constexpr const char *Categories = "\001";
 
 	static AggregateFunctionSet GetFunctions();
 };
@@ -60,20 +60,20 @@ struct ArgMinNullFun {
 
 struct ArgMinNullsLastFun {
 	static constexpr const char *Name = "arg_min_nulls_last";
-	static constexpr const char *Parameters = "arg,val,N";
-	static constexpr const char *Description = "Finds the rows with N minimum vals, including nulls. Calculates the arg expression at that row.";
-	static constexpr const char *Example = "arg_min_nulls_last(ps_suppkey, ps_supplycost, 3)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "arg,val\001arg,val,N";
+	static constexpr const char *Description = "Finds the row with the minimum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at that row, including NULL.\001Finds the `N` rows with the minimum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at those rows, including NULLs, and returns them as a list.";
+	static constexpr const char *Example = "arg_min_nulls_last(ps_suppkey, ps_supplycost)\001arg_min_nulls_last(ps_suppkey, ps_supplycost, 3)";
+	static constexpr const char *Categories = "\001";
 
 	static AggregateFunctionSet GetFunctions();
 };
 
 struct ArgMaxFun {
 	static constexpr const char *Name = "arg_max";
-	static constexpr const char *Parameters = "arg,val,N";
-	static constexpr const char *Description = "Finds the row with the maximum val. Calculates the non-NULL arg expression at that row.";
-	static constexpr const char *Example = "arg_max(ps_suppkey, ps_supplycost)\002arg_max(ps_suppkey, ps_supplycost, 3)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "arg,val\001arg,val,N";
+	static constexpr const char *Description = "Finds the row with the maximum `val`. Calculates the non-NULL `arg` expression at that row.\001Finds the `N` rows with the maximum `val`. Calculates the non-NULL `arg` expression at those rows and returns them as a list, starting with the maximum.";
+	static constexpr const char *Example = "arg_max(ps_suppkey, ps_supplycost)\001arg_max(ps_suppkey, ps_supplycost, 3)";
+	static constexpr const char *Categories = "\001";
 
 	static AggregateFunctionSet GetFunctions();
 };
@@ -102,10 +102,10 @@ struct ArgMaxNullFun {
 
 struct ArgMaxNullsLastFun {
 	static constexpr const char *Name = "arg_max_nulls_last";
-	static constexpr const char *Parameters = "arg,val,N";
-	static constexpr const char *Description = "Finds the rows with N maximum vals, including nulls. Calculates the arg expression at that row.";
-	static constexpr const char *Example = "arg_max_nulls_last(ps_suppkey, ps_supplycost, 3)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "arg,val\001arg,val,N";
+	static constexpr const char *Description = "Finds the row with the maximum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at that row, including NULL.\001Finds the `N` rows with the maximum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at those rows, including NULLs, and returns them as a list.";
+	static constexpr const char *Example = "arg_max_nulls_last(ps_suppkey, ps_supplycost)\001arg_max_nulls_last(ps_suppkey, ps_supplycost, 3)";
+	static constexpr const char *Categories = "\001";
 
 	static AggregateFunctionSet GetFunctions();
 };
@@ -142,10 +142,10 @@ struct BitXorFun {
 
 struct BitstringAggFun {
 	static constexpr const char *Name = "bitstring_agg";
-	static constexpr const char *Parameters = "arg,min,max";
-	static constexpr const char *Description = "Returns a bitstring with bits set for each distinct value.";
-	static constexpr const char *Example = "bitstring_agg(n_regionkey)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "arg\001arg,min,max";
+	static constexpr const char *Description = "Returns a bitstring with a bit for each value between the bounds in the column statistics of `arg`, set for the values that occur. Raises an error if there are no such statistics.\001Returns a bitstring with a bit for each value from `min` to `max`, set for the values of `arg` that occur.";
+	static constexpr const char *Example = "bitstring_agg(n_regionkey)\001bitstring_agg(n_regionkey, 0, 9)";
+	static constexpr const char *Categories = "\001";
 
 	static AggregateFunctionSet GetFunctions();
 };
@@ -260,10 +260,10 @@ struct SkewnessFun {
 
 struct StringAggFun {
 	static constexpr const char *Name = "string_agg";
-	static constexpr const char *Parameters = "str,arg";
-	static constexpr const char *Description = "Concatenates the column string values with an optional separator.";
-	static constexpr const char *Example = "string_agg(n_name, ', ')";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "str\001str,arg";
+	static constexpr const char *Description = "Concatenates the string values of `str`, separated by commas.\001Concatenates the string values of `str`, separated by `arg`.";
+	static constexpr const char *Example = "string_agg(r_name)\001string_agg(n_name, ', ')";
+	static constexpr const char *Categories = "\001";
 
 	static AggregateFunctionSet GetFunctions();
 };

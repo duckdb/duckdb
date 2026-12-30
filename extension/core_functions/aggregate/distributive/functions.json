@@ -8,11 +8,24 @@
     },
     {
         "name": "arg_min",
-        "parameters": "arg,val,N",
-        "description": "Finds the row with the minimum val. Calculates the non-NULL arg expression at that row.",
-        "examples": [
-            "arg_min(ps_suppkey, ps_supplycost)",
-            "arg_min(ps_suppkey, ps_supplycost, 3)"
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "arg"},
+                    {"name": "val"}
+                ],
+                "description": "Finds the row with the minimum `val`. Calculates the non-NULL `arg` expression at that row.",
+                "example": "arg_min(ps_suppkey, ps_supplycost)"
+            },
+            {
+                "parameters": [
+                    {"name": "arg"},
+                    {"name": "val"},
+                    {"name": "N"}
+                ],
+                "description": "Finds the `N` rows with the minimum `val`. Calculates the non-NULL `arg` expression at those rows and returns them as a list, starting with the minimum.",
+                "example": "arg_min(ps_suppkey, ps_supplycost, 3)"
+            }
         ],
         "type": "aggregate_function_set",
         "aliases": ["argmin", "min_by"]
@@ -26,18 +39,47 @@
     },
     {
         "name": "arg_min_nulls_last",
-        "parameters": "arg,val,N",
-        "description": "Finds the rows with N minimum vals, including nulls. Calculates the arg expression at that row.",
-        "example": "arg_min_nulls_last(ps_suppkey, ps_supplycost, 3)",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "arg"},
+                    {"name": "val"}
+                ],
+                "description": "Finds the row with the minimum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at that row, including NULL.",
+                "example": "arg_min_nulls_last(ps_suppkey, ps_supplycost)"
+            },
+            {
+                "parameters": [
+                    {"name": "arg"},
+                    {"name": "val"},
+                    {"name": "N"}
+                ],
+                "description": "Finds the `N` rows with the minimum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at those rows, including NULLs, and returns them as a list.",
+                "example": "arg_min_nulls_last(ps_suppkey, ps_supplycost, 3)"
+            }
+        ],
         "type": "aggregate_function_set"
     },
     {
         "name": "arg_max",
-        "parameters": "arg,val,N",
-        "description": "Finds the row with the maximum val. Calculates the non-NULL arg expression at that row.",
-        "examples": [
-            "arg_max(ps_suppkey, ps_supplycost)",
-            "arg_max(ps_suppkey, ps_supplycost, 3)"
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "arg"},
+                    {"name": "val"}
+                ],
+                "description": "Finds the row with the maximum `val`. Calculates the non-NULL `arg` expression at that row.",
+                "example": "arg_max(ps_suppkey, ps_supplycost)"
+            },
+            {
+                "parameters": [
+                    {"name": "arg"},
+                    {"name": "val"},
+                    {"name": "N"}
+                ],
+                "description": "Finds the `N` rows with the maximum `val`. Calculates the non-NULL `arg` expression at those rows and returns them as a list, starting with the maximum.",
+                "example": "arg_max(ps_suppkey, ps_supplycost, 3)"
+            }
         ],
         "type": "aggregate_function_set",
         "aliases": ["argmax", "max_by"]
@@ -51,9 +93,25 @@
     },
     {
         "name": "arg_max_nulls_last",
-        "parameters": "arg,val,N",
-        "description": "Finds the rows with N maximum vals, including nulls. Calculates the arg expression at that row.",
-        "example": "arg_max_nulls_last(ps_suppkey, ps_supplycost, 3)",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "arg"},
+                    {"name": "val"}
+                ],
+                "description": "Finds the row with the maximum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at that row, including NULL.",
+                "example": "arg_max_nulls_last(ps_suppkey, ps_supplycost)"
+            },
+            {
+                "parameters": [
+                    {"name": "arg"},
+                    {"name": "val"},
+                    {"name": "N"}
+                ],
+                "description": "Finds the `N` rows with the maximum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at those rows, including NULLs, and returns them as a list.",
+                "example": "arg_max_nulls_last(ps_suppkey, ps_supplycost, 3)"
+            }
+        ],
         "type": "aggregate_function_set"
     },
     {
@@ -79,9 +137,24 @@
     },
     {
         "name": "bitstring_agg",
-        "parameters": "arg,min,max",
-        "description": "Returns a bitstring with bits set for each distinct value.",
-        "example": "bitstring_agg(n_regionkey)",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "arg"}
+                ],
+                "description": "Returns a bitstring with a bit for each value between the bounds in the column statistics of `arg`, set for the values that occur. Raises an error if there are no such statistics.",
+                "example": "bitstring_agg(n_regionkey)"
+            },
+            {
+                "parameters": [
+                    {"name": "arg"},
+                    {"name": "min"},
+                    {"name": "max"}
+                ],
+                "description": "Returns a bitstring with a bit for each value from `min` to `max`, set for the values of `arg` that occur.",
+                "example": "bitstring_agg(n_regionkey, 0, 9)"
+            }
+        ],
         "type": "aggregate_function_set"
     },
     {
@@ -151,11 +224,25 @@
     },
     {
         "name": "string_agg",
-        "parameters": "str,arg",
-        "description": "Concatenates the column string values with an optional separator.",
-        "example": "string_agg(n_name, ', ')",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "str"}
+                ],
+                "description": "Concatenates the string values of `str`, separated by commas.",
+                "example": "string_agg(r_name)"
+            },
+            {
+                "parameters": [
+                    {"name": "str"},
+                    {"name": "arg"}
+                ],
+                "description": "Concatenates the string values of `str`, separated by `arg`.",
+                "example": "string_agg(n_name, ', ')"
+            }
+        ],
         "type": "aggregate_function_set",
-        "aliases": ["group_concat","listagg"]
+        "aliases": ["group_concat", "listagg"]
     },
     {
         "name": "sum",

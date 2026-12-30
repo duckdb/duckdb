@@ -58,10 +58,10 @@ struct ModeFun {
 
 struct QuantileDiscFun {
 	static constexpr const char *Name = "quantile_disc";
-	static constexpr const char *Parameters = "x,quantile";
-	static constexpr const char *Description = "Returns the exact quantile number between 0 and 1 . If pos is a LIST of FLOATs, then the result is a LIST of the corresponding exact quantiles.";
-	static constexpr const char *Example = "quantile_disc(c_acctbal, 0.5)\002quantile_disc(c_acctbal, [0.25, 0.5, 0.75])";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "x\001x,quantile";
+	static constexpr const char *Description = "Returns the exact quantile at position `x`, between 0 and 1, of the values in the ORDER BY clause.\001Returns the exact quantile of `x` at position `quantile`, between 0 and 1. If `quantile` is a list, returns a list of the corresponding exact quantiles.";
+	static constexpr const char *Example = "quantile_disc(0.5 ORDER BY c_acctbal)\001quantile_disc(c_acctbal, 0.5)\002quantile_disc(c_acctbal, [0.25, 0.5, 0.75])";
+	static constexpr const char *Categories = "\001";
 
 	static AggregateFunctionSet GetFunctions();
 };

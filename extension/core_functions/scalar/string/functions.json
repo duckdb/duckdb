@@ -20,10 +20,29 @@
     },
     {
         "name": "bar",
-        "parameters": "x,min,max,width",
-        "description": "Draws a band whose width is proportional to (`x - min`) and equal to `width` characters when `x` = `max`. `width` defaults to 80.",
-        "example": "bar(5, 0, 20, 10)",
-        "categories": ["string"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "x"},
+                    {"name": "min"},
+                    {"name": "max"}
+                ],
+                "description": "Draws a band whose width is proportional to (`x - min`), 80 characters wide when `x` = `max`.",
+                "example": "bar(5, 0, 20)",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "x"},
+                    {"name": "min"},
+                    {"name": "max"},
+                    {"name": "width"}
+                ],
+                "description": "Draws a band whose width is proportional to (`x - min`) and equal to `width` characters when `x` = `max`.",
+                "example": "bar(5, 0, 20, 10)",
+                "categories": ["string"]
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
@@ -153,18 +172,52 @@
     },
     {
         "name": "jaro_similarity",
-        "parameters": "s1,s2,score_cutoff",
-        "description": "The Jaro similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1. For similarity < `score_cutoff`, 0 is returned instead. `score_cutoff` defaults to 0.",
-        "example": "jaro_similarity('duck', 'duckdb')",
-        "categories": ["text_similarity"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "s1"},
+                    {"name": "s2"}
+                ],
+                "description": "The Jaro similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1.",
+                "example": "jaro_similarity('duck', 'duckdb')",
+                "categories": ["text_similarity"]
+            },
+            {
+                "parameters": [
+                    {"name": "s1"},
+                    {"name": "s2"},
+                    {"name": "score_cutoff"}
+                ],
+                "description": "The Jaro similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1; for a similarity below `score_cutoff`, 0 is returned instead.",
+                "example": "jaro_similarity('duck', 'duckdb', 0.9)",
+                "categories": ["text_similarity"]
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
         "name": "jaro_winkler_similarity",
-        "parameters": "s1,s2,score_cutoff",
-        "description": "The Jaro-Winkler similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1. For similarity < `score_cutoff`, 0 is returned instead. `score_cutoff` defaults to 0.",
-        "example": "jaro_winkler_similarity('duck', 'duckdb')",
-        "categories": ["text_similarity"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "s1"},
+                    {"name": "s2"}
+                ],
+                "description": "The Jaro-Winkler similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1.",
+                "example": "jaro_winkler_similarity('duck', 'duckdb')",
+                "categories": ["text_similarity"]
+            },
+            {
+                "parameters": [
+                    {"name": "s1"},
+                    {"name": "s2"},
+                    {"name": "score_cutoff"}
+                ],
+                "description": "The Jaro-Winkler similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1; for a similarity below `score_cutoff`, 0 is returned instead.",
+                "example": "jaro_winkler_similarity('duck', 'duckdb', 0.95)",
+                "categories": ["text_similarity"]
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
@@ -202,48 +255,139 @@
     },
     {
         "name": "ltrim",
-        "parameters": "string,characters",
-        "description": "Removes any occurrences of any of the `characters` from the left side of the `string`. `characters` defaults to `space`.",
-        "examples": [
-            "ltrim('    test  ')",
-            "ltrim('>>>>test<<', '><')"
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string"}
+                ],
+                "description": "Removes spaces from the left side of the `string`.",
+                "example": "ltrim('    test  ')",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "characters"}
+                ],
+                "description": "Removes any occurrences of any of the `characters` from the left side of the `string`.",
+                "example": "ltrim('>>>>test<<', '><')",
+                "categories": ["string"]
+            }
         ],
-        "categories": ["string"],
         "type": "scalar_function_set"
     },
     {
         "name": "parse_dirname",
-        "parameters": "path,separator",
-        "description": "Returns the top-level directory name from the given `path`. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.",
-        "example": "parse_dirname('path/to/file.csv', 'system')",
-        "categories": ["string"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "path"}
+                ],
+                "description": "Returns the top-level directory name from the given `path`, with both forward slashes and backslashes as separators.",
+                "example": "parse_dirname('path/to/file.csv')",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "path"},
+                    {"name": "separator"}
+                ],
+                "description": "Returns the top-level directory name from the given `path`. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.",
+                "example": "parse_dirname('path/to/file.csv', 'system')",
+                "categories": ["string"]
+            }
+        ],
         "type": "scalar_function_set",
         "struct": "ParseDirnameFun"
     },
     {
         "name": "parse_dirpath",
-        "parameters": "path,separator",
-        "description": "Returns the head of the `path` (the pathname until the last slash) similarly to Python's `os.path.dirname`. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.",
-        "example": "parse_dirpath('path/to/file.csv', 'forward_slash')",
-        "categories": ["string"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "path"}
+                ],
+                "description": "Returns the head of the `path` (the pathname until the last slash) similarly to Python's `os.path.dirname`, with both forward slashes and backslashes as separators.",
+                "example": "parse_dirpath('path/to/file.csv')",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "path"},
+                    {"name": "separator"}
+                ],
+                "description": "Returns the head of the `path` (the pathname until the last slash) similarly to Python's `os.path.dirname`. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.",
+                "example": "parse_dirpath('path/to/file.csv', 'forward_slash')",
+                "categories": ["string"]
+            }
+        ],
         "type": "scalar_function_set",
         "struct": "ParseDirpathFun"
     },
     {
         "name": "parse_filename",
-        "parameters": "string,trim_extension,separator",
-        "description": "Returns the last component of the `path` similarly to Python's `os.path.basename` function. If `trim_extension` is `true`, the file extension will be removed (defaults to `false`). `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.",
-        "example": "parse_filename('path/to/file.csv', true, 'forward_slash')",
-        "categories": ["string"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string"}
+                ],
+                "description": "Returns the last component of the path `string` similarly to Python's `os.path.basename` function, with both forward slashes and backslashes as separators.",
+                "example": "parse_filename('path/to/file.csv')",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "trim_extension", "type": "BOOLEAN"}
+                ],
+                "description": "Returns the last component of the path `string` similarly to Python's `os.path.basename` function, without its file extension if `trim_extension` is `true`.",
+                "example": "parse_filename('path/to/file.csv', true)",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "separator", "type": "VARCHAR"}
+                ],
+                "description": "Returns the last component of the path `string` similarly to Python's `os.path.basename` function. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.",
+                "example": "parse_filename('path\\to\\file.csv', 'backslash')",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "trim_extension"},
+                    {"name": "separator"}
+                ],
+                "description": "Returns the last component of the path `string` similarly to Python's `os.path.basename` function, without its file extension if `trim_extension` is `true`. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.",
+                "example": "parse_filename('path/to/file.csv', true, 'forward_slash')",
+                "categories": ["string"]
+            }
+        ],
         "type": "scalar_function_set",
         "struct": "ParseFilenameFun"
     },
     {
         "name": "parse_path",
-        "parameters": "path,separator",
-        "description": "Returns a list of the components (directories and filename) in the `path` similarly to Python's `pathlib.parts` function. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.",
-        "example": "parse_path('path/to/file.csv', 'system')",
-        "categories": ["string"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "path"}
+                ],
+                "description": "Returns a list of the components (directories and filename) in the `path` similarly to Python's `pathlib.parts` function, with both forward slashes and backslashes as separators.",
+                "example": "parse_path('path/to/file.csv')",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "path"},
+                    {"name": "separator"}
+                ],
+                "description": "Returns a list of the components (directories and filename) in the `path` similarly to Python's `pathlib.parts` function. `separator` options: `system`, `both_slash` (default), `forward_slash`, `backslash`.",
+                "example": "parse_path('path/to/file.csv', 'system')",
+                "categories": ["string"]
+            }
+        ],
         "type": "scalar_function_set",
         "struct": "ParsePathFun"
     },
@@ -330,13 +474,25 @@
     },
     {
         "name": "rtrim",
-        "parameters": "string,characters",
-        "description": "Removes any occurrences of any of the `characters` from the right side of the `string`. `characters` defaults to `space`.",
-        "examples": [
-            "rtrim('    test  ')",
-            "rtrim('>>>>test<<', '><')"
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string"}
+                ],
+                "description": "Removes spaces from the right side of the `string`.",
+                "example": "rtrim('    test  ')",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "characters"}
+                ],
+                "description": "Removes any occurrences of any of the `characters` from the right side of the `string`.",
+                "example": "rtrim('>>>>test<<', '><')",
+                "categories": ["string"]
+            }
         ],
-        "categories": ["string"],
         "type": "scalar_function_set"
     },
     {
@@ -349,13 +505,25 @@
     },
     {
         "name": "trim",
-        "parameters": "string,characters",
-        "description": "Removes any occurrences of any of the `characters` from either side of the `string`. `characters` defaults to `space`.",
-        "examples": [
-            "trim('    test  ')",
-            "trim('>>>>test<<', '><')"
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string"}
+                ],
+                "description": "Removes spaces from either side of the `string`.",
+                "example": "trim('    test  ')",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "characters"}
+                ],
+                "description": "Removes any occurrences of any of the `characters` from either side of the `string`.",
+                "example": "trim('>>>>test<<', '><')",
+                "categories": ["string"]
+            }
         ],
-        "categories": ["string"],
         "type": "scalar_function_set"
     },
     {

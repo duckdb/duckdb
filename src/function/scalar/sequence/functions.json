@@ -14,10 +14,26 @@
         "type": "scalar_function"
     },
     {
-      "name": "setval",
-      "parameters": "sequence_name,value,is_called",
-      "description": "Set the value of the sequence to the specified value. If is_called is true, the sequence is called. If is_called is false, the sequence is not called.",
-      "example": "setval('my_sequence_name', 100, true)",
-      "type": "scalar_function_set"
+        "name": "setval",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "sequence_name"},
+                    {"name": "value"}
+                ],
+                "description": "Sets the current value of the sequence `sequence_name` to `value`; the next `nextval` returns the value after it.",
+                "example": "setval('my_sequence_name', 100)"
+            },
+            {
+                "parameters": [
+                    {"name": "sequence_name"},
+                    {"name": "value"},
+                    {"name": "is_called"}
+                ],
+                "description": "Sets the current value of the sequence `sequence_name` to `value`. If `is_called` is false, the next `nextval` returns `value` itself; if it is true, the value after it.",
+                "example": "setval('my_sequence_name', 100, false)"
+            }
+        ],
+        "type": "scalar_function_set"
     }
 ]

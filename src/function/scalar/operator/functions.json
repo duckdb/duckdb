@@ -102,9 +102,25 @@
     },
     {
         "name": "decimal_division",
-        "parameters": "x,y,scale",
-        "description": "Divides two DECIMAL values using exact integer arithmetic and round-half-to-even, returning a DECIMAL result with scale determined by SQL Server semantics (result_scale = max(6, s1 + p2 + 1)).",
-        "example": "decimal_division(10.00::DECIMAL(10,2), 3.00::DECIMAL(10,2))",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "x"},
+                    {"name": "y"}
+                ],
+                "description": "Divides two DECIMAL values using exact integer arithmetic and round-half-to-even, returning a DECIMAL result with scale determined by SQL Server semantics (result_scale = max(6, s1 + p2 + 1)).",
+                "example": "decimal_division(10.50::DECIMAL(5,2), 3.125::DECIMAL(4,3))"
+            },
+            {
+                "parameters": [
+                    {"name": "x"},
+                    {"name": "y"},
+                    {"name": "scale"}
+                ],
+                "description": "Divides two DECIMAL values using exact integer arithmetic and round-half-to-even, returning a DECIMAL result with the given `scale`.",
+                "example": "decimal_division(10.50::DECIMAL(5,2), 3.125::DECIMAL(4,3), 3)"
+            }
+        ],
         "type": "scalar_function_set",
         "struct": "DecimalDivisionFun"
     }

@@ -154,10 +154,10 @@ struct ListElementFun {
 
 struct ListResizeFun {
 	static constexpr const char *Name = "list_resize";
-	static constexpr const char *Parameters = "list,size,value";
-	static constexpr const char *Description = "Resizes the `list` to contain `size` elements. Initializes new elements with `value` or `NULL` if `value` is not set.";
-	static constexpr const char *Example = "list_resize([1, 2, 3], 5, 0)";
-	static constexpr const char *Categories = "list";
+	static constexpr const char *Parameters = "list,size\001list,size,value";
+	static constexpr const char *Description = "Resizes the `list` to contain `size` elements, initializing new elements with `NULL`.\001Resizes the `list` to contain `size` elements, initializing new elements with `value`.";
+	static constexpr const char *Example = "list_resize([1, 2, 3], 5)\001list_resize([1, 2, 3], 5, 0)";
+	static constexpr const char *Categories = "list\001list";
 
 	static ScalarFunctionSet GetFunctions();
 };
