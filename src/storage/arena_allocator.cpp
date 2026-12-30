@@ -167,8 +167,10 @@ void ArenaAllocator::Reset() {
 		// reset the head
 		head->ResetPosition(0);
 		head->prev = nullptr;
+		allocated_size = head->maximum_size;
+	} else {
+		allocated_size = 0;
 	}
-	allocated_size = 0;
 }
 
 void ArenaAllocator::Destroy() {

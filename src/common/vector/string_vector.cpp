@@ -60,6 +60,59 @@ VectorStringBuffer::VectorStringBuffer(AllocatedData &&data_p, count_t count, co
 	buffer_type = VectorBufferType::STRING_BUFFER;
 }
 
+StringHeap &VectorStringBuffer::InitializeHeap() {
+	if (cached_heap) {
+		D_ASSERT(cached_heap.use_count() == 1);
+		D_ASSERT(cached_heap->data.size() == 1);
+		DynamicCastCheck<StringHeapHolder>(cached_heap->data[0].get());
+		auto &result = static_cast<StringHeapHolder &>(*cached_heap->data[0]).heap;
+		if (!auxiliary_data) {
+			auxiliary_data = std::move(cached_heap);
+		} else {
+			auxiliary_data->data.push_back(std::move(cached_heap->data[0]));
+			cached_heap.reset();
+		}
+		heap = result;
+		return result;
+	}
+	auto allocator = GetAllocator();
+	heap = allocator ? AllocateHeap(*allocator) : AllocateHeap();
+	return *heap;
+}
+
+void VectorStringBuffer::ResetAuxiliaryDataForCacheInternal() {
+	D_ASSERT(auxiliary_data);
+	if (heap && auxiliary_data->data.size() == 1 && auxiliary_data.use_count(std::memory_order_acquire) == 1) {
+		DynamicCastCheck<StringHeapHolder>(auxiliary_data->data[0].get());
+		D_ASSERT(&static_cast<StringHeapHolder &>(*auxiliary_data->data[0]).heap == heap.get());
+		auto &allocator = heap->GetAllocator();
+		auto head = allocator.GetHead();
+		if (head) {
+			if (head->maximum_size <= MAX_RETAINED_HEAP_SIZE) {
+				allocator.Reset();
+			} else {
+				allocator.FreeAll();
+			}
+		}
+		D_ASSERT(!cached_heap);
+		cached_heap = std::move(auxiliary_data);
+		heap = nullptr;
+		return;
+	}
+	StandardVectorBuffer::ClearAuxiliaryData();
+	heap = nullptr;
+}
+
+idx_t VectorStringBuffer::GetAllocationSize() const {
+	idx_t size = StandardVectorBuffer::GetAllocationSize();
+	if (cached_heap) {
+		for (auto &aux_data : cached_heap->data) {
+			size += aux_data->GetAllocationSize();
+		}
+	}
+	return size;
+}
+
 StringHeap &VectorStringBuffer::AllocateHeap(Allocator &allocator) {
 	auto data = make_uniq<StringHeapHolder>(allocator);
 	auto &result = data->heap;

@@ -140,6 +140,11 @@ public:
 	virtual void ClearAuxiliaryData() {
 		auxiliary_data.reset();
 	}
+	void ResetAuxiliaryDataForCache() {
+		if (auxiliary_data) {
+			ResetAuxiliaryDataForCacheInternal();
+		}
+	}
 
 	virtual optional_ptr<Allocator> GetAllocator() const {
 		return nullptr;
@@ -236,6 +241,10 @@ protected:
 
 	//! Resize the buffer's data allocation
 	virtual void ReserveInternal(idx_t new_size);
+	//! Reset auxiliary data for a cached vector
+	virtual void ResetAuxiliaryDataForCacheInternal() {
+		ClearAuxiliaryData();
+	}
 
 protected:
 	VectorType vector_type;

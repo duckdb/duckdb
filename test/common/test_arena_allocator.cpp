@@ -44,10 +44,16 @@ TEST_CASE("Arena reset reuses storage from discarded containers", "[arena_alloca
 	arena.Reset();
 	REQUIRE(arena.GetHead() == head);
 	REQUIRE_FALSE(head->next);
+	REQUIRE(arena.AllocationSize() == head->maximum_size);
 	auto data = arena.Allocate(head->maximum_size);
 	memset(data, 42, head->maximum_size);
 	REQUIRE(data[0] == 42);
 	REQUIRE(data[head->maximum_size - 1] == 42);
+	REQUIRE(arena.AllocationSize() == head->maximum_size);
+
+	ArenaAllocator empty(Allocator::DefaultAllocator());
+	empty.Reset();
+	REQUIRE(empty.AllocationSize() == 0);
 }
 
 TEST_CASE("Arena rewind reuses discarded storage and preserves live containers", "[arena_allocator]") {

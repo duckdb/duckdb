@@ -53,8 +53,10 @@ public:
 
 	void ResetFromCache(Vector &result) {
 		D_ASSERT(type == result.GetType());
+		// Release the previous buffer first so an in-place reference does not prevent reuse.
+		result.SetBuffer(buffer);
 		auto internal_type = type.InternalType();
-		buffer->ClearAuxiliaryData();
+		buffer->ResetAuxiliaryDataForCache();
 		buffer->ResetCapacity(buffer->Capacity());
 		buffer->SetVectorTypeOnly(VectorType::FLAT_VECTOR);
 		buffer->SetVectorSizeOnly(0);
@@ -77,7 +79,6 @@ public:
 		default:
 			break;
 		}
-		result.SetBuffer(buffer);
 	}
 
 	const LogicalType &GetType() {

@@ -34,22 +34,20 @@ public:
 	VectorStringBuffer(AllocatedData &&data_p, count_t count, const VectorStringBuffer &other);
 
 public:
+	static constexpr idx_t MAX_RETAINED_HEAP_SIZE = 64ULL * 1024ULL;
+
+public:
 	StringHeap &GetHeap() {
-		if (heap) {
+		if (DUCKDB_LIKELY(heap)) {
 			return *heap;
 		}
-		auto allocator = GetAllocator();
-		if (allocator) {
-			heap = AllocateHeap(*allocator);
-		} else {
-			heap = AllocateHeap();
-		}
-		return *heap;
+		return InitializeHeap();
 	}
 
 	void ClearAuxiliaryData() override {
 		StandardVectorBuffer::ClearAuxiliaryData();
 		heap = nullptr;
+		cached_heap.reset();
 	}
 
 	ArenaAllocator &GetStringAllocator() {
@@ -57,9 +55,11 @@ public:
 	}
 
 public:
+	idx_t GetAllocationSize() const override;
 	void SetValue(const LogicalType &type, idx_t index, const Value &val) override;
 
 protected:
+	void ResetAuxiliaryDataForCacheInternal() override;
 	buffer_ptr<VectorBuffer> SliceInternal(const LogicalType &type, idx_t offset, idx_t end) override;
 	buffer_ptr<VectorBuffer> ConstantSliceInternal(const LogicalType &type, count_t count) override;
 	buffer_ptr<VectorBuffer> CreateBuffer(AllocatedData &&new_data, count_t count) const override;
@@ -70,11 +70,13 @@ protected:
 	void VerifyInternal(const LogicalType &type, const SelectionVector &sel, idx_t count) const override;
 
 private:
+	DUCKDB_API StringHeap &InitializeHeap();
 	StringHeap &AllocateHeap(Allocator &allocator);
 	StringHeap &AllocateHeap();
 
 private:
 	optional_ptr<StringHeap> heap;
+	buffer_ptr<AuxiliaryDataSet> cached_heap;
 };
 
 struct StringVector {
