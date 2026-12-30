@@ -1,0 +1,69 @@
+# name: test/sql/copy/parquet/parquet_list_map_compatibility.test
+# description: Parquet LIST and MAP backward-compatibility rules
+# group: [parquet]
+
+require parquet
+
+# MAP_KEY_VALUE on a group that is not inside a MAP is a MAP
+query I
+FROM 'data/parquet-testing/list_map_compat/map_kv_legacy.parquet'
+----
+{k=1, j=NULL}
+NULL
+{}
+
+# a MAP may omit its values
+query I
+FROM 'data/parquet-testing/list_map_compat/map_keys_only.parquet'
+----
+{k=NULL, j=NULL}
+NULL
+{}
+
+query II
+SELECT map_keys(m), map_values(m) FROM 'data/parquet-testing/list_map_compat/map_keys_only.parquet'
+----
+[k, j]	[NULL, NULL]
+NULL	NULL
+[]	[]
+
+# a repeated group with one field that is named 'array' is the element
+query I
+FROM 'data/parquet-testing/list_map_compat/r4_array.parquet'
+----
+[{'str': p}, {'str': NULL}]
+NULL
+[]
+
+# a repeated group outside of a LIST or MAP is a list of structs
+query I
+FROM 'data/parquet-testing/list_map_compat/rep_group_top.parquet'
+----
+[{'x': 1}, {'x': NULL}]
+[]
+[{'x': 3}]
+
+query I
+SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/list_repeated_child.parquet')
+----
+STRUCT(y INTEGER[])[]
+
+query I
+SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/list_of_two_level_lists.parquet')
+----
+INTEGER[][]
+
+query I
+SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/list_tuple.parquet')
+----
+STRUCT(y INTEGER)[]
+
+query I
+SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/list_wrapper.parquet')
+----
+INTEGER[]
+
+query I
+SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/repeated_second_child.parquet')
+----
+STRUCT(x INTEGER, r STRUCT(y INTEGER)[])

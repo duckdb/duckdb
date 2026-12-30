@@ -31,7 +31,15 @@ using duckdb_parquet::SchemaElement;
 using duckdb_parquet::FileMetaData;
 struct ParquetOptions;
 
-enum class ParquetColumnSchemaType { COLUMN, FILE_ROW_NUMBER, EXPRESSION, VARIANT, GEOMETRY, FILE_ROW_GROUP_NUMBER };
+enum class ParquetColumnSchemaType {
+	COLUMN,
+	FILE_ROW_NUMBER,
+	EXPRESSION,
+	VARIANT,
+	GEOMETRY,
+	FILE_ROW_GROUP_NUMBER,
+	OMITTED_MAP_VALUE
+};
 
 enum class ParquetExtraTypeInfo {
 	NONE,

@@ -766,6 +766,10 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 		row_group_stats = list_stats.ToUnique();
 		return row_group_stats;
 	}
+	if (schema.schema_type == ParquetColumnSchemaType::OMITTED_MAP_VALUE) {
+		// there is no column chunk to take statistics from
+		return nullptr;
+	}
 	// Structs are handled differently (they dont have stats)
 	if (StructType::IsStruct(type)) {
 		auto struct_stats = StructStats::CreateUnknown(type);
