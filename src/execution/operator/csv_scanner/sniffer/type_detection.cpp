@@ -467,10 +467,15 @@ bool CSVSniffer::HasSetTypes(DataChunk &lines, const idx_t row_idx) const {
 			FullLinePosition::SanitizeError(valid_value);
 			value = valid_value;
 		}
+		const auto can_cast = [&](const LogicalType &target) {
+			return CanYouCastIt(buffer_manager->context, value, target, options.dialect_options, is_null,
+			                    options.decimal_separator[0], options.thousands_separator, false, false);
+		};
+		// without ICU the scan casts a timestamp with a time zone in the format of a timestamp
+		const bool is_tz = type.id() == LogicalTypeId::TIMESTAMP_TZ;
 		// the format of a date is not known yet
-		const bool is_date = type.id() == LogicalTypeId::DATE || type.id() == LogicalTypeId::TIMESTAMP;
-		if (!CanYouCastIt(buffer_manager->context, value, type, options.dialect_options, is_null,
-		                  options.decimal_separator[0], options.thousands_separator, false, false) &&
+		const bool is_date = type.id() == LogicalTypeId::DATE || type.id() == LogicalTypeId::TIMESTAMP || is_tz;
+		if (!can_cast(type) && !(is_tz && can_cast(LogicalType::TIMESTAMP)) &&
 		    !(is_date && StartsWithNumericDate(separator, value))) {
 			return false;
 		}

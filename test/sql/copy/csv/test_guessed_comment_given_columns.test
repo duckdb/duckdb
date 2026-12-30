@@ -140,6 +140,22 @@ pen	1
 
 endloop
 
+# without ICU the scan casts a timestamp with a time zone in the given or detected format, so the line is a row
+statement ok
+COPY (SELECT unnest(['pen,13/01/2024 03:04:05', '#ink,14/01/2024 03:04:05'])) TO '{TEST_DIR}/guessed_comment_zone.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_zone.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'TIMESTAMPTZ'}, timestampformat = '%d/%m/%Y %H:%M:%S');
+----
+pen	2024-01-13 03:04:05+00
+#ink	2024-01-14 03:04:05+00
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_zone.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'TIMESTAMPTZ'});
+----
+pen	2024-01-13 03:04:05+00
+#ink	2024-01-14 03:04:05+00
+
 # a line in another encoding is a row of text columns and no row of these
 statement ok
 COPY (SELECT '# caf\xE9,x\x0A1,pen\x0A'::BLOB) TO '{TEST_DIR}/guessed_comment_latin.csv' (FORMAT BLOB);
