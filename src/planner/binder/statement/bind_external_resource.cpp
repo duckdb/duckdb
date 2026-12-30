@@ -1,15 +1,16 @@
-#include "duckdb/common/error_data.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/execution/expression_executor.hpp"
-#include "duckdb/parser/expression/cast_expression.hpp"
-#include "duckdb/parser/expression/columnref_expression.hpp"
-#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/external_resource_statement.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/main/settings/security.hpp"
 #include "duckdb/planner/operator/logical_external_resource.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 
 namespace duckdb {
 
@@ -31,94 +32,66 @@ static void SetRecordResult(BoundStatement &result) {
 	result.names = BoundExternalResource::GetResultNames();
 }
 
-//! The select list `type, handle, name, teardown FROM <source>`, cast to the registry's types; without
-//! `with_teardown` the optional teardown column reads as NULL.
-static unique_ptr<SelectNode> RegisterSourceSelect(const ExternalResourceStatement &stmt, bool with_teardown) {
-	auto select_node = make_uniq<SelectNode>();
-	auto add_column = [&](const string &name, const LogicalType &type) {
-		auto column = make_uniq<CastExpression>(type, make_uniq<ColumnRefExpression>(Identifier(name)));
-		// Not the column's own name: a source missing it would then find the alias as a lateral column
-		// alias and report a self-reference instead of the missing column.
-		column->SetAlias(Identifier("__register_" + name));
-		select_node->select_list.push_back(std::move(column));
-	};
-	add_column("type", LogicalType::VARCHAR);
-	add_column("handle", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
-	add_column("name", LogicalType::VARCHAR);
-	if (with_teardown) {
-		add_column("teardown", LogicalType::BOOLEAN);
-	} else {
-		// A source without the column keeps the current behavior for every row.
-		auto null_teardown = make_uniq<CastExpression>(LogicalType::BOOLEAN, ConstantExpression::Null());
-		null_teardown->SetAlias(Identifier("__register_teardown"));
-		select_node->select_list.push_back(std::move(null_teardown));
-	}
-	select_node->from_table = stmt.source->Copy();
-	return select_node;
-}
-
-//! The column a binder error reports as not found, or empty for any other error.
-static string ColumnNotFound(const ErrorData &error) {
-	if (error.Type() != ExceptionType::BINDER) {
-		return string();
-	}
-	auto &extra_info = error.ExtraInfo();
-	auto subtype = extra_info.find("error_subtype");
-	if (subtype == extra_info.end() || subtype->second != "COLUMN_NOT_FOUND") {
-		return string();
-	}
-	auto column = extra_info.find("name");
-	return column == extra_info.end() ? string() : column->second;
-}
-
-//! Whether the bare source binds by itself: a missing column it reports is then its own, not one of ours.
-static bool SourceBinds(ClientContext &context, const ExternalResourceStatement &stmt) {
-	auto probe = make_uniq<SelectNode>();
-	probe->select_list.push_back(make_uniq<StarExpression>());
-	probe->from_table = stmt.source->Copy();
-	try {
-		Binder::CreateBinder(context)->Bind(*probe);
-		return true;
-	} catch (std::exception &) {
-		return false;
-	}
-}
-
-//! REGISTER EXTERNAL RESOURCES FROM <source>: bind `SELECT type, handle, name, teardown FROM <source>` as the
-//! child of the operator, cast to the registry's types; `teardown` is optional and reads as NULL when the
-//! source has no such column. The statement returns (status, name, type, handle) per source row.
+//! REGISTER EXTERNAL RESOURCES FROM <source>: bind `SELECT * FROM <source>` once and project the columns
+//! type, handle, name and teardown out of it by name, cast to the registry's types - a reference bound against
+//! the source could match a table or alias of a column's name when the column is absent. `teardown` is optional
+//! and reads as NULL when the source has no such column. The statement returns (status, name, type, handle)
+//! per source row.
 BoundStatement Binder::BindRegisterExternalResourcesFrom(ExternalResourceStatement &stmt) {
-	// Bind with the optional teardown column first, so a source that has it - a saved listing - binds once.
-	// Each attempt binds on a child binder of its own: a failed bind leaves its bindings behind.
-	BoundStatement source;
-	try {
-		source = Binder::CreateBinder(context, *this)->Bind(*RegisterSourceSelect(stmt, true));
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		auto column = ColumnNotFound(error);
-		if (column == "teardown") {
-			// Only the optional column was missing: bind again without it. A teardown the source misses
-			// deeper inside itself fails this bind too, with the source's own error.
-			source = Binder::CreateBinder(context, *this)->Bind(*RegisterSourceSelect(stmt, false));
-		} else if ((column == "type" || column == "handle" || column == "name") && SourceBinds(context, stmt)) {
-			// A key column the source misses gets the explanatory error - but only when the bare source
-			// binds by itself: a missing column merely named like a key column inside a subquery of the
-			// source is the source's own error, like any other (a bad WHERE reference, say), and passes
-			// through unchanged.
-			throw BinderException("REGISTER EXTERNAL RESOURCES FROM: the source needs the columns type, handle and "
-			                      "name (as listed by SHOW ALL EXTERNAL RESOURCES): %s",
-			                      error.RawMessage());
-		} else {
-			throw;
+	// The source's own errors, a missing column of its own included, pass through unchanged.
+	auto select_node = make_uniq<SelectNode>();
+	select_node->select_list.push_back(make_uniq<StarExpression>());
+	select_node->from_table = stmt.source->Copy();
+	auto source = Binder::CreateBinder(context, *this)->Bind(*select_node);
+	auto source_bindings = source.plan->GetColumnBindings();
+
+	//! The source's single column of that name as a bound reference, or nullptr when the source has none.
+	auto find_column = [&](const char *column_name) -> unique_ptr<Expression> {
+		optional_idx found;
+		for (idx_t i = 0; i < source.names.size(); i++) {
+			if (!(source.names[i] == column_name)) {
+				continue;
+			}
+			if (found.IsValid()) {
+				throw BinderException("REGISTER EXTERNAL RESOURCES FROM: the source has more than one column "
+				                      "named \"%s\"",
+				                      column_name);
+			}
+			found = i;
 		}
-	}
+		if (!found.IsValid()) {
+			return nullptr;
+		}
+		auto index = found.GetIndex();
+		return make_uniq<BoundColumnRefExpression>(source.types[index], source_bindings[index]);
+	};
+	vector<unique_ptr<Expression>> columns;
+	auto add_column = [&](const char *column_name, const LogicalType &type, bool required) {
+		auto column = find_column(column_name);
+		if (!column) {
+			if (required) {
+				throw BinderException("REGISTER EXTERNAL RESOURCES FROM: the source needs the columns type, handle "
+				                      "and name (as listed by SHOW ALL EXTERNAL RESOURCES), but has no column \"%s\"",
+				                      column_name);
+			}
+			// A source without the column keeps the current behavior for every row.
+			column = make_uniq<BoundConstantExpression>(Value(type));
+		}
+		columns.push_back(BoundCastExpression::AddCastToType(context, std::move(column), type));
+	};
+	add_column("type", LogicalType::VARCHAR, true);
+	add_column("handle", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR), true);
+	add_column("name", LogicalType::VARCHAR, true);
+	add_column("teardown", LogicalType::BOOLEAN, false);
+	auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(columns));
+	projection->children.push_back(std::move(source.plan));
 
 	BoundExternalResource data;
 	data.operation = ExternalResourceOperation::REGISTER;
 	BoundStatement result;
 	SetRecordResult(result);
 	result.plan = make_uniq<LogicalExternalResource>(std::move(data), GenerateTableIndex());
-	result.plan->children.push_back(std::move(source.plan));
+	result.plan->children.push_back(std::move(projection));
 
 	auto &properties = GetStatementProperties();
 	properties.return_type = StatementReturnType::QUERY_RESULT;

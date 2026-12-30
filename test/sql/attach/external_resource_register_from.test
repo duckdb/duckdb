@@ -269,6 +269,33 @@ SELECT count(*) FROM duckdb_external_resources() WHERE type = 'mb@rf';
 ----
 0
 
+# A table named like the optional column is not the column: the rows' teardown reads as NULL, not as the row.
+statement ok
+CREATE TABLE teardown AS SELECT 'n@rf' AS type, MAP {'id': 'i-1'} AS handle, 'row_one' AS name;
+
+query TTTT
+REGISTER EXTERNAL RESOURCES FROM teardown;
+----
+registered	row_one	n@rf	{id=i-1}
+
+# A table named like a key column does not stand in for the missing column either.
+statement ok
+CREATE TABLE handle AS SELECT 'n@rf' AS type, 'row_two' AS name, 'i-2' AS id;
+
+statement error
+REGISTER EXTERNAL RESOURCES FROM handle;
+----
+<REGEX>:.*the source needs the columns type, handle and name.*handle.*
+
+# The columns are picked by name, so a source with two of the same name is ambiguous.
+statement ok
+CREATE TABLE named AS SELECT 'b' AS name;
+
+statement error
+REGISTER EXTERNAL RESOURCES FROM teardown JOIN named ON true;
+----
+<REGEX>:.*the source has more than one column named "name".*
+
 # The grammar needs a source.
 statement error
 REGISTER EXTERNAL RESOURCES;
