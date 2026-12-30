@@ -54,6 +54,11 @@ SELECT id, num, s FROM {src} ORDER BY num DESC, s, id;
 query III nosort window_order_{threads}
 SELECT id, row_number() OVER (ORDER BY num, id), sum(id) OVER (ORDER BY num, id ROWS 3 PRECEDING) FROM {src} ORDER BY id;
 
+# a filter on the row number: only the first rows of every state are kept
+
+query II nosort window_top_{threads}
+SELECT id, rn FROM (SELECT id, row_number() OVER (ORDER BY num, id) AS rn FROM {src}) WHERE rn <= 1000 ORDER BY rn;
+
 query III nosort window_{threads}
 SELECT id, row_number() OVER (PARTITION BY id % 53 ORDER BY num, id), sum(id) OVER (PARTITION BY s ORDER BY id) FROM {src} ORDER BY id;
 
