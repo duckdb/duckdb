@@ -125,6 +125,42 @@ TEST_CASE("Per-file open options survive plan serialization", "[api][multi_file]
 	}
 }
 
+TEST_CASE("The serialization verifier round-trips unoptimized multi-file scans only",
+          "[api][multi_file][serialization]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &context = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_verify_serializer=true"));
+
+	auto Verify = [&](const string &query) {
+		auto plan = PlanQuery(con, query);
+
+		// the verifier replaces an unoptimized plan with its serialization round trip
+		auto before_round_trip = plan.get();
+		context.RunFunctionInTransaction(
+		    [&]() { Planner::VerifyPlan(context, plan, nullptr, /* plan_is_optimized = */ false); });
+		REQUIRE(plan.get() != before_round_trip);
+
+		// an optimized plan could hold pruned state that a re-bind cannot reproduce, so it is skipped
+		auto round_tripped = plan.get();
+		context.RunFunctionInTransaction(
+		    [&]() { Planner::VerifyPlan(context, plan, nullptr, /* plan_is_optimized = */ true); });
+		REQUIRE(plan.get() == round_tripped);
+	};
+
+	SECTION("read_csv") {
+		auto path = TestCreatePath("verifier_gate.csv");
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 a, 'hello' b) TO '" + path + "' (FORMAT CSV, HEADER)"));
+		Verify("SELECT * FROM read_csv('" + path + "')");
+	}
+
+	SECTION("read_parquet") {
+		auto path = TestCreatePath("verifier_gate.parquet");
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 a, 'hello' b) TO '" + path + "' (FORMAT PARQUET)"));
+		Verify("SELECT * FROM read_parquet('" + path + "')");
+	}
+}
+
 TEST_CASE("Optimized logical plan statements are not re-bound by the serialization verifier",
           "[api][multi_file][serialization]") {
 	DuckDB db(nullptr);
