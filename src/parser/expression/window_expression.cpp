@@ -165,6 +165,9 @@ unique_ptr<ParsedExpression> WindowExpression::Deserialize(Deserializer &deseria
 	if (!children.empty()) {
 		result->arguments.reserve(children.size());
 		for (auto &child : children) {
+			if (!child) {
+				throw SerializationException("Failed to deserialize WINDOW expression: missing child expression");
+			}
 			auto name = child->GetAlias();
 			result->arguments.emplace_back(std::move(name), std::move(child));
 		}
