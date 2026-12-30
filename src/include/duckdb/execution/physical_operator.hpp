@@ -260,7 +260,6 @@ public:
 	//! * Combine never blocks
 	//! * Combine can run on another thread than Sink, with another ExecutionContext
 	//! * the LocalSinkState does not refer to the executor or the pipeline that created it
-	//! * a LocalSinkState can be destroyed after the members of the derived GlobalSinkState (when a query fails)
 	virtual bool SupportsSharedLocalSinkStates() const {
 		return false;
 	}

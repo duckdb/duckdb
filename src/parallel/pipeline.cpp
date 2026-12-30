@@ -419,6 +419,8 @@ void Pipeline::ResetSinkForReschedule(idx_t scheduled_workers, bool single_produ
 		throw InternalException("Sink of pipeline does not have IsSink set");
 	}
 	NotifyProgressReset();
+	// Parked LocalSinkStates belong to the previous execution, which has combined them all
+	D_ASSERT(ParkedLocalSinkStateCount() == 0);
 	lock_guard<mutex> guard(sink->lock);
 	auto &client = GetClientContext();
 	auto allow_reuse = Settings::Get<EnableCachingOperatorsSetting>(client);
@@ -446,26 +448,33 @@ void Pipeline::PrepareFinalize() {
 	}
 }
 
-void Pipeline::SetSharesSink(bool shares_sink_p) {
-	shares_sink = shares_sink_p;
+void Pipeline::SetLocalSinkStatePool(shared_ptr<LocalSinkStatePool> pool) {
+	local_sink_state_pool = std::move(pool);
 }
 
 bool Pipeline::SharesLocalSinkStates() const {
-	return shares_sink && sink && sink->SupportsSharedLocalSinkStates() && !sink->RequiredPartitionInfo().AnyRequired();
+	return local_sink_state_pool && sink && sink->SupportsSharedLocalSinkStates() &&
+	       !sink->RequiredPartitionInfo().AnyRequired();
+}
+
+void Pipeline::ParkLocalSinkState(unique_ptr<LocalSinkState> state) {
+	D_ASSERT(SharesLocalSinkStates());
+	local_sink_state_pool->Park(std::move(state));
+}
+
+unique_ptr<LocalSinkState> Pipeline::TakeParkedLocalSinkState() {
+	return local_sink_state_pool ? local_sink_state_pool->Take() : nullptr;
 }
 
 idx_t Pipeline::ParkedLocalSinkStateCount() {
-	if (!sink || !sink->sink_state) {
-		return 0;
-	}
-	return sink->sink_state->ParkedLocalStateCount();
+	return local_sink_state_pool ? local_sink_state_pool->Count() : 0;
 }
 
 bool Pipeline::CombineParkedLocalSinkState() {
 	if (!sink || !sink->sink_state) {
 		return false;
 	}
-	auto local_state = sink->sink_state->TakeParkedLocalState();
+	auto local_state = TakeParkedLocalSinkState();
 	if (!local_state) {
 		return false;
 	}

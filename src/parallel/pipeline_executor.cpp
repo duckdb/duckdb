@@ -35,7 +35,7 @@ PipelineExecutor::PipelineExecutor(ClientContext &context_p, Pipeline &pipeline_
 	if (pipeline.sink) {
 		shared_local_sink_state = pipeline.SharesLocalSinkStates();
 		if (shared_local_sink_state) {
-			local_sink_state = pipeline.sink->sink_state->TakeParkedLocalState();
+			local_sink_state = pipeline.TakeParkedLocalSinkState();
 		}
 		if (!local_sink_state) {
 			local_sink_state = pipeline.sink->GetLocalSinkState(context);
@@ -723,7 +723,7 @@ PipelineExecuteResult PipelineExecutor::PushFinalize() {
 #endif
 	if (shared_local_sink_state && pipeline.sink->ShouldShareLocalSinkState(*local_sink_state)) {
 		// Another pipeline of this sink continues with the state: it is combined once they have all finished
-		pipeline.sink->sink_state->ParkLocalState(std::move(local_sink_state));
+		pipeline.ParkLocalSinkState(std::move(local_sink_state));
 	} else {
 		auto result = pipeline.sink->Combine(context, combine_input);
 
