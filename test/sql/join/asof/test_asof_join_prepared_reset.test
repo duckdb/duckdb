@@ -2,8 +2,10 @@
 # description: Reset PhysicalAsOfJoin state across repeated executions of a prepared statement after a failed LHS
 # group: [asof]
 
-# Mismatched LHS/RHS schemas (HashedSort): a failed LHS leaves PhysicalAsOfJoin::child == 0,
-# which previously caused an INTERNAL Error on the next EXECUTE when RHS sank into the LHS sort strategy.
+statement ok
+SET asof_loop_join_threshold=0;
+
+# Mismatched LHS/RHS schemas (HashedSort)
 statement ok
 PREPARE p_mismatch AS
 SELECT count(*), sum(r.v)
@@ -32,8 +34,7 @@ EXECUTE p_mismatch(2);
 ----
 100	49500
 
-# Identical LHS/RHS schemas (HashedSort): stale child == 0 previously swapped the two sides silently
-# and returned 0 matched rows instead of 100.
+# Identical LHS/RHS schemas (HashedSort)
 statement ok
 PREPARE p_same_schema AS
 SELECT count(*), sum(l.t), sum(r.t)
