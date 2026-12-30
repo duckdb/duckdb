@@ -143,45 +143,34 @@ struct ICUStrptime : public ICUDateFunc {
 		input.SetInitData<ICUStrptimeState>(*info.calendar);
 	}
 
-	static uint64_t ToMicros(Calendar *calendar, const TimeParts &parts, bool has_utc_offset) {
-		// Get the parts in the current time zone
-		uint64_t micros = uint64_t((parts.fraction + Interval::NANOS_PER_MICRO / 2) / Interval::NANOS_PER_MICRO);
+	static void SetCalendarParts(Calendar *calendar, const TimeParts &parts, int32_t millis, bool has_utc_offset) {
 		calendar->Set(CAL_EXTENDED_YEAR, parts.year); // strptime doesn't understand eras
 		calendar->Set(CAL_MONTH, parts.month - 1);
 		calendar->Set(CAL_DATE, parts.day);
 		calendar->Set(CAL_HOUR_OF_DAY, parts.hour);
 		calendar->Set(CAL_MINUTE, parts.minute);
 		calendar->Set(CAL_SECOND, parts.second);
-		calendar->Set(CAL_MILLISECOND, int32_t(micros / Interval::MICROS_PER_MSEC));
-		micros %= Interval::MICROS_PER_MSEC;
+		calendar->Set(CAL_MILLISECOND, millis);
 
-		// This overrides the TZ setting, so only use it if an offset was parsed.
-		// Note that we don't bother/worry about the DST setting because the two just combine.
+		// Explicit offsets override the calendar's time zone, so zero DST rather than combining with a stale offset.
 		if (has_utc_offset) {
 			calendar->Set(CAL_ZONE_OFFSET, int32_t(parts.utc_offset * Interval::MSECS_PER_SEC));
+			calendar->Set(CAL_DST_OFFSET, 0);
 		}
+	}
 
-		return micros;
+	static uint64_t ToMicros(Calendar *calendar, const TimeParts &parts, bool has_utc_offset) {
+		// Get the parts in the current time zone
+		uint64_t micros = uint64_t((parts.fraction + Interval::NANOS_PER_MICRO / 2) / Interval::NANOS_PER_MICRO);
+		SetCalendarParts(calendar, parts, int32_t(micros / Interval::MICROS_PER_MSEC), has_utc_offset);
+		return micros % Interval::MICROS_PER_MSEC;
 	}
 
 	static uint64_t ToNanos(Calendar *calendar, const TimeParts &parts, bool has_utc_offset) {
 		// Get the parts in the current time zone
 		uint64_t nanos = uint64_t(parts.fraction);
-		calendar->Set(CAL_EXTENDED_YEAR, parts.year); // strptime doesn't understand eras
-		calendar->Set(CAL_MONTH, parts.month - 1);
-		calendar->Set(CAL_DATE, parts.day);
-		calendar->Set(CAL_HOUR_OF_DAY, parts.hour);
-		calendar->Set(CAL_MINUTE, parts.minute);
-		calendar->Set(CAL_SECOND, parts.second);
-		calendar->Set(CAL_MILLISECOND, int32_t(nanos / Interval::NANOS_PER_MSEC));
-		nanos %= Interval::NANOS_PER_MSEC;
-
-		// This overrides the TZ setting, so only use it if an offset was parsed.
-		if (has_utc_offset) {
-			calendar->Set(CAL_ZONE_OFFSET, int32_t(parts.utc_offset * Interval::MSECS_PER_SEC));
-		}
-
-		return nanos;
+		SetCalendarParts(calendar, parts, int32_t(nanos / Interval::NANOS_PER_MSEC), has_utc_offset);
+		return nanos % Interval::NANOS_PER_MSEC;
 	}
 
 	//! The timestamp of a special date such as infinity, as the engine's strptime gives it
@@ -212,12 +201,21 @@ struct ICUStrptime : public ICUDateFunc {
 	}
 
 	static bool GetParsedTime(Calendar *calendar, const TimeParts &parts, bool has_utc_offset, timestamp_tz_t &result) {
-		return TryGetTime(calendar, ToMicros(calendar, parts, has_utc_offset), result);
+		const auto ok = TryGetTime(calendar, ToMicros(calendar, parts, has_utc_offset), result);
+		if (has_utc_offset || calendar->HasFailed()) {
+			// Clear user-set offset stamps or error state so later rows use the calendar's time zone.
+			calendar->SetTime(0);
+		}
+		return ok;
 	}
 
 	static bool GetParsedTime(Calendar *calendar, const TimeParts &parts, bool has_utc_offset,
 	                          timestamp_tz_ns_t &result) {
-		return TryGetTimeNS(calendar, ToNanos(calendar, parts, has_utc_offset), result);
+		const auto ok = TryGetTimeNS(calendar, ToNanos(calendar, parts, has_utc_offset), result);
+		if (has_utc_offset || calendar->HasFailed()) {
+			calendar->SetTime(0);
+		}
+		return ok;
 	}
 
 	//! Parses `input` with the first format that matches it. Fails only when none does, or the time zone it names does
