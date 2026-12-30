@@ -40,6 +40,21 @@ SELECT count(*) FROM siblings WHERE starts_with((100 // b)::VARCHAR, '1') AND (b
 ----
 4
 
+# also when both conditions become joins, and with other joins to reorder
+statement ok
+CREATE TABLE casts AS SELECT i AS id, CASE WHEN i < 5 THEN 'bad' ELSE i::VARCHAR END AS s FROM range(100) r(i);
+
+query I
+SELECT count(*) FROM casts WHERE CAST(s AS INTEGER) IN (5, 6, 7, 8, 9, 10) AND id NOT IN (0, 1, 2, 3, 4)
+----
+6
+
+query I
+SELECT count(*) FROM casts JOIN siblings ON id = b JOIN range(8) r(i) ON b = i
+WHERE CAST(s AS INTEGER) IN (5, 6, 7, 8, 9, 10) AND id NOT IN (0, 1, 2, 3, 4)
+----
+3
+
 statement ok
 CREATE OR REPLACE SEQUENCE sibling_seq;
 

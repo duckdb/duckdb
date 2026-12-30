@@ -3,6 +3,7 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
@@ -25,6 +26,15 @@ unique_ptr<LogicalOperator> RowGroupPruner::Optimize(unique_ptr<LogicalOperator>
 	return op;
 }
 
+// These joins only filter or mark the rows of their left child
+static bool OnlyFiltersLeftChild(const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return false;
+	}
+	const auto join_type = op.Cast<LogicalComparisonJoin>().join_type;
+	return join_type == JoinType::SEMI || join_type == JoinType::ANTI || join_type == JoinType::MARK;
+}
+
 bool RowGroupPruner::TryOptimize(LogicalOperator &op) const {
 	optional_idx row_limit;
 	optional_idx row_offset;
@@ -43,7 +53,7 @@ bool RowGroupPruner::TryOptimize(LogicalOperator &op) const {
 	// Only reorder row groups if there are no additional limit operators since they could modify the order
 	reference<LogicalOperator> current_op = *logical_order;
 	while (!current_op.get().children.empty()) {
-		if (current_op.get().children.size() > 1) {
+		if (current_op.get().children.size() > 1 && !OnlyFiltersLeftChild(current_op.get())) {
 			return false;
 		}
 

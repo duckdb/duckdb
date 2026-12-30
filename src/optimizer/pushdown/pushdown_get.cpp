@@ -197,13 +197,12 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		pushdown_results.push_back(FilterPushdownResult::NO_PUSHDOWN);
 	}
 
-	// Rewritable IN filters are held back above the scan for InClauseRewriter. Volatile filters can be reordered
-	// ahead of them and barriers keep their own order, so either keeps every filter on the scan path.
+	// Hold back rewritable IN filters for InClauseRewriter, unless a volatile or barrier filter depends on their order
 	bool hold_back_in_filters = !optimizer.OptimizerDisabled(OptimizerType::IN_CLAUSE) && barrier_filters.empty();
 	for (auto &filter : filters) {
 		hold_back_in_filters = hold_back_in_filters && !filter->filter->IsVolatile();
 	}
-	reference_set_t<Filter> held_back;
+	reference_set_t<Filter> evaluate_first;
 	// for any filters we did not manage to push into specialized table filters - try to push them as a generic
 	// expression
 	for (idx_t i = 0; i < filters.size(); ++i) {
@@ -218,8 +217,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			continue;
 		}
 		if (hold_back_in_filters && IsRewritableInFilter(expr)) {
-			combiner.TryPushdownPruningFilter(get, expr);
-			held_back.insert(*filters[i]);
+			combiner.PushdownPruningFilter(get, expr);
+			if (!expr.CanThrow()) {
+				evaluate_first.insert(*filters[i]);
+			}
 			continue;
 		}
 		// Keep expressions owned by InClauseRewriter in the logical plan so they can become hash joins.
@@ -241,9 +242,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 	}
 
 	// The scan would have run held-back filters first. Moving one that cannot throw ahead only drops rows earlier.
-	std::stable_partition(filters.begin(), filters.end(), [&](const unique_ptr<Filter> &filter) {
-		return held_back.count(*filter) && !filter->filter->CanThrow();
-	});
+	std::stable_partition(filters.begin(), filters.end(),
+	                      [&](const unique_ptr<Filter> &filter) { return evaluate_first.count(*filter) > 0; });
 
 	PushdownBarrierFilters(get, barrier_filters);
 	restore_barrier_filters();

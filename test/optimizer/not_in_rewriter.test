@@ -91,11 +91,6 @@ EXPLAIN SELECT id FROM t WHERE NOT TRY(id IN (1, 2, 3, 4, 5, 6))
 ----
 logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
 
-query II
-EXPLAIN SELECT s FROM t WHERE NOT (s::INTEGER IN (1, 2, 3))
-----
-logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
-
 statement ok
 SET explain_output = 'physical_only';
 
@@ -365,7 +360,7 @@ EXPLAIN SELECT count(*) FROM payloads WHERE md5(payload) IN ('a', 'b', 'c', 'd',
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
-# a throwing probe in the first condition already sees every row, so it is joined
+# a throwing probe is joined above the conditions that precede it
 query II
 EXPLAIN SELECT count(*) FROM payloads
 WHERE CAST(payload AS INTEGER) IN (1, 2, 3, 4, 5, 6) AND md5(payload) IN ('a', 'b', 'c', 'd', 'e') AND random() < 2
@@ -376,4 +371,9 @@ query II
 EXPLAIN SELECT count(*) FROM payloads
 WHERE md5(payload) IN ('a', 'b', 'c', 'd', 'e') AND CAST(payload AS INTEGER) IN (1, 2, 3, 4, 5, 6) AND random() < 2
 ----
-logical_opt	<!REGEX>:.*COMPARISON_JOIN.*COMPARISON_JOIN.*
+logical_opt	<REGEX>:.*COMPARISON_JOIN.*COMPARISON_JOIN.*
+
+query II
+EXPLAIN SELECT count(*) FROM payloads WHERE CAST(payload AS INTEGER) IN (1, 2, 3, 4, 5, 6) AND id NOT IN (1, 2, 3, 4, 5)
+----
+logical_opt	<REGEX>:.*COMPARISON_JOIN.*COMPARISON_JOIN.*

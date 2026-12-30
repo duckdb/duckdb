@@ -37,8 +37,7 @@ static bool ProbesOnlyColumns(const Expression &expr) {
 	return result;
 }
 
-// Match VisitExpression. Skip TRY / HAS_ERROR, and later AND/OR/CASE/COALESCE arms that can throw, are volatile,
-// or probe more than a column.
+// True if INs in this child can become joins without changing errors or volatile results
 static bool RecurseIntoChild(const Expression &parent, const Expression &child, bool first) {
 	auto type = parent.GetExpressionType();
 	if (type == ExpressionType::OPERATOR_TRY || type == ExpressionType::OPERATOR_HAS_ERROR) {
@@ -88,7 +87,10 @@ unique_ptr<LogicalOperator> InClauseRewriter::Rewrite(unique_ptr<LogicalOperator
 		    });
 		root = std::move(op->children[0]);
 		for (idx_t i = 0; i < op->expressions.size(); i++) {
-			first_condition = i == 0;
+			if (safe_in_condition && op->expressions[i]->CanThrow() && HasRewritableInClause(*op->expressions[i])) {
+				MoveConditionsBelowJoin(op->expressions, i);
+				i = 0;
+			}
 			VisitExpression(&op->expressions[i]);
 		}
 		op->children[0] = std::move(root);
@@ -107,8 +109,11 @@ unique_ptr<LogicalOperator> InClauseRewriter::Rewrite(unique_ptr<LogicalOperator
 void InClauseRewriter::VisitExpression(unique_ptr<Expression> *expression) {
 	auto &expr = **expression;
 	const auto expression_type = expr.GetExpressionType();
-	if (expression_type == ExpressionType::OPERATOR_TRY || expression_type == ExpressionType::OPERATOR_HAS_ERROR ||
-	    IsGuarded(expr)) {
+	if (expression_type == ExpressionType::OPERATOR_TRY || expression_type == ExpressionType::OPERATOR_HAS_ERROR) {
+		// an IN below an error capture must stay an expression, the mark join would raise outside the capture
+		return;
+	}
+	if (IsGuarded(expr)) {
 		bool first = true;
 		ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) {
 			if (RecurseIntoChild(expr, *child, first)) {
@@ -121,10 +126,18 @@ void InClauseRewriter::VisitExpression(unique_ptr<Expression> *expression) {
 	LogicalOperatorVisitor::VisitExpression(expression);
 }
 
-bool InClauseRewriter::CanProbeEveryRow(const Expression &probe) const {
-	// A join computes the probe for every input row, before the filter's other conditions.
-	// Conditions that can throw are not reordered, so the first condition already sees every row.
-	return !safe_in_condition || (!probe.IsVolatile() && (first_condition || !probe.CanThrow()));
+void InClauseRewriter::MoveConditionsBelowJoin(vector<unique_ptr<Expression>> &conditions, idx_t count) {
+	if (count == 0) {
+		return;
+	}
+	auto filter = make_uniq<LogicalFilter>();
+	filter->expressions.reserve(count);
+	for (idx_t i = 0; i < count; i++) {
+		filter->expressions.push_back(std::move(conditions[i]));
+	}
+	conditions.erase(conditions.begin(), conditions.begin() + NumericCast<int64_t>(count));
+	filter->children.push_back(std::move(root));
+	root = std::move(filter);
 }
 
 unique_ptr<Expression> InClauseRewriter::VisitReplace(BoundOperatorExpression &expr, unique_ptr<Expression> *expr_ptr) {
@@ -145,8 +158,8 @@ unique_ptr<Expression> InClauseRewriter::VisitReplace(BoundOperatorExpression &e
 		}
 	}
 	const bool rewrite_to_join = expr.GetChildren().size() >= IN_CLAUSE_REWRITE_THRESHOLD && all_scalar;
-	if (rewrite_to_join && !CanProbeEveryRow(*expr.GetChildren()[0])) {
-		VisitExpressionChildren(expr);
+	if (rewrite_to_join && safe_in_condition && expr.GetChildren()[0]->IsVolatile()) {
+		// a join would compute the volatile probe for rows that the other conditions remove
 		return nullptr;
 	}
 	if (!rewrite_to_join) {
