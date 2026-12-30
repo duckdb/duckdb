@@ -1,4 +1,5 @@
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/exception/catalog_exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "sqllogic_command.hpp"
 #include "sqllogic_test_runner.hpp"
