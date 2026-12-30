@@ -377,7 +377,7 @@ SELECT ts, last_day(ts), monthname(ts), dayname(ts) FROM (VALUES
 2024-12-31 23:59:59+00	2024-12-31	December	Tuesday
 2024-01-01 00:00:00+00	2024-01-31	January	Monday
 
-# DST starts at midnight on the last day of the month, before 1970
+# DST skips midnight on the last day of the month, before 1970
 statement ok
 SET TimeZone='America/Sao_Paulo'
 
@@ -410,6 +410,15 @@ query I
 SELECT last_day('1942-01-15 12:00:00'::TIMESTAMPTZ)
 ----
 1942-01-31
+
+# Kiribati skipped 1994-12-31 entirely when it moved across the date line
+statement ok
+SET TimeZone='Pacific/Kiritimati'
+
+query II
+SELECT last_day(TIMESTAMPTZ '1994-12-15 12:00:00'), last_day(DATE '1994-12-15')
+----
+1994-12-31	1994-12-31
 
 # timetz conversions
 statement ok

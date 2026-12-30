@@ -215,20 +215,15 @@ struct ICUDatePart : public ICUDateFunc {
 
 		calendar->Set(CAL_DATE, dd);
 
-		//	Offset to UTC
-		auto millis = calendar->GetTime();
-		millis += ExtractField(calendar, CAL_ZONE_OFFSET);
-		millis += ExtractField(calendar, CAL_DST_OFFSET);
+		// The date does not depend on the time zone, so read it at UTC, where midnight always exists
+		calendar->Set(CAL_ZONE_OFFSET, 0);
+		calendar->Set(CAL_DST_OFFSET, 0);
 
-		// Round down: a DST transition can move a skipped midnight later, and dates before 1970 are negative
-		constexpr int64_t msecs_per_day = Interval::MSECS_PER_SEC * Interval::SECS_PER_DAY;
-		auto days = millis / msecs_per_day;
-		if (millis % msecs_per_day < 0) {
-			days--;
+		const auto millis = calendar->GetTime();
+		if (calendar->HasFailed()) {
+			throw ConversionException("Unable to extract last day.");
 		}
-		date_t result;
-		result.days = static_cast<int32_t>(days);
-		return result;
+		return Date::EpochToDate(millis / Interval::MSECS_PER_SEC);
 	}
 
 	static const char *MonthName(Calendar *calendar, const uint64_t micros) {
