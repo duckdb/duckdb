@@ -207,6 +207,7 @@ void DuckDBTypesFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 			category = "BOOLEAN";
 			break;
 		case LogicalTypeId::STRUCT:
+		case LogicalTypeId::TUPLE:
 		case LogicalTypeId::LIST:
 		case LogicalTypeId::ARRAY:
 		case LogicalTypeId::MAP:
