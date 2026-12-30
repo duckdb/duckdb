@@ -61,6 +61,10 @@ public:
 	idx_t EncodedBytesRead() const {
 		return encoded_bytes_read;
 	}
+	//! The encoded bytes that were decoded, the rest of the bytes read waits for the next call
+	idx_t EncodedBytesDecoded() const {
+		return encoded_bytes_read - (encoded_buffer.GetSize() - encoded_buffer.cur_pos) - has_pass_on_byte;
+	}
 	string encoding_name;
 
 private:

@@ -1,0 +1,47 @@
+# name: test/sql/copy/csv/test_encoding_progress.test
+# description: The progress of a file with another encoding than UTF-8 follows the rows that are read
+# group: [csv]
+
+# é in latin-1 takes one byte in the file and two bytes decoded, UTF-16 takes two bytes in the file and one decoded
+statement ok
+COPY (SELECT repeat('\xE9\xE9\xE9\x0A'::BLOB, 100000)) TO '{TEST_DIR}/progress_latin-1.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT repeat('\x61\x00\x62\x00\x63\x00\x0A\x00'::BLOB, 100000)) TO '{TEST_DIR}/progress_utf-16.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT repeat('\x61\x62\x63\x0A'::BLOB, 100000)) TO '{TEST_DIR}/progress_utf-8.csv' (FORMAT BLOB);
+
+statement ok
+SET debug_verify_progress = 'error';
+
+statement ok
+CALL enable_logging('ProgressVerification');
+
+foreach threads 1 8
+
+statement ok
+SET threads = {threads};
+
+foreach encoding latin-1 utf-16 utf-8
+
+foreach function read_csv read_single_csv_file
+
+foreach buffer_size 20000 300000
+
+query II
+SELECT count(a), max(length(a)) FROM {function}('{TEST_DIR}/progress_{encoding}.csv', auto_detect = false, header = false, columns = {'a': 'VARCHAR'}, encoding = '{encoding}', buffer_size = {buffer_size});
+----
+100000	3
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+query II
+SELECT type, message FROM duckdb_logs WHERE type = 'ProgressVerification';
+----

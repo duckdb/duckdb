@@ -183,9 +183,8 @@ double CSVFileScan::GetProgressInFile(ClientContext &context) {
 		return 100.0;
 	}
 	auto &file_handle = *manager->file_handle;
-	if (file_handle.compression_type.IsCompressed()) {
-		// compressed file: the file is decompressed ahead of parsing - the progress is the fraction of the file that
-		// was decompressed, times the fraction of the decompressed bytes that was parsed
+	if (file_handle.DecodesFile()) {
+		// The part of the file that was decoded times the part of the decoded bytes that was parsed
 		auto decompressed_fraction = file_handle.GetProgress() / static_cast<double>(file_size);
 		auto decompressed_bytes = file_handle.UncompressedBytesRead();
 		double parsed_fraction = 0;
