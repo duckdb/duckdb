@@ -123,7 +123,7 @@ SELECT count(*) FROM big
 ----
 100999
 
-# Loaded deletes make min/max inexact, so offset pruning must not use stale row group ordering stats.
+# Loaded deletes keep exact visible counts and superset bounds, so offset pruning still skips non-overlapping groups.
 statement ok
 CREATE TABLE rg_order AS
 SELECT i AS id FROM range(0, 122_880) t(i)
@@ -136,7 +136,7 @@ DELETE FROM rg_order WHERE id < 122_000;
 query II
 EXPLAIN ANALYZE SELECT id FROM rg_order ORDER BY id LIMIT 1 OFFSET 1_000
 ----
-analyzed_plan	<REGEX>:.*Row Groups Scanned: 2 / 2.*
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 2.*
 
 query I
 SELECT id FROM rg_order ORDER BY id LIMIT 1 OFFSET 1_000
@@ -187,3 +187,183 @@ query II
 SELECT count(*), count(id) FROM multi_tx
 ----
 10001	10001
+
+# Deleting a row in one row group does not block metadata aggregates on unrelated row groups or deep OFFSET pruning.
+statement ok
+ATTACH '{TEST_DIR}/partition_stats_bounds.db' AS bounds_db (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE bounds_db.tenants AS
+SELECT (i // 2048)::INTEGER AS tenant, i::BIGINT AS v
+FROM range(8192) t(i);
+
+statement ok
+CHECKPOINT bounds_db;
+
+statement ok
+DELETE FROM bounds_db.tenants WHERE v = 0;
+
+# Unrelated tenant still folds COUNT(*), MIN, and MAX from metadata.
+query II
+EXPLAIN SELECT count(*), min(v), max(v) FROM bounds_db.tenants WHERE tenant = 2
+----
+physical_plan	<!REGEX>:.*Sequential Scan.*
+
+query III
+SELECT count(*), min(v), max(v) FROM bounds_db.tenants WHERE tenant = 2
+----
+2048	4096	6143
+
+# Affected tenant folds COUNT(*) using its exact visible count, while MIN/MAX fall back to a scan.
+query II
+EXPLAIN SELECT count(*) FROM bounds_db.tenants WHERE tenant = 0
+----
+physical_plan	<!REGEX>:.*Sequential Scan.*
+
+query I
+SELECT count(*) FROM bounds_db.tenants WHERE tenant = 0
+----
+2047
+
+query II
+EXPLAIN SELECT min(v), max(v) FROM bounds_db.tenants WHERE tenant = 0
+----
+physical_plan	<REGEX>:.*Sequential Scan.*
+
+query II
+SELECT min(v), max(v) FROM bounds_db.tenants WHERE tenant = 0
+----
+1	2047
+
+# Deep OFFSET pruning still works in both ASC and DESC orders when another or earlier row group has loaded deletes.
+query II
+EXPLAIN ANALYZE SELECT v FROM bounds_db.tenants ORDER BY v LIMIT 2 OFFSET 6143
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
+
+query I
+SELECT v FROM bounds_db.tenants ORDER BY v LIMIT 2 OFFSET 6143
+----
+6144
+6145
+
+query II
+EXPLAIN ANALYZE SELECT v FROM bounds_db.tenants ORDER BY v DESC LIMIT 2 OFFSET 4096
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
+
+query I
+SELECT v FROM bounds_db.tenants ORDER BY v DESC LIMIT 2 OFFSET 4096
+----
+4095
+4094
+
+# Persisted unloaded deletes in row group 0 still allow metadata folding on unrelated row groups.
+statement ok
+CHECKPOINT bounds_db;
+
+statement ok
+DETACH bounds_db;
+
+statement ok
+ATTACH '{TEST_DIR}/partition_stats_bounds.db' AS bounds_db;
+
+query II
+EXPLAIN SELECT count(*), min(v), max(v) FROM bounds_db.tenants WHERE tenant = 2
+----
+physical_plan	<!REGEX>:.*Sequential Scan.*
+
+query III
+SELECT count(*), min(v), max(v) FROM bounds_db.tenants WHERE tenant = 2
+----
+2048	4096	6143
+
+# The row group with unloaded deletes still falls back to a scan for COUNT(*) and disables offset pruning.
+query II
+EXPLAIN SELECT count(*) FROM bounds_db.tenants WHERE tenant = 0
+----
+physical_plan	<REGEX>:.*Sequential Scan.*
+
+query II
+EXPLAIN ANALYZE SELECT v FROM bounds_db.tenants ORDER BY v LIMIT 2 OFFSET 6143
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 4 / 4.*
+
+query III
+SELECT count(*), min(v), max(v) FROM bounds_db.tenants WHERE tenant = 0
+----
+2047	1	2047
+
+# Uncommitted full row-group delete (0 visible rows): COUNT(*) folds to 0, MIN/MAX return NULL, OFFSET skips both.
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM bounds_db.tenants WHERE tenant = 1
+
+query II
+EXPLAIN SELECT count(*) FROM bounds_db.tenants WHERE tenant = 1
+----
+physical_plan	<!REGEX>:.*Sequential Scan.*
+
+query I
+SELECT count(*) FROM bounds_db.tenants WHERE tenant = 1
+----
+0
+
+query II
+EXPLAIN SELECT min(v), max(v) FROM bounds_db.tenants WHERE tenant = 1
+----
+physical_plan	<REGEX>:.*Sequential Scan.*
+
+query II
+SELECT min(v), max(v) FROM bounds_db.tenants WHERE tenant = 1
+----
+NULL	NULL
+
+query II
+EXPLAIN SELECT count(*), min(v), max(v) FROM bounds_db.tenants WHERE tenant = 3
+----
+physical_plan	<!REGEX>:.*Sequential Scan.*
+
+query III
+SELECT count(*), min(v), max(v) FROM bounds_db.tenants WHERE tenant = 3
+----
+2048	6144	8191
+
+query II
+EXPLAIN ANALYZE SELECT v FROM bounds_db.tenants ORDER BY v LIMIT 2 OFFSET 2048
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
+
+query I
+SELECT v FROM bounds_db.tenants ORDER BY v LIMIT 2 OFFSET 2048
+----
+4097
+4098
+
+statement ok
+ROLLBACK
+
+# NULLS FIRST offset pruning still skips leading NULL-only and non-overlapping deleted row groups.
+statement ok
+CREATE TABLE bounds_db.nulls_order AS
+SELECT CASE WHEN i < 2048 THEN NULL ELSE i::BIGINT END AS v
+FROM range(6144) t(i);
+
+statement ok
+DELETE FROM bounds_db.nulls_order WHERE v = 2048;
+
+query II
+EXPLAIN ANALYZE SELECT v FROM bounds_db.nulls_order ORDER BY v NULLS FIRST LIMIT 2 OFFSET 4096
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
+
+query I
+SELECT v FROM bounds_db.nulls_order ORDER BY v NULLS FIRST LIMIT 2 OFFSET 4096
+----
+4097
+4098
+
+statement ok
+DETACH bounds_db;

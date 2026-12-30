@@ -362,7 +362,8 @@ static bool PruneAggregatePartitions(LogicalGet &get, ClientContext &context,
 		bool rejected = false;
 		bool all_true = true;
 		for (const auto &filter : filters) {
-			auto result = filter.CheckRows(context, *group, PartitionFilterStatistics::MinMaxPolicy::REQUIRE_EXACT);
+			// Superset bounds suffice to prove a filter always true or always false over visible rows
+			auto result = filter.CheckRows(context, *group, PartitionFilterStatistics::MinMaxPolicy::ALLOW_BOUNDS);
 			if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 			    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
 				rejected = true;

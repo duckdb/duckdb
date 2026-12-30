@@ -59,6 +59,36 @@ SELECT min(file_row_group_number), max(file_row_group_number) FROM '{TEST_DIR}/e
 ----
 0	3
 
+# A filter on a column with truncated stats in an excluded row group still folds aggregates on exact retained groups
+statement ok
+COPY (
+    SELECT CASE WHEN i < 2048 THEN repeat('a', 300) || i::VARCHAR ELSE 'z' END AS s, i AS x
+    FROM range(4096) t(i)
+) TO '{TEST_DIR}/eager_agg_truncated_filter.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 2048)
+
+query II
+EXPLAIN SELECT count(*), min(x), max(x) FROM '{TEST_DIR}/eager_agg_truncated_filter.parquet' WHERE s = 'z'
+----
+physical_plan	<!REGEX>:.*PARQUET_SCAN.*
+
+query III
+SELECT count(*), min(x), max(x) FROM '{TEST_DIR}/eager_agg_truncated_filter.parquet' WHERE s = 'z'
+----
+2048	2048	4095
+
+# MIN/MAX on a retained group whose own string stats are truncated still falls back to a scan
+query II
+EXPLAIN SELECT min(s), max(s) FROM '{TEST_DIR}/eager_agg_truncated_filter.parquet' WHERE x < 2048
+----
+physical_plan	<REGEX>:.*PARQUET_SCAN.*
+
+query II
+SELECT min(s) = repeat('a', 300) || '0', max(s) = repeat('a', 300) || '999'
+FROM '{TEST_DIR}/eager_agg_truncated_filter.parquet'
+WHERE x < 2048
+----
+true	true
+
 # INT96 struct fields have no physical child columns or usable min/max statistics
 query II
 SELECT min(ts['date']), max(ts['date'])

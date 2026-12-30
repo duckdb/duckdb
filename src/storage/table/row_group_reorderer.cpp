@@ -344,10 +344,7 @@ RowGroupReorderer::GetOffsetAfterPruning(const OrderByStatistics order_by, const
 		if (partition_stats.count_type == CountType::COUNT_APPROXIMATE || !partition_stats.partition_row_group) {
 			return {row_offset, 0, 0};
 		}
-
-		if (!partition_stats.partition_row_group->MinMaxIsExact(storage_index)) {
-			return {row_offset, 0, 0};
-		}
+		// Offset pruning only needs exact visible counts and superset bounds to prove non-overlap
 		auto column_stats = partition_stats.partition_row_group->GetColumnStatistics(storage_index);
 		if (!column_stats) {
 			return {new_row_offset, 0, leading_null_group_offset};
