@@ -815,9 +815,24 @@ optional<idx_t> TryReadVirtualFileAt(FileHandle &handle, void *buffer, idx_t cou
 class CV2FileMetadata {
 public:
 	FileMetadata data;
+	//! Whether the version tag is known. An empty tag can be known: a caller that knows a file never changes passes
+	//! an empty 'etag' to say that there is no version to check, which a remote file system needs along with the size
+	//! and modification time to open the file without asking the server for its metadata. The engine's own metadata
+	//! has no such distinction, so a tag taken from it is known when it is not empty.
+	bool version_tag_known = false;
 
 	CV2FileMetadata() = default;
-	explicit CV2FileMetadata(FileMetadata data_p) : data(std::move(data_p)) {
+	explicit CV2FileMetadata(FileMetadata data_p)
+	    : data(std::move(data_p)), version_tag_known(!data.version_tag.empty()) {
+	}
+
+	void SetVersionTag(string version_tag) {
+		data.version_tag = std::move(version_tag);
+		version_tag_known = true;
+	}
+	void ClearVersionTag() {
+		data.version_tag.clear();
+		version_tag_known = false;
 	}
 
 	//! Whether a name belongs to one of the typed fields, which have setters of their own. The engine matches the
@@ -842,7 +857,7 @@ public:
 		       data.last_modification_time != timestamp_t::infinity();
 	}
 	bool HasVersionTag() const {
-		return !data.version_tag.empty();
+		return version_tag_known;
 	}
 	bool IsEmpty() const {
 		return !HasType() && !HasSize() && !HasLastModified() && !HasVersionTag() && data.extended_file_info.empty();
@@ -952,7 +967,7 @@ public:
 		}
 		string version_tag;
 		if (is_known("etag") && info.TryGetOption("etag", version_tag)) {
-			result.data.version_tag = std::move(version_tag);
+			result.SetVersionTag(std::move(version_tag));
 		}
 		for (auto &entry : info.options) {
 			if (!IsReservedName(entry.first)) {
