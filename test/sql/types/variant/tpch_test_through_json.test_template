@@ -1,6 +1,9 @@
 require json
 
-include test/sql/tpch/tpch_setup.test_template
+require tpch
+
+statement ok
+CALL dbgen(sf={sf});
 
 query IIIII
 select count(*),

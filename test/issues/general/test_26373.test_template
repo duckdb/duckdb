@@ -1,6 +1,7 @@
 require parquet
 
 # Alternate single-element arrays and objects using three-byte offsets.
+# Rows 1 and 2 have NULL at the bottom. Row 3 has true.
 statement ok
 CREATE TABLE t AS
 SELECT id, variant_bytes_to_variant(unhex('1101000161' || string_agg(
