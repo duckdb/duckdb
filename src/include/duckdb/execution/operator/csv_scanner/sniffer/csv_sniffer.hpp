@@ -137,6 +137,10 @@ private:
 	idx_t lines_sniffed;
 	//! Sets the result options
 	void SetResultOptions() const;
+	//! If the first rows of this file have the given columns with the dialect of the first file
+	bool DialectFitsSetColumns() const;
+	//! Runs the full sniffer for a file that the dialect of the first file does not fit
+	void SniffLaterFile();
 
 	//! ------------------------------------------------------//
 	//! ----------------- Dialect Detection ----------------- //

@@ -1,0 +1,168 @@
+# name: test/sql/copy/csv/test_later_file_given_columns.test
+# description: With the columns given, the dialect of the first file is checked for every later file
+# group: [csv]
+
+statement ok
+COPY (SELECT unnest(['a;b', 'x;1'])) TO '{TEST_DIR}/later_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# a comment in front of the header
+statement ok
+COPY (SELECT unnest(['# note', 'a;b', 'y;2'])) TO '{TEST_DIR}/later_note.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# other line ends
+statement ok
+COPY (SELECT 'a;b\x0D\x0Ay;2\x0D\x0A'::BLOB) TO '{TEST_DIR}/later_line_end.csv' (FORMAT BLOB);
+
+# quotes, which the first file does not have
+statement ok
+COPY (SELECT unnest(['a;b', '"y";2'])) TO '{TEST_DIR}/later_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# another delimiter
+statement ok
+COPY (SELECT unnest(['a,b', 'y,2'])) TO '{TEST_DIR}/later_delimiter.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach later later_note later_line_end later_quotes later_delimiter
+
+foreach options maximum_sample_files=32 maximum_sample_files=1 maximum_sample_files=1,null_padding=true
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/{later}.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, {options}) ORDER BY a;
+----
+x	1
+y	2
+
+endloop
+
+endloop
+
+# an empty line in front of the header
+statement ok
+COPY (SELECT unnest(['', 'a;b', 'y;2'])) TO '{TEST_DIR}/later_empty_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach files 32 1
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/later_empty_line.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, maximum_sample_files = {files}) ORDER BY a;
+----
+x	1
+y	2
+
+endloop
+
+# with ignore_errors the dialect of the first file stays as long as it fits a row
+foreach later later_line_end later_delimiter
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/{later}.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, ignore_errors = true) ORDER BY a;
+----
+x	1
+y	2
+
+endloop
+
+statement ok
+COPY (SELECT unnest(['# note', 'y;#2'])) TO '{TEST_DIR}/later_ignored.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/later_ignored.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, ignore_errors = true) ORDER BY a;
+----
+a	b
+x	1
+y	#2
+
+# short rows are padded, also one with a single value
+statement ok
+COPY (SELECT unnest(['#', 'y;2'])) TO '{TEST_DIR}/later_short.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/later_short.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding = true, maximum_sample_files = 1) ORDER BY a;
+----
+#	NULL
+a	b
+x	1
+y	2
+
+# a header with fewer names is skipped
+statement ok
+COPY (SELECT unnest(['a;b;c', '1;2;3'])) TO '{TEST_DIR}/later_three.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['#a;b', '4;5;6', '7;8;9'])) TO '{TEST_DIR}/later_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+FROM read_csv(['{TEST_DIR}/later_three.csv', '{TEST_DIR}/later_names.csv'], header = true, columns = {'a': 'INTEGER', 'b': 'INTEGER', 'c': 'INTEGER'}, maximum_sample_files = 1) ORDER BY a;
+----
+1	2	3
+4	5	6
+7	8	9
+
+# an empty line that is skipped in the first file is no reason to skip a line of a later one
+statement ok
+COPY (SELECT unnest(['', 'a;b', 'x;1'])) TO '{TEST_DIR}/later_first_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['a;b', 'z;3'])) TO '{TEST_DIR}/later_no_empty_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach files 32 1
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_empty.csv', '{TEST_DIR}/later_empty_line.csv', '{TEST_DIR}/later_no_empty_line.csv'], columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = {files}) ORDER BY a;
+----
+x	1
+y	2
+z	3
+
+endloop
+
+# the dates have the format of the first file
+statement ok
+COPY (SELECT unnest(['a;b', '01/31/2024;1'])) TO '{TEST_DIR}/later_first_date.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# note', 'a;b', '02/03/2024;2'])) TO '{TEST_DIR}/later_date.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_date.csv', '{TEST_DIR}/later_date.csv'], header = true, columns = {'a': 'DATE', 'b': 'INTEGER'}, maximum_sample_files = 1) ORDER BY a;
+----
+2024-01-31	1
+2024-02-03	2
+
+# two line ends that the user allows are no reason to look for another dialect
+statement ok
+COPY (SELECT '01/31/2024;1\x0A'::BLOB) TO '{TEST_DIR}/later_first_row.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT '02/03/2024;2\x0D\x0A'::BLOB) TO '{TEST_DIR}/later_allowed.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_row.csv', '{TEST_DIR}/later_allowed.csv'], header = false, columns = {'a': 'DATE', 'b': 'INTEGER'}, new_line = ['\n', '\r\n'], maximum_sample_files = 1) ORDER BY a;
+----
+2024-01-31	1
+2024-02-03	2
+
+# a comment that is guessed for the first file takes no row of a file without comments
+statement ok
+COPY (SELECT unnest(['# note', 'x;1'])) TO '{TEST_DIR}/later_first_note.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['y;2', '#3;3'])) TO '{TEST_DIR}/later_value.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_note.csv', '{TEST_DIR}/later_value.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, maximum_sample_files = 1) ORDER BY a;
+----
+#3	3
+x	1
+y	2
+
+# a row that fits no dialect keeps its line number
+foreach end csv csv.gz
+
+statement ok
+COPY (SELECT unnest(['a;b', 'y;2', 'z;3;4'])) TO '{TEST_DIR}/later_wrong.{end}' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/later_wrong.{end}'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, maximum_sample_files = 1);
+----
+CSV Error on Line: 3
+
+endloop

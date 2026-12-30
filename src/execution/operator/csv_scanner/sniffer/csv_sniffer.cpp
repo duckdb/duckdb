@@ -78,11 +78,82 @@ void CSVSniffer::SetResultOptions() const {
 	options.dialect_options.rows_until_header = best_candidate->GetStateMachine().dialect_options.rows_until_header;
 }
 
-AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
-	if (set_columns.IsSet()) {
-		// Nothing to see here
-		return AdaptiveSnifferResult(*set_columns.types, *set_columns.names, true);
+bool CSVSniffer::DialectFitsSetColumns() const {
+	const bool ignore_errors = options.ignore_errors.GetValue();
+	const bool null_padding = options.null_padding.GetValue();
+	auto machine_options = options.dialect_options.state_machine_options;
+	if (machine_options.new_line == NewLineIdentifier::NOT_SET) {
+		machine_options.new_line.Set(DetectNewLineDelimiter(*buffer_manager), false);
 	}
+	// A first file without quotes does not tell that this file has none
+	const bool quote_unknown = !ignore_errors && !machine_options.quote.IsSetByUser() && machine_options.quote == '\0';
+	if (quote_unknown) {
+		machine_options.quote.Set('\"', false);
+	}
+	auto state_machine = make_shared_ptr<CSVStateMachine>(options, machine_options, state_machine_cache);
+	auto &skip_rows = options.dialect_options.skip_rows;
+	// Lines to skip that were found in the first file can be rows of this one, so they are read as well
+	const idx_t found_lines = skip_rows.IsSetByUser() ? 0 : skip_rows.GetValue();
+	const auto start = BaseScanner::SkipCSVRows(buffer_manager, state_machine, skip_rows.GetValue() - found_lines);
+	ColumnCountScanner count_scanner(buffer_manager, state_machine, detection_error_handler,
+	                                 CSVReaderOptions::sniff_size, start);
+	auto &rows = count_scanner.ParseChunk();
+	if (rows.error) {
+		// Other line ends than those of the first file leave no row to read
+		return ignore_errors &&
+		       (machine_options.new_line.IsSetByUser() || machine_options.new_line_terminators.IsSetByUser() ||
+		        machine_options.new_line == DetectNewLineDelimiter(*buffer_manager));
+	}
+	if (quote_unknown && count_scanner.ever_quoted) {
+		return false;
+	}
+	const bool comment_guessed = !ignore_errors && !machine_options.comment.IsSetByUser();
+	const bool single_column = set_columns.Size() == 1;
+	bool expect_header = options.dialect_options.header.GetValue();
+	bool found_row = false;
+	idx_t line = 0;
+	for (idx_t i = 0; i < rows.result_position; i++) {
+		auto &row = rows[i];
+		if (comment_guessed && (row.is_comment || row.is_mid_comment)) {
+			// The comment was guessed for the first file, here it can start a value
+			return false;
+		}
+		if (row.is_comment) {
+			continue;
+		}
+		const bool has_columns =
+		    !set_columns.IsCandidateUnacceptable(row.number_of_columns, false, false, row.last_value_always_empty);
+		const idx_t row_line = line + row.empty_lines;
+		line++;
+		if (row_line < found_lines) {
+			if (has_columns && !ignore_errors) {
+				// The scan would skip a row
+				return false;
+			}
+			continue;
+		}
+		if (expect_header) {
+			// The scan skips the header without a check, but an empty line or a single value is none
+			if (!ignore_errors && (row_line > found_lines || (row.number_of_columns == 1 && !single_column))) {
+				return false;
+			}
+			expect_header = false;
+			continue;
+		}
+		if (ignore_errors || null_padding) {
+			// The scan ignores or pads the other rows
+			if (has_columns || (null_padding && row.number_of_columns > 1)) {
+				return true;
+			}
+		} else if (!has_columns) {
+			return false;
+		}
+		found_row = true;
+	}
+	return !found_row || (!ignore_errors && !null_padding);
+}
+
+AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	// Return Types detected
 	vector<LogicalType> return_types;
 	// Column Names detected
@@ -148,21 +219,49 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	return {detected_types, names, sniffed_column_counts.result_position > 1};
 }
 
+void CSVSniffer::SniffLaterFile() {
+	auto &date_format = options.dialect_options.date_format;
+	vector<LogicalTypeId> found_formats;
+	for (auto &format : date_format) {
+		if (!format.second.IsSetByUser() && !format.second.GetValue().Empty()) {
+			// The dates of all files have the format that was found for the first one
+			format.second.Set(format.second.GetValue());
+			found_formats.push_back(format.first);
+		}
+	}
+	try {
+		SniffCSV();
+	} catch (const InvalidInputException &) {
+		// No dialect fits, the scan reports the rows that do not have the given columns
+		if (buffer_manager->file_handle->compression_type != FileCompressionType::UNCOMPRESSED) {
+			buffer_manager->ResetBufferManager();
+		}
+		buffer_manager->sniffing = false;
+	}
+	for (auto &type : found_formats) {
+		date_format[type] = {date_format[type].GetValue(), false};
+	}
+}
+
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
+	if (set_columns.IsSet()) {
+		if (!DialectFitsSetColumns()) {
+			SniffLaterFile();
+		}
+		return SnifferResult(*set_columns.types, *set_columns.names);
+	}
 	auto min_sniff_res = MinimalSniff();
 	bool run_full = error_handler->AnyErrors() || detection_error_handler->AnyErrors();
 	// Check if we are happy with the result or if we need to do more sniffing
 	if (!error_handler->AnyErrors() && !detection_error_handler->AnyErrors()) {
 		// If we got no errors, we also run full if schemas do not match.
-		if (!set_columns.IsSet()) {
-			string error;
-			run_full = !file_schema.SchemasMatch(error, min_sniff_res, options.file_path, true);
-		}
+		string error;
+		run_full = !file_schema.SchemasMatch(error, min_sniff_res, options.file_path, true);
 	}
 	if (run_full) {
 		// We run full sniffer
 		auto full_sniffer = SniffCSV();
-		if (!set_columns.IsSet() && !file_options.AnySet()) {
+		if (!file_options.AnySet()) {
 			string error;
 			if (!file_schema.SchemasMatch(error, full_sniffer, options.file_path, false) &&
 			    !options.ignore_errors.GetValue()) {
