@@ -85,3 +85,18 @@ query II
 SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM (VALUES (1, ''a'')) v(p, q)'));
 ----
 1	a
+
+# the error properties must be strings
+foreach error_type 1 null {} []
+
+statement error
+SELECT json_deserialize_sql('{"error":true,"error_type":{error_type},"error_message":"message"}');
+----
+<REGEX>:Parser Error.*expected error property to contain 'error_type' and 'error_message' strings.*
+
+statement error
+SELECT json_deserialize_sql('{"error":true,"error_type":"type","error_message":{error_type}}');
+----
+<REGEX>:Parser Error.*expected error property to contain 'error_type' and 'error_message' strings.*
+
+endloop

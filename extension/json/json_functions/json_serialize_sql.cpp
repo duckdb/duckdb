@@ -214,11 +214,11 @@ static vector<unique_ptr<SelectStatement>> DeserializeSelectStatement(string_t i
 	if (err && yyjson_is_true(err)) {
 		auto err_type = yyjson_obj_get(root, "error_type");
 		auto err_msg = yyjson_obj_get(root, "error_message");
-		if (err_type && err_msg) {
+		if (yyjson_is_str(err_type) && yyjson_is_str(err_msg)) {
 			throw ParserException("Error parsing json: %s: %s", yyjson_get_str(err_type), yyjson_get_str(err_msg));
 		}
 		throw ParserException(
-		    "Error parsing json, expected error property to contain 'error_type' and 'error_message'");
+		    "Error parsing json, expected error property to contain 'error_type' and 'error_message' strings");
 	}
 
 	auto statements = yyjson_obj_get(root, "statements");
