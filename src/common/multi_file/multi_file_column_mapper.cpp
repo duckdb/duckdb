@@ -873,8 +873,8 @@ static LogicalType GetExtractedFieldType(const LogicalType &type, const ColumnIn
 }
 
 //! Apply a pushed-down extract to an expression that produces the whole column
-unique_ptr<Expression> ApplyPushdownExtract(ClientContext &context, unique_ptr<Expression> expr,
-                                            const ColumnIndex &global_index) {
+static unique_ptr<Expression> ApplyPushdownExtract(ClientContext &context, unique_ptr<Expression> expr,
+                                                   const ColumnIndex &global_index) {
 	reference<const ColumnIndex> current(global_index);
 	while (current.get().IsPushdownExtract()) {
 		auto &child = current.get().GetChildIndex(0);

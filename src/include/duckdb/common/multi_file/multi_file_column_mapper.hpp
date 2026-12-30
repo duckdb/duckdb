@@ -17,10 +17,6 @@ struct ColumnMapper;
 //! Evaluates a TableFilter against a concrete constant Value. Returns true iff the filter matches.
 bool EvaluateTableFilterAgainstConstant(ClientContext &context, const TableFilter &filter, const Value &constant);
 
-//! Applies a pushed-down extract path (and any scan-type cast) to an expression producing the whole column.
-unique_ptr<Expression> ApplyPushdownExtract(ClientContext &context, unique_ptr<Expression> expr,
-                                            const ColumnIndex &global_index);
-
 class MultiFileColumnMapper {
 public:
 	MultiFileColumnMapper(ClientContext &context, MultiFileReader &multi_file_reader, MultiFileReaderData &reader_data,
