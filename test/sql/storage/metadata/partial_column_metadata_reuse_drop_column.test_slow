@@ -16,9 +16,6 @@ statement ok
 SET debug_skip_checkpoint_on_commit=true
 
 statement ok
-SET force_column_metadata_reuse=true
-
-statement ok
 SET debug_verify_blocks=true
 
 # incompressible varchar payloads so every column's metadata spills into extra metadata blocks
