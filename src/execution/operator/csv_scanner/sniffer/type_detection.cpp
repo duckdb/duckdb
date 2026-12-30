@@ -464,7 +464,8 @@ bool CSVSniffer::HasSetTypes(DataChunk &lines, const idx_t row_idx) const {
 }
 
 bool CSVSniffer::ReadsCommentedLines(ColumnCountScanner &candidate, const char comment) const {
-	auto scanner = candidate.UpgradeToStringValueScanner();
+	// the type detection reads the lines again and reports their errors
+	auto scanner = candidate.UpgradeToStringValueScanner(make_shared_ptr<CSVErrorHandler>(true));
 	optional_ptr<StringValueResult> result;
 	try {
 		result = scanner->ParseChunk();

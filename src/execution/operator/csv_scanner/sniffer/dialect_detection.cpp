@@ -262,7 +262,7 @@ bool CSVSniffer::GuessedCommentTakesRows(ColumnCountScanner &candidate) const {
 		only_header = std::all_of(types.begin(), types.end(),
 		                          [](const LogicalType &type) { return type == LogicalType::VARCHAR; });
 		if (!only_header) {
-			auto scanner = candidate.UpgradeToStringValueScanner();
+			auto scanner = candidate.UpgradeToStringValueScanner(make_shared_ptr<CSVErrorHandler>(true));
 			auto &lines = scanner->ParseChunk().ToChunk();
 			only_header = lines.size() == 0 || !HasSetTypes(lines, 0);
 		}

@@ -221,3 +221,12 @@ statement error
 FROM read_csv('{TEST_DIR}/guessed_comment_quoted.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'});
 ----
 Could not convert string "b" to 'INTEGER'
+
+# the search for a comment leaves the line in the error of a value that is no UTF-8
+statement ok
+COPY (SELECT 'name,amount\x0Apen,1\x0Acaf\xE9,2\x0A'::BLOB) TO '{TEST_DIR}/guessed_comment_line.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_line.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'});
+----
+CSV Error on Line: 3

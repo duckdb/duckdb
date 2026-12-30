@@ -168,15 +168,17 @@ ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manag
 	result.cur_buffer_idx = iterator.pos.buffer_idx;
 }
 
-unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner() {
+unique_ptr<StringValueScanner>
+ColumnCountScanner::UpgradeToStringValueScanner(const shared_ptr<CSVErrorHandler> &own_error_handler) {
+	auto &scan_error_handler = own_error_handler ? own_error_handler : error_handler;
 	idx_t rows_to_skip = state_machine->dialect_options.skip_rows.GetValue();
 	auto iterator = SkipCSVRows(buffer_manager, state_machine, rows_to_skip);
 	if (iterator.done) {
 		CSVIterator it {};
-		return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, error_handler, nullptr, true, it,
+		return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, scan_error_handler, nullptr, true, it,
 		                                     result_size);
 	}
-	return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, error_handler, nullptr, true, iterator,
+	return make_uniq<StringValueScanner>(0U, buffer_manager, state_machine, scan_error_handler, nullptr, true, iterator,
 	                                     result_size);
 }
 

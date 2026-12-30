@@ -100,7 +100,9 @@ public:
 	//! Reads more rows in place of the comments in front of the first row and returns the number of these comments
 	idx_t ReadPastComments();
 
-	unique_ptr<StringValueScanner> UpgradeToStringValueScanner();
+	//! The errors of the scan go to the error handler of this scanner unless it gets one of its own
+	unique_ptr<StringValueScanner>
+	UpgradeToStringValueScanner(const shared_ptr<CSVErrorHandler> &own_error_handler = nullptr);
 
 private:
 	void Initialize() override;
