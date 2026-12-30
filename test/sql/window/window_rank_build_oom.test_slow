@@ -1,5 +1,5 @@
-# name: test/sql/window/window_value_build_oom.test
-# description: Issue #27591: a value function with ORDER BY arguments fails cleanly when its merge sort tree runs out of memory
+# name: test/sql/window/window_rank_build_oom.test_slow
+# description: Issue #27591: a ranking function with ORDER BY arguments fails cleanly when its merge sort tree runs out of memory
 # group: [window]
 
 require 64bit
@@ -9,7 +9,7 @@ require vector_size 2048
 statement ok
 SET threads = 4;
 
-# The sort data cannot be spilled, so the parallel sort and tree build of the index tree
+# The sort data cannot be spilled, so the parallel sort and tree build of the token tree
 # are what run out of memory.
 statement ok
 SET temp_directory = '';
@@ -23,24 +23,24 @@ CREATE TABLE t AS
 # The thread whose task fails must release the threads waiting for its stage
 # instead of them spinning forever (or continuing with an unusable tree).
 statement ok
-SET memory_limit = '400MB';
+SET memory_limit = '300MB';
 
 statement error
-SELECT sum(x)
+SELECT sum(r)
 FROM (
-	SELECT first_value(v ORDER BY v, j) OVER (ORDER BY p, j ROWS BETWEEN 3 PRECEDING AND CURRENT ROW) AS x
+	SELECT rank(ORDER BY v) OVER (ORDER BY p, j ROWS BETWEEN 3 PRECEDING AND CURRENT ROW) AS r
 	FROM t
 );
 ----
 Out of Memory
 
-# The index tree still works afterwards in the same connection
+# The token tree still works afterwards in the same connection
 query I
-SELECT sum(x)
+SELECT sum(r)
 FROM (
-	SELECT first_value(v ORDER BY v, j) OVER (ORDER BY p, j ROWS BETWEEN 3 PRECEDING AND CURRENT ROW) AS x
+	SELECT rank(ORDER BY v) OVER (ORDER BY p, j ROWS BETWEEN 3 PRECEDING AND CURRENT ROW) AS r
 	FROM t
 	WHERE p < 8
 );
 ----
-62765825
+65230

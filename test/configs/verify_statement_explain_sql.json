@@ -56,7 +56,8 @@
         "test/sql/optimizer/statistics/list_length_stats_functions.test",
         "test/sql/storage/list_length_stats_checkpoint.test",
         "test/sql/pragma/profiling/test_custom_profiling_row_group_metrics_local_storage.test",
-        "test/sql/optimizer/test_rowid_vector_pruning.test"
+        "test/sql/optimizer/test_rowid_vector_pruning.test",
+        "test/sql/optimizer/test_rowid_vector_pruning_scale.test_slow"
       ]
     },
     {
@@ -165,7 +166,8 @@
     {
       "reason": "The generated SQL spells out the window self-join as a GROUP BY, which lowers mode to count and arg_max instead of building the mode states the fixture overflows",
       "paths": [
-        "test/sql/aggregate/aggregates/arena_states_memory_limit.test"
+        "test/sql/aggregate/aggregates/arena_states_memory_limit.test",
+        "test/sql/aggregate/aggregates/arena_states_memory_limit_stress.test_slow"
       ]
     },
     {
@@ -196,7 +198,7 @@
       "reason": "FIXME: the rendered SQL of a pushed scan filter that was bound under another collation than its column declares rebinds under the column's collation",
       "paths": [
         "test/sql/collate/collate_rebound_function.test",
-        "test/optimizer/partitioned_execution_collated_filter.test"
+        "test/optimizer/partitioned_execution_collated_filter.test_slow"
       ]
     }
   ]

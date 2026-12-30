@@ -1,4 +1,4 @@
-# name: test/sql/window/window_distinct_memory_limit.test
+# name: test/sql/window/window_distinct_memory_limit.test_slow
 # description: Window merge sort trees and aggregate states are tracked by the buffer manager
 # group: [window]
 

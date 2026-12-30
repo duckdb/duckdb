@@ -1,4 +1,4 @@
-# name: test/optimizer/partitioned_execution_collated_filter.test
+# name: test/optimizer/partitioned_execution_collated_filter.test_slow
 # description: PartitionedExecution copies a scan filter that was bound under another collation than its column declares
 # group: [optimizer]
 

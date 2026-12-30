@@ -1,4 +1,4 @@
-# name: test/optimizer/estimated_cardinalities_through_struct_extract.test
+# name: test/optimizer/estimated_cardinalities_through_struct_extract.test_slow
 # group: [optimizer]
 
 require tpcds

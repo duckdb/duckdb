@@ -1,5 +1,5 @@
-# name: test/optimizer/partitioned_execution_coverage.test
-# description: Fast coverage tests for the PartitionedExecution optimizer
+# name: test/optimizer/partitioned_execution_coverage.test_slow
+# description: Coverage tests for the PartitionedExecution optimizer
 # group: [optimizer]
 
 statement ok

@@ -466,13 +466,8 @@ TEST_CASE("Mapped filter serialization retains row obligations and ordered hints
 	con.Rollback();
 }
 
-TEST_CASE("Restored scans readmit required mapped predicates with the receiving binding",
-          "[optimizer][serialization]") {
-	const auto mode = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
-	const bool optional = GENERATE(false, true);
-	const bool with_child = GENERATE(false, true);
-	DuckDB db;
-	Connection con(db);
+static void CheckRestoredMappedPredicates(Connection &con, idx_t mode, bool optional, bool with_child) {
+	CAPTURE(mode, optional, with_child);
 	con.BeginTransaction();
 	auto &context = *con.context;
 	TableFunction writer("mapped_rebinding", {LogicalType::BOOLEAN, LogicalType::UBIGINT}, nullptr);
@@ -603,6 +598,19 @@ TEST_CASE("Restored scans readmit required mapped predicates with the receiving 
 		    ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("serialized multi-column row filter")));
 	}
 	con.Rollback();
+}
+
+TEST_CASE("Restored scans readmit required mapped predicates with the receiving binding",
+          "[optimizer][serialization]") {
+	DuckDB db;
+	Connection con(db);
+	for (idx_t mode = 0; mode <= 10; mode++) {
+		for (bool optional : {false, true}) {
+			for (bool with_child : {false, true}) {
+				CheckRestoredMappedPredicates(con, mode, optional, with_child);
+			}
+		}
+	}
 }
 
 TEST_CASE("Supplied plans check the provider against used mapped filter inputs", "[optimizer][filter_pushdown]") {
@@ -1260,26 +1268,17 @@ TEST_CASE("Mapped predicates retain exception guards across sibling statistics",
 }
 
 #ifndef DUCKDB_CRASH_ON_ASSERT
-TEST_CASE("Required mapped filters and legacy specializations validate inputs before consumption",
-          "[optimizer][filter_pushdown][serialization]") {
-	const string boundary = GENERATE("supplied", "restored", "statistics", "relation_statistics");
-	const string form = GENERATE("mapped_comparison", "mapped_in", "unary_optional_comparison", "unary_optional_in",
-	                             "unary_in", "mapped_hint_in");
+static void CheckMappedFilterConsumption(Connection &con, const SQLStatement &input, const string &boundary,
+                                         const string &form, const string &invalid) {
+	CAPTURE(boundary, form, invalid);
 	const bool mapped = form == "mapped_comparison" || form == "mapped_in" || form == "mapped_hint_in";
 	const bool optional =
 	    form == "unary_optional_comparison" || form == "unary_optional_in" || form == "mapped_hint_in";
 	const bool in_list = form != "mapped_comparison" && form != "unary_optional_comparison";
-	const string invalid = GENERATE("none", "type", "range");
-	DuckDB db;
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE filter_inputs(a DOUBLE, unused INTEGER)"));
-	REQUIRE_NO_FAIL(con.Query("INSERT INTO filter_inputs VALUES (45,1), (50,2)"));
 	con.BeginTransaction();
 	auto &context = *con.context;
-	Parser parser(context);
-	parser.ParseQuery("SELECT * FROM filter_inputs");
 	Planner planner(context);
-	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.CreatePlan(input.Copy());
 	auto &get = planner.plan->children[0]->Cast<LogicalGet>();
 	auto type = invalid == "type" ? LogicalType::INTEGER : LogicalType::DOUBLE;
 	auto value = invalid == "type" ? Value::INTEGER(42) : Value::DOUBLE(42);
@@ -1331,6 +1330,24 @@ TEST_CASE("Required mapped filters and legacy specializations validate inputs be
 		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("filter")));
 	}
 	con.Rollback();
+}
+
+TEST_CASE("Required mapped filters and legacy specializations validate inputs before consumption",
+          "[optimizer][filter_pushdown][serialization]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE filter_inputs(a DOUBLE, unused INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO filter_inputs VALUES (45,1), (50,2)"));
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT * FROM filter_inputs");
+	for (const string boundary : {"supplied", "restored", "statistics", "relation_statistics"}) {
+		for (const string form : {"mapped_comparison", "mapped_in", "unary_optional_comparison", "unary_optional_in",
+		                          "unary_in", "mapped_hint_in"}) {
+			for (const string invalid : {"none", "type", "range"}) {
+				CheckMappedFilterConsumption(con, *parser.statements[0], boundary, form, invalid);
+			}
+		}
+	}
 }
 
 TEST_CASE("Relation statistics validate mapped inputs before reading typed statistics",
