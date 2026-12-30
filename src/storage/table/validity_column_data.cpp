@@ -71,10 +71,10 @@ void ValidityColumnData::SelectValidity(ColumnSegment &segment, ColumnScanState 
 	});
 }
 
-void ValidityColumnData::UpdateWithBase(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                                        Vector &update_vector, row_t *row_ids, idx_t update_count, ColumnData &base,
-                                        idx_t row_group_start) {
-	if (UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, nullptr,
+void ValidityColumnData::UpdateWithBase(TransactionData transaction, DuckTableEntry &table_entry,
+                                        const vector<column_t> &column_path, Vector &update_vector, row_t *row_ids,
+                                        idx_t update_count, ColumnData &base, idx_t row_group_start) {
+	if (UpdateInternal(transaction, table_entry, column_path, update_vector, row_ids, update_count, nullptr,
 	                   row_group_start)) {
 		return;
 	}
@@ -93,7 +93,7 @@ void ValidityColumnData::UpdateWithBase(TransactionData transaction, DuckTableEn
 		FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 	}
 
-	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
+	UpdateInternal(transaction, table_entry, column_path, update_vector, row_ids, update_count, &base_vector,
 	               row_group_start);
 }
 

@@ -1,0 +1,92 @@
+# name: test/sql/storage/concurrent_checkpoint_update_row_group_statistics.test
+# description: Filters and top-N see the statistics of updates made while a concurrent checkpoint rewrites the column
+# group: [storage]
+
+load {TEST_DIR}/concurrent_checkpoint_update_row_group_statistics_main.db
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_update_row_group_statistics.db' AS d (ROW_GROUP_SIZE 2048)
+
+# the first row group holds 2048..4095, the second 0..2047
+statement ok
+CREATE TABLE d.t AS SELECT 4095 - i AS a, 4095 - i + 20000 AS b FROM range(4096) r(i)
+
+statement ok
+CHECKPOINT d
+
+# a committed update makes the checkpoint rewrite a in the first row group
+statement ok
+UPDATE d.t SET a = 5000 WHERE a = 4000
+
+statement ok
+SET debug_checkpoint_scan_sleep_ms=2000
+
+concurrentloop threadid 0 2
+
+# the open update makes the checkpoint a concurrent one
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+UPDATE d.t SET b = b + 1 WHERE a = 9
+
+sleep 500 millisecond
+
+onlyif threadid=0
+statement ok
+CHECKPOINT d
+
+sleep 1000 millisecond
+
+# the checkpoint has written the row groups and not yet installed them
+onlyif threadid=1
+statement ok
+UPDATE d.t SET a = 1000000 WHERE a = 2500
+
+onlyif threadid=1
+statement ok
+UPDATE d.t SET a = -10 WHERE a = 3000
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+SET debug_checkpoint_scan_sleep_ms=0
+
+# a filter on two columns checks the row group's statistics of both
+query I
+SELECT count(*) FROM d.t WHERE a > b
+----
+1
+
+# top-N reads the second row group first and skips the first one if its minimum is above 0
+query I
+SELECT a FROM d.t ORDER BY a LIMIT 1
+----
+-10
+
+statement ok
+CHECKPOINT d
+
+query II
+SELECT (SELECT count(*) FROM d.t WHERE a > b), (SELECT a FROM d.t ORDER BY a LIMIT 1)
+----
+1	-10
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_update_row_group_statistics.db' AS d
+
+query II
+SELECT (SELECT count(*) FROM d.t WHERE a > b), (SELECT a FROM d.t ORDER BY a LIMIT 1)
+----
+1	-10

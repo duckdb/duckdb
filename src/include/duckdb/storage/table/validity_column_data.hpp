@@ -35,7 +35,7 @@ public:
 	                                                        PartialBlockManager &partial_block_manager) override;
 
 	void Verify(RowGroup &parent) override;
-	void UpdateWithBase(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
+	void UpdateWithBase(TransactionData transaction, DuckTableEntry &table_entry, const vector<column_t> &column_path,
 	                    Vector &update_vector, row_t *row_ids, idx_t update_count, ColumnData &base,
 	                    idx_t row_group_start);
 };

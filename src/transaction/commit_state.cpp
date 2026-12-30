@@ -416,6 +416,8 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 		auto info = reinterpret_cast<UpdateInfo *>(data);
 		VerifyTableNotModified(*info->table, transaction.GetTransactionId());
 		info->version_number = commit_id;
+		// the next checkpoint of the column has to write this update
+		info->segment->MarkCommitted(commit_id);
 		break;
 	}
 	case UndoFlags::UPDATE_ROWS: {

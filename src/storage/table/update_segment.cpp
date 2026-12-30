@@ -21,9 +21,12 @@ static UpdateSegment::rollback_update_function_t GetRollbackUpdateFunction(Physi
 static UpdateSegment::statistics_update_function_t GetStatisticsUpdateFunction(PhysicalType type);
 static UpdateSegment::fetch_rows_function_t GetFetchRowsFunction(PhysicalType type);
 static UpdateSegment::get_effective_updates_t GetEffectiveUpdatesFunction(PhysicalType type);
+static UpdateSegment::store_base_values_function_t GetStoreBaseValuesFunction(PhysicalType type);
 
-UpdateSegment::UpdateSegment(ColumnData &column_data) : column_data(column_data), stats(column_data.type) {
-	auto physical_type = column_data.type.InternalType();
+UpdateSegment::UpdateSegment(ColumnData &column_data, const vector<column_t> &column_path)
+    : type(column_data.type), nested_column_path(column_path.begin() + 1, column_path.end()),
+      buffer_manager(column_data.block_manager.buffer_manager), newest_commit(0), stats(column_data.type) {
+	auto physical_type = type.InternalType();
 
 	this->type_size = GetTypeIdSize(physical_type);
 
@@ -36,6 +39,7 @@ UpdateSegment::UpdateSegment(ColumnData &column_data) : column_data(column_data)
 	this->rollback_update_function = GetRollbackUpdateFunction(physical_type);
 	this->statistics_update_function = GetStatisticsUpdateFunction(physical_type);
 	this->get_effective_updates = GetEffectiveUpdatesFunction(physical_type);
+	this->store_base_values_function = GetStoreBaseValuesFunction(physical_type);
 }
 
 UpdateSegment::~UpdateSegment() {
@@ -45,7 +49,7 @@ UpdateSegment::~UpdateSegment() {
 // Update Info Helpers
 //===--------------------------------------------------------------------===//
 Value UpdateInfo::GetValue(idx_t index) {
-	auto &type = segment->column_data.type;
+	auto &type = segment->GetType();
 
 	auto tuple_data = GetValues();
 	switch (type.id()) {
@@ -63,7 +67,7 @@ void UpdateInfo::Print() {
 }
 
 string UpdateInfo::ToString() {
-	auto &type = segment->column_data.type;
+	auto &type = segment->GetType();
 	string result = "Update Info [" + type.ToString() + ", Count: " + to_string(N) +
 	                ", Transaction Id: " + to_string(version_number.load()) + "]\n";
 	auto tuples = GetTuples();
@@ -462,7 +466,7 @@ void UpdateSegment::CompactStringHeapIfNeeded(UpdateInfo &root_info, idx_t vecto
 	// allocate everything up front, so nothing is modified if this fails
 	// the first block of the arena is twice its initial capacity: it fits all strings until the next compaction
 	auto capacity = MaxValue<idx_t>(2 * live_size + MINIMUM_STRING_HEAP_COMPACTION_SIZE, live_size + new_size);
-	auto new_heap = make_shared_ptr<UpdateStringHeap>(BufferAllocator::Get(column_data.GetDatabase()), capacity / 2);
+	auto new_heap = make_shared_ptr<UpdateStringHeap>(buffer_manager.GetBufferAllocator(), capacity / 2);
 	auto target = live_size == 0 ? nullptr : new_heap->allocator.Allocate(live_size);
 	ForEachUpdateString(root_info, chain, [&](string_t &str) {
 		if (str.IsInlined()) {
@@ -484,9 +488,9 @@ void UpdateSegment::ReleaseStringHeapIfUnused(const StorageLockKey &, UpdateInfo
 	if (root_info.HasNext() || vector_index >= root->string_heaps.size() || !root->string_heaps[vector_index]) {
 		return;
 	}
-	D_ASSERT(column_data.type.InternalType() == PhysicalType::VARCHAR);
+	D_ASSERT(type.InternalType() == PhysicalType::VARCHAR);
 	auto data = root_info.GetData<string_t>();
-	// NULL updates are tracked in the validity column, so overwritten long strings remain here until replaced
+	// rows updated to NULL hold zeros, which are an inlined empty string
 	for (idx_t i = 0; i < root_info.N; i++) {
 		if (!data[i].IsInlined()) {
 			return;
@@ -618,7 +622,18 @@ void UpdateSegment::FetchCommitted(UpdateInfo &info, Vector &result) {
 	}
 	D_ASSERT(result.GetVectorType() == VectorType::FLAT_VECTOR);
 	auto pin = node.Pin();
-	fetch_committed_function(UpdateInfo::Get(pin), info, result);
+	auto &root_info = UpdateInfo::Get(pin);
+	fetch_committed_function(root_info, info, result);
+	if (info.vector_index < root->null_rows.size() && root->null_rows[info.vector_index].CanHaveNull()) {
+		auto &null_rows = root->null_rows[info.vector_index];
+		auto &result_validity = FlatVector::ValidityMutable(result);
+		auto tuples = info.GetTuples();
+		for (idx_t i = 0; i < info.N; i++) {
+			if (!null_rows.RowIsValid(tuples[i])) {
+				result_validity.SetInvalid(i);
+			}
+		}
+	}
 	AddStringHeapReference(lock_handle, info.vector_index, result);
 }
 
@@ -696,25 +711,17 @@ struct UpdateRangeValidityResult {
 	idx_t result_offset;
 };
 
-static void FetchRangeValidity(optional_ptr<const SnapshotView> view, UpdateInfo &info, idx_t start, idx_t end,
-                               idx_t result_offset, Vector &result) {
+static void FetchRangeValidity(const SnapshotView &view, UpdateInfo &info, idx_t start, idx_t end, idx_t result_offset,
+                               Vector &result) {
 	UpdateRangeValidityResult validity_result(result, start, end, result_offset);
-	if (!view) {
-		validity_result.Apply(info);
-	} else {
-		FetchUpdatesInternal<bool>(*view, info, validity_result);
-	}
+	FetchUpdatesInternal<bool>(view, info, validity_result);
 }
 
 template <class T>
-static void TemplatedFetchRange(optional_ptr<const SnapshotView> view, UpdateInfo &info, idx_t start, idx_t end,
-                                idx_t result_offset, Vector &result) {
+static void TemplatedFetchRange(const SnapshotView &view, UpdateInfo &info, idx_t start, idx_t end, idx_t result_offset,
+                                Vector &result) {
 	UpdateRangeDataResult<T> data_result(result, start, end, result_offset);
-	if (!view) {
-		data_result.Apply(info);
-	} else {
-		FetchUpdatesInternal<T>(*view, info, data_result);
-	}
+	FetchUpdatesInternal<T>(view, info, data_result);
 }
 
 static UpdateSegment::fetch_range_function_t GetFetchRangeFunction(PhysicalType type) {
@@ -755,11 +762,9 @@ static UpdateSegment::fetch_range_function_t GetFetchRangeFunction(PhysicalType 
 	}
 }
 
-void UpdateSegment::FetchRangeInternal(optional_ptr<const SnapshotView> view, idx_t start_row, idx_t count,
-                                       Vector &result, idx_t result_offset) {
+void UpdateSegment::FetchRange(TransactionData transaction, idx_t start_row, idx_t count, Vector &result,
+                               idx_t result_offset) {
 	D_ASSERT(count > 0);
-	D_ASSERT(start_row <= column_data.count);
-	D_ASSERT(start_row + count <= column_data.count);
 	D_ASSERT(result.GetVectorType() == VectorType::FLAT_VECTOR);
 
 	auto lock_handle = lock.GetSharedLock();
@@ -790,18 +795,9 @@ void UpdateSegment::FetchRangeInternal(optional_ptr<const SnapshotView> view, id
 		}
 		idx_t vector_result_offset =
 		    result_offset + ((vector_idx * STANDARD_VECTOR_SIZE) + start_in_vector) - start_row;
-		fetch_range_function(view, info, start_in_vector, end_in_vector, vector_result_offset, result);
+		fetch_range_function(transaction.view, info, start_in_vector, end_in_vector, vector_result_offset, result);
 		AddStringHeapReference(lock_handle, vector_idx, result);
 	}
-}
-
-void UpdateSegment::FetchCommittedRange(idx_t start_row, idx_t count, Vector &result) {
-	FetchRangeInternal(nullptr, start_row, count, result, 0);
-}
-
-void UpdateSegment::FetchRange(TransactionData transaction, idx_t start_row, idx_t count, Vector &result,
-                               idx_t result_offset) {
-	FetchRangeInternal(&transaction.view, start_row, count, result, result_offset);
 }
 
 //===--------------------------------------------------------------------===//
@@ -916,24 +912,21 @@ static UpdateSegment::fetch_rows_function_t GetFetchRowsFunction(PhysicalType ty
 
 void UpdateSegment::FetchRows(TransactionData transaction, const idx_t *offsets, const SelectionVector &sel,
                               idx_t fetch_count, Vector &result, idx_t result_offset) {
-	if (fetch_count == 0 || !root) {
+	if (fetch_count == 0) {
 		return;
 	}
 
 	auto lock_handle = lock.GetSharedLock();
+	if (!root) {
+		return;
+	}
 	for (idx_t idx = 0; idx < fetch_count;) {
 		const idx_t offset = offsets[sel.get_index(idx)];
-		if (offset > column_data.count) {
-			throw InternalException("UpdateSegment::FetchRows out of range");
-		}
 		const idx_t vector_index = offset / STANDARD_VECTOR_SIZE;
 		const idx_t vector_offset = vector_index * STANDARD_VECTOR_SIZE;
 		idx_t vector_count = 1;
 		while (idx + vector_count < fetch_count) {
 			const idx_t next_offset = offsets[sel.get_index(idx + vector_count)];
-			if (next_offset > column_data.count) {
-				throw InternalException("UpdateSegment::FetchRows out of range");
-			}
 			if (next_offset / STANDARD_VECTOR_SIZE != vector_index) {
 				break;
 			}
@@ -1067,6 +1060,12 @@ void UpdateSegment::CleanupUpdateInternal(const StorageLockKey &lock, UpdateInfo
 void UpdateSegment::CleanupUpdate(UpdateInfo &info) {
 	// obtain an exclusive lock
 	auto lock_handle = lock.GetExclusiveLock();
+	if (!info.HasPrev() && info.HasNext()) {
+		// clean up the copy with base values that a checkpoint replaced this update info by
+		auto copy_pin = info.next.Pin();
+		CleanupUpdateInternal(lock_handle, UpdateInfo::Get(copy_pin));
+		return;
+	}
 	CleanupUpdateInternal(lock_handle, info);
 }
 
@@ -1385,12 +1384,21 @@ static UpdateSegment::save_undo_function_t GetSaveUndoFunction(PhysicalType type
 // Update statistics
 //===--------------------------------------------------------------------===//
 unique_ptr<BaseStatistics> UpdateSegment::GetStatistics() {
+	auto read_lock = lock.GetSharedLock();
+	if (!root) {
+		return nullptr;
+	}
 	lock_guard<mutex> stats_guard(stats_lock);
 	return stats.statistics.ToUnique();
 }
 
-idx_t UpdateValidityStatistics(UpdateSegment *segment, SegmentStatistics &stats, UnifiedVectorFormat &update,
-                               idx_t count, SelectionVector &sel) {
+void UpdateSegment::MergeStatistics(const BaseStatistics &other, StatsMergeType merge_type) {
+	lock_guard<mutex> stats_guard(stats_lock);
+	stats.statistics.Merge(other, merge_type);
+}
+
+void UpdateValidityStatistics(UpdateSegment *segment, SegmentStatistics &stats, UnifiedVectorFormat &update,
+                              idx_t count) {
 	auto &mask = update.validity;
 	auto &validity = stats.statistics;
 	if (mask.CanHaveNull() && !validity.CanHaveNull()) {
@@ -1405,13 +1413,11 @@ idx_t UpdateValidityStatistics(UpdateSegment *segment, SegmentStatistics &stats,
 	if (!validity.CanHaveNoNull() && !mask.CheckAllInvalid(count)) {
 		validity.SetHasNoNullFast();
 	}
-	sel.Initialize(nullptr);
-	return count;
 }
 
 template <class T>
-idx_t TemplatedUpdateNumericStatistics(UpdateSegment *segment, SegmentStatistics &stats, UnifiedVectorFormat &update,
-                                       idx_t count, SelectionVector &sel) {
+void TemplatedUpdateNumericStatistics(UpdateSegment *segment, SegmentStatistics &stats, UnifiedVectorFormat &update,
+                                      idx_t count) {
 	auto update_data = update.GetData<T>(update);
 	auto &mask = update.validity;
 
@@ -1421,32 +1427,25 @@ idx_t TemplatedUpdateNumericStatistics(UpdateSegment *segment, SegmentStatistics
 			auto idx = update.sel->get_index(i);
 			stats.statistics.UpdateNumericStats<T>(update_data[idx]);
 		}
-		sel.Initialize(nullptr);
-		return count;
-	} else {
-		idx_t not_null_count = 0;
-		sel.Initialize(STANDARD_VECTOR_SIZE);
-		for (idx_t i = 0; i < count; i++) {
-			auto idx = update.sel->get_index(i);
-			if (mask.RowIsValid(idx)) {
-				stats.statistics.SetHasNoNullFast();
-				sel.set_index(not_null_count++, i);
-				stats.statistics.UpdateNumericStats<T>(update_data[idx]);
-			} else {
-				stats.statistics.SetHasNullFast();
-			}
+		return;
+	}
+	for (idx_t i = 0; i < count; i++) {
+		auto idx = update.sel->get_index(i);
+		if (mask.RowIsValid(idx)) {
+			stats.statistics.SetHasNoNullFast();
+			stats.statistics.UpdateNumericStats<T>(update_data[idx]);
+		} else {
+			stats.statistics.SetHasNullFast();
 		}
-		return not_null_count;
 	}
 }
 
-idx_t UpdateStringStatistics(UpdateSegment *segment, SegmentStatistics &stats, UnifiedVectorFormat &update, idx_t count,
-                             SelectionVector &sel) {
+void UpdateStringStatistics(UpdateSegment *segment, SegmentStatistics &stats, UnifiedVectorFormat &update,
+                            idx_t count) {
 	auto update_data = update.GetData<string_t>(update);
 	auto &mask = update.validity;
 
 	StatsWriter<string_t> stats_writer(stats.statistics.GetType());
-	idx_t not_null_count = 0;
 	if (mask.CannotHaveNull()) {
 		stats.statistics.SetHasNoNullFast();
 		for (idx_t i = 0; i < count; i++) {
@@ -1454,27 +1453,19 @@ idx_t UpdateStringStatistics(UpdateSegment *segment, SegmentStatistics &stats, U
 			auto &str = update_data[idx];
 			stats_writer.Update(str);
 		}
-		sel.Initialize(nullptr);
-		not_null_count = count;
 	} else {
-		sel.Initialize(STANDARD_VECTOR_SIZE);
 		for (idx_t i = 0; i < count; i++) {
 			auto idx = update.sel->get_index(i);
 			if (mask.RowIsValid(idx)) {
 				stats.statistics.SetHasNoNullFast();
-				sel.set_index(not_null_count++, i);
 				auto &str = update_data[idx];
 				stats_writer.Update(str);
 			} else {
 				stats.statistics.SetHasNullFast();
 			}
 		}
-		if (not_null_count == count) {
-			sel.Initialize(nullptr);
-		}
 	}
 	stats_writer.Merge(stats.statistics);
-	return not_null_count;
 }
 
 UpdateSegment::statistics_update_function_t GetStatisticsUpdateFunction(PhysicalType type) {
@@ -1554,9 +1545,13 @@ idx_t TemplatedGetEffectiveUpdates(UnifiedVectorFormat &update, idx_t count, Sel
 	for (idx_t i = 0; i < count; i++) {
 		auto sel_idx = sel.get_index(i);
 		auto update_idx = update.sel->get_index(sel_idx);
-		// NULL values in the updates should have been filtered out before
-		D_ASSERT(update.validity.RowIsValid(update_idx));
-		if (original_validity.RowIsValid(sel_idx) && data[update_idx] == original_data[sel_idx]) {
+		if (!update.validity.RowIsValid(update_idx)) {
+			// a row updated to NULL needs an entry that keeps its value for older snapshots, as a rewrite drops it
+			if (!original_validity.RowIsValid(sel_idx)) {
+				// a row that was NULL already has no value to keep
+				continue;
+			}
+		} else if (original_validity.RowIsValid(sel_idx) && data[update_idx] == original_data[sel_idx]) {
 			// data is equivalent - skip
 			continue;
 		}
@@ -1657,7 +1652,8 @@ static idx_t SortSelectionVector(SelectionVector &sel, idx_t count, row_t *ids) 
 void UpdateSegment::InitializeUpdateInfo(idx_t vector_idx) {
 	// create the versions for this segment, if there are none yet
 	if (!root) {
-		root = make_uniq<UpdateNode>(column_data.block_manager.buffer_manager);
+		root = make_uniq<UpdateNode>(buffer_manager);
+		root_exists.store(true, std::memory_order_release);
 	}
 	if (vector_idx < root->info.size()) {
 		return;
@@ -1703,8 +1699,37 @@ void UpdateSegment::ReallocateRootInfoIfNeeded(UpdateInfo &current_info, idx_t u
 	root->info[vector_index] = new_handle.GetBufferPointer();
 }
 
+static bool HasNullRow(const UnifiedVectorFormat &update, const SelectionVector &sel, idx_t count) {
+	if (update.validity.CannotHaveNull()) {
+		return false;
+	}
+	for (idx_t i = 0; i < count; i++) {
+		if (!update.validity.RowIsValid(update.sel->get_index(sel.get_index(i)))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void SetNullRows(UpdateNode &root, idx_t vector_index, UnifiedVectorFormat &update, row_t *ids, idx_t count,
+                        const SelectionVector &sel, idx_t vector_offset) {
+	if (update.validity.CannotHaveNull() &&
+	    (vector_index >= root.null_rows.size() || root.null_rows[vector_index].CannotHaveNull())) {
+		return;
+	}
+	if (root.null_rows.size() <= vector_index) {
+		root.null_rows.resize(vector_index + 1);
+	}
+	auto &null_rows = root.null_rows[vector_index];
+	for (idx_t i = 0; i < count; i++) {
+		auto idx = sel.get_index(i);
+		auto row_idx = UnsafeNumericCast<idx_t>(ids[idx]) - vector_offset;
+		null_rows.Set(row_idx, update.validity.RowIsValid(update.sel->get_index(idx)));
+	}
+}
+
 bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                           Vector &update_p, row_t *ids, idx_t count, optional_ptr<const Vector> base_data,
+                           const Vector &update_p, row_t *ids, idx_t count, optional_ptr<const Vector> base_data,
                            idx_t row_group_start) {
 	// obtain an exclusive lock
 	auto write_lock = lock.GetExclusiveLock();
@@ -1725,13 +1750,10 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 
 	// the statistics of this update join those of the segment only once it cannot fail anymore, as RowGroup::Update
 	// publishes them after the next update of the column, which must not see the values of a failed update
+	SegmentStatistics update_stats(type);
+	statistics_update_function(this, update_stats, update_format, count);
+	// rows updated to NULL take part too, so that older snapshots keep their values
 	SelectionVector sel;
-	SegmentStatistics update_stats(column_data.type);
-	count = statistics_update_function(this, update_stats, update_format, count, sel);
-	if (count == 0) {
-		MergeStatistics(update_stats);
-		return true;
-	}
 
 	// subsequent algorithms used by the update require row ids to be (1) sorted, and (2) unique
 	// this is usually the case for "standard" queries (e.g. UPDATE tbl SET x=bla WHERE cond)
@@ -1755,9 +1777,29 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 		D_ASSERT(base_data->GetVectorType() == VectorType::FLAT_VECTOR);
 		count = get_effective_updates(update_format, count, sel, *base_data);
 		if (count == 0) {
-			MergeStatistics(update_stats);
+			MergeStatistics(update_stats.statistics);
 			return true;
 		}
+	}
+	unique_ptr<Vector> zeroed_update;
+	if (type.InternalType() != PhysicalType::BIT && HasNullRow(update_format, sel, count)) {
+		// store zeros below a NULL, which nothing reads and which are also a valid empty string
+		// the input can point into a block of the database, so the values go into a copy, without string payloads
+		zeroed_update = make_uniq<Vector>(update_p.GetType(), input_count);
+		FlatVector::SetSize(*zeroed_update, input_count);
+		auto &zeroed_validity = FlatVector::ValidityMutable(*zeroed_update);
+		auto zeroed_data = FlatVector::GetDataMutable(*zeroed_update);
+		for (idx_t i = 0; i < count; i++) {
+			auto idx = sel.get_index(i);
+			auto source_idx = update_format.sel->get_index(idx);
+			if (update_format.validity.RowIsValid(source_idx)) {
+				memcpy(zeroed_data + idx * type_size, update_format.data + source_idx * type_size, type_size);
+			} else {
+				memset(zeroed_data + idx * type_size, 0, type_size);
+				zeroed_validity.SetInvalid(idx);
+			}
+		}
+		zeroed_update->ToUnifiedFormat(update_format);
 	}
 	InitializeUpdateInfo(vector_index);
 
@@ -1780,6 +1822,10 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	auto root_pointer = root->info[vector_index];
 	auto root_pin = root_pointer.Pin();
 	auto &root_info = UpdateInfo::Get(root_pin);
+	if (type.InternalType() != PhysicalType::BIT) {
+		// the WAL writes these rows as NULL instead of the zeros in the root
+		SetNullRows(*root, vector_index, update_format, ids, count, sel, vector_offset);
+	}
 	// for strings - copy the new strings into the string heap of the vector before modifying anything
 	unique_ptr<Vector> heap_strings;
 	idx_t new_size = 0;
@@ -1799,8 +1845,7 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 		auto &heap_entry = root->string_heaps[vector_index];
 		if (!heap_entry) {
 			// the first block of the arena is twice its initial capacity: it fits exactly these strings
-			heap_entry =
-			    make_shared_ptr<UpdateStringHeap>(BufferAllocator::Get(column_data.GetDatabase()), (new_size + 1) / 2);
+			heap_entry = make_shared_ptr<UpdateStringHeap>(buffer_manager.GetBufferAllocator(), (new_size + 1) / 2);
 			heap_entry->compacted_size = new_size;
 		} else {
 			CompactStringHeapIfNeeded(root_info, vector_index, new_size);
@@ -1901,17 +1946,12 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	// write the new values into the root
 	merge_update_function(root_info, update_format, ids, count, sel, vector_offset);
 	root_info.Verify();
-	MergeStatistics(update_stats);
+	MergeStatistics(update_stats.statistics);
 	return true;
 }
 
-void UpdateSegment::MergeStatistics(const SegmentStatistics &update_stats) {
-	lock_guard<mutex> stats_guard(stats_lock);
-	stats.statistics.Merge(update_stats.statistics);
-}
-
 bool UpdateSegment::HasUpdates() const {
-	return root.get() != nullptr;
+	return root_exists.load(std::memory_order_acquire);
 }
 
 bool UpdateSegment::HasUpdates(idx_t vector_index) const {
@@ -1947,6 +1987,273 @@ bool UpdateSegment::HasUpdates(idx_t start_row_index, idx_t end_row_index) {
 		}
 	}
 	return false;
+}
+
+//===--------------------------------------------------------------------===//
+// Store base values
+//===--------------------------------------------------------------------===//
+template <class T>
+static T GetUpdateNullPadding() {
+	return T();
+}
+
+template <>
+string_t GetUpdateNullPadding() {
+	return string_t(uint32_t(0));
+}
+
+//! Copies the update info, with the base value for every tuple that has no stored value
+template <class T, class GET_BASE>
+static void CopyWithBaseValues(UpdateInfo &source, UpdateInfo &target, GET_BASE &&get_base) {
+	auto source_tuples = source.GetTuples();
+	auto source_data = source.GetData<T>();
+	auto source_mask = source.GetValueMask();
+	auto target_tuples = target.GetTuples();
+	auto target_data = target.GetData<T>();
+	ValidityAppender mask_appender(target.GetValueMask().GetData());
+	idx_t value_idx = 0;
+	for (idx_t i = 0; i < source.N; i++) {
+		target_tuples[i] = source_tuples[i];
+		target_data[i] = source_mask.RowIsValid(i) ? source_data[value_idx++] : get_base(source_tuples[i]);
+		mask_appender.Append(true);
+	}
+	mask_appender.Finalize();
+	target.N = source.N;
+}
+
+template <class T>
+static T CopyBaseValue(optional_ptr<UpdateStringHeap> heap, T value) {
+	return value;
+}
+
+template <>
+string_t CopyBaseValue(optional_ptr<UpdateStringHeap> heap, string_t value) {
+	// the string lives in the blocks of the column that the rewrite replaces
+	return heap->AddString(value);
+}
+
+static idx_t GetBaseIndex(const SelectionVector &base_sel, sel_t tuple) {
+	auto base_idx = base_sel.get_index(tuple);
+	// GetRowsReadingBase listed every row, as no update can start reading the replaced base later
+	D_ASSERT(base_idx < STANDARD_VECTOR_SIZE);
+	return base_idx;
+}
+
+static void StoreBaseValidity(UpdateInfo &source, Vector &base_data, const SelectionVector &base_sel,
+                              optional_ptr<UpdateStringHeap> heap, UpdateInfo &target) {
+	auto &base_validity = FlatVector::Validity(base_data);
+	CopyWithBaseValues<bool>(source, target,
+	                         [&](sel_t tuple) { return base_validity.RowIsValid(GetBaseIndex(base_sel, tuple)); });
+}
+
+template <class T>
+static void TemplatedStoreBaseValues(UpdateInfo &source, Vector &base_data, const SelectionVector &base_sel,
+                                     optional_ptr<UpdateStringHeap> heap, UpdateInfo &target) {
+	auto base_values = FlatVector::GetData<T>(base_data);
+	auto &base_validity = FlatVector::Validity(base_data);
+	CopyWithBaseValues<T>(source, target, [&](sel_t tuple) {
+		auto base_idx = GetBaseIndex(base_sel, tuple);
+		return base_validity.RowIsValid(base_idx) ? CopyBaseValue<T>(heap, base_values[base_idx])
+		                                          : GetUpdateNullPadding<T>();
+	});
+}
+
+static UpdateSegment::store_base_values_function_t GetStoreBaseValuesFunction(PhysicalType type) {
+	switch (type) {
+	case PhysicalType::BIT:
+		return StoreBaseValidity;
+	case PhysicalType::BOOL:
+	case PhysicalType::INT8:
+		return TemplatedStoreBaseValues<int8_t>;
+	case PhysicalType::INT16:
+		return TemplatedStoreBaseValues<int16_t>;
+	case PhysicalType::INT32:
+		return TemplatedStoreBaseValues<int32_t>;
+	case PhysicalType::INT64:
+		return TemplatedStoreBaseValues<int64_t>;
+	case PhysicalType::UINT8:
+		return TemplatedStoreBaseValues<uint8_t>;
+	case PhysicalType::UINT16:
+		return TemplatedStoreBaseValues<uint16_t>;
+	case PhysicalType::UINT32:
+		return TemplatedStoreBaseValues<uint32_t>;
+	case PhysicalType::UINT64:
+		return TemplatedStoreBaseValues<uint64_t>;
+	case PhysicalType::INT128:
+		return TemplatedStoreBaseValues<hugeint_t>;
+	case PhysicalType::UINT128:
+		return TemplatedStoreBaseValues<uhugeint_t>;
+	case PhysicalType::FLOAT:
+		return TemplatedStoreBaseValues<float>;
+	case PhysicalType::DOUBLE:
+		return TemplatedStoreBaseValues<double>;
+	case PhysicalType::INTERVAL:
+		return TemplatedStoreBaseValues<interval_t>;
+	case PhysicalType::VARCHAR:
+		return TemplatedStoreBaseValues<string_t>;
+	default:
+		throw NotImplementedException("Unimplemented type for update segment");
+	}
+}
+
+//! Whether a committed update takes old values from base data that a rewrite as of the bound replaces
+static bool ReadsReplacedBase(UpdateInfo &info, VisibilityBound visibility_bound) {
+	return info.version_number.load() < visibility_bound && !info.GetValueMask().CheckAllValid(info.N);
+}
+
+vector<RowsReadingBase> UpdateSegment::GetRowsReadingBase(VisibilityBound visibility_bound) {
+	vector<RowsReadingBase> result;
+	auto read_lock = lock.GetSharedLock();
+	if (!root) {
+		return result;
+	}
+	for (idx_t vector_idx = 0; vector_idx < root->info.size(); vector_idx++) {
+		auto entry = GetUpdateNode(read_lock, vector_idx);
+		if (!entry.IsSet()) {
+			continue;
+		}
+		bool reads_base[STANDARD_VECTOR_SIZE] = {};
+		idx_t row_count = 0;
+		auto root_pin = entry.Pin();
+		auto next = UpdateInfo::Get(root_pin).next;
+		while (next.IsSet()) {
+			auto pin = next.Pin();
+			auto &info = UpdateInfo::Get(pin);
+			next = info.next;
+			if (!ReadsReplacedBase(info, visibility_bound)) {
+				continue;
+			}
+			auto tuples = info.GetTuples();
+			auto value_mask = info.GetValueMask();
+			for (idx_t i = 0; i < info.N; i++) {
+				if (!value_mask.RowIsValid(i) && !reads_base[tuples[i]]) {
+					reads_base[tuples[i]] = true;
+					row_count++;
+				}
+			}
+		}
+		if (row_count == 0) {
+			continue;
+		}
+		RowsReadingBase vector_rows;
+		vector_rows.vector_index = vector_idx;
+		vector_rows.rows.reserve(row_count);
+		for (idx_t row = 0; row < STANDARD_VECTOR_SIZE; row++) {
+			if (reads_base[row]) {
+				vector_rows.rows.push_back(UnsafeNumericCast<sel_t>(row));
+			}
+		}
+		result.push_back(std::move(vector_rows));
+	}
+	return result;
+}
+
+void UpdateSegment::StoreBaseValues(VisibilityBound visibility_bound, idx_t vector_index, Vector &base_data,
+                                    const SelectionVector &base_sel) {
+	auto write_lock = lock.GetExclusiveLock();
+	auto entry = GetUpdateNode(write_lock, vector_index);
+	if (!entry.IsSet()) {
+		return;
+	}
+	optional_ptr<UpdateStringHeap> string_heap;
+	if (type.InternalType() == PhysicalType::VARCHAR) {
+		if (root->string_heaps.size() <= vector_index) {
+			root->string_heaps.resize(vector_index + 1);
+		}
+		auto &heap_entry = root->string_heaps[vector_index];
+		if (!heap_entry) {
+			heap_entry = make_shared_ptr<UpdateStringHeap>(buffer_manager.GetBufferAllocator());
+		}
+		string_heap = heap_entry.get();
+	}
+	auto root_pin = entry.Pin();
+	auto next = UpdateInfo::Get(root_pin).next;
+	while (next.IsSet()) {
+		auto pin = next.Pin();
+		auto &info = UpdateInfo::Get(pin);
+		next = info.next;
+		if (!ReadsReplacedBase(info, visibility_bound)) {
+			continue;
+		}
+		// the copy lives in the segment, as the transaction's undo buffer only has room for the original
+		auto handle = root->allocator.Allocate(UpdateInfo::GetAllocSize(type_size, info.N, info.N));
+		auto &copy = UpdateInfo::Get(handle);
+		UpdateInfo::Initialize(copy, *info.table, info.version_number.load(), info.row_group_start, info.N, info.N);
+		copy.segment = this;
+		copy.vector_index = info.vector_index;
+		copy.column_index = info.column_index;
+		store_base_values_function(info, base_data, base_sel, string_heap, copy);
+		copy.Verify();
+
+		// replace the original in the chain, pinning both neighbours before modifying either as Pin can throw
+		auto copy_pointer = handle.GetBufferPointer();
+		copy.prev = info.prev;
+		copy.next = info.next;
+		auto prev_pin = copy.prev.Pin();
+		UndoBufferReference next_pin;
+		if (copy.next.IsSet()) {
+			next_pin = copy.next.Pin();
+		}
+		UpdateInfo::Get(prev_pin).next = copy_pointer;
+		if (next_pin.IsSet()) {
+			UpdateInfo::Get(next_pin).prev = copy_pointer;
+		}
+		// the cleanup of the transaction follows the original to the copy
+		info.N = 0;
+		info.prev = UndoBufferPointer();
+		info.next = copy_pointer;
+	}
+}
+
+//===--------------------------------------------------------------------===//
+// Checkpoint interaction
+//===--------------------------------------------------------------------===//
+bool UpdateSegment::HasUnserializedChanges(VisibilityBound base_bound) const {
+	auto commit = newest_commit.load();
+	return commit != 0 && commit >= base_bound;
+}
+
+void UpdateSegment::MarkCommitted(transaction_t commit_id) {
+	// commits are serialized under the transaction lock, so commit ids only grow
+	newest_commit = commit_id;
+}
+
+bool UpdateSegment::IsUnused(StorageLockKey &lock_key, VisibilityBound base_bound) const {
+	if (HasUnserializedChanges(base_bound)) {
+		return false;
+	}
+	if (!root) {
+		return true;
+	}
+	for (idx_t vector_idx = 0; vector_idx < root->info.size(); vector_idx++) {
+		auto entry = GetUpdateNode(lock_key, vector_idx);
+		if (!entry.IsSet()) {
+			continue;
+		}
+		auto pin = entry.Pin();
+		if (UpdateInfo::Get(pin).HasNext()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool UpdateSegment::CanBeCleared(VisibilityBound base_bound) const {
+	auto read_lock = lock.GetSharedLock();
+	return IsUnused(read_lock, base_bound);
+}
+
+void UpdateSegment::ClearIfUnused(VisibilityBound base_bound) {
+	// checked under the same lock that the clear holds, so no update can slip in between
+	auto write_lock = lock.GetExclusiveLock();
+	if (!IsUnused(write_lock, base_bound)) {
+		return;
+	}
+	// results that scans filled from the string heaps keep them alive for as long as they need them
+	root.reset();
+	root_exists.store(false, std::memory_order_release);
+	lock_guard<mutex> stats_guard(stats_lock);
+	stats.statistics = BaseStatistics::CreateEmpty(type);
 }
 
 } // namespace duckdb

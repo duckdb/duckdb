@@ -70,6 +70,10 @@ SELECT free_blocks > 0 FROM pragma_database_size()
 ----
 true
 
+# the restart reads the header of the checkpoint above: a checkpoint on shutdown could put metadata in the freed blocks
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
 restart
 
 statement ok

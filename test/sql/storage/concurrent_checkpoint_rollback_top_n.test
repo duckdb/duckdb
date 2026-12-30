@@ -1,0 +1,88 @@
+# name: test/sql/storage/concurrent_checkpoint_rollback_top_n.test
+# description: Top-N does not take a value that an update rolled back during a concurrent checkpoint for a minimum
+# group: [storage]
+
+load {TEST_DIR}/concurrent_checkpoint_rollback_top_n_main.db
+
+statement ok
+SET threads=1
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_rollback_top_n.db' AS d (ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE TABLE d.t AS SELECT CASE WHEN i < 2048 THEN 100 ELSE 50 END AS v FROM range(4096) r(i)
+
+statement ok
+CHECKPOINT d
+
+# a committed update makes the checkpoint rewrite v in the first row group
+statement ok
+UPDATE d.t SET v = 101 WHERE rowid = 1
+
+statement ok
+SET debug_checkpoint_scan_sleep_ms=3000
+
+concurrentloop threadid 0 2
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+UPDATE d.t SET v = 0 WHERE rowid = 0
+
+sleep 500 millisecond
+
+onlyif threadid=0
+statement ok
+CHECKPOINT d
+
+sleep 1000 millisecond
+
+onlyif threadid=1
+statement ok
+ROLLBACK
+
+endloop
+
+statement ok
+SET debug_checkpoint_scan_sleep_ms=0
+
+# the segment was cleared, but the statistics of the first row group still include the 0
+query I
+SELECT count(*) FROM pragma_storage_info('d.t') WHERE has_updates
+----
+0
+
+query I
+SELECT min(v) FROM d.t
+----
+50
+
+query I
+SELECT v FROM d.t ORDER BY v LIMIT 1
+----
+50
+
+statement ok
+CHECKPOINT d
+
+query I
+SELECT v FROM d.t ORDER BY v LIMIT 1
+----
+50
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/concurrent_checkpoint_rollback_top_n.db' AS d
+
+query II
+SELECT min(v), (SELECT v FROM d.t ORDER BY v LIMIT 1) FROM d.t
+----
+50	50

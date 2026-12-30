@@ -421,7 +421,8 @@ optional_ptr<SegmentNode<RowGroup>> RowGroupReorderer::GetRootSegment(RowGroupSe
 	// the proof that statistics bounds are attained by visible rows is only needed for limit pruning
 	const bool needs_qualifying_proof = options.row_limit.IsValid();
 	for (auto &row_group : row_groups.SegmentNodes()) {
-		auto stats = row_group.GetNode().GetStatistics(options.column_idx);
+		bool includes_updates;
+		auto stats = row_group.GetNode().GetStatistics(options.column_idx, includes_updates);
 		if (!stats) {
 			ambiguous_groups.push_back(row_group);
 			continue;
@@ -437,8 +438,9 @@ optional_ptr<SegmentNode<RowGroup>> RowGroupReorderer::GetRootSegment(RowGroupSe
 			ambiguous_groups.push_back(row_group);
 			continue;
 		}
+		// the update segment can be cleared after the read, so whether the statistics include it is decided here
 		const bool stats_reflect_visible_rows =
-		    needs_qualifying_proof &&
+		    needs_qualifying_proof && !includes_updates &&
 		    row_group.GetNode().ColumnStatsReflectVisibleRows(options.column_idx, transaction);
 		auto entry = RowGroupSegmentNodeEntry {row_group, std::move(stats), stats_reflect_visible_rows};
 		row_group_map.emplace(comparison_value, std::move(entry));
