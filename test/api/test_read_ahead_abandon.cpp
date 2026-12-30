@@ -15,6 +15,7 @@ TEST_CASE("Test abandoning a streaming result mid-scan with read-ahead", "[api]"
 	Connection con(db);
 
 	auto file = TestCreatePath("readahead_stream_abandon.parquet");
+	REQUIRE_NO_FAIL(con.Query("SET max_streaming_buffer_size='1KB'"));
 	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i FROM range(16384)) TO '" + file +
 	                          "' (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));

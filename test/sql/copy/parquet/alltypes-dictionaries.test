@@ -40,3 +40,13 @@ FROM '{TEST_DIR}/dict-{version}.parquet';
 410	410	410
 
 endloop
+
+foreach name i8 i16 u8 u16 u32 u64
+
+query I
+SELECT bool_or(bloom_filter_excludes)
+FROM parquet_bloom_probe('{TEST_DIR}/dict-v2.parquet', '{name}', 10);
+----
+false
+
+endloop

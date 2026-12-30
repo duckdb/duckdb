@@ -9,7 +9,6 @@ require parquet
 set seed 0.8675309
 
 statement ok
-SET threads=1;
 SET asof_loop_join_threshold=0;
 
 statement ok

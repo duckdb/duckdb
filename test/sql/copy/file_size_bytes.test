@@ -72,7 +72,7 @@ SELECT COUNT(*) FROM read_parquet('{TEST_DIR}/file_size_bytes_parquet/*.parquet'
 ----
 4100
 
-# we get one file per chunk, for a total of 5
+# we get one file per chunk, for a total of 3
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/file_size_bytes_parquet/*.parquet')
 ----

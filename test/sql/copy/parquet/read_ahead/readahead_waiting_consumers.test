@@ -1,5 +1,5 @@
 # name: test/sql/copy/parquet/read_ahead/readahead_waiting_consumers.test
-# description: Consumers waiting for a slow producer get every job once and still stop at the execution time limit
+# description: Consumers waiting for a slow producer get every job once
 # group: [read_ahead]
 
 require parquet

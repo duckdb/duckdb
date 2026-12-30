@@ -9,6 +9,9 @@ require vector_size 2048
 statement ok
 SET threads=2;
 
+statement ok
+PRAGMA verify_parallelism;
+
 # keys in no particular order, so a writer that drops the sort shows it
 statement ok
 CREATE TABLE src AS SELECT (i * 7919) % 12289 AS k, i AS id FROM range(12288) t(i);
@@ -112,3 +115,25 @@ query II
 EXPLAIN COPY (SELECT k, id FROM src ORDER BY k) TO '{TEST_DIR}/rotate_plan' (FORMAT PARQUET, FILE_SIZE_BYTES '2kB');
 ----
 physical_plan	<!REGEX>:.*Batch Copy To File.*
+
+statement ok
+SET threads=2;
+
+# the returned files are listed in the order they were written, whatever they are named
+statement ok
+CREATE TABLE returned AS
+WITH written AS (
+	COPY (SELECT k, id FROM src ORDER BY k) TO '{TEST_DIR}/rotate_order_uuid'
+	(FORMAT PARQUET, ROW_GROUP_SIZE 2048, FILE_SIZE_BYTES '2kB', FILENAME_PATTERN 'part_{uuid}', RETURN_FILES)
+)
+SELECT unnest(Files) AS file, generate_subscripts(Files, 1) AS position FROM written;
+
+query III
+SELECT count(DISTINCT position) > 2, count(*), count(*) FILTER (WHERE k < prev)
+FROM (
+	SELECT position, k, lag(k) OVER (ORDER BY position, file_row_number) AS prev
+	FROM read_parquet('{TEST_DIR}/rotate_order_uuid/*.parquet', filename = true, file_row_number = true)
+	JOIN returned ON (filename = file)
+);
+----
+true	12288	0

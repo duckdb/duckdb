@@ -29,8 +29,7 @@
         "test/sql/catalog/function/test_simple_macro.test",
         "test/sql/catalog/function/test_table_macro.test",
         "test/sql/pg_catalog/sqlalchemy.test",
-        "test/sql/table_function/read_text_and_blob.test",
-        "test/sql/table_function/read_text_and_blob_remote.test_slow"
+        "test/sql/table_function/read_text_and_blob.test"
       ]
     },
     {
@@ -63,7 +62,6 @@
       "reason": "No files found that match the pattern",
       "paths": [
         "test/sql/copy/file_size_bytes.test",
-        "test/sql/copy/file_size_bytes_parallel.test_slow",
         "test/sql/copy/parquet/writer/parquet_write_memory_usage.test"
       ]
     },

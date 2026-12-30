@@ -244,3 +244,30 @@ SET parquet_use_page_index = true;
 
 statement ok
 CALL truncate_duckdb_logs();
+
+# UUID comparisons prune pages using the typed bounds.
+statement ok
+COPY (
+    SELECT i AS id, ('00000000-0000-0000-0000-' || lpad(hex(i), 12, '0'))::UUID AS u
+    FROM range(4096) t(i)
+) TO '{TEST_DIR}/page_index_read_uuid.parquet' (ROW_GROUP_SIZE 4096, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+query II
+SELECT count(*), any_value(id) FROM '{TEST_DIR}/page_index_read_uuid.parquet'
+WHERE u = UUID '00000000-0000-0000-0000-000000000800';
+----
+1	2048
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('PhysicalOperator') WHERE class = 'ParquetReader' AND event = 'SkipPages';
+----
+true

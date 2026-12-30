@@ -114,3 +114,18 @@ SELECT bool_or(bloom_filter_excludes) FROM (
 false
 
 endloop
+
+# The distinct-count estimate rejects the larger filter but keeps the repeated keys.
+statement ok
+COPY (
+    SELECT (hash(i) >> 33)::INTEGER AS unique_int, (hash(i) % 256)::INTEGER AS repeated_int
+    FROM range(32768) t(i)
+) TO '{TEST_DIR}/estimated_filters.parquet' (ROW_GROUP_SIZE 16384);
+
+query TI
+SELECT path_in_schema, count(bloom_filter_length)
+FROM parquet_metadata('{TEST_DIR}/estimated_filters.parquet')
+GROUP BY ALL ORDER BY ALL;
+----
+repeated_int	2
+unique_int	0

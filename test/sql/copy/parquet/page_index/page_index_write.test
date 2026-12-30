@@ -199,3 +199,23 @@ FROM (
 )
 ----
 0
+
+# floating point columns with NaN values get no ColumnIndex (NaN has no place in min/max), but an OffsetIndex
+statement ok
+COPY (
+	SELECT range AS id, CASE WHEN range = 1500 THEN 'nan'::DOUBLE ELSE range::DOUBLE END AS d
+	FROM range(3000)
+) TO '{TEST_DIR}/page_index_nan.parquet' (ROW_GROUP_SIZE 3000, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
+
+query IIII
+SELECT path_in_schema, column_index_offset IS NOT NULL, offset_index_offset IS NOT NULL, stats_nan_count
+FROM parquet_metadata('{TEST_DIR}/page_index_nan.parquet') ORDER BY column_id
+----
+id	true	true	NULL
+d	false	true	1
+
+query III
+SELECT count(*), bool_and(page_offset IS NOT NULL), bool_and(min_value IS NULL AND boundary_order IS NULL)
+FROM parquet_page_index('{TEST_DIR}/page_index_nan.parquet') WHERE path_in_schema = 'd'
+----
+6	true	true

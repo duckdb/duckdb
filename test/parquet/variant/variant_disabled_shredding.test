@@ -139,3 +139,23 @@ query I
 SELECT count(*) FROM '{TEST_DIR}/variant_disabled_empty.parquet';
 ----
 0
+
+# Unshredded values retain dates, timestamps and UUIDs.
+statement ok
+CREATE TABLE temporal AS SELECT * FROM (VALUES
+    ((DATE '2026-01-01')::VARIANT),
+    ((TIMESTAMP '2026-01-01 12:30:00')::VARIANT),
+    ((UUID '12345678-1234-1234-1234-123456789abc')::VARIANT)
+) typed(v);
+
+statement ok
+COPY temporal TO '{TEST_DIR}/variant_unshredded_temporal.parquet' (SHREDDING {v: 'NULL'});
+
+query I
+SELECT count(*) FROM (
+    SELECT v FROM temporal
+    EXCEPT ALL
+    SELECT v FROM '{TEST_DIR}/variant_unshredded_temporal.parquet'
+);
+----
+0

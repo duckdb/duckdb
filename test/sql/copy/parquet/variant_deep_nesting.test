@@ -6,6 +6,36 @@ require parquet
 
 require json
 
+# Alternate single-element arrays and objects using three-byte offsets.
+statement ok
+CREATE TABLE deep AS
+SELECT variant_bytes_to_variant(unhex('1101000161' || string_agg(
+           CASE WHEN depth % 2 = 1 THEN '0a0100000000' ELSE '0b01000000' END ||
+           printf('%02x%02x%02x', child_length % 256, child_length // 256 % 256, child_length // 65536),
+           '' ORDER BY depth DESC) || '04')) AS v
+FROM (SELECT depth, 8 * depth + depth // 2 - 7 AS child_length FROM range(1, 40001) t(depth));
+
+query I
+SELECT variant_typeof(v) FROM deep;
+----
+ARRAY(1)
+
+statement ok
+COPY deep TO '{TEST_DIR}/deep_variant.parquet';
+
+query I
+SELECT variant_typeof(v) FROM '{TEST_DIR}/deep_variant.parquet';
+----
+ARRAY(1)
+
+statement ok
+COPY deep TO '{TEST_DIR}/deep_variant_shredded.parquet' (SHREDDING {v: 'BIGINT'});
+
+query I
+SELECT variant_typeof(v) FROM '{TEST_DIR}/deep_variant_shredded.parquet';
+----
+ARRAY(1)
+
 # a wide object of 300 fields, each an array of its own, written and read back exactly. Shredding on a type the
 # object does not match keeps the whole object in the binary value, with its large element count and two byte field ids
 statement ok

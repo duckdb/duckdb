@@ -33,10 +33,10 @@ FROM range(4096) t(i);
 
 # Compare dictionary vectors from storage with flat input using the same page layout.
 statement ok
-COPY (SELECT i, s, ns FROM dict) TO '{TEST_DIR}/compact_dict.parquet' (FORMAT PARQUET, PARQUET_VERSION v2, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
+COPY (SELECT i, s, ns FROM dict) TO '{TEST_DIR}/compact_dict.parquet' (FORMAT PARQUET, PARQUET_VERSION v2, DATA_PAGE_SIZE_LIMIT 512, WRITE_PAGE_INDEX true);
 
 statement ok
-COPY (SELECT i, s, ns FROM expected) TO '{TEST_DIR}/flat_dict.parquet' (FORMAT PARQUET, PARQUET_VERSION v2, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
+COPY (SELECT i, s, ns FROM expected) TO '{TEST_DIR}/flat_dict.parquet' (FORMAT PARQUET, PARQUET_VERSION v2, DATA_PAGE_SIZE_LIMIT 512, WRITE_PAGE_INDEX true);
 
 query I
 SELECT count(*) FROM (

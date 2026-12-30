@@ -10,6 +10,7 @@ SET threads=1;
 statement ok
 CREATE TABLE numbers AS SELECT
  n::TINYINT AS "TINYINT", n::UBIGINT AS "UBIGINT",
+ n::SMALLINT AS "SMALLINT", n::USMALLINT AS "USMALLINT",
  n::FLOAT AS "FLOAT", n::DECIMAL(18,2) AS "DECIMAL(18,2)"
 FROM (SELECT CASE WHEN i % 17 = 0 THEN NULL ELSE (i % 50) * 2 END AS n FROM range(4096) t(i))
 
@@ -24,9 +25,9 @@ query II
 SELECT count(bloom_filter_length), bool_and(bloom_filter_length < 512)
 FROM parquet_metadata('{TEST_DIR}/numeric-fallback.parquet')
 ----
-8	true
+12	true
 
-foreach type TINYINT UBIGINT FLOAT DECIMAL(18,2)
+foreach type TINYINT SMALLINT USMALLINT UBIGINT FLOAT DECIMAL(18,2)
 
 query I
 SELECT bool_and(NOT bloom_filter_excludes)

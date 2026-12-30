@@ -49,7 +49,8 @@ SELECT count(*) FROM d FULL OUTER JOIN r ON d.d_date >= r.r_date AND d.d_date <=
 
 statement ok
 COPY (
-	SELECT *, hash(d_sk, r_id) % 2 AS part
+	SELECT *, hash(d_sk, r_id) % 2 AS part,
+		CASE WHEN d_sk < 200 THEN md5(repeat((d_sk + r_id)::VARCHAR, 200)) END AS slow
 	FROM d FULL OUTER JOIN r ON d.d_date >= r.r_date AND d.d_date <= r.r_date + INTERVAL 31 DAY
 ) TO '{TEST_DIR}/partitioned_iejoin_outer' (FORMAT PARQUET, PARTITION_BY (part));
 

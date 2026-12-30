@@ -181,3 +181,53 @@ statement error
 COPY sales TO '{TEST_DIR}/partition_path_error_parent' (FORMAT parquet, PARTITION_BY (region), PARTITION_PATH '../' || coalesce(region, 'none'));
 ----
 PARTITION_PATH cannot contain ".."
+
+# file rotation within custom directories
+statement ok
+COPY (SELECT i % 2 AS p, i AS v FROM range(8192) t(i)) TO '{TEST_DIR}/partition_path_rotation'
+(FORMAT parquet, PARTITION_BY (p), PARTITION_PATH 'part_' || p::VARCHAR, ROW_GROUP_SIZE 1024, FILE_SIZE_BYTES '1kb');
+
+query III
+SELECT regexp_extract(replace(filename, '\', '/'), 'partition_path_rotation/(.*)/[^/]*$', 1) AS dir, count(*),
+       count(DISTINCT filename) > 1
+FROM read_parquet('{TEST_DIR}/partition_path_rotation/*/*.parquet', hive_partitioning = false)
+GROUP BY dir ORDER BY dir;
+----
+part_0	4096	true
+part_1	4096	true
+
+# every partition has a directory of its own, so the file names start over for each partition
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/partition_path_rotation/part_*/data_0.parquet');
+----
+2
+
+# a partition can reopen its directory after its file was closed to stay under the open file limit
+statement ok
+SET partitioned_write_flush_threshold=64;
+
+statement ok
+SET partitioned_write_max_open_files=1;
+
+statement ok
+COPY (SELECT i % 5 AS p, i AS v FROM range(5000) t(i)) TO '{TEST_DIR}/partition_path_reopen'
+(FORMAT parquet, PARTITION_BY (p), PARTITION_PATH 'part_' || p::VARCHAR);
+
+# every partition was reopened, so it has more than one file
+query III
+SELECT regexp_extract(replace(filename, '\', '/'), 'partition_path_reopen/(.*)/[^/]*$', 1) AS dir, count(*),
+       count(DISTINCT filename) > 1
+FROM read_parquet('{TEST_DIR}/partition_path_reopen/*/*.parquet', hive_partitioning = false)
+GROUP BY dir ORDER BY dir;
+----
+part_0	1000	true
+part_1	1000	true
+part_2	1000	true
+part_3	1000	true
+part_4	1000	true
+
+statement ok
+RESET partitioned_write_flush_threshold;
+
+statement ok
+RESET partitioned_write_max_open_files;

@@ -1,0 +1,32 @@
+# name: test/sql/copy/partitioned/partitioned_outer_asof_join.test
+# description: Partitioned COPY completes when an outer AsOf join has slow producers
+# group: [partitioned]
+
+require parquet
+
+require vector_size 2048
+
+statement ok
+SET threads=4;
+
+statement ok
+SET partitioned_write_flush_threshold=4096;
+
+statement ok
+CREATE TABLE l AS SELECT i, (i * 7919) % 100003 AS t FROM range(100000) t(i);
+
+statement ok
+CREATE TABLE r AS SELECT i, (i * 104729) % 100003 AS t FROM range(100000) t(i);
+
+# Delay the first producer so the remaining producers reach the partitioned write sink first.
+statement ok
+COPY (
+	SELECT l.i, r.i AS ri, r.i % 2 AS part,
+		CASE WHEN l.t < 20000 THEN md5(repeat((l.t + r.t)::VARCHAR, 200)) END AS slow
+	FROM l ASOF RIGHT JOIN r ON l.t >= r.t
+) TO '{TEST_DIR}/partitioned_asof_right' (FORMAT PARQUET, PARTITION_BY (part));
+
+query III
+SELECT count(*), count(i), count(ri) FROM read_parquet('{TEST_DIR}/partitioned_asof_right/**/*.parquet');
+----
+100003	100000	100003

@@ -238,3 +238,105 @@ FROM read_parquet('{TEST_DIR}/bloom_list.parquet')
 WHERE list_value[1] IN (101, NULL);
 ----
 analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 4.*
+
+# Filtering on a nested leaf must still use its bloom filter when projecting the whole struct.
+statement ok
+COPY (
+    SELECT {'level_1': {'level_2': {'value': 2 * (i % 100)}}} AS struct_value, i AS payload
+    FROM range(2048) t(i)
+) TO '{TEST_DIR}/bloom_nested_struct.parquet' (DICTIONARY_SIZE_LIMIT 1000);
+
+query II
+EXPLAIN ANALYZE SELECT struct_value, payload FROM '{TEST_DIR}/bloom_nested_struct.parquet'
+WHERE struct_value.level_1.level_2.value = 101;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 1.*
+
+# BLOB bloom filters must hash the raw bytes rather than the escaped display string
+statement ok
+COPY (SELECT from_hex('FF')::BLOB AS b FROM range(10))
+TO '{TEST_DIR}/bloom_blob.parquet' (FORMAT PARQUET, WRITE_BLOOM_FILTER TRUE, DICTIONARY_SIZE_LIMIT 1000);
+
+query I
+SELECT bool_and(b = from_hex('FF')::BLOB) FROM '{TEST_DIR}/bloom_blob.parquet';
+----
+true
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/bloom_blob.parquet' WHERE b = from_hex('FF')::BLOB;
+----
+10
+
+query I
+SELECT bloom_filter_excludes
+FROM parquet_bloom_probe('{TEST_DIR}/bloom_blob.parquet', 'b', from_hex('FF')::BLOB);
+----
+false
+
+query I
+SELECT bloom_filter_excludes
+FROM parquet_bloom_probe('{TEST_DIR}/bloom_blob.parquet', 'b', from_hex('FE')::BLOB);
+----
+true
+
+# Parquet normalizes TIME WITH TIME ZONE to UTC before hashing.
+statement ok
+COPY (SELECT TIMETZ '10:00:00+00' AS tm_tz FROM range(16))
+TO '{TEST_DIR}/bloom_timetz.parquet' (WRITE_BLOOM_FILTER true, DICTIONARY_SIZE_LIMIT 1000);
+
+query I
+SELECT bloom_filter_excludes FROM parquet_bloom_probe('{TEST_DIR}/bloom_timetz.parquet', 'tm_tz', TIMETZ '12:00:00+02');
+----
+false
+
+query I
+SELECT bloom_filter_excludes FROM parquet_bloom_probe('{TEST_DIR}/bloom_timetz.parquet', 'tm_tz', TIMETZ '12:16:41+02');
+----
+true
+
+# Infinite timestamp sentinels are preserved in Parquet regardless of the timestamp unit
+statement ok
+COPY (
+	SELECT CASE
+		WHEN i = 0 THEN 'infinity'::TIMESTAMP_MS
+		WHEN i = 1 THEN '-infinity'::TIMESTAMP_MS
+		ELSE (TIMESTAMP '2000-01-01' + i * INTERVAL 1 MILLISECOND)::TIMESTAMP_MS
+	END AS ts
+	FROM range(2048) range_table(i)
+)
+TO '{TEST_DIR}/timestamp_ms_infinity_bloom.parquet' (
+	FORMAT parquet,
+	ROW_GROUP_SIZE 2048,
+	DICTIONARY_SIZE_LIMIT 4096,
+	BLOOM_FILTER_FALSE_POSITIVE_RATIO 0.0001
+)
+
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/timestamp_ms_infinity_bloom.parquet')
+WHERE ts = 'infinity'::TIMESTAMP
+----
+1
+
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/timestamp_ms_infinity_bloom.parquet')
+WHERE ts = '-infinity'::TIMESTAMP
+----
+1
+
+# A lower allowed false-positive ratio uses a larger bloom filter.
+statement ok
+COPY (SELECT i % 100 AS k FROM range(2048) t(i)) TO '{TEST_DIR}/bloom_relaxed.parquet'
+(BLOOM_FILTER_FALSE_POSITIVE_RATIO 0.5, DICTIONARY_SIZE_LIMIT 1000);
+
+statement ok
+COPY (SELECT i % 100 AS k FROM range(2048) t(i)) TO '{TEST_DIR}/bloom_strict.parquet'
+(BLOOM_FILTER_FALSE_POSITIVE_RATIO 0.001, DICTIONARY_SIZE_LIMIT 1000);
+
+query I
+SELECT strict.bloom_filter_length > relaxed.bloom_filter_length
+FROM parquet_metadata('{TEST_DIR}/bloom_strict.parquet') strict,
+     parquet_metadata('{TEST_DIR}/bloom_relaxed.parquet') relaxed;
+----
+true

@@ -5,7 +5,7 @@
 require parquet
 
 statement ok
-SET threads=1;
+SET threads=4;
 
 # Each 8 KiB payload pushes a vector well above the byte limit.
 statement ok
@@ -89,7 +89,7 @@ SELECT (SELECT count(*) FROM (FROM skewed EXCEPT ALL SELECT p, i, payload FROM '
 0	0
 
 statement ok
-SET threads=1
+SET threads=4
 
 statement ok
 RESET partitioned_write_flush_threshold

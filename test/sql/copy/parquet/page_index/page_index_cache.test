@@ -20,7 +20,7 @@ SET cache_local_files = true;
 # two copies, so each sequence starts with an empty cache for its file
 statement ok
 CREATE TABLE data AS
-	SELECT range AS id, (range * 7919) % 100000 AS v, 'p' || (range % 5000)::VARCHAR AS payload,
+	SELECT range AS id, (range * 7919) % 100000 AS v, 'p' || (range % 2000)::VARCHAR AS payload,
 	       'str_' || lpad(range::VARCHAR, 6, '0') AS s
 	FROM range(49152);
 
@@ -43,7 +43,7 @@ CALL enable_logging('FileSystem');
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_on.parquet' WHERE id = 24577
 ----
-24577	25263	p4577	str_024577
+24577	25263	p577	str_024577
 
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_on.parquet' WHERE id = 42
@@ -53,7 +53,7 @@ SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_on.parquet' WHERE id 
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_on.parquet' WHERE id = 49151
 ----
-49151	26769	p4151	str_049151
+49151	26769	p1151	str_049151
 
 statement ok
 CALL disable_logging();
@@ -91,7 +91,7 @@ CALL enable_logging('FileSystem');
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_off.parquet' WHERE id = 24577
 ----
-24577	25263	p4577	str_024577
+24577	25263	p577	str_024577
 
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_off.parquet' WHERE id = 42
@@ -101,7 +101,7 @@ SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_off.parquet' WHERE id
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_off.parquet' WHERE id = 49151
 ----
-49151	26769	p4151	str_049151
+49151	26769	p1151	str_049151
 
 statement ok
 CALL disable_logging();
@@ -155,32 +155,32 @@ CALL enable_logging('FileSystem');
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 16385
 ----
-16385	52815	p1385	str_016385
+16385	52815	p385	str_016385
 
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 19196
 ----
-19196	13124	p4196	str_019196
+19196	13124	p1196	str_019196
 
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 22452
 ----
-22452	97388	p2452	str_022452
+22452	97388	p452	str_022452
 
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 25600
 ----
-25600	26400	p600	str_025600
+25600	26400	p1600	str_025600
 
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 28204
 ----
-28204	47476	p3204	str_028204
+28204	47476	p204	str_028204
 
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 32767
 ----
-32767	81873	p2767	str_032767
+32767	81873	p767	str_032767
 
 statement ok
 CALL disable_logging();
