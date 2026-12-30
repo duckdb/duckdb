@@ -721,7 +721,7 @@ PipelineExecuteResult PipelineExecutor::PushFinalize() {
 		return PipelineExecuteResult::INTERRUPTED;
 	}
 #endif
-	if (shared_local_sink_state && pipeline.sink->SupportsSharedLocalSinkStates(local_sink_state->sunk_rows)) {
+	if (shared_local_sink_state && pipeline.sink->ShouldShareLocalSinkState(*local_sink_state)) {
 		// Another pipeline of this sink continues with the state: it is combined once they have all finished
 		pipeline.sink->sink_state->ParkLocalState(std::move(local_sink_state));
 	} else {

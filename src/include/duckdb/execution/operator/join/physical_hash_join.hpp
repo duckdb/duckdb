@@ -131,7 +131,7 @@ public:
 	bool ParallelSink() const override {
 		return true;
 	}
-	bool SupportsSharedLocalSinkStates(idx_t state_rows) const override {
+	bool SupportsSharedLocalSinkStates() const override {
 		return true;
 	}
 

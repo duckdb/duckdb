@@ -132,9 +132,12 @@ public:
 	bool ParallelSink() const override {
 		return true;
 	}
-	bool SupportsSharedLocalSinkStates(idx_t state_rows) const override {
+	bool SupportsSharedLocalSinkStates() const override {
+		return true;
+	}
+	bool ShouldShareLocalSinkState(LocalSinkState &state) const override {
 		// Many groups in one state make its hash table slower than several small ones
-		return state_rows < DEFAULT_ROW_GROUP_SIZE / 2;
+		return state.sunk_rows < DEFAULT_ROW_GROUP_SIZE / 2;
 	}
 	PipelineExternalInputSupport GetExternalInputSupport() const override {
 		return PipelineExternalInputSupport::SUPPORTED;

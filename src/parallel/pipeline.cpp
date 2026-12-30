@@ -451,8 +451,7 @@ void Pipeline::SetSharesSink(bool shares_sink_p) {
 }
 
 bool Pipeline::SharesLocalSinkStates() const {
-	return shares_sink && sink && sink->SupportsSharedLocalSinkStates(0) &&
-	       !sink->RequiredPartitionInfo().AnyRequired();
+	return shares_sink && sink && sink->SupportsSharedLocalSinkStates() && !sink->RequiredPartitionInfo().AnyRequired();
 }
 
 idx_t Pipeline::ParkedLocalSinkStateCount() {

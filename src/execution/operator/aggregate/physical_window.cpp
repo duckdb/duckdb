@@ -402,13 +402,14 @@ SinkCombineResultType PhysicalWindow::Combine(ExecutionContext &context, Operato
 	return gstate.sort_strategy->Combine(context, hcombine);
 }
 
-bool PhysicalWindow::SupportsSharedLocalSinkStates(idx_t state_rows) const {
-	if (is_order_dependent) {
-		return false;
-	}
+bool PhysicalWindow::SupportsSharedLocalSinkStates() const {
+	return !is_order_dependent;
+}
+
+bool PhysicalWindow::ShouldShareLocalSinkState(LocalSinkState &state) const {
 	// Without partitions the window is one sort, which keeps the rows of a state together
 	auto &wexpr = select_list[order_idx]->Cast<BoundWindowExpression>();
-	return !wexpr.Partitions().empty() || state_rows < DEFAULT_ROW_GROUP_SIZE;
+	return !wexpr.Partitions().empty() || state.sunk_rows < DEFAULT_ROW_GROUP_SIZE;
 }
 
 unique_ptr<LocalSinkState> PhysicalWindow::GetLocalSinkState(ExecutionContext &context) const {
