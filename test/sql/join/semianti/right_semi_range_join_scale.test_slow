@@ -2,6 +2,10 @@
 # description: A SEMI join on a single range condition builds its smaller side as a RIGHT SEMI join: a piecewise merge join above nested_loop_join_threshold, a nested loop join below it
 # group: [semianti]
 
+# a single range condition is otherwise reduced to MIN / MAX, which leaves no side to swap
+statement ok
+SET disabled_optimizers = 'mark_join_simplifier';
+
 statement ok
 SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
 
@@ -313,7 +317,7 @@ SELECT k FROM small_struct s WHERE EXISTS (SELECT 1 FROM big_struct b WHERE b.k 
 
 # the same rows without the swap
 statement ok
-SET disabled_optimizers = 'build_side_probe_side';
+SET disabled_optimizers = 'build_side_probe_side,mark_join_simplifier';
 
 foreach nested list array
 
@@ -377,7 +381,7 @@ SELECT k FROM small_struct s WHERE EXISTS (SELECT 1 FROM big_struct b WHERE b.k 
 
 
 statement ok
-SET disabled_optimizers = '';
+SET disabled_optimizers = 'mark_join_simplifier';
 
 # a probe over many row groups, with and without a runtime filter on its scan
 foreach threads 1 8

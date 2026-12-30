@@ -87,11 +87,17 @@ EXPLAIN ANALYZE SELECT * FROM left_table SEMI JOIN right_table ON (left_table.a 
 analyzed_plan	<!REGEX>:.*RIGHT_SEMI.*
 
 
+statement ok
+SET disabled_optimizers = 'mark_join_simplifier';
+
 # a single range condition flips as well: the smaller side is built by a RIGHT SEMI piecewise merge join
 query II
 EXPLAIN ANALYZE SELECT * FROM left_table SEMI JOIN right_table ON (left_table.a > right_table.a);
 ----
 analyzed_plan	<REGEX>:.*RIGHT_SEMI.*
+
+statement ok
+RESET disabled_optimizers;
 
 
 # complex condition resulting in an any join DOES *NOT* flip
