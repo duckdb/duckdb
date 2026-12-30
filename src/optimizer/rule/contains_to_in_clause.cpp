@@ -28,8 +28,11 @@ unique_ptr<Expression> ContainsToInClauseRule::Apply(LogicalOperator &op, vector
 		return nullptr;
 	}
 
-	// Null list: result is always NULL regardless of the probe value.
+	// Null list: result is always NULL regardless of the probe value - but keep volatile/throwing probes.
 	if (list_val.IsNull()) {
+		if (probe_arg->IsVolatile() || probe_arg->CanThrow()) {
+			return nullptr;
+		}
 		changes_made = true;
 		return make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN));
 	}

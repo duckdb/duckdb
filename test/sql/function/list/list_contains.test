@@ -527,3 +527,167 @@ statement error
 SELECT list_contains([]::INT[], needle::INT) FROM (VALUES ('x')) inputs(needle);
 ----
 Conversion Error
+
+# Volatile and throwing needles are not dropped for a NULL list.
+
+statement ok
+CREATE SEQUENCE null_list_seq;
+
+query I
+SELECT list_contains(NULL::BIGINT[], nextval('null_list_seq')) FROM range(3);
+----
+NULL
+NULL
+NULL
+
+query I
+SELECT nextval('null_list_seq');
+----
+4
+
+statement ok
+CREATE SEQUENCE null_list_where_seq;
+
+query I
+SELECT * FROM range(3) WHERE list_contains(NULL::BIGINT[], nextval('null_list_where_seq'));
+----
+
+query I
+SELECT nextval('null_list_where_seq');
+----
+4
+
+statement ok
+CREATE SEQUENCE null_list_alias_seq;
+
+query IIIIII
+SELECT
+	list_contains(NULL, nextval('null_list_alias_seq')),
+	contains(NULL::BIGINT[], nextval('null_list_alias_seq')),
+	list_has(NULL::BIGINT[], nextval('null_list_alias_seq')),
+	array_contains(NULL::BIGINT[], nextval('null_list_alias_seq')),
+	array_has(NULL::BIGINT[], nextval('null_list_alias_seq')),
+	contains(NULL::MAP(BIGINT, BIGINT), nextval('null_list_alias_seq'));
+----
+NULL	NULL	NULL	NULL	NULL	NULL
+
+query I
+SELECT nextval('null_list_alias_seq');
+----
+7
+
+statement error
+SELECT list_contains(NULL::INT[], 'x'::INT);
+----
+Conversion Error
+
+statement error
+SELECT list_contains(NULL::INT[], needle::INT) FROM (VALUES ('x')) inputs(needle);
+----
+Conversion Error
+
+statement error
+SELECT * FROM (VALUES ('x')) inputs(needle) WHERE list_contains(NULL::INT[], needle::INT);
+----
+Conversion Error
+
+statement error
+SELECT list_contains(NULL::INT[], 2147483647 + x) FROM (VALUES (1)) inputs(x);
+----
+Out of Range Error
+
+statement error
+SELECT list_contains(NULL, needle::INT) FROM (VALUES ('x')) inputs(needle);
+----
+Conversion Error
+
+statement error
+SELECT contains(NULL::MAP(INT, INT), needle::INT) FROM (VALUES ('x')) inputs(needle);
+----
+Conversion Error
+
+# Real-table WHERE predicates must not prune away volatile or throwing probes via zonemaps.
+
+statement ok
+CREATE TABLE null_list_varchar(needle VARCHAR);
+
+statement ok
+INSERT INTO null_list_varchar VALUES ('x');
+
+statement error
+SELECT * FROM null_list_varchar WHERE list_contains(NULL::INT[], needle::INT);
+----
+Conversion Error
+
+statement error
+SELECT * FROM null_list_varchar WHERE list_contains(NULL, needle::INT);
+----
+Conversion Error
+
+statement error
+SELECT * FROM null_list_varchar WHERE list_contains(NULL::INT[], CASE WHEN needle::INT > 0 THEN 1 ELSE 2 END);
+----
+Conversion Error
+
+statement error
+SELECT * FROM null_list_varchar WHERE list_contains(CASE WHEN needle::INT > 0 THEN NULL::INT[] ELSE NULL::INT[] END, 1);
+----
+Conversion Error
+
+statement ok
+CREATE TABLE null_list_varchar_list(l VARCHAR[]);
+
+statement ok
+INSERT INTO null_list_varchar_list VALUES (['x']);
+
+statement error
+SELECT * FROM null_list_varchar_list WHERE list_contains(l::INT[], NULL::INT);
+----
+Conversion Error
+
+statement ok
+CREATE TABLE null_list_select_idx(idx BIGINT[]);
+
+statement ok
+INSERT INTO null_list_select_idx VALUES ([NULL]);
+
+statement error
+SELECT * FROM null_list_select_idx WHERE list_contains(list_select([1, 2], idx), 99);
+----
+Invalid Input Error
+
+statement ok
+CREATE TABLE null_list_int(x INT);
+
+statement ok
+INSERT INTO null_list_int VALUES (1);
+
+statement error
+SELECT * FROM null_list_int WHERE list_contains(NULL::INT[], 2147483647 + x);
+----
+Out of Range Error
+
+statement ok
+CREATE SEQUENCE null_list_table_seq;
+
+query I
+SELECT * FROM null_list_int WHERE list_contains(NULL::BIGINT[], nextval('null_list_table_seq'));
+----
+
+query I
+SELECT nextval('null_list_table_seq');
+----
+2
+
+# Non-throwing volatile probes (random()) are also not dropped.
+
+statement ok
+SET explain_output = 'OPTIMIZED_ONLY';
+
+query II
+EXPLAIN SELECT list_contains(NULL::DOUBLE[], random()) FROM range(3);
+----
+logical_opt	<REGEX>:.*random\(\).*
+
+statement ok
+RESET explain_output;
