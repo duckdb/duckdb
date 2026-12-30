@@ -991,6 +991,7 @@ TEST_CASE("Concurrent SET and Read do not corrupt data or cache state", "[extern
 	constexpr array<idx_t, 3> BLOCK_SIZES = {4096, 8192, 16384};
 
 	const idx_t iterations = 32;
+	atomic<idx_t> setters_running {SETTER_COUNT};
 	atomic<idx_t> mismatches {0};
 
 	struct ReadFixture {
@@ -1025,7 +1026,7 @@ TEST_CASE("Concurrent SET and Read do not corrupt data or cache state", "[extern
 			auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
 			                           FileFlags::FILE_FLAGS_READ);
 			wait_for_workers();
-			for (idx_t i = r; i < r + iterations; i++) {
+			for (idx_t i = r; i < r + iterations || setters_running.load() > 0; i++) {
 				const auto &fx = FIXTURES[i % FIXTURES.size()];
 				if (ReadFull(*handle, fx.len, fx.off) != content.substr(fx.off, fx.len)) {
 					mismatches.fetch_add(1);
@@ -1042,6 +1043,7 @@ TEST_CASE("Concurrent SET and Read do not corrupt data or cache state", "[extern
 				const idx_t bs = BLOCK_SIZES[i % BLOCK_SIZES.size()];
 				con.Query(StringUtil::Format("SET external_file_cache_local_max_block_size=%llu", bs));
 			}
+			setters_running--;
 		});
 	}
 

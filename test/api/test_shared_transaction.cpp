@@ -223,7 +223,10 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 	}
 #ifndef DUCKDB_NO_THREADS
 	SECTION("a read of one connection sees the rows written by another connection grow") {
-		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT)"));
+		auto path = TestCreatePath("shared_transaction_grow.db");
+		DeleteDatabase(path);
+		REQUIRE_NO_FAIL(con1.Query("ATTACH " + Value(path).ToSQLString() + " AS grow (ROW_GROUP_SIZE 2048)"));
+		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE grow.s(a BIGINT)"));
 		REQUIRE_NO_FAIL(con1.Query("BEGIN TRANSACTION"));
 		auto share_id = ShareTransaction(con1);
 		REQUIRE_NO_FAIL(con2.Query("JOIN TRANSACTION '" + share_id + "'"));
@@ -231,7 +234,7 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 		atomic<int64_t> failures {0};
 		thread writer([&]() {
 			for (idx_t i = 0; i < 16; i++) {
-				if (con1.Query("INSERT INTO s SELECT * FROM range(4096)")->HasError()) {
+				if (con1.Query("INSERT INTO grow.s SELECT * FROM range(4096)")->HasError()) {
 					failures++;
 				}
 			}
@@ -240,7 +243,7 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 		int64_t previous = 0;
 		bool monotonic = true;
 		while (!done) {
-			auto result = con2.Query("SELECT COUNT(*) FROM s");
+			auto result = con2.Query("SELECT COUNT(*) FROM grow.s");
 			if (result->HasError()) {
 				failures++;
 				break;
@@ -252,7 +255,7 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 		writer.join();
 		REQUIRE(failures == 0);
 		REQUIRE(monotonic);
-		RequireValue(con2, "SELECT COUNT(*) FROM s", 16 * 4096);
+		RequireValue(con2, "SELECT COUNT(*) FROM grow.s", 16 * 4096);
 		REQUIRE_NO_FAIL(con2.Query("COMMIT"));
 		REQUIRE_NO_FAIL(con1.Query("COMMIT"));
 	}

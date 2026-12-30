@@ -1839,7 +1839,7 @@ TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", 
 		return;
 	}
 	const idx_t worker_count = 32;
-	RadixSinkFixture fixture("8GB", true, LogicalType::BIGINT, worker_count, "count(*)");
+	RadixSinkFixture fixture("4GB", true, LogicalType::BIGINT, worker_count, "count(*)");
 	auto &global = fixture.Global();
 	const auto initial_bits = global.config.GetRadixBits();
 	const auto fill_count = (GroupedAggregateHashTable::ResizeThreshold(global.config.sink_capacity) - 1) /

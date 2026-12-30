@@ -5,7 +5,7 @@
 statement ok
 SET threads=1;
 
-# Merging nodes grows a Node4 into a Node16, Node48 and Node256 across chunks.
+# Merging nodes grows a Node4 into a Node16 and Node48 across chunks.
 statement ok
 CREATE TABLE growth AS SELECT ((r // 700) * 4294967296 + r % 700)::BIGINT AS k FROM range(16800) t(r);
 

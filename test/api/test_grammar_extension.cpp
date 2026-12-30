@@ -1040,7 +1040,7 @@ vector<string> ReadErrorStatements(const string &path) {
 
 } // namespace
 
-TEST_CASE("What a syntax error hint says to write parses and binds on a schema", "[api][grammar_extension][.]") {
+TEST_CASE("What a syntax error hint says to write parses and binds on a schema", "[api][grammar_extension]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	// the tables and columns that the statements of the syntax error tests use
@@ -1728,7 +1728,7 @@ void RunEquivalenceCases(bool every_variant) {
 } // namespace
 
 TEST_CASE("What a syntax error hint says to write returns what the intended statement returns",
-          "[api][grammar_extension][.]") {
+          "[api][grammar_extension]") {
 	RunEquivalenceCases(false);
 }
 
@@ -3652,7 +3652,7 @@ TEST_CASE("A grammar extension that is not active is given the failing statement
 }
 
 TEST_CASE("The grammars a syntax error tries are kept up to a limit and evict no grammar that is in use",
-          "[api][grammar_extension][.]") {
+          "[api][grammar_extension]") {
 	// more grammar extensions than grammars are kept of the ones a syntax error tries
 	const idx_t limit = ParserCache::MAX_CACHED_CANDIDATE_MATCHERS;
 	const idx_t extension_count = limit + 4;

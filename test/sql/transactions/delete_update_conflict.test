@@ -344,3 +344,53 @@ UPDATE t11 SET status = 'closed' WHERE id = 101
 
 statement ok con2
 COMMIT
+
+# the cleanup of an append keeps the version info that marks an update of the appended rows
+statement ok
+CREATE TABLE t18 (id INTEGER, v INTEGER);
+
+statement ok
+CREATE TABLE t18_other AS SELECT 1 AS x;
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT count(*) FROM t18
+----
+0
+
+# with an update, the appending transaction is only cleaned up once con3 ends
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO t18 SELECT i, i FROM range(4096) t(i);
+
+statement ok con1
+UPDATE t18_other SET x = 2
+
+statement ok con1
+COMMIT
+
+statement ok con1
+BEGIN
+
+statement ok con1
+UPDATE t18 SET v = -1 WHERE id = 7
+
+statement ok con3
+ROLLBACK
+
+statement error con2
+DELETE FROM t18 WHERE id = 7
+----
+Conflict on tuple deletion
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), sum(v) FILTER (id = 7) FROM t18
+----
+4096	-1

@@ -146,6 +146,9 @@ SELECT count(*), sum(v) FROM bulk.big WHERE k IN (500, 501, 502, 503, 504, 505, 
 # Case 8: Committed UPDATE inside a co-located run. UpdateSegment overlay must apply.
 # ====================================================================
 statement ok
+SET debug_skip_checkpoint_on_commit = true;
+
+statement ok
 UPDATE bulk.big SET v = v + 1 WHERE k IN (12, 14, 16);
 
 query II

@@ -254,17 +254,14 @@ void RequireValueEqual(const string &option_name, const Value &left, const Value
 }
 
 Value GetValueForSetting(Connection &con, const string &name, const LogicalType &type) {
-	string new_value;
-	auto result = con.Query(StringUtil::Format("SELECT value FROM duckdb_settings() WHERE name = %s", SQLString(name)));
-	for (auto &row : *result) {
-		new_value = row.GetValue<string>(0);
-	}
-	return Value(new_value).CastAs(*con.context, type);
+	Value value;
+	REQUIRE(bool(con.context->TryGetCurrentSetting(Identifier(name), value)));
+	return value.CastAs(*con.context, type);
 }
 
 //! New options should be added to the value_map in GetValueForOption
 //! Or added to the 'excluded_options' in OptionIsExcludedFromTest
-static void CheckResetOptions(optional_ptr<const std::set<string>> selected = nullptr) {
+TEST_CASE("Test RESET statement for ClientConfig options", "[api]") {
 	// Create a connection
 	DBConfig config;
 	config.options.load_extensions = false;
@@ -284,9 +281,6 @@ static void CheckResetOptions(optional_ptr<const std::set<string>> selected = nu
 	for (auto row : *result) {
 		ResetSettingOption option;
 		option.name = row.GetValue<string>(0);
-		if (selected && !selected->count(option.name)) {
-			continue;
-		}
 		option.type = DBConfig::ParseLogicalType(row.GetValue<string>(2));
 		if (row.IsNull(1)) {
 			option.value = Value(option.type);
@@ -299,9 +293,6 @@ static void CheckResetOptions(optional_ptr<const std::set<string>> selected = nu
 			continue;
 		}
 		options.push_back(std::move(option));
-	}
-	if (selected) {
-		REQUIRE(options.size() == selected->size());
 	}
 	for (auto &option : options) {
 		auto value_set = GetValueForOption(option.name, option.type);
@@ -346,14 +337,4 @@ static void CheckResetOptions(optional_ptr<const std::set<string>> selected = nu
 			REQUIRE_VALUE_EQUAL(option.name, reset_value, original_value);
 		}
 	}
-}
-
-TEST_CASE("Test RESET statement for ClientConfig options", "[api]") {
-	const std::set<string> selected {"default_collation", "default_order", "max_expression_depth",
-	                                 "preserve_insertion_order", "variant_minimum_shredding_size"};
-	CheckResetOptions(&selected);
-}
-
-TEST_CASE("Test RESET statement for all ClientConfig options", "[api][.]") {
-	CheckResetOptions();
 }

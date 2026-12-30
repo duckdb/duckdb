@@ -62,6 +62,23 @@ FROM small.input
 ----
 18499	true
 
+# More than 2048 runs must fall back to a flat vector.
+statement ok
+CREATE TABLE small.many_runs(i INTEGER, k BIGINT USING COMPRESSION RLE)
+
+statement ok
+INSERT INTO small.many_runs SELECT i, i // 3 FROM range(8192) t(i)
+
+statement ok
+CHECKPOINT small
+
+query III
+SELECT count(*), count(*) FILTER (WHERE k IS DISTINCT FROM i // 3),
+    NOT check_rle_representation() OR bool_and(vector_type(k) = 'FLAT_VECTOR')
+FROM small.many_runs
+----
+8192	0	true
+
 statement ok
 CREATE VIEW expected AS
 SELECT i::INTEGER AS i, CASE WHEN i % 257 = 0 THEN NULL ELSE (i // 37) % 8 END AS k,

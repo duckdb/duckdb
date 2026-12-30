@@ -10,7 +10,7 @@ SET variant_minimum_shredding_size = 0;
 statement ok
 create table tbl (col VARIANT)
 
-foreach col bool int bigint uhugeint timestamp_ns dec38_10 varchar blob int_array nested_int_array struct map fixed_struct_array
+foreach col bool int bigint uhugeint timestamp_ns dec38_10 varchar blob int_array nested_int_array struct map fixed_struct_array float double uuid date interval time time_tz timestamp_s timestamp_ms timestamp timestamp_tz bit
 
 statement ok
 insert into tbl select "{col}"::VARIANT from test_all_types()

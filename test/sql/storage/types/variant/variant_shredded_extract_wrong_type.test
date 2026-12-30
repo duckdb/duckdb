@@ -69,7 +69,7 @@ foreach threshold -1 0
 statement ok
 SET variant_minimum_shredding_size = {threshold};
 
-foreach value true [42] {'x':42}
+foreach value true 42 4.2 'duck' [42] [[42]] [] [NULL] {'x':42} [{'x':42}] NULL
 
 statement ok
 CREATE OR REPLACE TABLE wrong_type AS
