@@ -236,6 +236,8 @@ public:
 	                                   vector<Identifier> &names, MultiFileList &files, MultiFileBindData &result,
 	                                   BaseFileReaderOptions &options, MultiFileOptions &file_options);
 
+	//! Finalize a file reader after projection and filters are known. Implementations may replace reader_data.reader
+	//! with another non-null reader for the same file; the framework restores its file-list index after this call.
 	DUCKDB_API virtual ReaderInitializeType InitializeReader(MultiFileReaderData &reader_data,
 	                                                         const MultiFileBindData &bind_data,
 	                                                         const vector<MultiFileColumnDefinition> &global_columns,

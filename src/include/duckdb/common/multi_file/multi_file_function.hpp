@@ -357,16 +357,21 @@ public:
 	                                             const vector<ColumnIndex> &global_column_ids,
 	                                             optional_ptr<TableFilterSet> table_filters, ClientContext &context,
 	                                             optional_idx file_idx, MultiFileGlobalState &global_state) {
-		auto &reader = *reader_data.reader;
 		// Mark the file in the file list we are scanning here
-		reader.file_list_idx = file_idx;
+		reader_data.reader->file_list_idx = file_idx;
 
 		// 'reader_bind.schema' could be set explicitly by:
 		// 1. The MultiFileReader::Bind call
 		// 2. The 'schema' parquet option
 		auto &global_columns = bind_data.reader_bind.schema.empty() ? bind_data.columns : bind_data.reader_bind.schema;
-		return bind_data.multi_file_reader->InitializeReader(reader_data, bind_data, global_columns, global_column_ids,
-		                                                     table_filters, context, global_state);
+		auto result = bind_data.multi_file_reader->InitializeReader(
+		    reader_data, bind_data, global_columns, global_column_ids, table_filters, context, global_state);
+		if (!reader_data.reader) {
+			throw InternalException("MultiFileReader::InitializeReader removed the active file reader");
+		}
+		// InitializeReader may replace a deferred reader after inspecting the finalized columns and filters.
+		reader_data.reader->file_list_idx = file_idx;
+		return result;
 	}
 
 	static bool TrySkipFileFromFilters(ClientContext &context, const MultiFileBindData &bind_data,
