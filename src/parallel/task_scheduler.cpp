@@ -283,8 +283,9 @@ void TaskScheduler::ExecuteForever(atomic<bool> *marker, const TaskSchedulerType
 							break;
 						}
 					}
-				} else {
-					TryDequeueTask(GetQueue(pool_type), *consumer, worker_task);
+				} else if (TryDequeueTask(GetQueue(pool_type), *consumer, worker_task) &&
+				           !worker_task.task->IsMaintenanceTask()) {
+					pool.StartThreads(*this);
 				}
 				if (worker_task.task) {
 					flush_pending = ran_task = true;
