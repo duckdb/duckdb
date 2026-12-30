@@ -1338,11 +1338,27 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 				auto inserted_validity = result_vector.Validity();
 				auto parse_validity = parse_vector.Validity();
 
+				// a nested value stays valid if only one of its children fails to cast, so these are cast row by row
+				auto row_failed = [&](idx_t row_idx) {
+					if (!parse_validity.IsValid(row_idx)) {
+						return false;
+					}
+					if (!type.IsNested()) {
+						return !inserted_validity.IsValid(row_idx);
+					}
+					Vector row_input(parse_vector, row_idx, row_idx + 1);
+					Vector row_result(type, 1);
+					string row_error;
+					return !VectorOperations::TryCast(buffer_manager->context, row_input, row_result, 1, &row_error,
+					                                  false, true);
+				};
+
 				for (; line_error < parse_chunk.size(); line_error++) {
-					if (!inserted_validity.IsValid(line_error) && parse_validity.IsValid(line_error)) {
+					if (row_failed(line_error)) {
 						break;
 					}
 				}
+				D_ASSERT(line_error < parse_chunk.size());
 				{
 					if (state_machine->options.ignore_errors.GetValue()) {
 						vector<Value> row;
@@ -1379,7 +1395,7 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 				D_ASSERT(state_machine->options.ignore_errors.GetValue() || error_handler->AnyErrors());
 				// We must continue but ignoring borked-rows
 				for (; line_error < parse_chunk.size(); line_error++) {
-					if (!inserted_validity.IsValid(line_error) && parse_validity.IsValid(line_error)) {
+					if (row_failed(line_error)) {
 						result.borked_rows.insert(line_error);
 						vector<Value> row;
 						for (idx_t col = 0; col < parse_chunk.ColumnCount(); col++) {

@@ -1,0 +1,49 @@
+# name: test/sql/copy/csv/test_ignore_errors_nested.test
+# description: A failed cast of a field inside a nested value must be reported for its row
+# group: [csv]
+
+statement ok
+COPY (SELECT if(range % 10 = 5, '{''k'': x}', '{''k'': 1}') AS s, range AS i FROM range(10000)) TO '{TEST_DIR}/struct_errors.csv'
+
+query III
+SELECT count(*), count(s.k), count(*) FILTER (i % 10 = 5)
+FROM read_csv('{TEST_DIR}/struct_errors.csv', columns = {'s': 'STRUCT(k INTEGER)', 'i': 'BIGINT'}, header = true, auto_detect = false, delim = ',', quote = '"', ignore_errors = true)
+----
+9000	9000	0
+
+statement error
+FROM read_csv('{TEST_DIR}/struct_errors.csv', columns = {'s': 'STRUCT(k INTEGER)', 'i': 'BIGINT'}, header = true, auto_detect = false, delim = ',', quote = '"')
+----
+<REGEX>:Conversion Error.*Line: 7.*
+
+statement ok
+FROM read_csv('{TEST_DIR}/struct_errors.csv', columns = {'s': 'STRUCT(k INTEGER)', 'i': 'BIGINT'}, header = true, auto_detect = false, delim = ',', quote = '"', store_rejects = true)
+
+query II
+SELECT count(*), min(line) FROM reject_errors
+----
+1000	7
+
+# rows that are already NULL in the file are kept
+statement ok
+COPY (SELECT * FROM (VALUES (1, '[1]'), (2, NULL), (3, '[x]'), (4, '[2]')) t(i, s)) TO '{TEST_DIR}/list_errors.csv'
+
+foreach nested_type INTEGER[] INTEGER[1]
+
+query II
+FROM read_csv('{TEST_DIR}/list_errors.csv', columns = {'i': 'INTEGER', 's': '{nested_type}'}, header = true, auto_detect = false, delim = ',', quote = '"', ignore_errors = true)
+----
+1	[1]
+2	NULL
+4	[2]
+
+endloop
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{a=1}'), ('{a=x}'), ('{a=2}')) t(s)) TO '{TEST_DIR}/map_errors.csv'
+
+query I
+FROM read_csv('{TEST_DIR}/map_errors.csv', columns = {'s': 'MAP(VARCHAR, INTEGER)'}, header = true, auto_detect = false, delim = ',', quote = '"', ignore_errors = true)
+----
+{a=1}
+{a=2}
