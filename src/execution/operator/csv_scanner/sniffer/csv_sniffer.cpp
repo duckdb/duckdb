@@ -251,12 +251,17 @@ bool CSVSniffer::SniffLaterFile() {
 			found_formats.push_back(format.first);
 		}
 	}
+	const auto line_ends = DetectNewLineDelimiter(*buffer_manager);
 	bool found_dialect = true;
 	try {
 		SniffCSV();
 	} catch (const InvalidInputException &) {
 		// No dialect fits, the scan reports the rows that do not have the given columns
 		found_dialect = false;
+		auto &new_line = options.dialect_options.state_machine_options.new_line;
+		if (!new_line.IsSetByUser()) {
+			new_line.Set(line_ends, false);
+		}
 		if (buffer_manager->file_handle->compression_type != FileCompressionType::UNCOMPRESSED) {
 			buffer_manager->ResetBufferManager();
 		}

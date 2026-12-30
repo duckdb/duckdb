@@ -166,3 +166,38 @@ FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/later_wrong.{end}'], he
 CSV Error on Line: 3
 
 endloop
+
+# also when its line ends differ from those of the first file
+statement ok
+COPY (SELECT 'a;b\x0D\x0Ax;1\x0D\x0A'::BLOB) TO '{TEST_DIR}/later_first_crlf.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT 'a;b\x0Dy;2\x0Dz;3;4\x0D'::BLOB) TO '{TEST_DIR}/later_wrong_return.csv' (FORMAT BLOB);
+
+foreach later later_wrong.csv later_wrong.csv.gz later_wrong_return.csv
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first_crlf.csv', '{TEST_DIR}/{later}'], columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = 1);
+----
+CSV Error on Line: 3
+
+endloop
+
+# ignored errors do not hide a row that starts with the comment character
+statement ok
+COPY (SELECT 'pen;1\x0D\x0Aink;2\x0D\x0A'::BLOB) TO '{TEST_DIR}/later_first_crlf.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT '# note\x0A#cup;4\x0Apad;5\x0A'::BLOB) TO '{TEST_DIR}/later_comment_row.csv' (FORMAT BLOB);
+
+foreach options ignore_errors=true store_rejects=true
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_crlf.csv', '{TEST_DIR}/later_comment_row.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = 1, {options});
+----
+pen	1
+ink	2
+#cup	4
+pad	5
+
+endloop
