@@ -38,7 +38,8 @@ enum class UpdateScanType {
 enum class StringScanType {
 	//! scanned strings may point into memory that only the scan state keeps alive, e.g. an uncompressed segment's
 	//! pinned block, so a result kept past its scan state needs COPY_STRINGS unless the segment's codec pins the block
-	//! into the result, as the dictionary codecs do (such a result stays valid even after the database is detached)
+	//! into the result, as the dictionary codecs do (such a result stays valid even after the database is detached,
+	//! except when its file is memory-mapped)
 	STANDARD,
 	//! copy scanned strings into the result vector, so they stay valid after the scan state is gone
 	COPY_STRINGS
