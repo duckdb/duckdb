@@ -244,7 +244,8 @@
         "test/sql/index/art/scan/test_compressed_join_key_index_scan.test",
         "test/sql/sql_export/scan_filter_collation.test",
         "test/sql/sql_export/scan_filter_collation_icu.test",
-        "test/sql/sql_export/scan_filter_collation_json.test"
+        "test/sql/sql_export/scan_filter_collation_json.test",
+        "test/sql/storage/vacuum/vacuum_partial_deletes_mixed.test_slow"
       ]
     }
   ]

@@ -9,6 +9,9 @@ require no_alternative_verify
 statement ok
 SET threads = 1
 
+statement ok
+CREATE MACRO fixture_payload(i) AS md5_number_lower(i::VARCHAR);
+
 # an equality on an indexed column that is read as stored uses the index, also beside a filter on a converted column
 # the rows are shuffled, so the zonemaps of id exclude nothing
 statement ok
@@ -18,7 +21,8 @@ statement ok
 CREATE TABLE rd.t (id INTEGER PRIMARY KEY, x INTEGER, p UBIGINT, q UBIGINT)
 
 statement ok
-INSERT INTO rd.t SELECT i, i % 1000, hash(i), hash(i + 1) FROM range(600000) r(i) ORDER BY hash(i + 7)
+INSERT INTO rd.t SELECT i, i % 1000, fixture_payload(i), fixture_payload(i + 1)
+FROM range(600000) r(i) ORDER BY fixture_payload(i + 7)
 
 statement ok
 CHECKPOINT rd
@@ -40,7 +44,7 @@ statement ok
 SET profiling_output = '{TEST_DIR}/rd_schema_pushdown_index_all.json'
 
 query II
-SELECT count(*), bit_xor(p) = (SELECT bit_xor(hash(i)) FROM range(600000) r(i)) FROM indexed
+SELECT count(*), bit_xor(p) = (SELECT bit_xor(fixture_payload(i)) FROM range(600000) r(i)) FROM indexed
 ----
 600000	true
 
@@ -54,7 +58,7 @@ statement ok
 SET profiling_output = '{TEST_DIR}/rd_schema_pushdown_index_key.json'
 
 query III
-SELECT id, x, p = hash(77777) FROM indexed WHERE id = 77777
+SELECT id, x, p = fixture_payload(77777) FROM indexed WHERE id = 77777
 ----
 77777	777	true
 
@@ -68,7 +72,7 @@ statement ok
 SET profiling_output = '{TEST_DIR}/rd_schema_pushdown_index_both.json'
 
 query III
-SELECT id, x, p = hash(77777) FROM indexed WHERE id = 77777 AND x = 777
+SELECT id, x, p = fixture_payload(77777) FROM indexed WHERE id = 77777 AND x = 777
 ----
 77777	777	true
 
