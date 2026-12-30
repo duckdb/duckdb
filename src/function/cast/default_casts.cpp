@@ -52,7 +52,7 @@ bool CastParameters::CastChild(idx_t child_idx, Vector &source, Vector &result, 
 	auto child_state = cast_state ? cast_state->child_states[child_idx].get() : nullptr;
 	// the cast initializes the states of all its children that require one (see CastLocalState::Initialize)
 	D_ASSERT(child_state || !child_cast.RequiresLocalState());
-	CastParameters child_parameters(child_cast, strict, error_message, child_state, nullify_parent_p);
+	CastParameters child_parameters(child_cast, strict, error_message, child_state, nullify_parent || nullify_parent_p);
 	child_parameters.query_location = query_location;
 	return child_cast.Cast(source, result, count, child_parameters);
 }

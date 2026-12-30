@@ -1,0 +1,197 @@
+# name: test/sql/copy/csv/test_ignore_errors_nested.test
+# description: Test read_csv ignore_errors and store_rejects with nested type cast failures
+# group: [csv]
+
+require skip_reload
+
+# Issue #30732: read_csv with ignore_errors and STRUCT field cast failure across multiple chunks/files
+statement ok
+COPY (SELECT {'k': if(range % 10 = 5, 'x', '1')} AS s, repeat('a', 50) AS v FROM range(3000)) TO '{TEST_DIR}/struct_ignore_errors.csv';
+
+query IT
+SELECT count(s.k), max(v) FROM read_csv(['{TEST_DIR}/struct_ignore_errors.csv' FOR i IN range(3)], types = {'s': 'STRUCT(k INTEGER)'}, ignore_errors = true);
+----
+8100	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/struct_ignore_errors.csv', types = {'s': 'STRUCT(k INTEGER)'}, ignore_errors = false);
+----
+Could not convert string
+
+# STRUCT: preserve legitimate NULL fields and top-level NULLs while rejecting only cast errors
+statement ok
+COPY (
+	SELECT 1 AS id, {'k': '1', 'label': 'ok'} AS s
+	UNION ALL
+	SELECT 2 AS id, {'k': 'x', 'label': 'bad'} AS s
+	UNION ALL
+	SELECT 3 AS id, {'k': NULL, 'label': 'null_field'} AS s
+	UNION ALL
+	SELECT 4 AS id, NULL AS s
+) TO '{TEST_DIR}/struct_nulls.csv';
+
+query IT
+SELECT id, s FROM read_csv('{TEST_DIR}/struct_nulls.csv', types = {'id': 'INTEGER', 's': 'STRUCT(k INTEGER, label VARCHAR)'}, ignore_errors = true) ORDER BY id;
+----
+1	{'k': 1, 'label': ok}
+3	{'k': NULL, 'label': null_field}
+4	NULL
+
+query IT
+SELECT id, s FROM read_csv('{TEST_DIR}/struct_nulls.csv', types = {'id': 'INTEGER', 's': 'STRUCT(k INTEGER, label VARCHAR)'}, store_rejects = true) ORDER BY id;
+----
+1	{'k': 1, 'label': ok}
+3	{'k': NULL, 'label': null_field}
+4	NULL
+
+query IIT
+SELECT line, column_idx, error_type FROM reject_errors ORDER BY ALL;
+----
+3	2	CAST
+
+# STRUCT with UNION sibling field: nullifying a failing struct must keep vector invariants intact
+statement ok
+COPY (
+	SELECT 1 AS id, '{''u'': ok, ''k'': 1}' AS s
+	UNION ALL
+	SELECT 2 AS id, '{''u'': bad, ''k'': x}' AS s
+	UNION ALL
+	SELECT 3 AS id, '{''u'': ok, ''k'': NULL}' AS s
+) TO '{TEST_DIR}/struct_union.csv';
+
+query IT
+SELECT id, s FROM read_csv('{TEST_DIR}/struct_union.csv', types = {'id': 'INTEGER', 's': 'STRUCT(u UNION(a VARCHAR), k INTEGER)'}, ignore_errors = true) ORDER BY id;
+----
+1	{'u': ok, 'k': 1}
+3	{'u': ok, 'k': NULL}
+
+# TUPLE (unnamed STRUCT)
+statement ok
+COPY (
+	SELECT 1 AS id, '(1, ok)' AS t
+	UNION ALL
+	SELECT 2 AS id, '(x, bad)' AS t
+	UNION ALL
+	SELECT 3 AS id, '(NULL, ok)' AS t
+) TO '{TEST_DIR}/tuple_ignore_errors.csv';
+
+query IT
+SELECT id, t FROM read_csv('{TEST_DIR}/tuple_ignore_errors.csv', types = {'id': 'INTEGER', 't': 'TUPLE(INTEGER, VARCHAR)'}, ignore_errors = true) ORDER BY id;
+----
+1	(1, ok)
+3	(NULL, ok)
+
+# ARRAY: element cast failure
+statement ok
+COPY (
+	SELECT 1 AS id, ['1', '2'] AS a
+	UNION ALL
+	SELECT 2 AS id, ['1', 'x'] AS a
+	UNION ALL
+	SELECT 3 AS id, [NULL, '2'] AS a
+	UNION ALL
+	SELECT 4 AS id, NULL AS a
+) TO '{TEST_DIR}/array_ignore_errors.csv';
+
+query IT
+SELECT id, a FROM read_csv('{TEST_DIR}/array_ignore_errors.csv', types = {'id': 'INTEGER', 'a': 'INTEGER[2]'}, ignore_errors = true) ORDER BY id;
+----
+1	[1, 2]
+3	[NULL, 2]
+4	NULL
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/array_ignore_errors.csv', types = {'id': 'INTEGER', 'a': 'INTEGER[2]'}, ignore_errors = false);
+----
+Could not convert string
+
+# MAP: value cast failure
+statement ok
+COPY (
+	SELECT 1 AS id, MAP {'a': '1'} AS m
+	UNION ALL
+	SELECT 2 AS id, MAP {'a': 'x'} AS m
+	UNION ALL
+	SELECT 3 AS id, MAP {'a': NULL} AS m
+	UNION ALL
+	SELECT 4 AS id, NULL AS m
+) TO '{TEST_DIR}/map_ignore_errors.csv';
+
+query IT
+SELECT id, m FROM read_csv('{TEST_DIR}/map_ignore_errors.csv', types = {'id': 'INTEGER', 'm': 'MAP(VARCHAR, INTEGER)'}, ignore_errors = true) ORDER BY id;
+----
+1	{a=1}
+3	{a=NULL}
+4	NULL
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/map_ignore_errors.csv', types = {'id': 'INTEGER', 'm': 'MAP(VARCHAR, INTEGER)'}, ignore_errors = false);
+----
+Could not convert string
+
+# Deeply nested types: nullify_parent must propagate through CastChild
+statement ok
+COPY (
+	SELECT 1 AS id, {'a': {'k': '1'}, 'b': 'ok'} AS s
+	UNION ALL
+	SELECT 2 AS id, {'a': {'k': 'x'}, 'b': 'bad'} AS s
+	UNION ALL
+	SELECT 3 AS id, {'a': {'k': NULL}, 'b': 'null_inner'} AS s
+) TO '{TEST_DIR}/nested_struct.csv';
+
+query IT
+SELECT id, s FROM read_csv('{TEST_DIR}/nested_struct.csv', types = {'id': 'INTEGER', 's': 'STRUCT(a STRUCT(k INTEGER), b VARCHAR)'}, ignore_errors = true) ORDER BY id;
+----
+1	{'a': {'k': 1}, 'b': ok}
+3	{'a': {'k': NULL}, 'b': null_inner}
+
+statement ok
+COPY (
+	SELECT 1 AS id, [['1']] AS l
+	UNION ALL
+	SELECT 2 AS id, [['x']] AS l
+	UNION ALL
+	SELECT 3 AS id, [[NULL]] AS l
+) TO '{TEST_DIR}/nested_list.csv';
+
+query IT
+SELECT id, l FROM read_csv('{TEST_DIR}/nested_list.csv', types = {'id': 'INTEGER', 'l': 'INTEGER[][]'}, ignore_errors = true) ORDER BY id;
+----
+1	[[1]]
+3	[[NULL]]
+
+statement ok
+COPY (
+	SELECT 1 AS id, [{'k': '1'}] AS ls
+	UNION ALL
+	SELECT 2 AS id, [{'k': 'x'}] AS ls
+	UNION ALL
+	SELECT 3 AS id, [{'k': NULL}] AS ls
+) TO '{TEST_DIR}/list_of_struct.csv';
+
+query IT
+SELECT id, ls FROM read_csv('{TEST_DIR}/list_of_struct.csv', types = {'id': 'INTEGER', 'ls': 'STRUCT(k INTEGER)[]'}, ignore_errors = true) ORDER BY id;
+----
+1	[{'k': 1}]
+3	[{'k': NULL}]
+
+query IT
+SELECT id, ls FROM read_csv('{TEST_DIR}/list_of_struct.csv', types = {'id': 'INTEGER', 'ls': 'STRUCT(k INTEGER)[1]'}, ignore_errors = true) ORDER BY id;
+----
+1	[{'k': 1}]
+3	[{'k': NULL}]
+
+statement ok
+COPY (
+	SELECT 1 AS id, MAP {'a': {'k': '1'}} AS ms
+	UNION ALL
+	SELECT 2 AS id, MAP {'a': {'k': 'x'}} AS ms
+	UNION ALL
+	SELECT 3 AS id, MAP {'a': {'k': NULL}} AS ms
+) TO '{TEST_DIR}/map_of_struct.csv';
+
+query IT
+SELECT id, ms FROM read_csv('{TEST_DIR}/map_of_struct.csv', types = {'id': 'INTEGER', 'ms': 'MAP(VARCHAR, STRUCT(k INTEGER))'}, ignore_errors = true) ORDER BY id;
+----
+1	{a={'k': 1}}
+3	{a={'k': NULL}}

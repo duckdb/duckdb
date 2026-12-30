@@ -237,6 +237,19 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 		auto &result_child_vector = result_children[child_idx];
 		if (!parameters.CastChild(child_idx, child_varchar_vector, result_child_vector, count)) {
 			vector_cast_data.all_converted = false;
+			if (parameters.nullify_parent) {
+				auto result_child_validity = result_child_vector.Validity();
+				auto varchar_child_validity = child_varchar_vector.Validity();
+				for (idx_t i = 0; i < count; i++) {
+					if (!result_mask.RowIsValid(i)) {
+						continue;
+					}
+					if (!result_child_validity.IsValid(i) && varchar_child_validity.IsValid(i)) {
+						result_mask.SetInvalid(i);
+						has_null_row = true;
+					}
+				}
+			}
 		}
 	}
 	if (has_null_row) {
@@ -308,11 +321,30 @@ bool VectorStringToMap::StringToNestedTypeCastLoop(const string_t *source_data, 
 	if (!parameters.CastChild(MapBoundCastData::KEY_CAST, varchar_key_vector, result_key_child, total)) {
 		vector_cast_data.all_converted = false;
 	}
-	if (!parameters.CastChild(MapBoundCastData::VALUE_CAST, varchar_val_vector, result_val_child, total)) {
+	bool val_cast_ok = parameters.CastChild(MapBoundCastData::VALUE_CAST, varchar_val_vector, result_val_child, total);
+	if (!val_cast_ok) {
 		vector_cast_data.all_converted = false;
 	}
 	// set the list size after the child casts, since the casts may have replaced the child buffers
 	ListVector::SetListSize(result, total);
+
+	if (!val_cast_ok && parameters.nullify_parent) {
+		auto val_validity = result_val_child.Validity();
+		auto varchar_val_validity = varchar_val_vector.Validity();
+		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+			if (!result_mask.RowIsValid(row_idx)) {
+				continue;
+			}
+			auto list = list_data[row_idx];
+			for (idx_t list_idx = 0; list_idx < list.length; list_idx++) {
+				auto idx = list.offset + list_idx;
+				if (!val_validity.IsValid(idx) && varchar_val_validity.IsValid(idx)) {
+					result_mask.SetInvalid(row_idx);
+					break;
+				}
+			}
+		}
+	}
 
 	if (!vector_cast_data.all_converted || parameters.error_message) {
 		// maps with a NULL key - from a failed key cast, or keys of type NULL - fail to convert
@@ -421,6 +453,31 @@ bool VectorStringToArray::StringToNestedTypeCastLoop(const string_t *source_data
 	auto &result_child = ArrayVector::GetChildMutable(result);
 	bool cast_result =
 	    parameters.CastChild(ArrayBoundCastData::ELEMENT_CAST, varchar_vector, result_child, child_count);
+	if (!cast_result && parameters.nullify_parent) {
+		auto result_child_validity = result_child.Validity();
+		auto varchar_vector_validity = varchar_vector.Validity();
+		bool has_nullified = false;
+		for (idx_t i = 0; i < count; i++) {
+			if (!result_mask.RowIsValid(i)) {
+				continue;
+			}
+			for (idx_t j = i * array_size; j < (i + 1) * array_size; j++) {
+				if (!result_child_validity.IsValid(j) && varchar_vector_validity.IsValid(j)) {
+					result_mask.SetInvalid(i);
+					has_nullified = true;
+					break;
+				}
+			}
+		}
+		if (has_nullified) {
+			result_child.Flatten();
+			for (idx_t i = 0; i < count; i++) {
+				if (!result_mask.RowIsValid(i)) {
+					FlatVector::SetNull(result, i, true);
+				}
+			}
+		}
+	}
 
 	return all_lengths_match && cast_result && vector_cast_data.all_converted;
 }

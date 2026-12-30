@@ -1343,6 +1343,7 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 						break;
 					}
 				}
+				D_ASSERT(line_error < parse_chunk.size());
 				{
 					if (state_machine->options.ignore_errors.GetValue()) {
 						vector<Value> row;

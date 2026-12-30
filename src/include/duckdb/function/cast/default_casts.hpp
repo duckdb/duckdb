@@ -86,7 +86,7 @@ struct CastParameters {
 	CastParameters(CastParameters &parent, optional_ptr<BoundCastData> cast_data,
 	               optional_ptr<FunctionLocalState> local_state)
 	    : cast_data(cast_data), strict(parent.strict), error_message(parent.error_message), local_state(local_state),
-	      query_location(parent.query_location) {
+	      query_location(parent.query_location), nullify_parent(parent.nullify_parent) {
 	}
 
 	//! The bound cast data (if any)
