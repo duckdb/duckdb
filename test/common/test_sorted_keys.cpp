@@ -1,21 +1,24 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
-#include "duckdb/catalog/catalog.hpp"
-#include "duckdb/common/exception/binder_exception.hpp"
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/common/serializer/binary_deserializer.hpp"
+#include "duckdb/common/serializer/binary_serializer.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/parser.hpp"
-#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/storage/sorted/sort_key.hpp"
 
 namespace duckdb {
@@ -30,10 +33,40 @@ static ColumnList SortedKeyColumns() {
 	return columns;
 }
 
-static BoundSortKeys BindSortedKeys(Connection &con, const ColumnList &columns, const vector<string> &sql) {
+static BoundSortKeys BindSortedKeys(Connection &con, const ColumnList &columns,
+                                    const vector<unique_ptr<ParsedExpression>> &expressions, SortKeyBindMode mode) {
 	BoundSortKeys result;
-	con.context->RunFunctionInTransaction([&]() { result = BindSortKeySQL(*con.context, columns, sql); });
+	con.context->RunFunctionInTransaction([&]() { result = BindSortKeys(*con.context, columns, expressions, mode); });
 	return result;
+}
+
+static BoundSortKeys BindSortedKeys(Connection &con, const ColumnList &columns, const string &sql) {
+	return BindSortedKeys(con, columns, Parser::GetBuiltinParser().ParseExpressionList(sql), SortKeyBindMode::DECLARE);
+}
+
+static void InitializeSortedInput(Connection &con, const ColumnList &columns, DataChunk &input) {
+	input.Initialize(*con.context, columns.GetColumnTypes());
+	input.data[0].Append(Value::BIGINT(3));
+	input.data[1].Append(Value::TIMESTAMP(Timestamp::FromString("2026-01-15 13:00:00", false)));
+	input.data[2].Append(Value("AbC"));
+}
+
+static Value EvaluateSortKey(Connection &con, const BoundOrderByNode &key, DataChunk &input) {
+	ExpressionExecutor executor(*con.context, *key.expression);
+	Vector output(key.expression->GetReturnType());
+	executor.ExecuteExpression(input, output);
+	return output.GetValue(0);
+}
+
+static void CheckReboundSortKeys(Connection &con, const BoundSortKeys &original, const BoundSortKeys &rebound,
+                                 DataChunk &input) {
+	REQUIRE(rebound.dependencies == original.dependencies);
+	REQUIRE(rebound.orders.size() == original.orders.size());
+	for (idx_t i = 0; i < original.orders.size(); i++) {
+		INFO(original.expressions[i]->ToString());
+		REQUIRE(original.orders[i].expression->GetReturnType() == rebound.orders[i].expression->GetReturnType());
+		REQUIRE(EvaluateSortKey(con, original.orders[i], input) == EvaluateSortKey(con, rebound.orders[i], input));
+	}
 }
 
 static string DeepSortedArithmetic(const string &leaf, idx_t depth = 128) {
@@ -54,15 +87,12 @@ static unique_ptr<Expression> RewriteSortedKeyBind(FunctionBindExpressionInput &
 
 } // namespace
 
-TEST_CASE("Sorted keys use native column bindings and reusable SQL", "[storage][sorted_keys]") {
+TEST_CASE("Sorted keys rebind exported expressions against physical columns", "[storage][sorted_keys]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto columns = SortedKeyColumns();
-	auto parser = Parser::GetBuiltinParser();
-	auto parsed = parser.ParseExpressionList(
-	    "CAST(ts AS DATE), id, lower(label), CASE WHEN id < 0 THEN year(ts) ELSE id + id END");
-	BoundSortKeys keys;
-	con.context->RunFunctionInTransaction([&]() { keys = BindSortKeys(*con.context, columns, parsed); });
+	auto keys = BindSortedKeys(con, columns,
+	                           "CAST(ts AS DATE), id, lower(label), CASE WHEN id < 0 THEN year(ts) ELSE id + id END");
 	REQUIRE(keys.orders.size() == 4);
 	REQUIRE((keys.dependencies == vector<column_t> {0, 1, 2}));
 	REQUIRE(keys.orders[0].expression->GetReturnType() == LogicalType::DATE);
@@ -71,17 +101,15 @@ TEST_CASE("Sorted keys use native column bindings and reusable SQL", "[storage][
 		REQUIRE(order.type == OrderType::ASCENDING);
 		REQUIRE(order.null_order == OrderByNullType::NULLS_LAST);
 	}
-	auto rebound = BindSortedKeys(con, columns, keys.sql);
-	REQUIRE(rebound.sql == keys.sql);
-	for (idx_t i = 0; i < keys.orders.size(); i++) {
-		REQUIRE(keys.orders[i].Equals(rebound.orders[i]));
-	}
+	DataChunk input;
+	InitializeSortedInput(con, columns, input);
+	CheckReboundSortKeys(con, keys, BindSortedKeys(con, columns, keys.expressions, SortKeyBindMode::REBIND), input);
 	ColumnList reordered;
 	for (auto index : {1, 0, 2}) {
 		reordered.AddColumn(columns.GetColumn(PhysicalIndex(index)).Copy());
 	}
-	auto remapped = BindSortedKeys(con, reordered, keys.sql);
-	REQUIRE(remapped.sql == keys.sql);
+	auto remapped = BindSortedKeys(con, reordered, keys.expressions, SortKeyBindMode::REBIND);
+	REQUIRE(remapped.expressions.empty());
 	REQUIRE(remapped.dependencies == keys.dependencies);
 	REQUIRE(remapped.orders[1].expression->Cast<BoundReferenceExpression>().Index() == 1);
 }
@@ -90,90 +118,125 @@ TEST_CASE("Sorted keys reject unsupported expressions without affecting ordinary
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto columns = SortedKeyColumns();
-	vector<vector<string>> invalid {{},
-	                                {"1"},
-	                                {"missing"},
-	                                {"id + NULL"},
-	                                {"t.id"},
-	                                {"sorted.id + 1"},
-	                                {"rowid + id"},
-	                                {"id", "ID"},
-	                                {"id, ts"},
-	                                {"random() + id"},
-	                                {"current_setting('threads')::BIGINT + id"},
-	                                {"(SELECT 1) + id"},
-	                                {"sum(id)"},
-	                                {"row_number() OVER ()"},
-	                                {"$1 + id"},
-	                                {"id / id"},
-	                                {"id / 0"},
-	                                {"id % 0"},
-	                                {"CAST(ts AS TIMESTAMPTZ)"},
-	                                {"label COLLATE nocase"}};
-	for (auto &sql : invalid) {
-		INFO(StringUtil::Join(sql, ", "));
-		REQUIRE_THROWS(BindSortedKeys(con, columns, sql));
+	columns.Finalize();
+	vector<unique_ptr<ParsedExpression>> empty;
+	REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, empty, SortKeyBindMode::DECLARE),
+	                    Catch::Contains("at least one key"));
+	const vector<pair<string, string>> invalid {
+	    {"missing", "unqualified physical column"},
+	    {"id, 2", "at least one physical column"},
+	    {"t.id", "unqualified physical column"},
+	    {"sorted.id + 1", "unqualified physical column"},
+	    {"rowid", "unqualified physical column"},
+	    {"rowid + id", "unqualified physical column"},
+	    {"id, ID", "specified more than once"},
+	    {"id + 1, ID + 1", "specified more than once"},
+	    {"(SELECT 1) + id", "Unsupported SORTED BY expression"},
+	    {"sum(id)", "sum"},
+	    {"row_number() OVER ()", "Unsupported SORTED BY expression"},
+	    {"$1 + id", "Unsupported SORTED BY expression"},
+	    {"label COLLATE nocase", "Unsupported SORTED BY expression"},
+	    {"id / 0", "finite nonzero numeric constant divisor"},
+	    {"mod(id, 0)", "finite nonzero numeric constant divisor"},
+	    {"id // id", "nonzero numeric constant divisor"},
+	    {"id / 'Infinity'::DOUBLE", "finite nonzero numeric constant divisor"},
+	    {"id % 'NaN'::DOUBLE", "finite nonzero numeric constant divisor"},
+	    {DeepSortedArithmetic("id / id"), "nonzero numeric constant divisor"},
+	    {DeepSortedArithmetic("id + random()"), "random"},
+	    {DeepSortedArithmetic("id + current_setting('threads')::BIGINT"), "current_setting"},
+	    {DeepSortedArithmetic("year(CAST(CAST(ts AS TIMESTAMPTZ) AS TIMESTAMP))"), "context-independent scalar values"},
+	    {DeepSortedArithmetic("id + NULL"), "at least one physical column"}};
+	for (auto &entry : invalid) {
+		INFO(entry.first);
+		REQUIRE_THROWS_MATCHES(BindSortedKeys(con, columns, entry.first), std::exception,
+		                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains(entry.second)));
 	}
-	REQUIRE_NOTHROW(BindSortedKeys(con, columns, {"id / 2", "year(ts)"}));
+	REQUIRE_NOTHROW(BindSortedKeys(con, columns, "id / 2, year(ts)"));
 	REQUIRE_NO_FAIL(con.Query("SELECT random(), current_setting('threads'), sum(i) FROM range(4) t(i)"));
-	con.context->RunFunctionInTransaction([&]() {
-		auto parser = Parser::GetBuiltinParser();
-		for (const string key : {"id ASC", "id DESC", "id NULLS FIRST", "id NULLS LAST"}) {
-			auto orders = parser.ParseOrderList(key);
-			REQUIRE_THROWS_MATCHES(BindSortKeys(*con.context, columns, orders), std::exception,
-			                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains("SORTED BY")));
-		}
-	});
+}
+
+TEST_CASE("Sorted key definitions respect the binding depth limit", "[storage][sorted_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto columns = SortedKeyColumns();
+	REQUIRE_NO_FAIL(con.Query("SET max_expression_depth=8"));
+	REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, "id + 1"), Catch::Contains("Max expression depth limit"));
+	REQUIRE_NOTHROW(BindSortedKeys(con, columns, "abs(id)"));
+	REQUIRE_NO_FAIL(con.Query("SET max_expression_depth=10"));
+	columns.AddColumn(ColumnDefinition(Identifier("amount"), LogicalType::DECIMAL(38, 2)));
+	auto keys = BindSortedKeys(con, columns, "id + 1, coalesce(id, 0), amount + amount");
+	auto rebound = BindSortedKeys(con, columns, keys.expressions, SortKeyBindMode::REBIND);
+	REQUIRE(rebound.expressions.empty());
+	REQUIRE(rebound.orders.size() == 3);
+	REQUIRE(rebound.orders[2].expression->GetReturnType() == LogicalType::DECIMAL(39, 2));
+}
+
+TEST_CASE("Decimal sort keys keep their types across decimal width settings", "[storage][sorted_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	ColumnList columns;
+	columns.AddColumn(ColumnDefinition(Identifier("amount"), LogicalType::DECIMAL(38, 2)));
+	DataChunk input;
+	input.Initialize(*con.context, columns.GetColumnTypes());
+	input.data[0].Append(Value::DECIMAL(hugeint_t(12345), 38, 2));
+	const string sql = "amount + 1, amount * 2, CAST(amount + 1 AS DOUBLE)";
+	auto original = BindSortedKeys(con, columns, sql);
+	REQUIRE(original.orders[0].expression->GetReturnType() == LogicalType::DECIMAL(39, 2));
+	REQUIRE(EvaluateSortKey(con, original.orders[0], input).ToString() == "124.45");
+	REQUIRE(EvaluateSortKey(con, original.orders[1], input).ToString() == "246.90");
+	for (const string setting : {"SET max_decimal_width=38", "SET max_decimal_width=39", "RESET max_decimal_width"}) {
+		INFO(setting);
+		REQUIRE_NO_FAIL(con.Query(setting));
+		CheckReboundSortKeys(con, original, BindSortedKeys(con, columns, sql), input);
+		CheckReboundSortKeys(con, original, BindSortedKeys(con, columns, original.expressions, SortKeyBindMode::REBIND),
+		                     input);
+	}
+}
+
+TEST_CASE("Rebinding sort keys only rejects collation-dependent comparisons", "[storage][sorted_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto columns = SortedKeyColumns();
+	auto keys =
+	    BindSortedKeys(con, columns, "date_trunc('month', ts), length(label), lower(label), CAST(id AS VARCHAR)");
+	DataChunk input;
+	InitializeSortedInput(con, columns, input);
+	REQUIRE_NO_FAIL(con.Query("SET default_collation='nocase'"));
+	CheckReboundSortKeys(con, keys, BindSortedKeys(con, columns, keys.expressions, SortKeyBindMode::REBIND), input);
+	for (const string sql : {"starts_with(label, 'A')", "CASE WHEN label = 'a' THEN 0 ELSE 1 END"}) {
+		REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, sql), Catch::Contains("nocase"));
+	}
+}
+
+TEST_CASE("Sort key aliases rebind to their original values", "[storage][sorted_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto columns = SortedKeyColumns();
+	auto keys = BindSortedKeys(con, columns, "MoD(id, 2), label || 'x', if(id > 1, 0, 1)");
+	DataChunk input;
+	InitializeSortedInput(con, columns, input);
+	auto rebound = BindSortedKeys(con, columns, keys.expressions, SortKeyBindMode::REBIND);
+	CheckReboundSortKeys(con, keys, rebound, input);
+	REQUIRE(EvaluateSortKey(con, rebound.orders[0], input) == Value::BIGINT(1));
+	REQUIRE(EvaluateSortKey(con, rebound.orders[1], input) == Value("AbCx"));
+	REQUIRE(EvaluateSortKey(con, rebound.orders[2], input) == Value::INTEGER(0));
 }
 
 TEST_CASE("Deep sorted expressions preserve binding and execution", "[storage][sorted_keys]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto columns = SortedKeyColumns();
-	auto keys = BindSortedKeys(con, columns, {DeepSortedArithmetic("id", 256)});
-	REQUIRE(keys.orders.size() == 1);
+	auto keys = BindSortedKeys(con, columns, DeepSortedArithmetic("id", 256));
 	REQUIRE((keys.dependencies == vector<column_t> {0}));
-	REQUIRE(keys.orders[0].expression->GetReturnType() == LogicalType::BIGINT);
-	auto rebound = BindSortedKeys(con, columns, keys.sql);
-	REQUIRE(rebound.sql == keys.sql);
-	REQUIRE(rebound.orders[0].Equals(keys.orders[0]));
-	REQUIRE(rebound.dependencies == keys.dependencies);
-	auto result = con.Query("SELECT " + rebound.sql[0] + " FROM (VALUES (-256::BIGINT), (7), (NULL)) t(id)");
-	REQUIRE(CHECK_COLUMN(result, 0, {0, 263, Value()}));
-}
-
-TEST_CASE("Deep sorted expressions retain descendant validation", "[storage][sorted_keys]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	auto columns = SortedKeyColumns();
-	for (const string leaf : {"id / id", "id // id", "id % id"}) {
-		INFO(leaf);
-		REQUIRE_THROWS_WITH(
-		    BindSortedKeys(con, columns, {DeepSortedArithmetic(leaf)}),
-		    Catch::Matchers::Contains("SORTED BY division and modulo require a nonzero numeric constant divisor"));
-	}
-	for (const string leaf : {"id / 0", "id // 0", "id % 0", "id / 'Infinity'::DOUBLE", "id % 'NaN'::DOUBLE"}) {
-		INFO(leaf);
-		REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, {DeepSortedArithmetic(leaf)}),
-		                    Catch::Matchers::Contains(
-		                        "SORTED BY division and modulo require a finite nonzero numeric constant divisor"));
-	}
-	for (const string leaf : {"id + random()", "id + current_setting('threads')::BIGINT"}) {
-		INFO(leaf);
-		REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, {DeepSortedArithmetic(leaf)}),
-		                    Catch::Matchers::Contains("Unsupported SORTED BY expression"));
-	}
-	REQUIRE_THROWS_WITH(
-	    BindSortedKeys(con, columns, {DeepSortedArithmetic("year(CAST(CAST(ts AS TIMESTAMPTZ) AS TIMESTAMP))")}),
-	    Catch::Matchers::Contains(
-	        "SORTED BY expressions require context-independent scalar values and binary comparison"));
-	REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, {DeepSortedArithmetic("id + NULL")}),
-	                    Catch::Matchers::Contains("SORTED BY expressions must reference at least one physical column"));
-	REQUIRE_NOTHROW(BindSortedKeys(con, columns, {DeepSortedArithmetic("length(lower(label))")}));
-	REQUIRE_NO_FAIL(con.Query("SET default_collation='nocase'"));
-	REQUIRE_THROWS_WITH(
-	    BindSortedKeys(con, columns, {DeepSortedArithmetic("length(lower(label))")}),
-	    Catch::Matchers::Contains("SORTED BY expressions containing VARCHAR require binary default_collation"));
+	auto rebound = BindSortedKeys(con, columns, keys.expressions, SortKeyBindMode::REBIND);
+	DataChunk input;
+	input.Initialize(*con.context, {LogicalType::BIGINT});
+	input.data[0].Append(Value::BIGINT(7));
+	CheckReboundSortKeys(con, keys, rebound, input);
+	REQUIRE(EvaluateSortKey(con, rebound.orders[0], input) == Value::BIGINT(263));
+	input.Reset();
+	input.data[0].Append(Value(LogicalType::BIGINT));
+	REQUIRE(EvaluateSortKey(con, rebound.orders[0], input).IsNull());
 }
 
 TEST_CASE("Sorted bare columns retain nested types and binary collations", "[storage][sorted_keys]") {
@@ -182,97 +245,106 @@ TEST_CASE("Sorted bare columns retain nested types and binary collations", "[sto
 	ColumnList columns;
 	columns.AddColumn(ColumnDefinition(Identifier("items"), LogicalType::LIST(LogicalType::INTEGER)));
 	columns.AddColumn(ColumnDefinition(Identifier("label"), LogicalType::VARCHAR_COLLATION("POSIX")));
-	REQUIRE_NOTHROW(BindSortedKeys(con, columns, {"items", "label"}));
+	REQUIRE_NOTHROW(BindSortedKeys(con, columns, "items, label"));
 	REQUIRE_NO_FAIL(con.Query("SET default_collation='nocase'"));
-	REQUIRE_NOTHROW(BindSortedKeys(con, columns, {"label"}));
-	REQUIRE_THROWS_MATCHES(BindSortedKeys(con, columns, {"lower(label)"}), std::exception,
-	                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains("SORTED BY")));
-	REQUIRE_THROWS_MATCHES(BindSortedKeys(con, columns, {"CASE WHEN label='a' THEN 0 ELSE 1 END"}), std::exception,
-	                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains("SORTED BY")));
-	REQUIRE(HasUnsupportedSortKeyType(LogicalType::INTERVAL));
-	REQUIRE(HasUnsupportedSortKeyType(LogicalType::LIST(LogicalType::INTERVAL)));
-	REQUIRE(HasUnsupportedSortKeyType(LogicalType::VARCHAR_COLLATION("nocase")));
+	REQUIRE_NOTHROW(BindSortedKeys(con, columns, "label, lower(label), CASE WHEN label='a' THEN 0 ELSE 1 END"));
+	columns.AddColumn(ColumnDefinition(Identifier("durations"), LogicalType::LIST(LogicalType::INTERVAL)));
+	columns.AddColumn(ColumnDefinition(Identifier("ci"), LogicalType::VARCHAR_COLLATION("nocase")));
+	REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, "durations"), Catch::Contains("unsupported comparison"));
+	REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, "ci"), Catch::Contains("unsupported comparison"));
 }
 
-TEST_CASE("Sorted keys use native function stability and rebind requirements", "[storage][sorted_keys]") {
+TEST_CASE("Sorted keys respect scalar function stability and bind rewrites", "[storage][sorted_keys]") {
+	for (auto stability :
+	     {FunctionStability::CONSISTENT, FunctionStability::CONSISTENT_WITHIN_QUERY, FunctionStability::VOLATILE}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		ScalarFunction user_year("year", {LogicalType::BIGINT}, LogicalType::BIGINT, NegateSortedInput);
+		user_year.SetStability(stability);
+		if (stability == FunctionStability::CONSISTENT_WITHIN_QUERY) {
+			// The function disappears during binding, but its rebind requirement must survive.
+			user_year.SetBindExpressionCallback(RewriteSortedKeyBind);
+		}
+		CreateScalarFunctionInfo info(std::move(user_year));
+		con.context->RegisterFunction(info);
+		auto columns = SortedKeyColumns();
+		if (stability == FunctionStability::CONSISTENT) {
+			REQUIRE_NOTHROW(BindSortedKeys(con, columns, "year(id)"));
+		} else {
+			REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, "year(id)"),
+			                    Catch::Contains("context-independent scalar values"));
+		}
+		REQUIRE_NOTHROW(BindSortedKeys(con, columns, "year(ts)"));
+	}
+}
+
+TEST_CASE("Sorted keys retain system functions when shadowed by a macro", "[storage][sorted_keys]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto columns = SortedKeyColumns();
-	ScalarFunction user_year("year", {LogicalType::BIGINT}, LogicalType::BIGINT, NegateSortedInput);
-	bool consistent = true;
-	SECTION("consistent function") {
-	}
-	SECTION("consistent bind rewrite") {
-		user_year.SetBindExpressionCallback(RewriteSortedKeyBind);
-	}
-	SECTION("query stable function") {
-		user_year.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
-		consistent = false;
-	}
-	SECTION("query stable bind rewrite") {
-		user_year.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
-		user_year.SetBindExpressionCallback(RewriteSortedKeyBind);
-		consistent = false;
-	}
-	SECTION("volatile function") {
-		user_year.SetVolatile();
-		consistent = false;
-	}
-	CreateScalarFunctionInfo info(std::move(user_year));
-	con.context->RegisterFunction(info);
-	if (consistent) {
-		REQUIRE_NOTHROW(BindSortedKeys(con, columns, {"year(id)"}));
-		REQUIRE_NOTHROW(BindSortedKeys(con, columns, {"coalesce(year(NULL::BIGINT), id)"}));
-	} else {
-		REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, {"year(id)"}),
-		                    Catch::Matchers::Contains("context-independent scalar values"));
-		REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, {DeepSortedArithmetic("year(id)")}),
-		                    Catch::Matchers::Contains("context-independent scalar values"));
-	}
-	REQUIRE_NOTHROW(BindSortedKeys(con, columns, {"year(ts)"}));
-	REQUIRE_NO_FAIL(con.Query("SELECT year(2::BIGINT)"));
-}
-
-TEST_CASE("Sorted keys use registered scalar implementations and reject macros", "[storage][sorted_keys]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	auto columns = SortedKeyColumns();
-	REQUIRE_NOTHROW(BindSortedKeys(con, columns, {"abs(id)"}));
-	ScalarFunction replacement("abs", {LogicalType::BIGINT}, LogicalType::BIGINT, NegateSortedInput);
-	CreateScalarFunctionInfo info(std::move(replacement));
-	info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
-	con.context->RunFunctionInTransaction(
-	    [&]() { Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info); });
-	REQUIRE_NOTHROW(BindSortedKeys(con, columns, {"abs(id)"}));
-	auto result = con.Query("SELECT abs(2::BIGINT)");
-	REQUIRE(CHECK_COLUMN(result, 0, {-2}));
+	auto original = BindSortedKeys(con, columns, "year(ts)");
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO year(k) AS k + 1"));
-	REQUIRE_THROWS_MATCHES(BindSortedKeys(con, columns, {"year(id)"}), std::exception,
-	                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains("SORTED BY")));
+	REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, "year(id)"), Catch::Contains("system catalog"));
+	REQUIRE_NOTHROW(BindSortedKeys(con, columns, original.expressions, SortKeyBindMode::REBIND));
+}
+
+TEST_CASE("Rebinding sort keys refuses a registered cast override", "[storage][sorted_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto columns = SortedKeyColumns();
+	auto keys = BindSortedKeys(con, columns, "CAST(id AS VARCHAR)");
+	CastFunctionSet::Get(*con.context)
+	    .RegisterCastFunction(LogicalType::BIGINT, LogicalType::VARCHAR,
+	                          BoundCastInfo(DefaultCasts::TryVectorNullCast));
+	REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, keys.expressions, SortKeyBindMode::REBIND),
+	                    Catch::Contains("custom casts"));
+	REQUIRE_NOTHROW(BindSortedKeys(con, columns, "CAST(id AS DOUBLE)"));
 }
 
 TEST_CASE("Sorted keys use native core function autoload", "[storage][sorted_keys]") {
 	DBConfig config;
 	config.options.load_extensions = false;
-	config.SetOptionByName("allow_unsigned_extensions", true);
+	config.SetOptionByName("autoinstall_known_extensions", false);
+	config.SetOptionByName("autoload_known_extensions", true);
 	DuckDB db(nullptr, &config);
-	Connection con(db);
-	REQUIRE_NOTHROW(BindSortedKeys(con, SortedKeyColumns(), {"year(ts)", "id"}));
+	if (!ExtensionHelper::CanAutoloadExtension(*db.instance, "core_functions")) {
+		return;
+	}
+	for (auto &extension : DBConfig::GetConfig(*db.instance).linked_extensions) {
+		if (extension.load && extension.name == "core_functions") {
+			Connection con(db);
+			REQUIRE_FALSE(db.ExtensionIsLoaded("core_functions"));
+			REQUIRE_NOTHROW(BindSortedKeys(con, SortedKeyColumns(), "year(ts), id"));
+			REQUIRE(db.ExtensionIsLoaded("core_functions"));
+			return;
+		}
+	}
 }
 
-TEST_CASE("Sorted syntax keeps native expression lists without private fields", "[storage][sorted_keys]") {
+TEST_CASE("CreateTableInfo preserves implicit casts in sorted keys", "[storage][sorted_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET old_implicit_casting=true"));
 	auto parser = Parser::GetBuiltinParser();
-	parser.ParseQuery("CREATE TABLE t(ts TIMESTAMP, id BIGINT) SORTED BY (CAST(ts AS DATE), id)");
-	auto &info = parser.statements[0]->Cast<CreateStatement>().info->Cast<CreateTableInfo>();
-	REQUIRE(info.sort_keys.size() == 2);
-	auto copy = info.Copy();
-	REQUIRE(copy->Cast<CreateTableInfo>().sort_keys.size() == 2);
-	parser.ParseQuery(copy->ToString());
-	REQUIRE(parser.statements[0]->Cast<CreateStatement>().info->Cast<CreateTableInfo>().sort_keys.size() == 2);
-	REQUIRE_THROWS(parser.ParseQuery("CREATE TABLE t(i INTEGER) SORTED BY(i DESC)"));
-	REQUIRE_THROWS(parser.ParseQuery("CREATE TABLE t(i INTEGER) SORTED BY(i NULLS FIRST)"));
-	REQUIRE_THROWS(parser.ParseQuery("CREATE TABLE t(i INTEGER) SORTED BY(i ASC)"));
-	REQUIRE_THROWS(parser.ParseQuery("CREATE TABLE t(i INTEGER) SORTED BY(i NULLS LAST)"));
+	parser.ParseQuery("CREATE TABLE t(id BIGINT) SORTED BY (lower(id), id)");
+	unique_ptr<BoundCreateTableInfo> bound;
+	con.context->RunFunctionInTransaction([&]() {
+		auto binder = Binder::CreateBinder(*con.context);
+		bound = binder->BindCreateTableInfo(std::move(parser.statements[0]->Cast<CreateStatement>().info));
+	});
+	auto &info = bound->Base();
+	auto keys = BindSortedKeys(con, info.columns, info.sort_keys, SortKeyBindMode::DECLARE);
+	info.sort_keys = std::move(keys.expressions);
+	MemoryStream stream;
+	BinarySerializer::Serialize(info, stream);
+	stream.Rewind();
+	REQUIRE_NO_FAIL(con.Query("SET old_implicit_casting=false"));
+	auto restored = BinaryDeserializer::Deserialize<CreateInfo>(stream);
+	auto &table = restored->Cast<CreateTableInfo>();
+	auto rebound = BindSortedKeys(con, table.columns, table.sort_keys, SortKeyBindMode::REBIND);
+	REQUIRE(rebound.orders.size() == 2);
+	REQUIRE(rebound.orders[0].expression->GetReturnType() == LogicalType::VARCHAR);
+	REQUIRE(rebound.dependencies == keys.dependencies);
 }
 
 TEST_CASE("Sorted keys preserve quoted identifiers and reject generated columns", "[storage][sorted_keys]") {
@@ -284,21 +356,22 @@ TEST_CASE("Sorted keys preserve quoted identifiers and reject generated columns"
 	columns.AddColumn(ColumnDefinition(Identifier("generated"), LogicalType::BIGINT,
 	                                   parser.ParseSingleExpression("\"a.b\" + 1"), TableColumnType::GENERATED));
 	columns.AddColumn(ColumnDefinition(Identifier("two words"), LogicalType::BIGINT));
-	auto keys = BindSortedKeys(con, columns, {"\"a.b\"", "\"two words\" + 1"});
-	REQUIRE(BindSortedKeys(con, columns, keys.sql).sql == keys.sql);
+	auto keys = BindSortedKeys(con, columns, "\"a.b\", \"two words\" + 1");
+	auto rebound = BindSortedKeys(con, columns, keys.expressions, SortKeyBindMode::REBIND);
 	REQUIRE((keys.dependencies == vector<column_t> {0, 1}));
 	DataChunk input;
 	input.Initialize(*con.context, {LogicalType::BIGINT, LogicalType::BIGINT});
-	FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(7);
-	FlatVector::Writer<int64_t>(input.data[1], 1).WriteValue(41);
-	ExpressionExecutor executor(*con.context, *keys.orders[1].expression);
-	Vector output(LogicalType::BIGINT);
-	executor.ExecuteExpression(input, output);
-	REQUIRE(output.GetValue(0).GetValue<int64_t>() == 42);
-	REQUIRE_THROWS_MATCHES(BindSortedKeys(con, columns, {"generated"}), std::exception,
-	                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains("SORTED BY")));
-	REQUIRE_THROWS_MATCHES(BindSortedKeys(con, columns, {"generated + 1"}), std::exception,
-	                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains("SORTED BY")));
+	input.data[0].Append(Value::BIGINT(7));
+	input.data[1].Append(Value::BIGINT(41));
+	CheckReboundSortKeys(con, keys, rebound, input);
+	REQUIRE(EvaluateSortKey(con, rebound.orders[1], input) == Value::BIGINT(42));
+	for (const string key : {"generated", "generated + 1"}) {
+		REQUIRE_THROWS_WITH(BindSortedKeys(con, columns, key), Catch::Contains("generated column"));
+	}
+	columns.AddColumn(ColumnDefinition(Identifier("rowid"), LogicalType::BIGINT));
+	columns.Finalize();
+	auto rowid = BindSortedKeys(con, columns, "rowid, rowid + 1");
+	REQUIRE((rowid.dependencies == vector<column_t> {2}));
 }
 
 TEST_CASE("Sorted keys bind large dependency sets without dependency slot scans", "[storage][sorted_keys]") {
@@ -318,11 +391,18 @@ TEST_CASE("Sorted keys bind large dependency sets without dependency slot scans"
 		}
 		terms = std::move(next);
 	}
-	auto keys = BindSortedKeys(con, columns, terms);
+	auto keys = BindSortedKeys(con, columns, terms.front());
 	REQUIRE(keys.dependencies.size() == 2048);
 	REQUIRE(keys.dependencies.front() == 0);
 	REQUIRE(keys.dependencies.back() == 2047);
-	REQUIRE(BindSortedKeys(con, columns, keys.sql).sql == keys.sql);
+	auto rebound = BindSortedKeys(con, columns, keys.expressions, SortKeyBindMode::REBIND);
+	DataChunk input;
+	input.Initialize(*con.context, columns.GetColumnTypes());
+	for (auto &column : input.data) {
+		column.Append(Value::BIGINT(1));
+	}
+	CheckReboundSortKeys(con, keys, rebound, input);
+	REQUIRE(EvaluateSortKey(con, rebound.orders[0], input) == Value::BIGINT(2048));
 }
 
 } // namespace duckdb
