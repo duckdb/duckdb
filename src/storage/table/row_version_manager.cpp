@@ -157,8 +157,10 @@ void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, i
 	idx_t row_group_end = row_group_start + count;
 
 	lock_guard<mutex> lock(version_lock);
-	if (reverted_append_stamp != 0 && reverted_append_stamp >= lowest_visibility_bound) {
-		return;
+	for (const auto &entry : reverted_appends) {
+		if (entry.stamp >= lowest_visibility_bound) {
+			return;
+		}
 	}
 	idx_t start_vector_idx = row_group_start / STANDARD_VECTOR_SIZE;
 	idx_t end_vector_idx = (row_group_end - 1) / STANDARD_VECTOR_SIZE;
@@ -182,15 +184,38 @@ void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, i
 	}
 }
 
-void RowVersionManager::RevertAppend(idx_t new_count, transaction_t stamp) {
+void RowVersionManager::BeginRevertAppend(idx_t new_count) {
 	lock_guard<mutex> lock(version_lock);
-	// Keep vector_info entries intact so older concurrent scans continue seeing the reverted rows' insert ids and
-	// skip them. Empty tail vectors are cleared in CompressVersionIds once all older scans have finished.
-	(void)new_count;
-	if (stamp > reverted_append_stamp) {
-		reverted_append_stamp = stamp;
+	// Record MAX_TRANSACTION_ID before columns shrink so any scan active during the revert stops at new_count.
+	reverted_appends.push_back(RevertedAppendBound {MAX_TRANSACTION_ID, new_count});
+	needs_compression_check = true;
+}
+
+void RowVersionManager::FinishRevertAppend(idx_t new_count, transaction_t stamp) {
+	lock_guard<mutex> lock(version_lock);
+	for (idx_t i = reverted_appends.size(); i > 0; i--) {
+		auto &entry = reverted_appends[i - 1];
+		if (entry.stamp == MAX_TRANSACTION_ID && entry.row_count == new_count) {
+			if (stamp == 0) {
+				reverted_appends.erase(reverted_appends.begin() + UnsafeNumericCast<int64_t>(i - 1));
+			} else {
+				entry.stamp = stamp;
+			}
+			break;
+		}
 	}
 	needs_compression_check = true;
+}
+
+idx_t RowVersionManager::GetRevertedAppendLimit(VisibilityBound visibility_bound) {
+	lock_guard<mutex> lock(version_lock);
+	idx_t limit = NumericLimits<idx_t>::Maximum();
+	for (const auto &entry : reverted_appends) {
+		if (entry.stamp >= visibility_bound && entry.row_count < limit) {
+			limit = entry.row_count;
+		}
+	}
+	return limit;
 }
 
 ChunkVectorInfo &RowVersionManager::GetVectorInfo(idx_t vector_idx) {
@@ -255,9 +280,16 @@ void RowVersionManager::CompressVersionIds(VisibilityBound lowest_visibility_bou
 #endif
 		return;
 	}
-	if (reverted_append_stamp != 0) {
-		if (reverted_append_stamp >= lowest_visibility_bound) {
-			// An older scan may still read past row_count; keep insert ids uncompressed until it finishes.
+	if (!reverted_appends.empty()) {
+		idx_t write_idx = 0;
+		for (idx_t i = 0; i < reverted_appends.size(); i++) {
+			if (reverted_appends[i].stamp >= lowest_visibility_bound) {
+				reverted_appends[write_idx++] = reverted_appends[i];
+			}
+		}
+		reverted_appends.resize(write_idx);
+		if (!reverted_appends.empty()) {
+			// An older scan may still read past row_count; keep bounds and insert ids until it finishes.
 			needs_compression_check = true;
 			return;
 		}
@@ -265,7 +297,6 @@ void RowVersionManager::CompressVersionIds(VisibilityBound lowest_visibility_bou
 		for (idx_t vector_idx = start_vector_idx; vector_idx < vector_info.size(); vector_idx++) {
 			vector_info[vector_idx].reset();
 		}
-		reverted_append_stamp = 0;
 	}
 	bool pending = false;
 	for (idx_t vector_idx = 0; vector_idx < vector_info.size(); vector_idx++) {

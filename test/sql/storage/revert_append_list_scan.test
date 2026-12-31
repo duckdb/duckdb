@@ -1,0 +1,59 @@
+# name: test/sql/storage/revert_append_list_scan.test
+# description: Scans of a LIST column that start while a commit fails keep working after its append is reverted
+# group: [storage]
+
+require no_alternative_verify
+
+require skip_reload
+
+load {TEST_DIR}/revert_append_list_scan.db
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+SET threads = 1
+
+statement ok
+CREATE TABLE t (i INTEGER, l INTEGER[])
+
+statement ok
+INSERT INTO t SELECT i, [i, i + 1] FROM range(100) r(i)
+
+statement ok
+SET debug_force_commit_failure = true
+
+# the failing commit writes its rows to the WAL in about ten writes, each of which takes 200 ms
+statement ok
+SET debug_local_file_system_delay_ms = 200
+
+concurrentloop threadid 0 7
+
+onlyif threadid=0
+statement error
+INSERT INTO t SELECT i, [i, i + 1] FROM range(6000) r(i)
+----
+Forced commit failure
+
+# the scans start at different times, some of them between the append and its revert, and take three seconds
+skipif threadid=0
+query I
+SELECT sleep_ms({threadid} * 500)
+----
+NULL
+
+skipif threadid=0
+query II
+SELECT sum(len(l)), count(sleep_ms(30)) FROM t
+----
+200	0
+
+endloop
+
+statement ok
+SET debug_local_file_system_delay_ms = 0
+
+query II
+SELECT count(l), sum(list_sum(l)) FROM t
+----
+100	10000

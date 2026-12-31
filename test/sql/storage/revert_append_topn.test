@@ -1,0 +1,65 @@
+# name: test/sql/storage/revert_append_topn.test
+# description: A Top-N scan returns after a concurrent commit failed and reverted its append
+# group: [storage]
+
+require no_alternative_verify
+
+require skip_reload
+
+load {TEST_DIR}/revert_append_topn.db
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+CREATE TABLE t (i INTEGER, b INTEGER)
+
+# the committed rows end inside a segment and inside a vector
+statement ok
+INSERT INTO t SELECT range, 0 FROM range(1600)
+
+# a commit writes its rows to the WAL for several seconds
+statement ok
+SET debug_local_file_system_delay_ms = 300
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+INSERT INTO t SELECT range + 1600, 0 FROM range(20000)
+----
+another transaction has altered this table
+
+onlyif threadid=1
+query I
+SELECT sleep_ms(6000)
+----
+NULL
+
+# the commit has added its rows to the table: this ALTER makes it fail
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+ALTER TABLE t DROP COLUMN b
+
+onlyif threadid=1
+query I
+SELECT sleep_ms(14000)
+----
+NULL
+
+# the commit has failed and removed its rows: this query must return cleanly
+onlyif threadid=1
+query I
+SELECT i FROM t WHERE i >= 1 ORDER BY i LIMIT 1
+----
+1
+
+onlyif threadid=1
+statement ok
+ROLLBACK
+
+endloop

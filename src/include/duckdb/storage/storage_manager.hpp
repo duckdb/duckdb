@@ -132,10 +132,8 @@ public:
 	virtual void Destroy();
 
 	//! Retains column segments detached by RevertAppend until all older transactions have finished.
-	//! Zero-allocation so rollback under OOM cannot fail.
-	void DeferFreeRevertedSegments(unique_ptr<SegmentNode<ColumnSegment>> head, SegmentNode<ColumnSegment> *tail,
-	                               transaction_t stamp) noexcept;
-	//! Frees reverted column segments whose stamp is strictly below lowest_active_start.
+	void DeferFreeRevertedSegments(vector<unique_ptr<SegmentNode<ColumnSegment>>> segments, transaction_t stamp);
+	//! Frees reverted column segments whose stamp is at or below lowest_active_start.
 	void ReleaseRevertedSegments(transaction_t lowest_active_start) noexcept;
 
 	void SetStorageVersion(const StorageVersion &version) {
@@ -263,10 +261,13 @@ protected:
 	//! Header prefetched during file-type detection, consumed by LoadDatabase. Empty unless a DuckDB file via ATTACH.
 	PrefetchedFileData prefetched_file;
 	//! Column segments detached by RevertAppend, kept alive until no transaction older than their stamp remains active
+	struct RevertedSegmentBatch {
+		transaction_t stamp;
+		vector<unique_ptr<SegmentNode<ColumnSegment>>> segments;
+	};
 	mutex reverted_segments_lock;
 	atomic<transaction_t> lowest_reverted_segment_stamp {MAX_TRANSACTION_ID};
-	unique_ptr<SegmentNode<ColumnSegment>> reverted_segments_head;
-	SegmentNode<ColumnSegment> *reverted_segments_tail = nullptr;
+	vector<RevertedSegmentBatch> reverted_segments;
 
 public:
 	template <class TARGET>

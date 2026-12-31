@@ -19,6 +19,9 @@
 #include "duckdb/common/array.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/transaction_manager.hpp"
+#include "duckdb/main/client_context.hpp"
 
 #include <algorithm>
 
@@ -342,7 +345,8 @@ void ColumnScanState::NextInternal(idx_t count) {
 		return;
 	}
 	offset_in_column += count;
-	while (offset_in_column >= current->GetRowStart() + current->GetNode().count) {
+	idx_t seg_count = 0;
+	while (offset_in_column >= current->GetRowStart() + (seg_count = current->GetNode().count.load())) {
 		current = segment_tree->GetNextSegment(*current);
 		initialized = false;
 		segment_checked = false;
@@ -350,8 +354,8 @@ void ColumnScanState::NextInternal(idx_t count) {
 			break;
 		}
 	}
-	D_ASSERT(!current || (offset_in_column >= current->GetRowStart() &&
-	                      offset_in_column < current->GetRowStart() + current->GetNode().count));
+	D_ASSERT(!current ||
+	         (offset_in_column >= current->GetRowStart() && offset_in_column < current->GetRowStart() + seg_count));
 }
 
 idx_t ColumnScanState::GetPositionInSegment() const {
@@ -558,7 +562,26 @@ void CollectionScanState::InitializeColumnScans() {
 
 bool CollectionScanState::InitializeRowGroupScan(SegmentNode<RowGroup> &node, shared_ptr<RowGroup> payload,
                                                  idx_t vector_offset, idx_t end_row) {
-	if (!payload->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(), node.GetRowStart())) {
+	auto client_context = Context::TryGetClientContext(context);
+	if (payload->HasRevertedAppends() && client_context) {
+		auto &attached = payload->GetCollection().GetAttached();
+		if (TransactionManager::Get(attached).IsDuckTransactionManager() &&
+		    client_context->transaction.HasActiveTransaction()) {
+			auto &tx = DuckTransaction::Get(*client_context, attached);
+			auto limit = payload->GetRevertedAppendLimit(tx.view.visibility_bound);
+			if (limit < end_row) {
+				end_row = limit;
+				auto rg_max = node.GetRowStart() + limit;
+				if (rg_max < max_row) {
+					max_row = rg_max;
+				}
+			}
+		}
+	}
+	if (end_row <= vector_offset * STANDARD_VECTOR_SIZE) {
+		return false;
+	}
+	if (!payload->CheckZonemap(client_context, GetFilterInfo(), node.GetRowStart())) {
 		return false;
 	}
 	D_ASSERT(prepared_vector.prepare_state == VectorPrepareState::NONE);

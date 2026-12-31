@@ -1,0 +1,32 @@
+# name: test/sql/storage/revert_append_memory_held.test
+# description: Reverted segments are freed immediately when no other transaction is active
+# group: [storage]
+
+require skip_reload
+
+require no_alternative_verify
+
+require block_size 262144
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+CREATE TABLE t (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO t SELECT i, 'a' FROM range(100) r(i)
+
+statement ok
+SET debug_force_commit_failure = true
+
+statement error
+INSERT INTO t SELECT i, repeat('x', 1000) || i FROM range(100000) r(i)
+----
+Forced commit failure
+
+# no other transaction is active: the reverted rows are not needed by anyone
+query I
+SELECT memory_usage_bytes < 10000000 FROM duckdb_memory() WHERE tag = 'IN_MEMORY_TABLE'
+----
+true

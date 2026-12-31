@@ -742,10 +742,8 @@ void ColumnData::AppendData(ColumnAppendState &state, UnifiedVectorFormat &vdata
 
 void ColumnData::RevertAppend(row_t new_count_p) {
 	idx_t new_count = NumericCast<idx_t>(new_count_p);
-	unique_ptr<SegmentNode<ColumnSegment>> retired_head;
-	SegmentNode<ColumnSegment> *retired_tail = nullptr;
-	bool retain_removed =
-	    (data_type == ColumnDataType::MAIN_TABLE) && TransactionManager::Get(info.GetDB()).IsDuckTransactionManager();
+	vector<unique_ptr<SegmentNode<ColumnSegment>>> retired_segments;
+	bool is_duck_txm = TransactionManager::Get(info.GetDB()).IsDuckTransactionManager();
 	{
 		auto l = data.Lock();
 		// check if this row is in the segment tree at all
@@ -768,8 +766,8 @@ void ColumnData::RevertAppend(row_t new_count_p) {
 				auto previous_segment = data.GetSegmentByIndex(l, UnsafeNumericCast<int64_t>(segment_index - 1));
 				previous_segment->SetNext(nullptr);
 			}
-			if (retain_removed) {
-				data.DetachSegments(l, segment_index, retired_head, retired_tail);
+			if (is_duck_txm) {
+				data.DetachSegments(l, segment_index, retired_segments);
 			} else {
 				data.EraseSegments(l, segment_index);
 			}
@@ -778,8 +776,8 @@ void ColumnData::RevertAppend(row_t new_count_p) {
 			auto &transient = segment->GetNode();
 			D_ASSERT(transient.GetSegmentType() == ColumnSegmentType::TRANSIENT);
 			segment->SetNext(nullptr);
-			if (retain_removed) {
-				data.DetachSegments(l, segment_index + 1, retired_head, retired_tail);
+			if (is_duck_txm) {
+				data.DetachSegments(l, segment_index + 1, retired_segments);
 			} else {
 				data.EraseSegments(l, segment_index + 1);
 			}
@@ -788,10 +786,13 @@ void ColumnData::RevertAppend(row_t new_count_p) {
 
 		this->count = new_count;
 	}
-	if (retired_head) {
+	if (!retired_segments.empty()) {
 		auto &db = info.GetDB();
-		auto stamp = DuckTransactionManager::Get(db).GetNextStartTimestamp();
-		db.GetStorageManager().DeferFreeRevertedSegments(std::move(retired_head), retired_tail, stamp);
+		auto &tx_manager = DuckTransactionManager::Get(db);
+		if (tx_manager.HasMultipleActiveTransactions()) {
+			auto stamp = tx_manager.GetNextStartTimestamp();
+			db.GetStorageManager().DeferFreeRevertedSegments(std::move(retired_segments), stamp);
+		}
 	}
 }
 

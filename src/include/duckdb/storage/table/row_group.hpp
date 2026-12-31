@@ -246,6 +246,8 @@ public:
 	bool HasRevertedAppends() const {
 		return version_info->HasRevertedAppends();
 	}
+	//! Returns the earliest reverted row_count bound for a scan with the given visibility bound (or Maximum if none)
+	idx_t GetRevertedAppendLimit(VisibilityBound visibility_bound);
 	//! Clean up append states that can either be compressed or deleted
 	void CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t start, idx_t count);
 

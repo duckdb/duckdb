@@ -937,12 +937,33 @@ void RowGroup::CollectAssignmentBlocks(CollectionScanState &state, PrefetchState
 	}
 }
 
+idx_t RowGroup::GetRevertedAppendLimit(VisibilityBound visibility_bound) {
+	if (!version_info->HasRevertedAppends()) {
+		return NumericLimits<idx_t>::Maximum();
+	}
+	auto vinfo = GetVersionInfoIfLoaded();
+	if (!vinfo) {
+		return NumericLimits<idx_t>::Maximum();
+	}
+	return vinfo->GetRevertedAppendLimit(visibility_bound);
+}
+
 bool RowGroup::PrepareScan(ScanOptions options, CollectionScanState &state) {
 	auto &prepared = state.prepared_vector;
 	if (prepared.prepare_state != VectorPrepareState::NONE) {
 		return true;
 	}
 	while (true) {
+		if (version_info->HasRevertedAppends()) {
+			auto limit = GetRevertedAppendLimit(options.transaction.view.visibility_bound);
+			if (limit < state.max_row_group_row) {
+				state.max_row_group_row = limit;
+				auto rg_max = state.GetRowGroup()->GetRowStart() + limit;
+				if (rg_max < state.max_row) {
+					state.max_row = rg_max;
+				}
+			}
+		}
 		const idx_t remaining_rows = state.RemainingAssignmentRows();
 		if (remaining_rows == 0) {
 			// exceeded the amount of rows to scan
@@ -1530,28 +1551,42 @@ void RowGroup::RevertAppend(idx_t new_count) {
 	if (new_count > this->count) {
 		throw InternalException("RowGroup::RevertAppend new_count out of range");
 	}
-	// set before reverting: once the reverted rows look visible, readers must already see the flag
-	version_info->MarkRevertedAppend();
-	for (idx_t c = 0; c < GetColumnCount(); c++) {
-		if (ColumnIsLoaded(c)) {
-			columns[c]->RevertAppend(UnsafeNumericCast<row_t>(new_count));
-		}
-	}
-	if (transient) {
-		*transient = SuballocationBlock();
-	}
-	SetCount(new_count);
-	// Record the revert timestamp after shrinking count so transactions starting after this stamp observe the new
-	// count while older concurrent scans continue seeing the reverted rows' insert ids in vinfo.
+	// Record the revert bound BEFORE shortening any column so scans older than this revert stop at new_count
+	// rather than traversing shortened column segment trees or LIST/MAP/VARIANT offsets.
 	auto vinfo = GetVersionInfoIfLoaded();
 	if (vinfo) {
+		vinfo->BeginRevertAppend(new_count);
+	}
+	version_info->MarkRevertedAppend();
+	auto finish_revert = [&]() {
+		if (!vinfo) {
+			return;
+		}
 		auto &attached = GetCollection().GetAttached();
 		transaction_t stamp = 0;
 		if (TransactionManager::Get(attached).IsDuckTransactionManager()) {
-			stamp = DuckTransactionManager::Get(attached).GetNextStartTimestamp();
+			auto next_start = DuckTransactionManager::Get(attached).GetNextStartTimestamp();
+			stamp = next_start > 0 ? next_start - 1 : 0;
 		}
-		vinfo->RevertAppend(new_count, stamp);
+		vinfo->FinishRevertAppend(new_count, stamp);
+	};
+	try {
+		for (idx_t c = 0; c < GetColumnCount(); c++) {
+			if (ColumnIsLoaded(c)) {
+				columns[c]->RevertAppend(UnsafeNumericCast<row_t>(new_count));
+			}
+		}
+		if (transient) {
+			*transient = SuballocationBlock();
+		}
+		SetCount(new_count);
+	} catch (...) {
+		finish_revert();
+		throw;
 	}
+	// Finalize the revert timestamp after shrinking count so transactions starting after this stamp observe the new
+	// count while older concurrent scans stop at new_count.
+	finish_revert();
 	Verify();
 }
 

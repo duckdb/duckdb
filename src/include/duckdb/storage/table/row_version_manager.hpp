@@ -35,7 +35,12 @@ public:
 
 	void AppendVersionInfo(TransactionData transaction, idx_t count, idx_t row_group_start, idx_t row_group_end);
 	void CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count);
-	void RevertAppend(idx_t new_count, transaction_t stamp);
+	//! Records an in-flight revert bound (before columns shrink) so older scans stop at new_count
+	void BeginRevertAppend(idx_t new_count);
+	//! Finalizes the revert bound with the transaction start timestamp observed after count shrunk
+	void FinishRevertAppend(idx_t new_count, transaction_t stamp);
+	//! Returns the earliest reverted row_count bound applicable to a scan with the given visibility bound
+	idx_t GetRevertedAppendLimit(VisibilityBound visibility_bound);
 	void CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t row_group_start, idx_t count);
 
 	//! Writes a delete or an update into the rows of the vector (see ChunkVectorInfo::WriteRows)
@@ -73,8 +78,12 @@ private:
 	//! pass finds no ids that could still compress. For deserialized version info this is derived from the
 	//! deserialized content (with the current storage format checkpointed ids are always settled).
 	bool needs_compression_check = false;
-	//! Highest transaction start timestamp at which an append was reverted in this row group
-	transaction_t reverted_append_stamp = 0;
+	//! Per-revert (stamp, row_count) bounds: a scan with start_time < stamp ends at row_count
+	struct RevertedAppendBound {
+		transaction_t stamp;
+		idx_t row_count;
+	};
+	vector<RevertedAppendBound> reverted_appends;
 
 private:
 	FixedSizeAllocator &GetAllocator() {

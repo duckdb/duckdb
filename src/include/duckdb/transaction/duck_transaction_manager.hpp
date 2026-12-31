@@ -93,6 +93,10 @@ public:
 	transaction_t GetNextStartTimestamp() const noexcept {
 		return current_start_timestamp.load(std::memory_order_acquire);
 	}
+	//! Returns whether more than one transaction is currently active (lock-free)
+	bool HasMultipleActiveTransactions() const noexcept {
+		return active_transaction_count.load(std::memory_order_acquire) > 1;
+	}
 
 	void PushCatalogEntry(Transaction &transaction_p, CatalogEntry &entry, data_ptr_t extra_data = nullptr,
 	                      idx_t extra_data_size = 0);
@@ -186,6 +190,7 @@ private:
 	//! Signalled (under transaction_lock) when no active transaction awaits its WAL sync
 	std::condition_variable durability_cv;
 
+	atomic<idx_t> active_transaction_count {0};
 	atomic<idx_t> last_uncommitted_catalog_version = {TRANSACTION_ID_START};
 	idx_t last_committed_version = 0;
 

@@ -113,6 +113,7 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 
 	// store it in the set of active transactions
 	active_transactions.push_back(std::move(transaction));
+	active_transaction_count.store(active_transactions.size(), std::memory_order_release);
 	return transaction_ref;
 }
 
@@ -781,6 +782,7 @@ unique_ptr<DuckCleanupInfo> DuckTransactionManager::RemoveTransaction(DuckTransa
 
 	// Remove the transaction from the list of active transactions.
 	active_transactions.unsafe_erase_at(t_index);
+	active_transaction_count.store(active_transactions.size(), std::memory_order_release);
 
 	// Move the committed transactions that no snapshot can still see to the cleanup info.
 	if (cleanup_info) {

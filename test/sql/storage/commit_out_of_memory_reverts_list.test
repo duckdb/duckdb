@@ -1,0 +1,71 @@
+# name: test/sql/storage/commit_out_of_memory_reverts_list.test
+# description: A commit that runs out of memory reverts its append also when the revert has to read a persisted list offset
+# group: [storage]
+
+require skip_reload
+
+require exact_vector_size 2048
+
+require block_size 262144
+
+require no_alternative_verify
+
+require 64bit
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+SET threads = 1
+
+statement ok
+SET temp_directory = ''
+
+# the index keeps its row ids, so an append after a checkpoint goes into the persisted row group
+statement ok
+ATTACH '{TEST_DIR}/commit_out_of_memory_reverts_list.db' AS d (STORAGE_VERSION 'v1.0.0', vacuum_rebuild_indexes 0)
+
+statement ok
+CREATE TABLE d.t (i INTEGER PRIMARY KEY, s VARCHAR, l INTEGER[])
+
+statement ok
+INSERT INTO d.t SELECT i, repeat('x', 1000) || i, [i, i + 1] FROM range(1000) r(i)
+
+statement ok
+CHECKPOINT d
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/commit_out_of_memory_reverts_list.db' AS d (vacuum_rebuild_indexes 0)
+
+statement ok
+SET memory_limit = '40MB'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO d.t SELECT i, repeat('y', 1000) || i, [i, i + 1] FROM range(1000, 26000) r(i)
+
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit.*(could not allocate|failed to pin) block.*
+
+statement ok
+RESET memory_limit
+
+query III
+SELECT count(*), max(i), sum(len(l)) FROM d.t
+----
+1000	999	2000
+
+statement ok
+INSERT INTO d.t SELECT i, repeat('z', 1000) || i, [i, i + 1] FROM range(1000, 5000) r(i)
+
+query III
+SELECT count(*), max(i), sum(len(l)) FROM d.t
+----
+5000	4999	10000
