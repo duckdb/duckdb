@@ -65,16 +65,17 @@ void MemoryStream::WriteData(const_data_ptr_t source, idx_t write_size) {
 }
 
 void MemoryStream::GrowCapacity(idx_t write_size) {
-	const auto old_capacity = capacity;
-	while (position + write_size > capacity) {
+	auto new_capacity = capacity;
+	while (position + write_size > new_capacity) {
 		if (allocator) {
-			capacity *= 2;
+			new_capacity *= 2;
 		} else {
 			throw SerializationException("Failed to serialize: not enough space in buffer to fulfill write request");
 		}
 	}
-	if (capacity != old_capacity) {
-		data = allocator->ReallocateData(data, old_capacity, capacity);
+	if (new_capacity != capacity) {
+		data = allocator->ReallocateData(data, capacity, new_capacity);
+		capacity = new_capacity;
 	}
 }
 
