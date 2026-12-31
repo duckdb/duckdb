@@ -502,3 +502,23 @@ query I
 SELECT json_array_length(to_json(range(1024)::VARIANT));
 ----
 1024
+
+# field names that differ only in case (issue 30734)
+statement ok
+CREATE TABLE json_name_case AS SELECT * FROM (VALUES (1), (2)) v(x);
+
+query III
+SELECT to_json({'id': x}), to_json({'ID': x}), row_to_json({'Id': x}) FROM json_name_case ORDER BY x
+----
+{"id":1}	{"ID":1}	{"Id":1}
+{"id":2}	{"ID":2}	{"Id":2}
+
+query I
+SELECT x FROM json_name_case WHERE to_json({'id': x}) = '{"id":1}' AND to_json({'ID': x}) = '{"ID":1}'
+----
+1
+
+query II
+SELECT max(to_json({'id': x})), max(to_json({'ID': x})) FROM json_name_case
+----
+{"id":2}	{"ID":2}

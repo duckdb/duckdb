@@ -89,7 +89,7 @@ bool BoundConstantExpression::Equals(const BaseExpression &other_p) const {
 		return false;
 	}
 	auto &other = other_p.Cast<BoundConstantExpression>();
-	if (value.type() != other.value.type()) {
+	if (!value.type().EqualsIncludingFieldNameCase(other.value.type())) {
 		return false;
 	}
 	return SameRepresentation(value, other.value);

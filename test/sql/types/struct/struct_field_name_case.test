@@ -1,0 +1,91 @@
+# name: test/sql/types/struct/struct_field_name_case.test
+# description: Expressions whose struct field names differ only in case do not share a result
+# group: [struct]
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES (1), (2)) v(x);
+
+query II
+SELECT {'id': x}::VARCHAR, {'ID': x}::VARCHAR FROM t ORDER BY x
+----
+{'id': 1}	{'ID': 1}
+{'id': 2}	{'ID': 2}
+
+query II
+SELECT struct_keys({'id': x}), struct_keys({'ID': x}) FROM t
+----
+[id]	[ID]
+[id]	[ID]
+
+# nested in a struct or a list
+query II
+SELECT {'a': {'id': x}}::VARCHAR, {'a': {'ID': x}}::VARCHAR FROM t ORDER BY x
+----
+{'a': {'id': 1}}	{'a': {'ID': 1}}
+{'a': {'id': 2}}	{'a': {'ID': 2}}
+
+query II
+SELECT [x]::STRUCT(id INTEGER)[]::VARCHAR, [x]::STRUCT(ID INTEGER)[]::VARCHAR FROM (SELECT row(x) AS x FROM t) ORDER BY x
+----
+[{'id': 1}]	[{'ID': 1}]
+[{'id': 2}]	[{'ID': 2}]
+
+# struct constants
+query II
+SELECT (CASE WHEN x > 1 THEN {'id': 1} END)::VARCHAR, (CASE WHEN x > 1 THEN {'ID': 1} END)::VARCHAR FROM t ORDER BY x
+----
+NULL	NULL
+{'id': 1}	{'ID': 1}
+
+# names that come from a cast to a named struct
+query II
+SELECT (row(x)::STRUCT(id INTEGER))::VARCHAR, (row(x)::STRUCT(ID INTEGER))::VARCHAR FROM t ORDER BY x
+----
+{'id': 1}	{'ID': 1}
+{'id': 2}	{'ID': 2}
+
+# lambdas
+query II
+SELECT list_transform([x], lambda e: {'id': e})::VARCHAR, list_transform([x], lambda e: {'ID': e})::VARCHAR FROM t ORDER BY x
+----
+[{'id': 1}]	[{'ID': 1}]
+[{'id': 2}]	[{'ID': 2}]
+
+foreach groups ALL 1,2
+
+query III
+SELECT {'id': x}::VARCHAR AS a, {'ID': x}::VARCHAR AS b, count(*) FROM t GROUP BY ${groups} ORDER BY a
+----
+{'id': 1}	{'ID': 1}	1
+{'id': 2}	{'ID': 2}	1
+
+endloop
+
+# aggregates and windows, which are also matched while binding
+foreach optimizer enable disable
+
+statement ok
+PRAGMA ${optimizer}_optimizer
+
+query II
+SELECT max({'id': x}::VARCHAR), max({'ID': x}::VARCHAR) FROM t
+----
+{'id': 2}	{'ID': 2}
+
+query II
+SELECT max({'id': x}::VARCHAR) OVER (), max({'ID': x}::VARCHAR) OVER () FROM t
+----
+{'id': 2}	{'ID': 2}
+{'id': 2}	{'ID': 2}
+
+endloop
+
+statement ok
+PRAGMA enable_optimizer
+
+# the structs themselves still compare equal
+query I
+SELECT {'id': x} = {'ID': x} FROM t
+----
+true
+true
