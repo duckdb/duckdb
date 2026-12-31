@@ -1051,7 +1051,7 @@ TEST_CASE("What a syntax error hint says to write parses and binds on a schema",
 	      "CREATE TABLE t2 (a INTEGER, b VARCHAR, c INTEGER)", "CREATE TABLE s (a INTEGER, b VARCHAR)",
 	      "CREATE TABLE tbl (a INTEGER, b VARCHAR, i INTEGER)", "CREATE INDEX idx ON t (a)",
 	      "CREATE VIEW v AS SELECT a, b FROM t", "CREATE SEQUENCE seq", "CREATE MACRO f() AS TABLE SELECT 1",
-	      "PREPARE p AS SELECT 1"}) {
+	      "CREATE TABLE delete_recovery_target (delete INTEGER, a INTEGER, b INTEGER)", "PREPARE p AS SELECT 1"}) {
 		REQUIRE_NO_FAIL(*con.Query(sql));
 	}
 	vector<string> files;

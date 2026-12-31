@@ -296,7 +296,7 @@ statement ok
 SELECT delete a, b FROM delete_recovery_target;
 
 statement error
-UPDATE delete_recovery_target SET a = 1 RETURNING delete a, b FROM delete_recovery_target
+UPDATE delete_recovery_target SET a = 1 RETURNING delete a, b FROM range(1)
 ----
 FROM must come before RETURNING
 
