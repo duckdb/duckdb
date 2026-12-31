@@ -340,3 +340,121 @@ SELECT nextval('prov_count');
 # when provisioning must be guaranteed.
 statement ok
 SELECT * FROM create_external_resource('pc@local') LIMIT 0;
+
+# destroy_external_resource resolves unqualified deleter names against the caller's search_path / USE
+# rather than the fresh internal connection's default schema (issue #30708).
+statement ok
+CREATE SCHEMA sp_destroy;
+
+statement ok
+CREATE SEQUENCE sp_destroy.calls;
+
+statement ok
+CREATE SEQUENCE main.destroy_calls;
+
+statement ok
+CREATE MACRO sp_destroy.d(h) AS TABLE SELECT nextval('sp_destroy.calls') AS n;
+
+statement ok
+CREATE MACRO main.d(h) AS TABLE SELECT nextval('main.destroy_calls') AS n;
+
+statement ok
+SET search_path = 'sp_destroy';
+
+statement ok
+CALL destroy_external_resource('d', MAP {});
+
+query II
+SELECT nextval('sp_destroy.calls'), nextval('main.destroy_calls');
+----
+2	1
+
+# Explicitly qualified names still bypass search_path.
+statement ok
+CALL destroy_external_resource('main.d', MAP {});
+
+query II
+SELECT nextval('sp_destroy.calls'), nextval('main.destroy_calls');
+----
+3	3
+
+# Multi-entry search_path resolves in order.
+statement ok
+CREATE SCHEMA sp_destroy_empty;
+
+statement ok
+SET search_path = 'sp_destroy_empty,sp_destroy';
+
+statement ok
+CALL destroy_external_resource('d', MAP {});
+
+query II
+SELECT nextval('sp_destroy.calls'), nextval('main.destroy_calls');
+----
+5	4
+
+# USE (single-schema SET schema) is respected too.
+statement ok
+RESET search_path;
+
+statement ok
+USE sp_destroy;
+
+statement ok
+CALL destroy_external_resource('d', MAP {});
+
+query II
+SELECT nextval('sp_destroy.calls'), nextval('main.destroy_calls');
+----
+7	5
+
+# Schema names requiring quoting in search_path work without round-trip parsing issues.
+statement ok
+CREATE SCHEMA "sp.quoted";
+
+statement ok
+CREATE SEQUENCE "sp.quoted".calls;
+
+statement ok
+CREATE MACRO "sp.quoted".d(h) AS TABLE SELECT nextval('"sp.quoted".calls') AS n;
+
+statement ok
+SET search_path = '"sp.quoted"';
+
+statement ok
+CALL destroy_external_resource('d', MAP {});
+
+query I
+SELECT nextval('"sp.quoted".calls');
+----
+2
+
+# Attached catalog + schema via USE is also respected.
+statement ok
+ATTACH ':memory:' AS ext_destroy_db;
+
+statement ok
+CREATE SCHEMA ext_destroy_db.s;
+
+statement ok
+CREATE SEQUENCE ext_destroy_db.s.calls;
+
+statement ok
+CREATE MACRO ext_destroy_db.s.d(h) AS TABLE SELECT nextval('ext_destroy_db.s.calls') AS n;
+
+statement ok
+USE ext_destroy_db.s;
+
+statement ok
+CALL destroy_external_resource('d', MAP {});
+
+query I
+SELECT nextval('ext_destroy_db.s.calls');
+----
+2
+
+statement ok
+RESET search_path;
+
+statement ok
+DETACH ext_destroy_db;

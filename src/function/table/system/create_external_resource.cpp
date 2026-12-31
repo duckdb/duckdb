@@ -2,11 +2,13 @@
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
@@ -453,6 +455,12 @@ static void DestroyExternalResourceFunction(ClientContext &context, TableFunctio
 	// CALL <deleter_function>(<deleter_payload>) on a separate internal connection.
 	auto callback_con = CreateExternalResourceCallbackConnection(DatabaseInstance::GetDatabase(context), &context);
 	auto &con = *callback_con;
+	// Resolve an unqualified deleter against the caller's search path (SET search_path / USE), not this fresh
+	// internal connection's default path.
+	auto &set_paths = ClientData::Get(context).catalog_search_path->GetSetPaths();
+	if (!set_paths.empty()) {
+		ClientData::Get(*con.context).catalog_search_path = make_uniq<CatalogSearchPath>(*con.context, set_paths);
+	}
 	auto sql = "SELECT * FROM " + QualifiedName::Parse(bind_data.deleter_function).ToString() + "(" +
 	           bind_data.deleter_payload.ToSQLString() + ")";
 	// resource_type/name are unknown at this callsite (the deleter binding does not carry them).
