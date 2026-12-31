@@ -35,6 +35,13 @@ class TestPackageUnitySources(unittest.TestCase):
             'src/common',
             'src/execution/physical_plan',
             'src/main/capi/v2',
+            'src/common/types',
+            'src/main',
+            'src/parser/parsed_data',
+            'src/parser/peg/transformer',
+            'src/planner/binder/statement',
+            'src/storage',
+            'src/storage/table',
         ]
         with tempfile.TemporaryDirectory() as directory:
             sources, _, _ = package_build.build_package(directory, [])
