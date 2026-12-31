@@ -54,18 +54,26 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 		// A retained join order still has an estimable region when all inputs were captured.
 		CardinalityEstimator cardinality_estimator(*graph);
 		if (reorderable) {
-			auto cost_model = CostModel(cardinality_estimator);
+			// Keep cost-model state off the recursive optimization stack.
+			auto cost_model = make_uniq<CostModel>(cardinality_estimator);
 			bool inner_region = true;
+			bool filtering_region = true;
 			for (auto &join : graph->GetJoinOperators()) {
 				inner_region &=
 				    join->type == JoinOrderOperatorType::INNER || join->type == JoinOrderOperatorType::CROSS_PRODUCT;
+				filtering_region &= join->type == JoinOrderOperatorType::INNER ||
+				                    join->type == JoinOrderOperatorType::CROSS_PRODUCT ||
+				                    join->type == JoinOrderOperatorType::SEMI;
+			}
+			if (filtering_region) {
+				cost_model->InitializeScanCosts(context, relation_manager, graph->GetPredicateModel());
 			}
 			if (inner_region) {
-				cost_model.InitializeRecursiveMemory(context, relation_manager);
+				cost_model->InitializeRecursiveMemory(context, relation_manager);
 			}
 
 			// Initialize a plan enumerator.
-			auto plan_enumerator = PlanEnumerator(*graph, cost_model, graph->GetQueryGraphEdges());
+			auto plan_enumerator = PlanEnumerator(*graph, *cost_model, graph->GetQueryGraphEdges());
 
 			// Initialize the leaf/single node plans
 			plan_enumerator.InitLeafPlans();
