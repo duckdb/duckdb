@@ -461,8 +461,8 @@ ScalarFunctionSet DateDiffFun::GetFunctions() {
 	                                                LogicalType::TIME));
 	// throws for unsupported date parts, and when the difference overflows
 	date_diff.SetFallible();
-	date_diff.SetArgProperties(1, ArgProperties().NonIncreasing());
-	date_diff.SetArgProperties(2, ArgProperties().NonDecreasing());
+	date_diff.SetArgProperties(1, ArgProperties().NonIncreasing().TotalOnFiniteDomain());
+	date_diff.SetArgProperties(2, ArgProperties().NonDecreasing().TotalOnFiniteDomain());
 	date_diff.SetStatisticsCallback(StatisticsPropagator::PropagateFiniteMonotoneBounds);
 	return date_diff;
 }

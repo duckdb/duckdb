@@ -2457,8 +2457,13 @@ ScalarFunctionSet GetCachedDatepartFunction() {
 void SetNonDecreasingExceptInterval(ScalarFunctionSet &functions) {
 	functions.ApplyToFunctions([](ScalarFunction &function) {
 		// Interval components need not preserve the normalized interval ordering.
-		if (function.GetSignature().GetParameter(0).GetType() != LogicalType::INTERVAL) {
-			function.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+		auto &arg_type = function.GetSignature().GetParameter(0).GetType();
+		if (arg_type != LogicalType::INTERVAL) {
+			auto props = ArgProperties().NonDecreasing();
+			if (arg_type != LogicalType::BIGINT) {
+				props.TotalOnFiniteDomain();
+			}
+			function.SetUnaryArgProperties(props);
 		}
 	});
 }
@@ -2521,13 +2526,13 @@ ScalarFunctionSet WeekFun::GetFunctions() {
 
 ScalarFunctionSet ISOYearFun::GetFunctions() {
 	auto set = GetDatePartFunction<DatePart::ISOYearOperator>();
-	set.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+	set.SetUnaryArgProperties(ArgProperties().NonDecreasing().TotalOnFiniteDomain());
 	return set;
 }
 
 ScalarFunctionSet EraFun::GetFunctions() {
 	auto set = GetDatePartFunction<DatePart::EraOperator>();
-	set.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+	set.SetUnaryArgProperties(ArgProperties().NonDecreasing().TotalOnFiniteDomain());
 	return set;
 }
 
@@ -2588,7 +2593,14 @@ ScalarFunctionSet EpochNsFun::GetFunctions() {
 	tstz_ns_fun.GetSignature().AddParameter("temporal", LogicalType::TIMESTAMP_TZ_NS);
 	operator_set.AddFunction(tstz_ns_fun);
 
-	operator_set.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+	operator_set.ApplyToFunctions([](ScalarFunction &function) {
+		auto &arg_type = function.GetSignature().GetParameter(0).GetType();
+		auto props = ArgProperties().NonDecreasing();
+		if (arg_type == LogicalType::TIMESTAMP_NS || arg_type == LogicalType::TIMESTAMP_TZ_NS) {
+			props.TotalOnFiniteDomain();
+		}
+		function.SetUnaryArgProperties(props);
+	});
 	// these overflow at the representable extremes, so the failure must be reportable
 	operator_set.SetFallible();
 
@@ -2605,7 +2617,15 @@ ScalarFunctionSet EpochUsFun::GetFunctions() {
 	ScalarFunction tstz_fun({}, LogicalType::BIGINT, tstz_func, nullptr, tstz_stats);
 	tstz_fun.GetSignature().AddParameter("temporal", LogicalType::TIMESTAMP_TZ);
 	operator_set.AddFunction(tstz_fun);
-	operator_set.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+	operator_set.ApplyToFunctions([](ScalarFunction &function) {
+		auto &arg_type = function.GetSignature().GetParameter(0).GetType();
+		auto props = ArgProperties().NonDecreasing();
+		if (arg_type == LogicalType::TIMESTAMP || arg_type == LogicalType::TIMESTAMP_TZ ||
+		    arg_type == LogicalType::TIMESTAMP_NS || arg_type == LogicalType::TIMESTAMP_TZ_NS) {
+			props.TotalOnFiniteDomain();
+		}
+		function.SetUnaryArgProperties(props);
+	});
 	// these overflow at the representable extremes, so the failure must be reportable
 	operator_set.SetFallible();
 	return operator_set;

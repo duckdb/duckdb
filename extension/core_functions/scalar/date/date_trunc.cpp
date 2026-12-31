@@ -619,7 +619,7 @@ ScalarFunctionSet DateTruncFun::GetFunctions() {
 		func.SetFallible();
 		// Truncated interval components need not preserve the normalized interval ordering.
 		if (func.GetSignature().GetParameter(1).GetType() != LogicalType::INTERVAL) {
-			func.SetArgProperties(1, ArgProperties().NonDecreasing());
+			func.SetArgProperties(1, ArgProperties().NonDecreasing().TotalOnFiniteDomain());
 		}
 	});
 	return date_trunc;

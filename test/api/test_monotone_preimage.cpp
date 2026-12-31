@@ -64,3 +64,38 @@ TEST_CASE("Rounding preimages do not apply to same-named user functions", "[api]
 		}
 	}
 }
+
+static void HoleIntWithArg(DataChunk &args, ExpressionState &, Vector &result) {
+	for (idx_t i = 0; i < args.size(); i++) {
+		auto v = args.data[0].GetValue(i);
+		auto k = args.data[1].GetValue(i);
+		if (v.IsNull() || k.IsNull() || v.GetValue<int32_t>() == k.GetValue<int32_t>()) {
+			result.SetValue(i, Value(LogicalType::INTEGER));
+		} else {
+			result.SetValue(i, v);
+		}
+	}
+}
+
+TEST_CASE("MonotonePreimageRule leaves non-total multi-arg monotone functions intact", "[api][monotone_preimage]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET explain_output = 'OPTIMIZED_ONLY'"));
+
+	ScalarFunction hole("hole", {LogicalType::INTEGER, LogicalType::INTEGER}, LogicalType::INTEGER, HoleIntWithArg);
+	hole.SetArgProperties(0, ArgProperties().NonDecreasing());
+	CreateScalarFunctionInfo info(std::move(hole));
+	con.context->RunFunctionInTransaction(
+	    [&] { Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info); });
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (-5), (41), (42), (43)"));
+
+	auto explain = con.Query("EXPLAIN SELECT count(*) FROM t WHERE hole(i, 42) >= 0");
+	REQUIRE_NO_FAIL(*explain);
+	REQUIRE(explain->Collection().GetValue(1, 0).ToString().find("hole") != string::npos);
+
+	auto res = con.Query("SELECT count(*) FROM t WHERE hole(i, 42) >= 0");
+	REQUIRE_NO_FAIL(*res);
+	REQUIRE(res->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
+}
