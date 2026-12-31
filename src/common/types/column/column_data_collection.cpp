@@ -646,44 +646,49 @@ bool ColumnDataCopyCompressedStrings(ColumnDataMetaData &meta_data, const Vector
 		}
 	} else {
 		D_ASSERT(source.GetVectorType() == VectorType::DICTIONARY_VECTOR);
-		const auto dictionary_size = DictionaryVector::DictionarySize(source);
-		const auto &dictionary_vector = DictionaryVector::Child(source);
-		const auto dictionary_strings = FlatVector::GetData<string_t>(dictionary_vector);
-		const auto &dictionary_validity = FlatVector::Validity(dictionary_vector);
-
-		// Copy over dictionary, computing offsets as we go
-		idx_t current_string_offset = 0;
-		idx_t string_offsets[STANDARD_VECTOR_SIZE];
-		const auto dictionary_size_idx = dictionary_size.GetIndex();
-		for (idx_t i = 0; i < dictionary_size_idx; i++) {
-			const auto &dictionary_string = dictionary_strings[i];
-			if (dictionary_validity.RowIsValid(i) && !dictionary_string.IsInlined()) {
-				string_offsets[i] = current_string_offset;
-				memcpy(base_heap_ptr + current_string_offset, dictionary_string.GetPointer(),
-				       dictionary_string.GetSize());
-				current_string_offset += dictionary_string.GetSize();
-			}
-		}
-
-		// Now copy over the string vector, pointing to the new dictionary
-		const auto source_entries = UnifiedVectorFormat::GetData<string_t>(source_data);
-		for (idx_t i = 0; i < vector_remaining; i++) {
-			const auto source_idx = UnsafeNumericCast<idx_t>((*source_data.sel)[offset + i]);
-			const auto target_idx = current_segment.count + i;
-			if (!source_data.validity.RowIsValid(source_idx)) {
-				target_validity.SetInvalid(target_idx);
+		// The size check above limits the dictionary to less than half a vector.
+		constexpr idx_t MAX_DICTIONARY_SIZE = (STANDARD_VECTOR_SIZE + 1) / 2;
+		string_t dictionary[MAX_DICTIONARY_SIZE];
+		auto heap_ptr = char_ptr_cast(base_heap_ptr);
+		const auto dictionary_size = DictionaryVector::DictionarySize(source).GetIndex();
+		D_ASSERT(dictionary_size <= MAX_DICTIONARY_SIZE);
+		const auto strings = UnifiedVectorFormat::GetData<string_t>(source_data);
+		for (idx_t i = 0; i < dictionary_size; i++) {
+			if (!source_data.validity.RowIsValid(i)) {
 				continue;
 			}
-			const auto &source_entry = source_entries[source_idx];
-			auto &target_entry = target_entries[target_idx];
-			target_entry = source_entry;
-			if (!source_entry.IsInlined()) {
-				target_entry.SetPointer(char_ptr_cast(base_heap_ptr + string_offsets[source_idx]));
+			const auto &str = strings[i];
+			dictionary[i] = str;
+			if (!str.IsInlined()) {
+				memcpy(heap_ptr, str.GetPointer(), str.GetSize());
+				dictionary[i].SetPointer(heap_ptr);
+				heap_ptr += str.GetSize();
 #ifdef D_ASSERT_IS_ENABLED
 				if (source.GetType() == LogicalType::VARCHAR) {
-					target_entry.Verify();
+					dictionary[i].Verify();
 				}
 #endif
+			}
+		}
+		D_ASSERT(heap_ptr == char_ptr_cast(base_heap_ptr) + heap_size);
+
+		// An identity selection cannot reference a dictionary smaller than the append.
+		D_ASSERT(source_data.sel->IsSet());
+		const auto indices = source_data.sel->data() + offset;
+		const auto target_offset = current_segment.count;
+		const auto count = vector_remaining;
+		if (source_data.validity.CannotHaveNull()) {
+			for (idx_t i = 0; i < count; i++) {
+				target_entries[target_offset + i] = dictionary[indices[i]];
+			}
+		} else {
+			for (idx_t i = 0; i < count; i++) {
+				const auto idx = indices[i];
+				if (source_data.validity.RowIsValidUnsafe(idx)) {
+					target_entries[target_offset + i] = dictionary[idx];
+				} else {
+					target_validity.SetInvalid(target_offset + i);
+				}
 			}
 		}
 	}

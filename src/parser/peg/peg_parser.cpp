@@ -157,10 +157,9 @@ private:
 	}
 };
 
-static PEGExpression BuildExpression(vector<PEGToken> &tokens) {
+static PEGExpression BuildExpression(const vector<PEGToken> &tokens) {
 	PEGExpressionParser parser(tokens);
 	return parser.Parse();
-	tokens.clear();
 }
 
 } // namespace

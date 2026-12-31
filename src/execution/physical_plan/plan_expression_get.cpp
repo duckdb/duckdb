@@ -1,4 +1,5 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/execution/operator/scan/physical_expression_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -37,12 +38,13 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExpressionGet &op) {
 
 	ColumnDataAppendState append_state;
 	cast_chunk_scan.collection->InitializeAppend(append_state);
+	ExpressionExecutor executor(context);
 	for (idx_t expression_idx = 0; expression_idx < expr_count; expression_idx++) {
 		if (chunk.size() == chunk_capacity) {
 			cast_chunk_scan.collection->Append(append_state, chunk);
 			chunk.Reset();
 		}
-		cast_expr_scan.EvaluateExpression(context, expression_idx, nullptr, chunk, temp_chunk);
+		cast_expr_scan.EvaluateExpression(executor, expression_idx, nullptr, chunk, temp_chunk);
 	}
 	if (chunk.size() > 0) {
 		cast_chunk_scan.collection->Append(append_state, chunk);
