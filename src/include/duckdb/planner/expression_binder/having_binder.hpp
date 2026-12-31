@@ -23,7 +23,6 @@ public:
 	unique_ptr<ColumnQualifier> CreateColumnQualifier() override;
 
 protected:
-	BindResult BindLambdaReference(const LambdaRefExpression &expr, idx_t depth);
 	BindResult BindWindowExpression(const WindowExpression &expr, idx_t depth) override;
 	BindResult BindColumnRef(const ParsedExpression &expr, idx_t depth, bool root_expression) override;
 

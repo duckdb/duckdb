@@ -76,6 +76,14 @@ ExpressionExecutor::ExpressionExecutor(DatabaseInstance &db, const vector<unique
 	}
 }
 
+ExpressionExecutor::ExpressionExecutor(ClientContext &context, const BoundLambdaExpression &lambda)
+    : ExpressionExecutor(context.GetContext(), lambda) {
+}
+
+ExpressionExecutor::ExpressionExecutor(DatabaseInstance &db, const BoundLambdaExpression &lambda)
+    : ExpressionExecutor(db.GetContext(), lambda) {
+}
+
 Context &ExpressionExecutor::GetContext() {
 	return context;
 }

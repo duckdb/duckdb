@@ -188,7 +188,11 @@ public:
 public:
 	//! Binds a reference to a lambda parameter in the body of the innermost lambda. Its own parameter is referenced
 	//! directly. The parameter of an enclosing lambda is captured, by this lambda and by every lambda between them.
-	static BindResult Bind(vector<LambdaBinding> &lambda_bindings, const LambdaRefExpression &lambda_ref);
+	static BindResult BindReference(vector<LambdaBinding> &lambda_bindings, const LambdaRefExpression &lambda_ref);
+	//! Makes the lambdas from first_lambda_idx on capture a reference that the body of the lambda before them reads.
+	//! Returns the reference with which the body of the innermost lambda reads it.
+	static unique_ptr<Expression> CaptureReference(vector<LambdaBinding> &lambda_bindings, idx_t first_lambda_idx,
+	                                               unique_ptr<Expression> reference);
 };
 
 //! CANNOT_BE_REFERENCED_RECURSIVE is the binding of a recursive CTE outside its recursive term

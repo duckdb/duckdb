@@ -13,11 +13,6 @@ AlterBinder::AlterBinder(Binder &binder, ClientContext &context, TableCatalogEnt
 	this->target_type = std::move(target_type);
 }
 
-BindResult AlterBinder::BindLambdaReference(const LambdaRefExpression &expr, idx_t depth) {
-	D_ASSERT(lambda_bindings && expr.LambdaIndex() < lambda_bindings->size());
-	return LambdaBinding::Bind(*lambda_bindings, expr);
-}
-
 BindResult AlterBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::WINDOW:
@@ -45,7 +40,7 @@ BindResult AlterBinder::BindColumnReference(const ColumnRefExpression &col_ref, 
 	// Try binding as a lambda parameter.
 	auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
 	if (lambda_ref) {
-		return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>(), depth);
+		return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>());
 	}
 
 	if (lambda_bindings && !lambda_bindings->empty()) {

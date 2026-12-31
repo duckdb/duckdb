@@ -61,13 +61,18 @@ void ExpressionBinder::QualifyColumnNames(ExpressionBinder &expression_binder, u
 	qualifier.QualifyColumnNames(expr, lambda_params);
 }
 
+BindResult ExpressionBinder::BindLambdaReference(const LambdaRefExpression &lambda_ref) {
+	D_ASSERT(lambda_bindings && lambda_ref.LambdaIndex() < lambda_bindings->size());
+	return LambdaBinding::BindReference(*lambda_bindings, lambda_ref);
+}
+
 BindResult ExpressionBinder::BindExpression(const LambdaRefExpression &lambda_ref, idx_t depth) {
 	D_ASSERT(lambda_bindings && lambda_ref.LambdaIndex() < lambda_bindings->size());
 	if (lambda_ref.LambdaIndex() < inaccessible_lambda_binding_count) {
 		throw BinderException(lambda_ref, "%s functions cannot reference lambda parameters",
 		                      lambda_bindings_inaccessible_in_window ? "window" : "aggregate");
 	}
-	return LambdaBinding::Bind(*lambda_bindings, lambda_ref);
+	return BindLambdaReference(lambda_ref);
 }
 
 unique_ptr<ParsedExpression> ExpressionBinder::QualifyColumnName(const ColumnRefExpression &col_ref, ErrorData &error) {

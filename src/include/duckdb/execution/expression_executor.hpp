@@ -40,8 +40,13 @@ public:
 	DUCKDB_API ExpressionExecutor(DatabaseInstance &db, const vector<unique_ptr<Expression>> &expressions);
 	//! Creates the executor of the body of a lambda, for the function that the lambda is passed to. The chunk that it
 	//! executes on is the input chunk of the body, which holds the parameters in reverse order, followed by the
-	//! captures
+	//! captures.
+	//! An executor that is created from a BoundLambdaExpression executes the body of that lambda, whichever context
+	//! it is created with. A lambda that is passed as a const Expression &, or added with AddExpression, is executed
+	//! like any other expression: as the lambda itself, which yields its captures
 	DUCKDB_API ExpressionExecutor(Context &context, const BoundLambdaExpression &lambda);
+	DUCKDB_API ExpressionExecutor(ClientContext &context, const BoundLambdaExpression &lambda);
+	DUCKDB_API ExpressionExecutor(DatabaseInstance &db, const BoundLambdaExpression &lambda);
 	ExpressionExecutor(ExpressionExecutor &&) = delete;
 
 	//! The expressions of the executor

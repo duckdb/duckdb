@@ -26,7 +26,6 @@ public:
 	    IdentifierConversionPolicy identifier_conversion_policy = IdentifierConversionPolicy::FOLLOW_SETTING);
 
 protected:
-	BindResult BindLambdaReference(const LambdaRefExpression &expr, idx_t depth);
 	BindResult BindColumnReference(const ParsedExpression &expr, idx_t depth, bool root_expression);
 	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override;
 

@@ -21,7 +21,6 @@ public:
 	            LogicalType target_type);
 
 protected:
-	BindResult BindLambdaReference(const LambdaRefExpression &expr, idx_t depth);
 	BindResult BindColumnReference(const ColumnRefExpression &expr, idx_t depth);
 	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override;
 

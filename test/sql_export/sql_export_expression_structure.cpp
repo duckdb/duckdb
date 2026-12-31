@@ -22,6 +22,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_default_expression.hpp"
 #include "duckdb/planner/expression/bound_expanded_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression/bound_lambdaref_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -391,6 +392,39 @@ TEST_CASE("Bound expression SQL export rejects deferred expression kinds",
 	BoundExpandedExpression expanded(std::move(expanded_children));
 	RequireIssue(BoundExpressionSQLExporter::Export(expanded, context),
 	             LogicalPlanVerificationIssueCode::INTERNAL_INVARIANT, path);
+}
+
+TEST_CASE("Bound expression SQL export resolves lambda references within their lambda",
+          "[sql_export][bound_expression_sql_export]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto plan = BindExportQuery(connection, "SELECT invoke(lambda x: x, 5)");
+	auto invoke = FindExpression(*plan, [](const Expression &candidate) {
+		return candidate.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION;
+	});
+	REQUIRE(invoke);
+	// the lambda has one parameter, and gets one capture here
+	auto export_body = [&](LambdaRefKind kind, idx_t index) {
+		auto copy = invoke->Copy();
+		auto &lambda = copy->Cast<BoundFunctionExpression>().GetChildrenMutable()[0]->Cast<BoundLambdaExpression>();
+		lambda.CapturesMutable().push_back(Constant(Value::INTEGER(7)));
+		lambda.LambdaExprMutable() = make_uniq<BoundLambdaRefExpression>(LogicalType::INTEGER, kind, index);
+		return copy;
+	};
+	BoundExpressionSQLExportContext context;
+	RequireRoundTrip(connection, *export_body(LambdaRefKind::PARAMETER, 0), context, "", "5");
+	RequireRoundTrip(connection, *export_body(LambdaRefKind::CAPTURE, 0), context, "", "7");
+
+	// the body is the child of the lambda, which is the first child of the function
+	LogicalPlanVerificationPath path;
+	path.root = LogicalPlanVerificationPathRoot::STANDALONE_EXPRESSION;
+	auto body_path = SQLExportHelpers::ChildPath(SQLExportHelpers::ChildPath(path, 0), 0);
+	RequireIssue(BoundExpressionSQLExporter::Export(*export_body(LambdaRefKind::PARAMETER, 1), context),
+	             LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPRESSION, body_path);
+	RequireIssue(BoundExpressionSQLExporter::Export(*export_body(LambdaRefKind::CAPTURE, 1), context),
+	             LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPRESSION, body_path);
+	connection.Rollback();
 }
 
 TEST_CASE("Bound expression SQL export owns outputs and propagates resolver exceptions",

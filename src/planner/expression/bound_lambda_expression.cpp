@@ -21,6 +21,16 @@ LogicalType BoundLambdaExpression::GetCaptureType() const {
 	return LogicalType::TUPLE(std::move(capture_types));
 }
 
+idx_t BoundLambdaExpression::AddCapture(vector<unique_ptr<Expression>> &captures, unique_ptr<Expression> capture) {
+	for (idx_t capture_idx = 0; capture_idx < captures.size(); capture_idx++) {
+		if (Expression::Equals(*captures[capture_idx], *capture)) {
+			return capture_idx;
+		}
+	}
+	captures.push_back(std::move(capture));
+	return captures.size() - 1;
+}
+
 string BoundLambdaExpression::ToString() const {
 	if (parameter_names.empty()) {
 		// we do not know the parameter names, e.g. for an internally synthesized lambda

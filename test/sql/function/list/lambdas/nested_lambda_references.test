@@ -186,6 +186,85 @@ SELECT list_transform(l, lambda x: (SELECT list_transform([1], lambda y: y + x))
 ----
 subqueries in lambda expressions are not supported
 
+# the lambda of a subquery captures a parameter of the outer query through the lambdas around the subquery
+statement error
+SELECT list_transform([1], lambda a: list_transform([2], lambda b: (SELECT list_transform([3], lambda c: c + a))));
+----
+subqueries in lambda expressions are not supported
+
+statement error
+SELECT list_transform([1], lambda a: list_transform([2], lambda b: list_transform([3], lambda c: (SELECT list_transform([4], lambda d: list_transform([5], lambda e: a + b + c + d + e))))));
+----
+subqueries in lambda expressions are not supported
+
+# typeof only binds its argument, so that the subquery is not part of the body
+query I
+SELECT list_transform([1], lambda a: typeof((SELECT a)));
+----
+[INTEGER]
+
+query I
+SELECT list_transform(['text'], lambda a: typeof((SELECT list_transform([1.5], lambda b: a))));
+----
+['VARCHAR[]']
+
+query I
+SELECT list_transform(['text'], lambda a: typeof((SELECT list_transform([1.5], lambda b: list_transform([3], lambda c: a)))));
+----
+['VARCHAR[][]']
+
+query II
+SELECT list_transform(['text'], lambda a: list_transform([1.5], lambda b: typeof((SELECT list_transform([3], lambda c: a))))),
+       list_transform(['text'], lambda a: list_transform([1.5], lambda b: typeof((SELECT list_transform([3], lambda c: b)))));
+----
+[['VARCHAR[]']]	[['DECIMAL(2,1)[]']]
+
+# three lambdas around the subquery and two in it, with index parameters
+query I
+SELECT list_transform(['text'], lambda a, ai: list_transform([1.5], lambda b: list_transform([DATE '2020-01-01'], lambda e: typeof((SELECT list_transform([3::TINYINT], lambda c: list_transform([true], lambda d, di: {'b': b, 'd': d, 'a': a, 'e': e, 'c': c, 'ai': ai, 'di': di, 'b2': b})))))));
+----
+[[['STRUCT(b DECIMAL(2,1), d BOOLEAN, a VARCHAR, e DATE, c TINYINT, ai BIGINT, di BIGINT, b2 DECIMAL(2,1))[][]']]]
+
+# a subquery in a subquery, and lambdas between the two
+query II
+SELECT list_transform(['text'], lambda a: list_transform([1.5], lambda b: typeof((SELECT (SELECT list_transform([3], lambda c: {'a': a, 'b': b})))))),
+       list_transform(['text'], lambda a: list_transform([1.5], lambda b: typeof((SELECT list_transform([3], lambda c: typeof((SELECT list_transform([true], lambda d: {'a': a, 'b': b, 'c': c, 'd': d}))))))));
+----
+[['STRUCT(a VARCHAR, b DECIMAL(2,1))[]']]	[['VARCHAR[]']]
+
+# the parameters are used in a function, next to the columns of both queries
+query II
+SELECT i, list_transform(l, lambda a: list_transform(['x'], lambda b: typeof((SELECT list_filter([r], lambda c: c > a + i) || list_transform([4.5], lambda d: len(b) + d + r) FROM range(2) t2(r) LIMIT 1)))) FROM t WHERE i = 2;
+----
+2	[['DECIMAL(22,1)[]'], ['DECIMAL(22,1)[]']]
+
+# an aggregate or a window function of the subquery in the body of its lambda is evaluated outside of that lambda
+query II
+SELECT list_transform(['x'], lambda a: list_transform([1.5], lambda b: typeof((SELECT list_transform([2], lambda c: {'s': string_agg(a || r::VARCHAR, ','), 'm': max(len(list_transform([r], lambda d: {'d': d, 'a': a, 'b': b}))), 'c': c, 'b': b}) FROM range(3) t2(r))))),
+       list_transform(['x'], lambda a: list_transform([1.5], lambda b: typeof((SELECT list_transform([2], lambda c: {'w': first_value(a || r::VARCHAR) OVER (ORDER BY b + r), 'c': c, 'a': a}) FROM range(3) t2(r) LIMIT 1))));
+----
+[['STRUCT(s VARCHAR, m BIGINT, c INTEGER, b DECIMAL(2,1))[]']]	[['STRUCT(w VARCHAR, c INTEGER, a VARCHAR)[]']]
+
+statement error
+SELECT list_transform([1], lambda a: typeof((SELECT list_transform([2], lambda b: sum(b + r)) FROM range(3) t2(r))));
+----
+aggregate functions cannot reference lambda parameters
+
+# the arguments of a macro with typed parameters are bound with the lambdas of the macro call
+statement ok
+CREATE MACRO typed_macro(x VARCHAR, y DOUBLE) AS {'x': x, 'y': y};
+
+query II
+SELECT list_transform(['t'], lambda a: list_transform([2.5], lambda b: typeof((SELECT list_transform([3], lambda c: typed_macro(a, b + c)))))),
+       list_transform(['t'], lambda a: list_transform([2.5], lambda b: typeof(typed_macro((SELECT list_transform([3], lambda c: a || c::VARCHAR)[1]), b))));
+----
+[['STRUCT(x VARCHAR, y DOUBLE)[]']]	[['STRUCT(x VARCHAR, y DOUBLE)']]
+
+statement error
+SELECT list_transform(['t'], lambda a: list_transform([2.5], lambda b: (SELECT list_transform([3], lambda c: typed_macro(a, b + c)))));
+----
+subqueries in lambda expressions are not supported
+
 # the arguments of a macro with nested lambdas are parameters of an enclosing lambda
 statement ok
 CREATE MACRO nested_macro(a, b) AS list_transform(a, lambda p: list_transform([b], lambda q: p + q + b + p));

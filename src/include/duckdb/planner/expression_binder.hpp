@@ -217,6 +217,9 @@ public:
 	//! Bind the expression in the scope at the given depth, so that the semantics of that scope apply,
 	//! and register the correlated columns of the result on this binder
 	BindResult DispatchToScope(idx_t scope, const ParsedExpression &expr, idx_t base_depth);
+	//! Makes the lambdas around an expression that was bound in the enclosing scope at the given depth capture the
+	//! lambda parameters of that scope that the expression refers to
+	void CaptureLambdaParametersOfScope(idx_t scope, unique_ptr<Expression> &expr);
 
 	//! Bind a column that does not resolve in this scope against the innermost enclosing scope that does.
 	//! A scope that resolves the name but cannot bind it is passed over, and the search continues outward.
@@ -290,6 +293,8 @@ protected:
 	BindResult BindExpression(const CastExpression &expr, idx_t depth);
 	BindResult BindExpression(const ColumnRefExpression &expr, idx_t depth, bool root_expression);
 	BindResult BindExpression(const LambdaRefExpression &expr, idx_t depth);
+	//! Binds a reference to a lambda parameter without checking that the parameter is accessible
+	BindResult BindLambdaReference(const LambdaRefExpression &expr);
 	BindResult BindExpression(const ComparisonExpression &expr, idx_t depth);
 	BindResult BindExpression(const ConjunctionExpression &expr, idx_t depth);
 	BindResult BindExpression(const ConstantExpression &expr, idx_t depth);
