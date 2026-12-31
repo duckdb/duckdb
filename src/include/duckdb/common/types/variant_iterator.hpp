@@ -273,10 +273,9 @@ public:
 	//! payload follows the (width, scale) prefix, so T must match the physical type implied by the width.
 	template <class T>
 	T GetData() const {
-		if (GetVariantType() == VariantLogicalType::DECIMAL) {
-			return Load<T>(GetDecimal().value_ptr);
-		}
-		return Load<T>(GetDataPointer());
+		auto payload = GetVariantType() == VariantLogicalType::DECIMAL ? GetDecimal().value_ptr : GetDataPointer();
+		VerifyPayload(payload, sizeof(T));
+		return Load<T>(payload);
 	}
 	//! Returns the (variable-length) string payload of a VARCHAR/BLOB/BIGNUM/GEOMETRY/BITSTRING value
 	string_t GetString() const;
@@ -302,6 +301,8 @@ public:
 private:
 	//! The storage-level type of the value the cursor points at
 	VariantLogicalType GetVariantType() const;
+	//! Throws if a payload of the given size does not fit in the blob of an unshredded value
+	void VerifyPayload(const_data_ptr_t payload, idx_t size) const;
 
 	//! Resolve the shredded node (a "STRUCT(typed_value, [untyped_value_index])" wrapper, or a
 	//! flattened primitive) at the given index into a concrete cursor

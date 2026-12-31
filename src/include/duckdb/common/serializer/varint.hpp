@@ -5,11 +5,15 @@
 
 namespace duckdb {
 
+//! Decodes a varint and moves the pointer behind it, reads at most up to the end
 template <class T>
-T VarintDecode(const_data_ptr_t &ptr) {
+T VarintDecode(const_data_ptr_t &ptr, const const_data_ptr_t end) {
 	T result = 0;
 	uint8_t shift = 0;
 	while (true) {
+		if (ptr >= end) {
+			throw std::runtime_error("Varint-decoding reached the end of the data");
+		}
 		uint8_t byte;
 		byte = *(ptr++);
 		result |= T(byte & 127) << shift;
