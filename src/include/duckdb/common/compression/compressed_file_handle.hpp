@@ -40,6 +40,7 @@ public:
 	bool OnDiskFile(FileHandle &handle) override;
 	bool CanSeek() override;
 	void AbortFileWrite(FileHandle &handle) override;
+	void FileSync(FileHandle &handle) override;
 
 	std::string GetName() const override {
 		return "CompressedStreamFileSystem";
@@ -66,6 +67,8 @@ public:
 	void WriteData(const_data_ptr_t buffer, idx_t nr_bytes);
 	//! Restart reading at the start of the file
 	void ResetRead();
+	//! Write the data written so far as complete frames and sync the underlying file
+	void SyncData();
 	void AbortCompressedWrite();
 	//! Whether the file is opened for writing
 	bool IsWriting() const {

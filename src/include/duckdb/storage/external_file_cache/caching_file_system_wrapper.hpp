@@ -82,6 +82,7 @@ public:
 	DUCKDB_API void RemoveDirectory(Context &context, const string &directory) override;
 	DUCKDB_API bool RemoveDirectoryExtended(Context &context, const string &directory,
 	                                        const RemoveDirectoryOptions &options) override;
+	DUCKDB_API void SyncDirectory(Context &context, const string &directory) override;
 
 	DUCKDB_API bool ListFiles(Context &context, const string &directory,
 	                          const std::function<void(const string &, bool)> &callback) override;

@@ -1,0 +1,47 @@
+# name: test/sql/copy/copy_to_fsync_debugfs.test
+# description: COPY TO with FSYNC through a file system that forwards to the local file system
+# group: [copy]
+
+# debugfs:// paths are served by the debug_fs extension, which only some drivers link
+require debug_fs
+
+require notwindows
+
+require skip_reload
+
+# enable_external_access = false disables extension loading
+require no_extension_autoloading "EXPECTED: Test disable loading of extensions"
+
+# the FileSystem log does not survive the restarts of the forced storage configs
+require noforcestorage
+
+statement ok
+CALL enable_logging('FileSystem')
+
+statement ok
+COPY (SELECT 43 AS i) TO 'debugfs://{TEST_DIR}/fsync_debugfs.csv' (FSYNC)
+
+# the local file system underneath syncs the file and its directory
+query I
+SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM duckdb_logs_parsed('FileSystem')
+WHERE op = 'SYNC' AND (path = '{TEST_DIR}' OR path LIKE '{TEST_DIR}/%fsync_%') ORDER BY ALL
+----
+TEST_DIR
+TEST_DIR/fsync_debugfs.csv
+
+query I
+SELECT i FROM 'debugfs://{TEST_DIR}/fsync_debugfs.csv'
+----
+43
+
+statement ok
+SET allowed_paths = ['debugfs://fsync_debugfs_root.csv']
+
+statement ok
+SET enable_external_access = false
+
+# the directory of a file at the root of the scheme keeps the scheme
+statement error
+COPY (SELECT 43 AS i) TO 'debugfs://fsync_debugfs_root.csv' (USE_TMP_FILE false, FSYNC)
+----
+Cannot access directory "debugfs://"

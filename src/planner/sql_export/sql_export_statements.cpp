@@ -173,6 +173,9 @@ LogicalPlanSQLExportResult SQLExportStatementHelpers::ExportCopyToNode(LogicalCo
 	if (!op.write_empty_file) {
 		set_option("write_empty_file", Value::BOOLEAN(false));
 	}
+	if (op.fsync) {
+		set_option("fsync", Value::BOOLEAN(true));
+	}
 	if (!op.order_columns.empty()) {
 		vector<Value> order_values;
 		for (auto &order : op.order_columns) {

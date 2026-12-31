@@ -1,0 +1,49 @@
+# name: test/sql/export/export_fsync.test
+# description: EXPORT DATABASE refuses FSYNC, as it syncs neither its scripts nor its directory
+# group: [export]
+
+require parquet
+
+require json
+
+statement ok
+ATTACH ':memory:' AS export_fsync_db
+
+statement ok
+CREATE TABLE export_fsync_db.tbl AS SELECT range AS i FROM range(5)
+
+foreach format csv parquet json
+
+statement error
+EXPORT DATABASE export_fsync_db TO '{TEST_DIR}/export_fsync_{format}' (FORMAT {format}, FSYNC)
+----
+FSYNC is not supported for EXPORT DATABASE
+
+# whatever its value, so that no load.sql holds an option IMPORT DATABASE refuses
+statement error
+EXPORT DATABASE export_fsync_db TO '{TEST_DIR}/export_fsync_{format}' (FORMAT {format}, FSYNC false)
+----
+FSYNC is not supported for EXPORT DATABASE
+
+# the refused export wrote nothing
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/export_fsync_{format}/*')
+----
+0
+
+# without the option the export works and can be imported
+statement ok
+EXPORT DATABASE export_fsync_db TO '{TEST_DIR}/export_fsync_{format}' (FORMAT {format})
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_fsync_{format}'
+
+query I
+SELECT count(*) FROM tbl
+----
+5
+
+statement ok
+DROP TABLE tbl
+
+endloop

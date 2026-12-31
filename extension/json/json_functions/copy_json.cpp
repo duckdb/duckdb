@@ -194,10 +194,10 @@ static void BindJSONCopyToJSONFunction(Binder &binder, BoundStatement &bound, co
 
 static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt, const JSONCopyToFormat format) {
 	static constexpr const char *const SUPPORTED_BASE_OPTIONS_ENTRIES[] = {
-	    "compression",      "encoding",          "use_tmp_file",       "overwrite_or_ignore", "overwrite",
-	    "append",           "filename_pattern",  "file_extension",     "per_thread_output",   "file_size_bytes",
-	    "partition_by",     "return_files",      "preserve_order",     "return_stats",        "write_partition_columns",
-	    "write_empty_file", "hive_file_pattern", "return_column_types"};
+	    "compression",  "encoding",         "use_tmp_file",      "overwrite_or_ignore", "overwrite",
+	    "append",       "filename_pattern", "file_extension",    "per_thread_output",   "file_size_bytes",
+	    "partition_by", "return_files",     "preserve_order",    "return_stats",        "write_partition_columns",
+	    "fsync",        "write_empty_file", "hive_file_pattern", "return_column_types"};
 	const StaticStringSet SUPPORTED_BASE_OPTIONS(SUPPORTED_BASE_OPTIONS_ENTRIES);
 
 	auto &copy_info = *stmt.info;
@@ -395,6 +395,8 @@ CopyFunction JSONFunctions::GetGeoJSONCopyFunction() {
 	function.extension = "geojson";
 
 	function.plan = CopyToGeoJSONPlan;
+	// the CSV writer the plan uses syncs the file
+	function.supports_fsync = true;
 
 	SetJSONCopyFromFunction(function, "read_json");
 
@@ -406,6 +408,8 @@ CopyFunction JSONFunctions::GetJSONCopyFunction() {
 	function.extension = "json";
 
 	function.plan = CopyToJSONPlan;
+	// the CSV writer the plan uses syncs the file
+	function.supports_fsync = true;
 	SetJSONCopyFromFunction(function, "read_json");
 
 	return function;

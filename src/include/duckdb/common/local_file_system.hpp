@@ -75,6 +75,8 @@ public:
 	void RemoveFile(Context &context, const string &filename) override;
 	//! Sync a file handle to disk
 	void FileSync(FileHandle &handle) override;
+	//! Open a directory and sync it to disk, where a failed sync is an IO error
+	void SyncDirectory(Context &context, const string &directory) override;
 	//! Close and remove an incomplete output file
 	void AbortFileWrite(FileHandle &handle) override;
 
