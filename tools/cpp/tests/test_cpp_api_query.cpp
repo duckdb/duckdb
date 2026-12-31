@@ -281,6 +281,36 @@ TEST_CASE("Stable C++API: QueryResult result and statement types", "[cpp_api][qu
 	auto view = chunk.GetVector(0).GetView();
 	REQUIRE(view.Data<int64_t>()[view.SelAt(0)] == 2);
 }
+TEST_CASE("Stable C++API: QueryResult::IsReadOnly tells a reader whether it may stop early",
+          "[cpp_api][query_result]") {
+	using namespace duckdb::cxx;
+
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	conn.Execute("CREATE TABLE ro(i INTEGER)").Drain();
+
+	auto read_only = [&](const char *sql) {
+		auto result = conn.Execute(sql);
+		auto answer = result.IsReadOnly();
+		result.Drain();
+		return answer;
+	};
+	REQUIRE(read_only("SELECT * FROM ro"));
+	REQUIRE_FALSE(read_only("INSERT INTO ro VALUES (1)"));
+	REQUIRE_FALSE(read_only("INSERT INTO ro VALUES (2) RETURNING i"));
+
+	// a SELECT that writes: it returns rows and reports SELECT, and is not read-only
+	auto writing = conn.Execute("WITH w AS (INSERT INTO ro SELECT range FROM range(10) RETURNING i) SELECT * FROM w");
+	REQUIRE(writing.GetResultType() == QueryResult::ResultType::QUERY_RESULT);
+	REQUIRE(writing.GetStatementType() == QueryResult::StatementType::SELECT);
+	REQUIRE_FALSE(writing.IsReadOnly());
+	writing.Drain();
+
+	auto verify = conn.Execute("SELECT count(*) FROM ro");
+	auto chunk = verify.FetchChunk();
+	auto view = chunk.GetVector(0).GetView();
+	REQUIRE(view.Data<int64_t>()[view.SelAt(0)] == 12);
+}
 TEST_CASE("Stable C++API: prepared statements", "[cpp_api][prepared_statement]") {
 	using namespace duckdb::cxx;
 

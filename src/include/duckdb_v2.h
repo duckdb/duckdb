@@ -20182,6 +20182,31 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_result_get_result_type(duckdb_v2_result_h
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Reports whether the statement of a result writes to no database.
+ *
+ * For a reader that may stop before the end of a result. A row-producing statement can write, e.g. a SELECT over a CTE
+ * that inserts, and its rows are streamed while it runs: destroying its result early aborts the statement and rolls its
+ * writes back (see result_destroy). Such a reader runs a statement that is not read-only to its end first, by reading
+ * every chunk or with result_drain, and only then stops.
+ *
+ * Prepare-time metadata, with the availability of result_get_result_type: for a statement that expands into a group it
+ * fails with ERROR_INPUT_METADATA_DEFERRED until stepping has bound the row-producing statement, or the group ended
+ * without one.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param result The result.
+ * @param out_read_only Receives true when the statement modifies no database, false otherwise.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_result_is_read_only(duckdb_v2_result_handle result, bool *out_read_only,
+                                                           duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Returns the SQL statement type that produced the result.
  *
  * Prepare-time metadata: available from statement_execute on. A statement that expands into a group reports its type as

@@ -599,6 +599,18 @@ DUCKDB_V2_ERROR duckdb_v2_result_get_result_type(duckdb_v2_result_handle result,
 	});
 }
 
+DUCKDB_V2_ERROR duckdb_v2_result_is_read_only(duckdb_v2_result_handle result, bool *out_read_only,
+                                              duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(result);
+	DUCKDB_CHECK_ARG(out_read_only);
+
+	return WithErrorHandler(err, [&]() {
+		auto *r = Convert(result);
+		r->RequireMetadata();
+		*out_read_only = r->properties.IsReadOnly();
+	});
+}
+
 DUCKDB_V2_ERROR duckdb_v2_result_get_statement_type(duckdb_v2_result_handle result, DUCKDB_V2_STATEMENT_TYPE *out_type,
                                                     duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(result);
