@@ -15,10 +15,12 @@
 
 namespace duckdb {
 
+class ClientContext;
+
 class FilterPullup {
 public:
-	explicit FilterPullup(bool pullup = false, bool add_column = false)
-	    : can_pullup(pullup), can_add_column(add_column) {
+	explicit FilterPullup(bool pullup = false, bool add_column = false, optional_ptr<ClientContext> context = nullptr)
+	    : can_pullup(pullup), can_add_column(add_column), context(context) {
 	}
 
 	//! Perform filter pullup
@@ -32,6 +34,8 @@ private:
 
 	// identify case the branch is a set operation (INTERSECT or EXCEPT)
 	bool can_add_column = false;
+	//! Needed to tell whether a set operation applies a collation to a column
+	optional_ptr<ClientContext> context;
 
 private:
 	// Generate logical filters pulled up

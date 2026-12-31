@@ -20,8 +20,8 @@ static void ReplaceFilterTableIndex(Expression &expr, LogicalSetOperation &setop
 //! INTERSECT returns rows of its left child, so a filter of the right child is pulled up only if it holds for the
 //! matching left rows; the other filters stay on the right child.
 unique_ptr<LogicalOperator> FilterPullup::PullupIntersect(unique_ptr<LogicalOperator> op) {
-	FilterPullup left_pullup(true, can_add_column);
-	FilterPullup right_pullup(true, can_add_column);
+	FilterPullup left_pullup(true, can_add_column, context);
+	FilterPullup right_pullup(true, can_add_column, context);
 	op->children[0] = left_pullup.Rewrite(std::move(op->children[0]));
 	op->children[1] = right_pullup.Rewrite(std::move(op->children[1]));
 
@@ -38,8 +38,8 @@ unique_ptr<LogicalOperator> FilterPullup::PullupIntersect(unique_ptr<LogicalOper
 	};
 	vector<unique_ptr<Expression>> right_filters;
 	for (auto &filter : right_pullup.filters_expr_pullup) {
-		if (FilterPushdown::CanCopyToOtherSetOperationInput(*filter, op->children[0]->types, op->children[1]->types,
-		                                                    right_column_index)) {
+		if (FilterPushdown::CanCopyToOtherSetOperationInput(context, *filter, op->children[0]->types,
+		                                                    op->children[1]->types, right_column_index)) {
 			left_pullup.filters_expr_pullup.push_back(std::move(filter));
 		} else {
 			right_filters.push_back(std::move(filter));

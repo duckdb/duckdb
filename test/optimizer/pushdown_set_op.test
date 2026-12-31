@@ -184,22 +184,51 @@ SELECT * FROM (SELECT '1' AS s INTERSECT SELECT 'x') WHERE s::INTEGER = 1;
 
 # INTERVAL: '1 month' and '30 days' are equal but not identical
 query I
-SELECT * FROM (SELECT INTERVAL 1 MONTH AS v EXCEPT SELECT INTERVAL 30 DAY) WHERE month(v) = 1;
+SELECT * FROM (SELECT INTERVAL 1 MONTH AS v EXCEPT SELECT INTERVAL 30 DAY) WHERE v::VARCHAR = '1 month';
 ----
 
 query I
-SELECT * FROM (SELECT INTERVAL 1 MONTH AS v INTERSECT SELECT INTERVAL 30 DAY) WHERE month(v) = 1;
+SELECT * FROM (SELECT INTERVAL 1 MONTH AS v INTERSECT SELECT INTERVAL 30 DAY) WHERE v::VARCHAR = '1 month';
 ----
 1 month
 
 # a filter of the right input of INTERSECT is not pulled up when it can tell equal rows apart
 query I
-SELECT * FROM (SELECT s FROM setop_r INTERSECT SELECT s FROM setop_l WHERE s::BLOB = 'a'::BLOB);
+SELECT * FROM (SELECT s FROM setop_r INTERSECT SELECT s FROM setop_l WHERE ascii(s) = 97);
 ----
 A
 
+statement ok
+CREATE TABLE setop_zero AS SELECT 0.0::DOUBLE AS v;
+
 query I
-SELECT * FROM (SELECT -0.0::DOUBLE AS v INTERSECT SELECT * FROM (SELECT 0.0::DOUBLE AS v) WHERE signbit(v) = false);
+SELECT * FROM (SELECT -0.0::DOUBLE AS v INTERSECT SELECT v FROM setop_zero WHERE signbit(v) = false);
+----
+-0.0
+
+# comparisons of FLOAT and DOUBLE columns with constants cannot tell -0.0 and 0.0 apart, so they reach both inputs
+statement ok
+CREATE TABLE setop_da AS SELECT range::DOUBLE AS v FROM range(100);
+
+statement ok
+CREATE TABLE setop_db AS SELECT range::DOUBLE AS v FROM range(100);
+
+query II
+EXPLAIN SELECT * FROM (SELECT v FROM setop_da EXCEPT SELECT v FROM setop_db) WHERE v = 3;
+----
+logical_opt	<REGEX>:.*v = 3.*v = 3.*
+
+query II
+EXPLAIN SELECT * FROM (SELECT v FROM setop_da INTERSECT SELECT v FROM setop_db) WHERE v BETWEEN 3 AND 9;
+----
+logical_opt	<REGEX>:.*v >= 3.*v >= 3.*
+
+query I
+SELECT * FROM (SELECT -0.0::DOUBLE AS v EXCEPT SELECT v FROM setop_zero) WHERE v = 0;
+----
+
+query I
+SELECT * FROM (SELECT -0.0::DOUBLE AS v INTERSECT SELECT v FROM setop_zero) WHERE v = 0;
 ----
 -0.0
 
@@ -220,14 +249,24 @@ statement ok
 INSERT INTO dr VALUES ('A');
 
 query I
-SELECT count(*) FROM (SELECT s FROM dl EXCEPT SELECT s FROM dr) WHERE s::BLOB = 'a'::BLOB;
+SELECT count(*) FROM (SELECT s FROM dl EXCEPT SELECT s FROM dr) WHERE ascii(s) = 97;
 ----
 0
 
 query I
-SELECT count(*) FROM (SELECT s FROM dl INTERSECT SELECT s FROM dr) WHERE s::BLOB = 'a'::BLOB;
+SELECT count(*) FROM (SELECT s FROM dl INTERSECT SELECT s FROM dr) WHERE ascii(s) = 97;
 ----
 1
+
+query I
+SELECT count(*) FROM (SELECT s FROM dl EXCEPT SELECT s FROM dr) q, (SELECT 97 AS k) p WHERE ascii(q.s) = p.k;
+----
+0
+
+query I
+SELECT * FROM (SELECT s FROM dr INTERSECT SELECT s FROM dl WHERE ascii(s) = 97);
+----
+A
 
 statement ok
 RESET default_collation;
