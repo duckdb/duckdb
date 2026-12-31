@@ -430,3 +430,16 @@ TEST_CASE("Arrow scan of LIST(ARRAY(dict int32)) whose first chunk has no elemen
 	REQUIRE(ScanMatches(col.schema, col.array,
 	                    "SELECT CASE WHEN r < 2048 THEN [] ELSE [[10, 20, 30]] END::INT[3][] FROM range(4096) t(r)"));
 }
+
+TEST_CASE("Arrow scan of a sliced dict int32 with an unknown null count and no bitmap padding", "[arrow]") {
+	// rows 1 to 7 of 8 entries, NULL at entries 2 and 5: the bitmap has exactly one byte
+	std::vector<uint8_t> validity {0xDB};
+	DictChild col(8, {});
+	col.buffers[0] = validity.data();
+	col.array.offset = 1;
+	col.array.length = 7;
+	col.array.null_count = -1;
+	REQUIRE(ScanMatches(col.schema, col.array,
+	                    "SELECT CASE WHEN r IN (2, 5) THEN NULL ELSE (10 * (r % 3 + 1))::INT END "
+	                    "FROM range(1, 8) t(r)"));
+}

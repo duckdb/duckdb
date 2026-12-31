@@ -63,8 +63,10 @@ static void GetValidityMask(ValidityMask &mask, ArrowArray &array, idx_t chunk_o
 			memcpy((void *)mask.GetData(), ArrowBufferData<uint8_t>(array, 0) + bit_offset / 8, n_bitmask_bytes);
 		} else {
 			//! need to re-align nullmask
-			vector<uint8_t> temp_nullmask(n_bitmask_bytes + 1);
-			memcpy(temp_nullmask.data(), ArrowBufferData<uint8_t>(array, 0) + bit_offset / 8, n_bitmask_bytes + 1);
+			vector<uint8_t> temp_nullmask(n_bitmask_bytes + 1, 0);
+			// only the bytes that hold these rows are read: the Arrow bitmap has no padding to rely on
+			auto n_source_bytes = (bit_offset % 8 + size + 8 - 1) / 8;
+			memcpy(temp_nullmask.data(), ArrowBufferData<uint8_t>(array, 0) + bit_offset / 8, n_source_bytes);
 			ShiftRight(temp_nullmask.data(), NumericCast<int>(n_bitmask_bytes + 1),
 			           NumericCast<int>(bit_offset % 8ull)); //! why this has to be a right shift is a mystery to me
 			memcpy((void *)mask.GetData(), data_ptr_cast(temp_nullmask.data()), n_bitmask_bytes);
@@ -1406,6 +1408,7 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 		//! so the buffer must be large enough and that entry must be marked invalid.
 		auto dict_length = NumericCast<idx_t>(array.dictionary->length);
 		auto base_vector = make_uniq<Vector>(vector.GetType(), dict_length + 1);
+		auto own_data = FlatVector::GetData(*base_vector);
 		ArrowToDuckDBConversion::SetValidityMask(*base_vector, *array.dictionary, chunk_offset, dict_length, 0, 0,
 		                                         has_nulls);
 		auto &dictionary_type = arrow_type.GetDictionary();
@@ -1427,13 +1430,20 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 		default:
 			throw NotImplementedException("ArrowArrayPhysicalType not recognized");
 		};
-		// Copy the dictionary into a vector that owns all its data and has room for the NULL entry: a conversion can
-		// point the vector, or one of its STRUCT and ARRAY children, at an Arrow buffer of dict_length entries.
-		auto dictionary_values = make_uniq<Vector>(vector.GetType(), dict_length + 1);
-		VectorOperations::Copy(*base_vector, *dictionary_values, dict_length, 0, 0);
+		// A conversion can point the vector, or one of its STRUCT and ARRAY children, at an Arrow buffer of dict_length
+		// entries, and the conversion function of an extension type can replace the data or the validity mask. Such a
+		// dictionary is copied into a vector that has room for the NULL entry. Others are not copied, to keep scans of
+		// large string dictionaries fast.
+		if (!own_data || base_vector->GetVectorType() != VectorType::FLAT_VECTOR ||
+		    FlatVector::GetData(*base_vector) != own_data ||
+		    FlatVector::Validity(*base_vector).Capacity() <= dict_length) {
+			auto owned_vector = make_uniq<Vector>(vector.GetType(), dict_length + 1);
+			VectorOperations::Copy(*base_vector, *owned_vector, dict_length, 0, 0);
+			base_vector = std::move(owned_vector);
+		}
 		// the children of a STRUCT or ARRAY NULL entry must be NULL too
-		FlatVector::SetNull(*dictionary_values, dict_length, true);
-		array_state.AddDictionary(std::move(dictionary_values), array.dictionary);
+		FlatVector::SetNull(*base_vector, dict_length, true);
+		array_state.AddDictionary(std::move(base_vector), array.dictionary);
 	}
 	auto offset_type = arrow_type.GetDuckType();
 	//! Get Pointer to Indices of Dictionary

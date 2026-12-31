@@ -31,7 +31,7 @@ void ArrowArrayScanState::AddDictionary(unique_ptr<Vector> dictionary_p, ArrowAr
 	D_ASSERT(arrow_dict);
 	arrow_dictionary = arrow_dict;
 	// Make sure the data referenced by the dictionary stays alive.
-	// STRUCT, LIST and ARRAY keep their child vectors in the auxiliary buffer, and their data buffer is null.
+	// STRUCT and ARRAY have no data buffer, only an auxiliary buffer that holds their child vectors.
 	auto keep_alive = dictionary->GetBuffer();
 	if (!keep_alive) {
 		keep_alive = dictionary->GetAuxiliary();
