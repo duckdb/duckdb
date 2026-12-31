@@ -32,9 +32,8 @@ private:
 public:
 	explicit JsonSerializer(yyjson_mut_doc *doc, bool skip_if_null, bool skip_if_empty, bool skip_if_default,
 	                        SerializationOptions options_p = SerializationOptions())
-	    : doc(doc), stack({yyjson_mut_obj(doc)}), stack_can_be_omitted({false}), skip_if_null(skip_if_null),
-	      skip_if_empty(skip_if_empty) {
-		options = std::move(options_p);
+	    : Serializer(std::move(options_p)), doc(doc), stack({yyjson_mut_obj(doc)}), stack_can_be_omitted({false}),
+	      skip_if_null(skip_if_null), skip_if_empty(skip_if_empty) {
 		options.serialize_enum_as_string = true;
 		options.serialize_default_values = !skip_if_default;
 	}

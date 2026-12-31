@@ -935,8 +935,8 @@ bool DBConfig::CanAccessFile(Context &context, const string &input_path, FileTyp
 	return true;
 }
 
-SerializationOptions::SerializationOptions(AttachedDatabase &db) {
-	storage_compatibility = StorageCompatibility::FromDatabase(db);
+SerializationOptions::SerializationOptions(AttachedDatabase &db)
+    : storage_compatibility(StorageCompatibility::FromDatabase(db)) {
 }
 
 void DBConfig::SetHTTPUtil(const shared_ptr<HTTPUtil> &new_http_util) {
