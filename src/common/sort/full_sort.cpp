@@ -122,19 +122,22 @@ public:
 
 FullSortLocalSinkState::FullSortLocalSinkState(ExecutionContext &context, const FullSort &full_sort)
     : full_sort(full_sort), sort_exec(context.client) {
-	vector<LogicalType> sort_types;
-	for (const auto &expr : full_sort.sort_exprs) {
-		sort_types.emplace_back(expr->GetReturnType());
-		sort_exec.AddExpression(*expr);
+	if (!full_sort.sort_exprs.empty()) {
+		vector<LogicalType> sort_types;
+		sort_types.reserve(full_sort.sort_exprs.size());
+		for (const auto &expr : full_sort.sort_exprs) {
+			sort_types.emplace_back(expr->GetReturnType());
+			sort_exec.AddExpression(*expr);
+		}
+		sort_chunk.Initialize(context.client, sort_types);
 	}
-	sort_chunk.Initialize(context.client, sort_types);
-
-	auto payload_types = full_sort.payload_types;
 
 	// OVER(ORDER BY...)
 	auto &sort = *full_sort.sort;
 	sort_local = sort.GetLocalSinkState(context);
-	payload_chunk.Initialize(context.client, payload_types);
+	if (!full_sort.sort_exprs.empty() || full_sort.force_payload) {
+		payload_chunk.InitializeEmpty(full_sort.payload_types);
+	}
 }
 
 SinkResultType FullSort::Sink(ExecutionContext &context, DataChunk &input_chunk, OperatorSinkInput &sink) const {
@@ -142,9 +145,19 @@ SinkResultType FullSort::Sink(ExecutionContext &context, DataChunk &input_chunk,
 	auto &lstate = sink.local_state.Cast<FullSortLocalSinkState>();
 	gstate.count += input_chunk.size();
 
+	//	OVER(ORDER BY...)
+	auto &sort_local = lstate.sort_local;
+	D_ASSERT(sort_local);
+	auto &hash_group = *gstate.hash_group;
+	OperatorSinkInput input {*hash_group.sort_global, *sort_local, sink.interrupt_state};
+
+	if (sort_exprs.empty() && !force_payload) {
+		D_ASSERT(input_chunk.ColumnCount() == payload_types.size());
+		return sort->Sink(context, input_chunk, input);
+	}
+
 	//	Payload prefix is the input data
 	auto &payload_chunk = lstate.payload_chunk;
-	payload_chunk.Reset();
 	for (column_t i = 0; i < input_chunk.ColumnCount(); ++i) {
 		payload_chunk.data[i].Reference(input_chunk.data[i]);
 	}
@@ -166,15 +179,11 @@ SinkResultType FullSort::Sink(ExecutionContext &context, DataChunk &input_chunk,
 		D_ASSERT(vec.GetType().id() == LogicalTypeId::BOOLEAN);
 		ConstantVector::SetNull(vec, count_t(input_chunk.size()));
 	}
+	D_ASSERT(payload_chunk.ColumnCount() ==
+	         input_chunk.ColumnCount() + sort_chunk.ColumnCount() + idx_t(force_payload));
+	payload_chunk.CheckCardinality(input_chunk.size());
 
-	//	OVER(ORDER BY...)
-	auto &sort_local = lstate.sort_local;
-	D_ASSERT(sort_local);
-	auto &hash_group = *gstate.hash_group;
-	OperatorSinkInput input {*hash_group.sort_global, *sort_local, sink.interrupt_state};
-	sort->Sink(context, payload_chunk, input);
-
-	return SinkResultType::NEED_MORE_INPUT;
+	return sort->Sink(context, payload_chunk, input);
 }
 
 SinkCombineResultType FullSort::Combine(ExecutionContext &context, OperatorSinkCombineInput &combine) const {
