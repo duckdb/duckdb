@@ -1,0 +1,43 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_text_like_rows.test
+# description: The lines of a quoted text that look like rows are no rows, also when a range starts inside the text
+# group: [rejects]
+
+statement ok
+CREATE TABLE mails(body VARCHAR, id INTEGER)
+
+statement ok
+COPY (
+	SELECT '"' || repeat('Dear team, please send us the parts below. ', 3) || chr(10) || 'This is the list:' || chr(10)
+		|| repeat('bolt,3' || chr(10), 12) || '",' || i
+	FROM range(100, 200) t(i)
+) TO '{TEST_DIR}/rejects_text_like_rows.csv' (HEADER false, QUOTE '', DELIMITER '|')
+
+# two rows have 478 bytes, so every range starts in front of the list
+foreach threads 1 2 8
+
+statement ok
+SET threads = {threads}
+
+statement ok
+COPY mails FROM '{TEST_DIR}/rejects_text_like_rows.csv' (HEADER false, STORE_REJECTS, BUFFER_SIZE 1916, MAX_LINE_SIZE 479)
+
+query IIII
+SELECT count(*), count(DISTINCT id), sum(id), count(*) FILTER (WHERE body = 'bolt') FROM mails
+----
+100	100	14950	0
+
+query I
+SELECT count(*) FROM reject_errors
+----
+0
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+statement ok
+DELETE FROM mails
+
+endloop
