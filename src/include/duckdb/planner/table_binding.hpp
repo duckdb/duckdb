@@ -12,7 +12,8 @@
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
-#include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/common/error_data.hpp"
+#include "duckdb/common/table_index.hpp"
 #include "duckdb/catalog/catalog_entry/table_column_type.hpp"
 #include "duckdb/planner/binding_alias.hpp"
 #include "duckdb/common/column_index.hpp"
@@ -21,6 +22,9 @@
 
 namespace duckdb {
 class BindContext;
+class LambdaRefExpression;
+class QueryNode;
+struct BindResult;
 class BoundQueryNode;
 class ColumnRefExpression;
 class SubqueryRef;

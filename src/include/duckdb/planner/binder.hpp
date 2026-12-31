@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/enums/join_type.hpp"
@@ -21,6 +22,7 @@
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/parser/tableref/match_recognize_ref.hpp"
 #include "duckdb/parser/query_node.hpp"
+#include "duckdb/parser/parsed_data/alter_info.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/parser/tokens.hpp"
@@ -43,6 +45,8 @@ class RE2;
 
 namespace duckdb {
 class BoundResultModifier;
+struct CatalogSearchEntry;
+struct SelectBindState;
 struct PreparedExecution;
 class PreparedStatementData;
 class Planner;
@@ -68,6 +72,7 @@ class LogicalVacuum;
 
 class ColumnList;
 class ExternalDependency;
+class CopyFunction;
 class FunctionArgument;
 class FunctionSignature;
 class TableFunction;
@@ -79,6 +84,7 @@ class ForeignKeyConstraint;
 class AtClause;
 class BoundAtClause;
 
+struct PragmaInfo;
 struct CreateInfo;
 struct CreateSchemaInfo;
 struct CreateTriggerInfo;

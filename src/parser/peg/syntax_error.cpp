@@ -1,4 +1,5 @@
 #include "duckdb/parser/peg/syntax_error.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"

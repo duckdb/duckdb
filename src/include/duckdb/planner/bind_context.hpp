@@ -18,11 +18,13 @@
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/parser/qualified_name_set.hpp"
 #include "duckdb/planner/expression.hpp"
-#include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/table_binding.hpp"
 
 namespace duckdb {
 class Binder;
+class PositionalReferenceExpression;
+class TableFunctionRef;
+struct BindResult;
 class LogicalGet;
 struct BoundStatement;
 

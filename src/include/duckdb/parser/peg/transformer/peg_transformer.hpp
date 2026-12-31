@@ -76,6 +76,9 @@ struct QualifiedName;
 struct CompiledGrammar;
 struct MatcherToken;
 struct GroupingExpressionMap;
+struct CreateViewInfo;
+class ColumnRefExpression;
+class MultiStatement;
 class Matcher;
 class TokenIterator;
 
