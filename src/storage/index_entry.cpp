@@ -242,6 +242,17 @@ static void DeleteOrAppend(BoundIndex &delta, BoundIndex &target, DataChunk &chu
 	AppendIndexEntries(target, remaining_chunk, remaining_row_ids);
 }
 
+static void RemoveFromDeletedRowsInUse(IndexDeltas &deltas, DataChunk &chunk, Vector &row_ids) {
+	auto delta = deltas.Find(IndexDeltaType::DELETED_ROWS_IN_USE);
+	if (!delta) {
+		return;
+	}
+	delta->Delete(chunk, row_ids);
+	if (delta->IsEmpty()) {
+		deltas.Remove(IndexDeltaType::DELETED_ROWS_IN_USE);
+	}
+}
+
 static void ApplyIndexRemoval(BoundIndex &index, IndexDeltas &deltas, DataChunk &chunk, Vector &row_ids,
                               const IndexRemovalType removal_type) {
 	const auto supports_delta_indexes = index.SupportsDeltaIndexes();
@@ -268,17 +279,13 @@ static void ApplyIndexRemoval(BoundIndex &index, IndexDeltas &deltas, DataChunk 
 		// Revert regular append to the main index - remove from deleted_rows_in_use if we appended there before.
 		AppendIndexEntries(index, chunk, row_ids);
 		if (supports_delta_indexes) {
-			if (auto delta = deltas.Find(IndexDeltaType::DELETED_ROWS_IN_USE)) {
-				delta->Delete(chunk, row_ids);
-			}
+			RemoveFromDeletedRowsInUse(deltas, chunk, row_ids);
 		}
 		break;
 	case IndexRemovalType::DELETED_ROWS_IN_USE:
 		// Remove from the removal index if we appended any rows.
 		if (supports_delta_indexes) {
-			if (auto delta = deltas.Find(IndexDeltaType::DELETED_ROWS_IN_USE)) {
-				delta->Delete(chunk, row_ids);
-			}
+			RemoveFromDeletedRowsInUse(deltas, chunk, row_ids);
 		}
 		break;
 	default:
@@ -328,9 +335,7 @@ static void ApplyIndexRemovalToDeltas(BoundIndex &index, IndexDeltas &deltas, Da
 		}
 		if (removal_type == IndexRemovalType::REVERT_MAIN_INDEX) {
 			// We also need to remove from "deleted_rows_in_use".
-			if (auto delta = deltas.Find(IndexDeltaType::DELETED_ROWS_IN_USE)) {
-				delta->Delete(chunk, row_ids);
-			}
+			RemoveFromDeletedRowsInUse(deltas, chunk, row_ids);
 		}
 		break;
 	}
@@ -798,6 +803,10 @@ ErrorData IndexDeltas::MergeCheckpointDeltas(BoundIndex &index) {
 
 unique_ptr<BoundIndex> IndexDeltas::Take(const IndexDeltaType type) {
 	return std::move(GetPointer(type));
+}
+
+void IndexDeltas::Remove(const IndexDeltaType type) {
+	GetPointer(type).reset();
 }
 
 void IndexDeltas::MarkWritten(const optional_idx checkpoint_id) {

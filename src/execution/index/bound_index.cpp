@@ -191,6 +191,10 @@ bool BoundIndex::SupportsDeltaIndexes() const {
 	return false;
 }
 
+bool BoundIndex::IsEmpty() const {
+	return false;
+}
+
 unique_ptr<BoundIndex> BoundIndex::CreateEmptyCopy(IndexConstraintType) const {
 	throw InternalException("BoundIndex::CreateEmptyCopy is not supported for this index type");
 }

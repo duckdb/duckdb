@@ -623,7 +623,7 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 	// rows removed for transactions that still see them, and rows added during a checkpoint
 	for (const auto delta_type : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA}) {
 		auto delta = handle.FindDelta(delta_type);
-		if (!delta) {
+		if (!delta || delta->IsEmpty()) {
 			continue;
 		}
 		if (ScanIndex(input, index_type, *delta, scan_keys, scan_row_ids, row_ids, row_limit) !=
