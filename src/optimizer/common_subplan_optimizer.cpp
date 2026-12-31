@@ -1126,43 +1126,12 @@ private:
 				continue;
 			}
 
-			D_ASSERT(operator_infos.find(subplan_info.subplans[0].op) != operator_infos.end());
-			auto &parent_op = operator_infos.find(subplan_info.subplans[0].op)->second.parent;
-			D_ASSERT(operator_infos.find(parent_op) != operator_infos.end());
-			auto &parent_signature = operator_infos.find(parent_op)->second.signature;
-			if (parent_signature) {
-				auto parent_it = subplans.find(*parent_signature);
-				if (parent_it != subplans.end()) {
-					const auto subplan_count = subplan_info.subplans.size() * signature.OperatorCount();
-					const auto parent_subplan_count = parent_it->second.subplans.size();
-					const auto parent_count = parent_subplan_count * parent_signature->OperatorCount();
-					if (parent_subplan_count != 1 && parent_count >= subplan_count &&
-					    ShouldMaterialize(parent_it->second, subplan_stats)) {
-						to_remove.push_back(signature); // Parent is better, this one is redundant
-						continue;
-					}
-				}
+			if (HasBetterAncestor(subplan_info, signature, subplan_stats)) {
+				to_remove.push_back(signature); // An ancestor is better, this one is redundant
+				continue;
 			}
 
-			// We can bail on a subplan for various reasons (some of which could potentially be fixed)
-			bool bail = false;
-
-			for (auto &subplan : subplan_info.subplans) {
-				column_binding_set_t subplan_bindings;
-				for (auto &cb : subplan.canonical_bindings) {
-					if (subplan_bindings.find(cb) != subplan_bindings.end()) {
-						bail =
-						    true; // Subplan contains duplicate column bindings, i.e., another nested duplicate subplan
-						break;
-					}
-					subplan_bindings.insert(cb);
-				}
-				if (bail) {
-					break;
-				}
-			}
-
-			if (bail || !SelectPrimarySubplan(subplan_info)) {
+			if (!SelectPrimarySubplan(subplan_info)) {
 				to_remove.push_back(signature);
 				continue;
 			}
@@ -1361,16 +1330,7 @@ private:
 				return false;
 			}
 		}
-		unordered_map<TableIndex, TableIndex> input_tables;
-		for (const auto &binding : GetExpandedColumnBindings(*op.children[0])) {
-			const auto canonical_table_index = to_canonical_table_index.at(binding.table_index);
-			auto entry = input_tables.emplace(canonical_table_index, binding.table_index);
-			if (!entry.second && entry.first->second != binding.table_index) {
-				// Expression matching must distinguish repeated occurrences of the same input.
-				return false;
-			}
-		}
-		return true;
+		return HasUniqueCanonicalInputTables(*op.children[0]);
 	}
 
 	void RegisterExpressionBindings(unique_ptr<LogicalOperator> &op) {
@@ -1538,8 +1498,81 @@ private:
 		return result;
 	}
 
+	bool HasUniqueCanonicalInputTables(LogicalOperator &op) {
+		unordered_map<TableIndex, TableIndex> table_sources;
+		for (const auto &binding : GetExpandedColumnBindings(op)) {
+			const auto canonical_table_index = GetCanonicalBinding(binding).table_index;
+			auto entry = table_sources.emplace(canonical_table_index, binding.table_index);
+			if (!entry.second && entry.first->second != binding.table_index) {
+				// Repeated occurrences of the same canonical input cannot be distinguished by canonical bindings.
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool HasUniqueCanonicalTableBindings(const Subplan &subplan) {
+		column_binding_set_t subplan_bindings;
+		for (auto &cb : subplan.canonical_bindings) {
+			if (!subplan_bindings.insert(cb).second) {
+				// Subplan contains duplicate column bindings, i.e., another nested duplicate subplan
+				return false;
+			}
+		}
+		return HasUniqueCanonicalInputTables(*subplan.op.get());
+	}
+
+	bool HasUniqueCanonicalTableBindings(const SubplanInfo &subplan_info) {
+		for (auto &subplan : subplan_info.subplans) {
+			if (!HasUniqueCanonicalTableBindings(subplan)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	//! Whether an ancestor that is extracted makes this subplan redundant
+	bool HasBetterAncestor(const SubplanInfo &subplan_info, const PlanSignature &signature,
+	                       const subplan_stats_map_t &subplan_stats) {
+		const auto subplan_count = subplan_info.subplans.size() * signature.OperatorCount();
+		bool below_rejected_parent = false;
+		reference<unique_ptr<LogicalOperator>> op = subplan_info.subplans[0].op;
+		while (true) {
+			D_ASSERT(operator_infos.find(op) != operator_infos.end());
+			auto &ancestor_op = operator_infos.find(op)->second.parent;
+			D_ASSERT(operator_infos.find(ancestor_op) != operator_infos.end());
+			auto &ancestor_signature = operator_infos.find(ancestor_op)->second.signature;
+			if (!ancestor_signature) {
+				return false;
+			}
+			auto ancestor_it = subplans.find(*ancestor_signature);
+			if (ancestor_it == subplans.end() || ancestor_it->second.subplans.size() == 1) {
+				return false;
+			}
+			auto &ancestor_info = ancestor_it->second;
+			if (!HasUniqueCanonicalTableBindings(ancestor_info)) {
+				// A rejected ancestor is not extracted, but an extractable one above it can cover this subplan
+				below_rejected_parent = true;
+				op = ancestor_op;
+				continue;
+			}
+			if (!ShouldMaterialize(ancestor_info, subplan_stats)) {
+				return false;
+			}
+			if (below_rejected_parent) {
+				// Below a rejected parent, drop only a subplan that occurs once per ancestor occurrence
+				return subplan_info.subplans.size() <= ancestor_info.subplans.size();
+			}
+			const auto ancestor_count = ancestor_info.subplans.size() * ancestor_signature->OperatorCount();
+			return ancestor_count >= subplan_count;
+		}
+	}
+
 	//! Moves a subplan that can expose every binding required by the duplicate occurrences to the front
 	bool SelectPrimarySubplan(SubplanInfo &subplan_info) {
+		if (!HasUniqueCanonicalTableBindings(subplan_info)) {
+			return false;
+		}
 		column_binding_set_t required_bindings;
 		for (auto &subplan : subplan_info.subplans) {
 			required_bindings.insert(subplan.canonical_bindings.begin(), subplan.canonical_bindings.end());

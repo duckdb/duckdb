@@ -56,6 +56,19 @@ SELECT sum(lhs.val), sum(rhs.val) FROM self_input lhs JOIN self_input rhs ON lhs
 40	80
 40	80
 
+statement ok
+SET explain_output='optimized_only';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT sum(lhs.val), sum(rhs.val) FROM self_input lhs JOIN self_input rhs ON lhs.key < rhs.key
+UNION ALL
+SELECT sum(lhs.val), sum(rhs.val) FROM self_input lhs JOIN self_input rhs ON lhs.key < rhs.key;
+----
+logical_opt	<REGEX>:.*__common_subplan_.*
+
+statement ok
+SET explain_output='physical_only';
+
 # Equal projected inputs also remain distinct occurrences.
 statement ok
 SET disabled_optimizers='projection_pullup';
@@ -74,3 +87,117 @@ JOIN (SELECT key, length(s) v FROM self_input) rhs ON lhs.key < rhs.key;
 
 statement ok
 SET disabled_optimizers='';
+
+statement ok
+CREATE TABLE self_anchor (c0 INT, c1 INT, c2 INT);
+
+statement ok
+INSERT INTO self_anchor VALUES (0, 1, 1);
+
+statement ok
+CREATE TABLE self_dup (c0 INT, c1 INT);
+
+statement ok
+INSERT INTO self_dup VALUES (0, 4), (1, 0), (0, 0);
+
+query II
+SELECT DISTINCT a1.c0, a2.c1
+FROM self_anchor d2, self_dup d0, self_anchor a0, self_dup a1, self_dup d1, self_dup a2
+WHERE d2.c0 = d0.c1 AND d2.c0 = d1.c0 AND a0.c0 = a1.c1 AND a0.c0 = a2.c0
+ORDER BY ALL;
+----
+0	0
+0	4
+1	0
+1	4
+
+statement ok
+SET explain_output='optimized_only';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT DISTINCT a1.c0, a2.c1
+FROM self_anchor d2, self_dup d0, self_anchor a0, self_dup a1, self_dup d1, self_dup a2
+WHERE d2.c0 = d0.c1 AND d2.c0 = d1.c0 AND a0.c0 = a1.c1 AND a0.c0 = a2.c0
+ORDER BY ALL;
+----
+logical_opt	<REGEX>:.*__common_subplan_.*
+
+# Do not materialize single-use child joins inside an extracted ancestor,
+# while keeping child CTE sharing when the rejected parent repeats the same child.
+statement ok
+CREATE TABLE sub_t1 (a INT, b INT);
+
+statement ok
+INSERT INTO sub_t1 SELECT i, i % 3 FROM range(10) r(i);
+
+statement ok
+CREATE TABLE sub_t2 (a INT, c INT);
+
+statement ok
+INSERT INTO sub_t2 SELECT i, i * 10 FROM range(10) r(i);
+
+statement ok
+SET explain_output='physical_only';
+
+query III
+SELECT sum(x.c), sum(y.b), count(*)
+FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) x
+JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.a < y.a
+UNION ALL
+SELECT sum(x.c), sum(y.b), count(*)
+FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) x
+JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.a < y.a;
+----
+1200	42	45
+1200	42	45
+
+statement ok
+SET explain_output='optimized_only';
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT sum(x.c), sum(y.b), count(*)
+FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) x
+JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.a < y.a
+UNION ALL
+SELECT sum(x.c), sum(y.b), count(*)
+FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) x
+JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.a < y.a;
+----
+logical_opt	<REGEX>:.*__common_subplan_1.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT sum(x.c), sum(y.b), count(*)
+FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) x
+JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.a < y.a
+UNION ALL
+SELECT sum(x.c), sum(y.b), count(*)
+FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) x
+JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.a < y.a;
+----
+logical_opt	<!REGEX>:.*__common_subplan_2.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT sum(x.c), sum(y.b), count(*)
+FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) x
+JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.b = y.b
+UNION ALL
+SELECT sum(x.c), sum(y.b), count(*)
+FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) x
+JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.b = y.b;
+----
+logical_opt	<REGEX>:.*__common_subplan_2.*
+
+query III
+SELECT sum(x.c), sum(y.b), count(*)
+FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) x
+JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.b = y.b
+UNION ALL
+SELECT sum(x.c), sum(y.b), count(*)
+FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) x
+JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.b = y.b;
+----
+1530	27	34
+1530	27	34
