@@ -194,7 +194,7 @@ idx_t RadixHTConfig::ExternalRadixBits(const bool dynamic) const {
 	if (sink.sink_worker_count < sink.number_of_threads) {
 		// Match the configured-thread accounting for partition buffers.
 		const auto minimum_reservation = sink.temporary_memory_state->GetMinimumReservation() * sink.number_of_threads;
-		reservation = MaxValue(reservation, MinValue(minimum_reservation, sink.memory_limit));
+		reservation = MaxValue(reservation, minimum_reservation);
 	}
 	// An unspillable arena cannot fund a larger partitioning working set.
 	const auto use_reservation = dynamic && (sink.spill_plan || reservation <= sink.memory_limit);

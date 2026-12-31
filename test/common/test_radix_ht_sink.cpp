@@ -279,19 +279,22 @@ TEST_CASE("Sequential sinks do not start with fewer partitions when memory is lo
 
 TEST_CASE("Sequential sinks spill to as many partitions as parallel sinks", "[radix_ht_sink]") {
 	// Narrow rows would keep the initial number of partitions with one worker and with eight.
-	child_list_t<LogicalType> fields;
-	for (idx_t i = 0; i < 20; i++) {
-		fields.emplace_back("f" + std::to_string(i), LogicalType::HUGEINT);
+	// With 40 fields, the minimum reservation for eight workers exceeds the memory limit.
+	for (const idx_t field_count : {20, 40}) {
+		child_list_t<LogicalType> fields;
+		for (idx_t i = 0; i < field_count; i++) {
+			fields.emplace_back("f" + std::to_string(i), LogicalType::HUGEINT);
+		}
+		const auto external_bits = [&](const idx_t workers) {
+			RadixSinkFixture fixture("80MB", true, LogicalType::STRUCT(fields), 8, "count(*)");
+			auto &global = fixture.Global();
+			fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, workers, false);
+			REQUIRE(global.sink_worker_count == workers);
+			global.config.SetRadixBitsToExternal();
+			return global.config.GetRadixBits();
+		};
+		REQUIRE(external_bits(1) == external_bits(8));
 	}
-	const auto external_bits = [&](const idx_t workers) {
-		RadixSinkFixture fixture("80MB", true, LogicalType::STRUCT(fields), 8, "count(*)");
-		auto &global = fixture.Global();
-		fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, workers, false);
-		REQUIRE(global.sink_worker_count == workers);
-		global.config.SetRadixBitsToExternal();
-		return global.config.GetRadixBits();
-	};
-	REQUIRE(external_bits(1) >= external_bits(8));
 }
 
 static idx_t PublishedNativeCount(RadixHTGlobalSinkState &global) {
