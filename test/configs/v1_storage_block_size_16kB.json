@@ -15,7 +15,14 @@
     {
       "reason": "Nested schemas need storage v2.0.0 or newer in the default database.",
       "paths": [
+        "test/sql/catalog/dependencies/dependency_nested_schema_same_key.test",
         "test/sql/tpch/dbgen_search_path_shorthand.test"
+      ]
+    },
+    {
+      "reason": "CREATE TRIGGER requires storage version v2.0.0 or higher.",
+      "paths": [
+        "test/sql/catalog/dependencies/builtin_type_qualified_with_catalog.test"
       ]
     },
     {
@@ -29,6 +36,7 @@
         "test/sql/types/decimal/wide_decimal_statistics.test",
         "test/sql/types/decimal/wide_decimal_unbounded_statistics.test",
         "test/sql/types/decimal/wide_decimal_bounded_statistics.test",
+        "test/sql/types/decimal/wide_decimal_bounded_statistics_huge.test_slow",
         "test/sql/types/decimal/wide_decimal_unbounded_width.test",
         "test/sql/settings/max_decimal_width.test",
         "test/sql/types/decimal/wide_decimal_to_float_rounding.test",

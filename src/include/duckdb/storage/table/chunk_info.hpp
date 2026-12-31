@@ -106,6 +106,9 @@ public:
 	static unique_ptr<ChunkVectorInfo> Read(FixedSizeAllocator &allocator, ReadStream &reader);
 
 private:
+	template <class INSERT_OP>
+	idx_t TemplatedGetInsertedSelVector(const SnapshotView &view, optional_ptr<SelectionVector> sel_vector,
+	                                    idx_t max_count) const;
 	template <class INSERT_OP, class DELETE_OP>
 	idx_t TemplatedGetSelVector(const SnapshotView &view, optional_ptr<SelectionVector> sel_vector,
 	                            idx_t max_count) const;
@@ -154,6 +157,8 @@ private:
 	//! until a further delete re-arms it). CompressVersionIds returns the cached SETTLED without
 	//! re-scanning the ids while this is false.
 	bool recheck_compression = true;
+	//! Number of rows holding a delete id (excluding update markers) in the ARRAY state
+	uint32_t array_delete_count = 0;
 };
 
 } // namespace duckdb

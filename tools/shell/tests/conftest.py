@@ -261,10 +261,5 @@ def assert_loaded(shell, extension: str):
 
 
 @pytest.fixture()
-def autocomplete_extension(shell):
-    assert_loaded(shell, "autocomplete")
-
-
-@pytest.fixture()
 def json_extension(shell):
     assert_loaded(shell, "json")

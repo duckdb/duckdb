@@ -1,0 +1,45 @@
+diff --git a/src/api/glue_http_client.cpp b/src/api/glue_http_client.cpp
+index 9bfb4c1..1d862d0 100644
+--- a/src/api/glue_http_client.cpp
++++ b/src/api/glue_http_client.cpp
+@@ -155,7 +155,7 @@ public:
+ 					    aws_response->GetResponseBody().write(const_char_ptr_cast(data), NumericCast<int64_t>(len));
+ 					    return true;
+ 				    });
+-				info.try_request = true;
++				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				break;
+ 			}
+@@ -163,7 +163,7 @@ public:
+ 				body_buffer = ReadRequestBody(request);
+ 				PostRequestInfo info(url, headers, *params, const_data_ptr_cast(body_buffer.c_str()),
+ 				                     body_buffer.size());
+-				info.try_request = true;
++				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				if (response) {
+ 					aws_response->GetResponseBody().write(info.buffer_out.data(),
+@@ -176,19 +176,19 @@ public:
+ 				string content_type = request->GetContentType().c_str();
+ 				PutRequestInfo info(url, headers, *params, const_data_ptr_cast(body_buffer.c_str()), body_buffer.size(),
+ 				                    content_type);
+-				info.try_request = true;
++				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				break;
+ 			}
+ 			case RequestType::HEAD_REQUEST: {
+ 				HeadRequestInfo info(url, headers, *params);
+-				info.try_request = true;
++				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				break;
+ 			}
+ 			case RequestType::DELETE_REQUEST: {
+ 				DeleteRequestInfo info(url, headers, *params);
+-				info.try_request = true;
++				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				break;
+ 			}

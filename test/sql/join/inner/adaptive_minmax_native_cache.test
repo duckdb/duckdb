@@ -93,47 +93,70 @@ SELECT DISTINCT compression FROM pragma_storage_info('dict_frequency') WHERE col
 ----
 DICT_FSST
 
+# The constant, non-null w uses null-safe equality to keep the scan profiles specific to single-column filters.
 query II
-SELECT count(*),sum(p.n) FROM rle_frequency p JOIN numeric_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
+SELECT count(*),sum(p.n) FROM rle_frequency p JOIN numeric_build b ON p.w IS NOT DISTINCT FROM b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
 ----
 122820	122820
 
 query II
-EXPLAIN (ANALYZE,FORMAT JSON) SELECT count(*),sum(p.n) FROM rle_frequency p JOIN numeric_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
+EXPLAIN (ANALYZE,FORMAT JSON) SELECT count(*),sum(p.n) FROM rle_frequency p JOIN numeric_build b ON p.w IS NOT DISTINCT FROM b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
 ----
 analyzed_plan	<REGEX>:(?s).*rle_frequency[^}]*},\s*"intermediate_rows": 122880,.*
 
 query II
-EXPLAIN (ANALYZE,FORMAT JSON) SELECT count(*),sum(p.n) FROM rle_recovery p JOIN numeric_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
+EXPLAIN (ANALYZE,FORMAT JSON) SELECT count(*),sum(p.n) FROM rle_recovery p JOIN numeric_build b ON p.w IS NOT DISTINCT FROM b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
 ----
 analyzed_plan	<REGEX>:(?s).*rle_recovery[^}]*},\s*"intermediate_rows": 20480,.*
 
 query II
-EXPLAIN (ANALYZE,FORMAT JSON) SELECT count(*),sum(p.n) FROM rle_segments p JOIN numeric_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
+EXPLAIN (ANALYZE,FORMAT JSON) SELECT count(*),sum(p.n) FROM rle_segments p JOIN numeric_build b ON p.w IS NOT DISTINCT FROM b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
 ----
 analyzed_plan	<REGEX>:(?s).*rle_segments[^}]*},\s*"intermediate_rows": 122880,.*
 
 query II
-SELECT count(*),sum(p.n) FROM rle_segments p JOIN numeric_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep AND p.k<>2900;
+SELECT count(*),sum(p.n) FROM rle_segments p JOIN numeric_build b ON p.w IS NOT DISTINCT FROM b.w AND p.d=b.d AND p.k=b.k WHERE b.keep AND p.k<>2900;
 ----
 61440	61440
 
 # All 61440 matching rows must survive, and the mandatory predicate must reject every 2900.
 # Adaptive ordering can change when optional predicates pause, allowing any of the 60 rows with k=1 through.
 query II
-EXPLAIN (ANALYZE,FORMAT JSON) SELECT count(*),sum(p.n) FROM rle_segments p JOIN numeric_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep AND p.k<>2900;
+EXPLAIN (ANALYZE,FORMAT JSON) SELECT count(*),sum(p.n) FROM rle_segments p JOIN numeric_build b ON p.w IS NOT DISTINCT FROM b.w AND p.d=b.d AND p.k=b.k WHERE b.keep AND p.k<>2900;
 ----
 analyzed_plan	<REGEX>:(?s).*rle_segments[^}]*},\s*"intermediate_rows": (614[4-9][0-9]|61500),.*
 
 query II
-EXPLAIN (ANALYZE,FORMAT JSON) SELECT count(*),sum(p.n) FROM dict_frequency p JOIN string_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
+EXPLAIN (ANALYZE,FORMAT JSON) SELECT count(*),sum(p.n) FROM dict_frequency p JOIN string_build b ON p.w IS NOT DISTINCT FROM b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
 ----
 analyzed_plan	<REGEX>:(?s).*dict_frequency[^}]*},\s*"intermediate_rows": 122880,.*
 
 query II
-EXPLAIN (ANALYZE,FORMAT JSON) SELECT count(*),sum(p.n) FROM dict_recovery p JOIN string_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
+EXPLAIN (ANALYZE,FORMAT JSON) SELECT count(*),sum(p.n) FROM dict_recovery p JOIN string_build b ON p.w IS NOT DISTINCT FROM b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
 ----
 analyzed_plan	<REGEX>:(?s).*dict_recovery[^}]*},\s*"intermediate_rows": 20480,.*
+
+# A plain equality join can also publish a composite filter for the compressed probe.
+statement ok
+SET memory_limit='2GiB';
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+query II
+SELECT count(*),sum(p.n) FROM dict_frequency p JOIN string_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep;
+----
+122820	122820
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer') OR count(*)=1
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='PublishRuntimeFilter' AND info.kind='composite_bloom';
+----
+true
 
 statement ok
 SET schema = getvariable('initial_database');

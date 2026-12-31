@@ -14,50 +14,46 @@
 #include "duckdb/execution/aggregate/radix_ht_adaptivity.hpp"
 #include "duckdb/execution/aggregate/radix_ht_config.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
+#include "duckdb/execution/aggregate/radix_ht_contribution.hpp"
 
 namespace duckdb {
 
 class RadixHTGlobalSinkState;
 class RadixHTLocalSinkState;
-class Pipeline;
 struct AggregatePartition;
-
-//! How aggregate state spilling and native row combining are allowed to interleave
-enum class SpillPhase {
-	//! Rows may still be combined natively, and the exported width may still grow beyond it
-	NATIVE_ALLOWED,
-	//! The exported width grew beyond the native width: every combine must export its rows
-	EXPORTED_ONLY,
-	//! Rows were combined natively: the exported width can no longer grow beyond the native width
-	NATIVE_COMBINE_STARTED
-};
 
 class RadixHTGlobalSinkState : public GlobalSinkState {
 public:
 	RadixHTGlobalSinkState(ClientContext &context, const RadixPartitionedHashTable &radix_ht);
-
-	//! Destroys aggregate states (if multi-scan)
 	~RadixHTGlobalSinkState() override;
+
+public:
+	//! Destroy retained states and restart policy for a recursive iteration.
 	void Destroy();
+	void ResetConfigForNewIteration(ClientContext &context, idx_t scheduled_workers);
+
+	//! Align contributions to the final radix width before source publication.
+	void Repartition(idx_t target_bits);
+
 	//! Minimum reservation to sink into HTs partitioned by the given radix bits
 	idx_t CalculateMinimumReservation(idx_t radix_bits) const;
 	//! Recomputes and publishes the reservation floor for the given radix bits
 	void SetReservationFloor(ClientContext &context, idx_t radix_bits);
-	//! Restarts the sink configuration for a recursive iteration and resets the floor to match
-	void ResetConfigForNewIteration(ClientContext &context, idx_t scheduled_workers);
-
-public:
+	//! Available memory per sink worker after deducting retained arenas.
 	idx_t GetThreadLimit() const {
-		return temporary_memory_state->GetReservation() / number_of_threads / 10 * 8;
+		const auto reservation = temporary_memory_state->GetReservation();
+		const auto retained = retained_arena_size.load();
+		return (reservation - MinValue(reservation, retained)) / number_of_threads / 10 * 8;
 	}
+
 	//! Whether the aggregate arena may exceed the thread memory limit before the next check
 	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
 	//! HT size without the arena when there is no spill plan: the arena then stays in memory whatever the sink does
-	idx_t SpillableSize(GroupedAggregateHashTable &ht) const;
+	idx_t SpillableSize(const RadixHTLocalSinkState &lstate) const;
 
 public:
+	//! Query context and memory reservation.
 	ClientContext &context;
-	//! Temporary memory state for managing this hash table's memory usage
 	unique_ptr<TemporaryMemoryState> temporary_memory_state;
 	atomic<idx_t> minimum_reservation;
 
@@ -69,42 +65,34 @@ public:
 	atomic<bool> iteration_reused;
 	//! Threads that have called Sink
 	atomic<idx_t> active_threads;
-	//! Number of threads (from TaskScheduler)
-	const idx_t number_of_threads;
-	//! Memory limit (from BufferManager)
-	const idx_t memory_limit;
-	//! Block size (from BufferManager)
-	const idx_t block_alloc_size;
-	//! If any thread has called combine
-	atomic<bool> any_combined;
-	//! If any thread has called ht.Abandon() during Sink (meaning uncombined_data may have duplicates)
-	atomic<bool> any_abandoned;
 
-	//! The radix HT
+	//! Worker count and memory limits.
+	const idx_t number_of_threads;
+	const idx_t memory_limit;
+	const idx_t block_alloc_size;
+
+	//! Aggregate layout, spill support and partitioning policy.
 	const RadixPartitionedHashTable &radix_ht;
 	//! The spill metadata of the aggregate layout, set if the states can spill
 	unique_ptr<AggregateStateSpillPlan> spill_plan;
 	//! debug_force_external: also export every arena-backed state that has a spill plan
 	const bool force_external;
+	//! Non-spillable arenas already published by completed sinks.
+	atomic<idx_t> retained_arena_size {0};
 	//! Config for partitioning
 	RadixHTConfig config;
 
-	//! Uncombined partitioned data that will be put into the AggregatePartitions
-	unique_ptr<PartitionedTupleData> uncombined_data;
-	//! Synchronizes the transition to exported-only aggregation with concurrent combines
-	SpillPhase spill_phase DUCKDB_GUARDED_BY(lock);
-	//! Uncombined exported data, aligned one-to-one with the partitions of uncombined_data
-	vector<unique_ptr<ColumnDataCollection>> uncombined_exported_data;
-	//! Allocators used during the Sink/Finalize
-	vector<shared_ptr<ArenaAllocator>> stored_allocators;
-	idx_t stored_allocators_size;
+	//! Contributions published by completed local sinks.
+	vector<unique_ptr<RadixHTContribution>> contributions;
+	//! Target radix width for importing exported states.
+	atomic<idx_t> exported_radix_bits {0};
 
 	//! Partitions that are finalized during GetData
 	vector<unique_ptr<AggregatePartition>> partitions;
 	//! For keeping track of progress
 	atomic<idx_t> finalize_done;
 
-	//! Pin properties when scanning
+	//! Source scan policy and input size estimates.
 	TupleDataPinProperties scan_pin_properties;
 	//! Total count before combining
 	idx_t count_before_combining;
@@ -113,20 +101,29 @@ public:
 	//! Maximum partition size if all unique
 	idx_t max_partition_size;
 
-	//! Cardinality observations merged from all local sinks
+	//! Cardinality observations merged from all local sinks.
 	HyperLogLogP<8> combined_hll DUCKDB_GUARDED_BY(lock);
 	bool combined_hll_complete DUCKDB_GUARDED_BY(lock) = true;
-	//! Immutable source sizing hint; unknown preserves the input-count sizing
+	//! Estimated groups per partition, or INVALID_INDEX to size from the input count.
 	idx_t estimated_groups_per_partition = DConstants::INVALID_INDEX;
-	//! Allow for sketch error and uneven group counts across partitions
-	static constexpr double FINALIZE_DISTINCT_HEADROOM = 2;
 };
 
 class RadixHTLocalSinkState : public LocalSinkState {
 public:
 	RadixHTLocalSinkState(ClientContext &context, const RadixPartitionedHashTable &radix_ht);
+	~RadixHTLocalSinkState() override;
+
+public:
+	//! Reset local execution state or prepare its hash table for spilling.
 	void ResetForReuse(const RadixPartitionedHashTable &radix_ht, RadixHTGlobalSinkState &gstate);
 	void PrepareForSpill(RadixHTGlobalSinkState &gstate);
+
+	//! Detach native rows or start appending new rows at a wider radix width.
+	void DetachData(optional_idx next_radix_bits = optional_idx());
+
+	//! Include earlier native rows when estimating growth and memory pressure.
+	idx_t GetMaterializedCount() const;
+	idx_t GetSizeInBytes() const;
 
 public:
 	//! Thread-local HT that is re-used after abandoning
@@ -140,16 +137,22 @@ public:
 	bool spilling = false;
 	//! Sink capacity for this thread
 	idx_t local_sink_capacity;
+	//! Groups in the pointer table at Combine, used to size the next recursive iteration.
+	idx_t combined_group_count = 0;
 	//! Spillable size of the HT after it was last abandoned
 	idx_t size_after_abandon = 0;
-	//! Local observations for the shared partitioning policy
+
+	//! Local partitioning and hash table adaptivity.
 	RadixHTConfig::LocalState partitioning;
-	//! Adaptivity policy for this local sink
 	RadixHTAdaptivity adaptivity;
-	//! Data that is abandoned ends up here (only if we're doing external aggregation)
-	unique_ptr<PartitionedTupleData> abandoned_data;
-	//! Exported abandoned aggregate states, aligned one-to-one with the partitions of abandoned_data
-	vector<unique_ptr<ColumnDataCollection>> abandoned_exported_data;
+
+	//! Native and exported local contributions at their actual widths.
+	unique_ptr<RadixHTContribution> contribution;
+
+private:
+	//! Native rows detached during in-memory partition growth.
+	idx_t detached_count = 0;
+	idx_t detached_tuple_bytes = 0;
 };
 
 } // namespace duckdb

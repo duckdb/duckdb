@@ -122,6 +122,12 @@ public:
 		OnOptionalPropertyEnd(true);
 	}
 
+	// A CSVOption serialized as its plain value keeps the wire format of the plain field it replaced
+	template <class T>
+	void WritePropertyWithDefault(const field_id_t field_id, const char *tag, const CSVOption<T> &value) {
+		WritePropertyWithDefault<T>(field_id, tag, value.GetValue());
+	}
+
 	// Specialization for Value (default Value comparison throws when comparing nulls)
 	template <class T>
 	void WritePropertyWithDefault(const field_id_t field_id, const char *tag, const CSVOption<T> &value,
@@ -391,7 +397,11 @@ protected:
 	virtual void WriteDataPtr(const_data_ptr_t ptr, idx_t count) = 0;
 	//! Identifiers are serialized identically to a plain string (preserving the original casing)
 	void WriteValue(const Identifier &value) {
-		WriteValue(value.GetIdentifierName());
+		WriteIdentifier(value);
+	}
+	//! An unset identifier is written as the empty string
+	virtual void WriteIdentifier(const Identifier &value) {
+		WriteValue(value.IsSet() ? value.GetIdentifierName() : string());
 	}
 	void WriteValue(LogicalIndex value) {
 		WriteValue(value.index);

@@ -1,9 +1,23 @@
 [
     {
         "name": "age",
-        "parameters": "timestamp1,timestamp2",
-        "description": "Subtract arguments, resulting in the time difference between the two timestamps",
-        "example": "age(TIMESTAMP '2001-04-10', TIMESTAMP '1992-09-20')",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "timestamp"}
+                ],
+                "description": "Subtracts `timestamp` from the current date at midnight, resulting in the time difference.",
+                "example": "age(TIMESTAMP '2001-04-10')"
+            },
+            {
+                "parameters": [
+                    {"name": "timestamp1"},
+                    {"name": "timestamp2"}
+                ],
+                "description": "Subtracts `timestamp2` from `timestamp1`, resulting in the time difference between the two timestamps.",
+                "example": "age(TIMESTAMP '2001-04-10', TIMESTAMP '1992-09-20')"
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
@@ -203,9 +217,27 @@
     },
     {
         "name": "make_timestamp",
-        "parameters": "year,month,day,hour,minute,seconds",
-        "description": "The timestamp for the given parts",
-        "example": "make_timestamp(1992, 9, 20, 13, 34, 27.123456)",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "micros"}
+                ],
+                "description": "Returns the TIMESTAMP value that is `micros` microseconds after 1970-01-01 00:00:00.",
+                "example": "make_timestamp(1667810584123456)"
+            },
+            {
+                "parameters": [
+                    {"name": "year"},
+                    {"name": "month"},
+                    {"name": "day"},
+                    {"name": "hour"},
+                    {"name": "minute"},
+                    {"name": "seconds"}
+                ],
+                "description": "Returns the TIMESTAMP value for the given parts.",
+                "example": "make_timestamp(1992, 9, 20, 13, 34, 27.123456)"
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
@@ -301,16 +333,94 @@
     },
     {
         "name": "time_bucket",
-        "parameters": "bucket_width,timestamp,origin",
-        "description": "Truncate TIMESTAMPTZ by the specified interval bucket_width. Buckets are aligned relative to origin TIMESTAMPTZ. The origin defaults to 2000-01-03 00:00:00+00 for buckets that do not include a month or year interval, and to 2000-01-01 00:00:00+00 for month and year buckets",
-        "example": "time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00-07', TIMESTAMP '1992-04-01 00:00:00-07')",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "bucket_width"},
+                    {"name": "timestamp"}
+                ],
+                "description": "Truncates `timestamp` to the start of its bucket of width `bucket_width`. Buckets are aligned to 2000-01-03 00:00:00+00 for buckets that do not include a month or year interval, and to 2000-01-01 00:00:00+00 for month and year buckets.",
+                "example": "time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00')"
+            },
+            {
+                "parameters": [
+                    {"name": "bucket_width"},
+                    {"name": "timestamp"},
+                    {"name": "origin"}
+                ],
+                "description": "Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to `origin`.",
+                "example": "time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00', TIMESTAMP '1992-04-01 00:00:00')"
+            },
+            {
+                "parameters": [
+                    {"name": "bucket_width"},
+                    {"name": "timestamp"},
+                    {"name": "offset", "type": "INTERVAL"}
+                ],
+                "description": "Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to the default origin shifted by `offset`. The default origin is 2000-01-03 00:00:00+00 for buckets that do not include a month or year interval, and 2000-01-01 00:00:00+00 for month and year buckets.",
+                "example": "time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00', INTERVAL '1 day')"
+            },
+            {
+                "parameters": [
+                    {"name": "bucket_width"},
+                    {"name": "timestamp"},
+                    {"name": "timezone", "type": "VARCHAR"}
+                ],
+                "description": "Truncates the TIMESTAMP WITH TIME ZONE `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned in the time zone `timezone`.",
+                "example": "time_bucket(INTERVAL '1 day', TIMESTAMPTZ '1992-04-20 15:26:00+00', 'America/Los_Angeles')"
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
         "name": "timezone",
-        "parameters": "ts",
-        "description": "Extract the timezone component from a date or timestamp",
-        "example": "timezone(timestamp '2021-08-03 11:59:44.123456')",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "ts"}
+                ],
+                "description": "Extracts the time zone offset of `ts`, in seconds: for a TIMESTAMP WITH TIME ZONE in the current `TimeZone` setting, for a TIME WITH TIME ZONE its own offset, 0 for a TIMESTAMP or TIME. Not implemented for DATE and INTERVAL.",
+                "examples": [
+                    "timezone(TIMESTAMPTZ '2021-08-03 11:59:44.123456+02')",
+                    "timezone(TIMESTAMP '2021-08-03 11:59:44.123456')"
+                ]
+            },
+            {
+                "parameters": [
+                    {"name": "timezone", "type": "VARCHAR"},
+                    {"name": "timestamp"}
+                ],
+                "description": "Converts between local time in the time zone `timezone` and TIMESTAMP WITH TIME ZONE: a TIMESTAMP `timestamp` is read as local time in `timezone`, a TIMESTAMP WITH TIME ZONE `timestamp` is returned as local time in `timezone`.",
+                "examples": [
+                    "timezone('America/Denver', TIMESTAMP '2021-08-03 11:59:44')",
+                    "timezone('America/Denver', TIMESTAMPTZ '2021-08-03 11:59:44+00')"
+                ]
+            },
+            {
+                "parameters": [
+                    {"name": "timezone", "type": "VARCHAR"},
+                    {"name": "timestamp", "type": "TIME WITH TIME ZONE"}
+                ],
+                "description": "Converts the TIME WITH TIME ZONE `timestamp` to the current offset of the time zone `timezone`.",
+                "example": "timezone('America/Denver', TIMETZ '11:59:44+00')"
+            },
+            {
+                "parameters": [
+                    {"name": "timezone", "type": "VARCHAR"},
+                    {"name": "date", "type": "DATE"}
+                ],
+                "description": "Reads `date` at midnight local time in the time zone `timezone` and returns it as a TIMESTAMP WITH TIME ZONE.",
+                "example": "timezone('America/Denver', DATE '2021-08-03')"
+            },
+            {
+                "parameters": [
+                    {"name": "offset", "type": "INTERVAL"},
+                    {"name": "time_tz"}
+                ],
+                "description": "Converts the TIME WITH TIME ZONE `time_tz` to the time zone offset `offset`.",
+                "example": "timezone(INTERVAL '2 hours', TIMETZ '11:59:44+00')"
+            }
+        ],
         "type": "scalar_function_set"
     },
     {

@@ -55,7 +55,12 @@ static arena_ptr<TransformResultValue> FinalizeExpressionStatement(PEGTransforme
 
 	auto select_node = make_uniq<SelectNode>();
 	if (any_column_ref) {
-		select_node->from_table = TableFromColumnRef(expressions[0]->Cast<ColumnRefExpression>());
+		auto &table_name = expressions[0]->Cast<ColumnRefExpression>();
+		if (table_name.HasAlias()) {
+			throw ParserException(table_name, "syntax error: a table name cannot have an alias here. "
+			                                  "Use FROM to query a table under an alias.");
+		}
+		select_node->from_table = TableFromColumnRef(table_name);
 		select_node->select_list.push_back(make_uniq<StarExpression>());
 	} else {
 		for (auto &expr : expressions) {

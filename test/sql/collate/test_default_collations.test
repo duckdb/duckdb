@@ -38,3 +38,36 @@ hEllO
 WöRlD
 wozld
 
+require json
+
+statement ok
+SET default_collation='nocase'
+
+# min/max keep the input type, the default collation is only recorded in the state
+query TT
+SELECT typeof(max(s)), typeof(max(s, 2)) FROM collate_test
+----
+VARCHAR	VARCHAR[]
+
+# a serializer round trip rebinds the collated key without collating it again
+statement ok
+SET debug_verify_serializer=true
+
+query III
+SELECT len(regexp_extract_all(json_serialize_plan('SELECT max(s COLLATE nocase) FROM collate_test')::VARCHAR, '"collations","nocase"')),
+       len(regexp_extract_all(json_serialize_plan('SELECT arg_max(s, s COLLATE nocase) FROM collate_test')::VARCHAR, '"collations","nocase"')),
+       len(regexp_extract_all(json_serialize_plan('SELECT max(s COLLATE nocase, 2) FROM collate_test')::VARCHAR, '"collations","nocase"'))
+----
+1	1	1
+
+# the recorded default collation does not depend on how the setting is spelled
+statement ok
+SET default_collation='NOCASE'
+
+statement ok
+CREATE TEMP TABLE upper_states AS SELECT max(s) EXPORT_STATE st FROM collate_test
+
+query T
+SELECT finalize(combine(a.st, b.st)) FROM upper_states a, (SELECT max(s COLLATE nocase) EXPORT_STATE st FROM collate_test) b
+----
+WöRlD

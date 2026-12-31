@@ -162,7 +162,7 @@ void StringColumnReader::ResetPage() {
 
 bool StringColumnReader::PlainDataIsASCII(const ByteBuffer &plain_data) {
 	// Only a genuine PLAIN page is consumed monotonically. Other decoders can pass regenerated buffers to Plain.
-	// Dictionary initialization precedes ResetPage, but its encoding is INVALID and cannot use this proof.
+	// Dictionary initialization precedes ResetPage and must not reuse the previous page's ASCII state.
 	if (GetEncoding() != ColumnEncoding::PLAIN || string_column_type != StringColumnType::VARCHAR) {
 		return false;
 	}
@@ -210,7 +210,11 @@ void StringColumnReader::Plain(shared_ptr<ResizeableBuffer> &plain_data, uint8_t
                                idx_t result_offset, Vector &result) {
 	ReferenceBlock(result, plain_data, GetBufferManager());
 	ResultGuard result_guard(*this, result);
-	if (PlainDataIsASCII(*plain_data)) {
+	// The dictionary is decoded in one call before a data page sets the encoding.
+	const bool ascii_dictionary = GetEncoding() == ColumnEncoding::INVALID &&
+	                              string_column_type == StringColumnType::VARCHAR &&
+	                              PlainRemainderIsASCII(plain_data->GetCurrentLoc(), plain_data->GetRemaining());
+	if (ascii_dictionary || PlainDataIsASCII(*plain_data)) {
 		PlainTemplated<string_t, PlainConversion<false>>(*plain_data, defines, num_values, result_offset, result);
 	} else {
 		PlainTemplated<string_t, PlainConversion<true>>(*plain_data, defines, num_values, result_offset, result);

@@ -79,4 +79,4 @@ SELECT s.a FROM nested_columns WHERE s.a = 3 AND s.b = 2 AND rowid >= 1;
 query II
 EXPLAIN SELECT s.a FROM nested_columns WHERE s.a = 3 AND s.b = 2 AND rowid >= 1;
 ----
-physical_plan	<REGEX>:(?s).*Filters:.*s\.a = 3.*s\.b = 2.*rowid >= 1.*
+physical_plan	<REGEX>:(?s).*Filters:.*(rowid >= 1.*s\.a = 3.*s\.b = 2|s\.a = 3.*s\.b = 2.*rowid >= 1).*

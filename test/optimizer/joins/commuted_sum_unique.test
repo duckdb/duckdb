@@ -1,0 +1,74 @@
+# name: test/optimizer/joins/commuted_sum_unique.test
+# description: A unique result column supplies an additive join domain, a composite key does not
+# group: [joins]
+
+statement ok
+SET explain_output='optimized_only';
+
+statement ok
+CREATE VIEW grouped_positions AS SELECT range % 6000 AS pos FROM range(12000) GROUP BY pos;
+
+statement ok
+CREATE VIEW distinct_positions AS SELECT DISTINCT range % 6000 AS pos FROM range(12000);
+
+statement ok
+CREATE VIEW union_positions AS SELECT range FROM range(3000) UNION SELECT range FROM range(3000, 6000);
+
+statement ok
+CREATE VIEW paired_positions AS SELECT range % 20 AS pos, range AS id FROM range(6000) GROUP BY ALL;
+
+foreach lhs,rhs a.pos,c.d c.d,a.pos
+
+foreach input grouped_positions union_positions
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN {input} a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"600000".*
+
+endloop
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN distinct_positions a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"1200000".*
+
+foreach input grouped_positions distinct_positions union_positions
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN {input} a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+119810
+
+endloop
+
+# Only (pos, id) is unique. Each pos occurs 300 times.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN paired_positions a
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"180000000".*
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN paired_positions a
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+120000
+
+endloop

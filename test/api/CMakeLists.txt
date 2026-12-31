@@ -17,9 +17,11 @@ set(TEST_API_OBJECTS
     test_temporary_file_owner.cpp
     test_task_error_out_of_memory.cpp
     test_bind_statement.cpp
+    test_bind_parsed_expression_immutable.cpp
     test_function_binding.cpp
     test_monotone_preimage.cpp
     test_client_context_register_function.cpp
+    test_compressed_file_reader.cpp
     test_type_info_identity.cpp
     test_singleton_group_statistics.cpp
     test_runtime_filter_input.cpp
@@ -36,13 +38,16 @@ set(TEST_API_OBJECTS
     test_shared_transaction_concurrency.cpp
     test_connect_prepare.cpp
     test_nested_schema_capability.cpp
+    test_nested_schema_plan_serialization.cpp
     test_remote_pushdown_macro_arguments.cpp
+    test_remote_binding.cpp
     test_remote_pushdown_merge.cpp
     test_os_util.cpp
     test_compression_select.cpp
     test_dictionary_filter_cache.cpp
     test_connection_callbacks.cpp
     test_connection_secrets.cpp
+    test_persistent_secret_failed_close.cpp
     test_copy_output_lifecycle.cpp
     test_custom_allocator.cpp
     test_database_instance_partial_init.cpp
@@ -52,7 +57,7 @@ set(TEST_API_OBJECTS
     test_external_extension_provider.cpp
     test_extension_setting_autoload.cpp
     test_instance_cache.cpp
-    test_metadata_pin_race.cpp
+    test_block_registration.cpp
     test_metadata_chain_old_readers.cpp
     test_storage_extension_alias.cpp
     test_storage_extension_remote_path.cpp
@@ -63,6 +68,7 @@ set(TEST_API_OBJECTS
     test_get_table_names.cpp
     test_prepared_api.cpp
     test_table_info.cpp
+    test_index_scan.cpp
     test_appender_api.cpp
     test_lifecycle_hooks.cpp
     test_extension_schema_api.cpp
@@ -116,10 +122,12 @@ set(TEST_API_OBJECTS
     test_block_allocator_tls.cpp
     test_rollback_delete_checkpoint_flag.cpp
     test_constant_vector_reference.cpp
+    test_reservoir_sample_serialization.cpp
     test_group_commit_bound.cpp
     test_deferred_checkpoint_publication.cpp
     test_data_table_scan_without_row_groups.cpp
-    test_no_destructor.cpp)
+    test_no_destructor.cpp
+    test_task_executor_query.cpp)
 
 if(NOT WIN32)
   set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_read_only.cpp)

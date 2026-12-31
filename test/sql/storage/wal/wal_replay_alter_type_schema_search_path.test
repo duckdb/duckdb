@@ -1,0 +1,42 @@
+# name: test/sql/storage/wal/wal_replay_alter_type_schema_search_path.test
+# description: Replaying ALTER TABLE ... TYPE ... USING at startup binds the USING expression in the schema of the table
+# group: [wal]
+
+load {TEST_DIR}/wal_replay_alter_type_schema_search_path.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+SET schema = 's';
+
+statement ok
+CREATE MACRO twice(x) AS x * 2;
+
+statement ok
+CREATE TABLE t (k INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1), (2);
+
+statement ok
+CHECKPOINT;
+
+# this ends up in the WAL
+statement ok
+ALTER TABLE t ALTER k TYPE BIGINT USING twice(k);
+
+# the connection that replays the ALTER when the database is opened has another current schema
+restart
+
+query IT
+SELECT k, typeof(k) FROM s.t ORDER BY rowid;
+----
+2	BIGINT
+4	BIGINT

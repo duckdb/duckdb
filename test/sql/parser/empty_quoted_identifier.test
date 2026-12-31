@@ -1,18 +1,204 @@
 # name: test/sql/parser/empty_quoted_identifier.test
-# description: Empty quoted identifiers should fail during parsing
+# description: Empty quoted identifiers are regular (empty) column names
 # group: [parser]
+
+query I
+SELECT 42 AS "";
+----
+42
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT 42 AS "");
+----
+(empty)
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT 42 AS ``);
+----
+(empty)
+
+query I
+SELECT "" FROM (SELECT 42 AS "");
+----
+42
+
+query I
+SELECT t."" FROM (SELECT 42 AS "") t;
+----
+42
+
+query I
+SELECT "" FROM (SELECT 42) t("");
+----
+42
+
+query I
+WITH x("") AS (SELECT 42) SELECT "" FROM x;
+----
+42
+
+statement ok
+CREATE TABLE t("" INTEGER, a INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 2);
+
+query II
+SELECT "", a FROM t;
+----
+1	2
+
+query T
+SELECT name FROM pragma_table_info('t') ORDER BY cid;
+----
+(empty)
+a
+
+# an empty column name is still a name: duplicates are rejected
+statement error
+CREATE TABLE dup("" INTEGER, "" INTEGER);
+----
+<REGEX>:.*Column with name .* already exists.*
 
 statement error
 SELECT a."";
 ----
-Parser Error: zero-length delimited identifier
+<REGEX>:.*Binder Error.*
+
+# tables and CTEs cannot have an empty name
+statement error
+WITH "" AS (SELECT 1 AS a) SELECT * FROM "";
+----
+Empty CTE name not supported
 
 statement error
-SELECT "";
+SELECT * FROM range(1) AS "";
 ----
-Parser Error: zero-length delimited identifier
+Empty table alias name not supported
 
 statement error
-CREATE TABLE t("");
+SELECT * FROM range(1) "";
 ----
-Parser Error: zero-length delimited identifier
+Empty table alias name not supported
+
+statement error
+SELECT * FROM "": range(1);
+----
+Empty table alias name not supported
+
+statement ok
+CREATE TABLE alias_target(i INTEGER);
+
+statement error
+INSERT INTO alias_target AS "" VALUES (1);
+----
+Empty table alias name not supported
+
+statement error
+UPDATE alias_target AS "" SET i = 1;
+----
+Empty table alias name not supported
+
+statement error
+DELETE FROM alias_target AS "";
+----
+Empty table alias name not supported
+
+# renaming a table or view to an empty name is rejected
+statement error
+ALTER TABLE alias_target RENAME TO "";
+----
+Empty table name not supported
+
+statement ok
+CREATE VIEW rename_view AS SELECT 42 AS i;
+
+statement error
+ALTER VIEW rename_view RENAME TO "";
+----
+Empty view name not supported
+
+statement ok
+CREATE SEQUENCE rename_seq;
+
+statement error
+ALTER SEQUENCE rename_seq RENAME TO "";
+----
+Empty sequence name not supported
+
+# an empty argument name is a named argument, not a positional one
+statement error
+SELECT * FROM range("" := 1);
+----
+<REGEX>:.*Invalid named parameter.*
+
+statement ok
+PREPARE empty_named_param AS SELECT $1;
+
+statement error
+EXECUTE empty_named_param("" := 1);
+----
+<REGEX>:.*Parameter argument/count mismatch.*
+
+# attaching a database under an empty name is rejected
+statement error
+ATTACH ':memory:' AS "";
+----
+Empty database name not supported
+
+# a macro parameter can be named ""
+statement ok
+CREATE MACRO empty_param_macro("") AS "" + 1;
+
+statement ok
+CREATE MACRO empty_default_macro(a, "" := 10) AS a + "";
+
+query III
+SELECT empty_param_macro(5), empty_default_macro(1), empty_default_macro(1, "" := 2);
+----
+6	11	3
+
+statement ok
+CREATE MACRO empty_param_table_macro("") AS TABLE SELECT "" AS x;
+
+query I
+SELECT * FROM empty_param_table_macro(7);
+----
+7
+
+# functions, types and schemas cannot be named "" - referencing one is a regular error
+statement error
+SELECT ""();
+----
+<REGEX>:Catalog Error:.*
+
+statement error
+SELECT ""(1);
+----
+<REGEX>:Catalog Error:.*
+
+statement error
+CALL ""();
+----
+<REGEX>:Catalog Error:.*
+
+statement error
+SELECT 1::"";
+----
+<REGEX>:Catalog Error:.*
+
+statement error
+CREATE SCHEMA "";
+----
+Empty Schema name not supported
+
+# extracting the empty struct field with dot syntax
+query I
+SELECT {'': 1}."";
+----
+1
+
+query I
+SELECT s."" FROM (SELECT {'': 1, 'b': 2} AS s);
+----
+1

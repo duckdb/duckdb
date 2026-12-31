@@ -12,7 +12,7 @@
 #include "duckdb/catalog/catalog_entry/function_entry.hpp"
 #include "duckdb/function/macro_function.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/function_set_base.hpp"
 
 namespace duckdb {
 

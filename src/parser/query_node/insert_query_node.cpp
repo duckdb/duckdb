@@ -94,7 +94,7 @@ string InsertQueryNode::ToString() const {
 				result += ", ";
 			}
 			auto col = returning_list[i]->ToString();
-			if (!returning_list[i]->GetAlias().empty()) {
+			if (returning_list[i]->HasAlias()) {
 				col += StringUtil::Format(" AS %s", SQLIdentifier(returning_list[i]->GetAlias()));
 			}
 			result += col;
@@ -181,7 +181,7 @@ optional_ptr<ExpressionListRef> InsertQueryNode::GetValuesList() const {
 	if (node.where_clause || node.qualify || node.having) {
 		return nullptr;
 	}
-	if (!node.cte_map.map.empty()) {
+	if (!node.cte_map.Empty()) {
 		return nullptr;
 	}
 	if (!node.groups.grouping_sets.empty()) {

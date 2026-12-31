@@ -1,0 +1,27 @@
+# name: test/sql/table_function/duckdb_functions_examples_arguments.test
+# description: Each example in duckdb_functions() calls its function with as many arguments as the row has parameters
+# group: [table_function]
+
+require json
+
+# Lists every example whose call of the row's function passes a different number of arguments than the row's
+# parameters (for a function with varargs: fewer). Aliases take their examples from the function they are an alias of.
+query IIIII
+WITH calls AS (
+	SELECT f.function_name, f.parameters, f.varargs, e.example,
+	       json_array_length(t.value->'arguments') AS arguments
+	FROM duckdb_functions() f, unnest(f.examples) e(example),
+	     json_tree(json_serialize_sql('SELECT ' || e.example)::JSON) t
+	WHERE f.alias_of IS NULL
+	  -- the aggregate state functions are documented together with EXPORT_STATE first (duckdb/duckdb-web#6903)
+	  AND f.function_name NOT IN ('combine', 'combine_aggr', 'finalize', 'to_aggregate_state')
+	  AND t.value->>'class' IN ('FUNCTION', 'WINDOW')
+	  -- the parser turns count() into count_star()
+	  AND (lower(t.value->>'function_name') = lower(f.function_name)
+	       OR (f.function_name = 'count' AND t.value->>'function_name' = 'count_star'))
+)
+SELECT DISTINCT function_name, parameters, varargs, example, arguments
+FROM calls
+WHERE CASE WHEN varargs IS NULL THEN arguments <> len(parameters) ELSE arguments < len(parameters) END
+ORDER BY ALL;
+----

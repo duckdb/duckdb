@@ -44,7 +44,7 @@ BoundStatement Binder::Bind(ExplainStatement &stmt) {
 		}
 	}
 	auto explain = make_uniq<LogicalExplain>(std::move(plan.plan), stmt.explain_type, stmt.format);
-	explain->logical_plan_unopt = logical_plan_unopt;
+	explain->logical_plan_unopt = std::move(logical_plan_unopt);
 	if (stmt.explain_type == ExplainType::EXPLAIN_SQL) {
 		explain->sql_output_names = std::move(plan.names);
 		explain->allow_unsupported_sql = stmt.allow_unsupported_sql;

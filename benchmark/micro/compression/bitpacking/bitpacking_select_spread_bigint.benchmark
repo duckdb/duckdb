@@ -1,0 +1,8 @@
+# name: benchmark/micro/compression/bitpacking/bitpacking_select_spread_bigint.benchmark
+# description: Select one row per 32-row group from 20-bit BIGINTs
+# group: [bitpacking]
+
+template benchmark/micro/compression/bitpacking/bitpacking_select.benchmark.in
+COLUMN=v20
+SELECTION=spread
+EXPECTED=268997492736

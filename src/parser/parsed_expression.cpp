@@ -1,4 +1,5 @@
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/common/types/hash.hpp"
@@ -123,7 +124,7 @@ void ParsedExpression::VerifyDeserialized() {
 			throw invalid("no column names");
 		}
 		for (auto &column_name : Cast<ColumnRefExpression>().ColumnNames()) {
-			if (column_name.empty()) {
+			if (!column_name.IsSet()) {
 				throw invalid("empty column name");
 			}
 		}

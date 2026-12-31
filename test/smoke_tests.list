@@ -23,10 +23,10 @@ V2 arrow: a multi-column round-trip preserves rows
 V2 arrow: nested values survive a round-trip
 V2 cast: registration refusals
 V2 cast: round-trip between a custom type and VARCHAR
-V2 copy: COPY FROM on a connection
 V2 copy: COPY TO on a connection
 V2 copy: callback errors propagate to the result
 V2 copy: registration refusals
+V2 multi-file function: COPY FROM through a multi-file function
 V2 scalar: register on connection and execute
 V2 scalar: registration refusals
 V2 scalar: resolve types callback resolves ANY return and data flows
@@ -201,7 +201,7 @@ test/sql/storage/mix/test_update_delete_string.test
 test/sql/storage/nested/struct_of_lists_unaligned.test
 test/sql/storage/read_duckdb/read_duckdb_basic.test
 test/sql/storage/temp_directory/max_swap_space_explicit.test
-test/sql/storage/temp_directory/temp_file_truncation.test
+test/sql/storage/temp_directory/temp_file_truncation.test_slow
 test/sql/storage/test_storage_scan.test
 test/sql/storage/types/variant/test_all_types_variant.test
 test/sql/storage/types/variant/variant_shredding_small.test

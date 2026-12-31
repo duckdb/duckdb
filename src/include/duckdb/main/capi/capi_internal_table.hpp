@@ -10,7 +10,8 @@
 
 #include "duckdb.h"
 #include "duckdb/main/capi/capi_internal.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
+#include "duckdb/storage/statistics/node_statistics.hpp"
 
 namespace duckdb {
 

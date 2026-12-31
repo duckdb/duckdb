@@ -1,0 +1,66 @@
+# name: test/sql/sql_export/empty_column_name_returning.test
+# description: Export INSERT, UPDATE and DELETE statements returning a column named ""
+# group: [sql_export]
+
+statement ok
+CREATE TABLE t("" INTEGER, a INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 2);
+
+query TT
+EXPLAIN (SQL) INSERT INTO t VALUES (3, 4) RETURNING "";
+----
+sql	<REGEX>:(?s)INSERT\s+INTO\s+\w+\.main\.t\(\s*"",\s*a\s*\).*RETURNING\s+""\s+AS\s+""
+
+query TT
+EXPLAIN (SQL) INSERT INTO t VALUES (3, 4) RETURNING *;
+----
+sql	<REGEX>:(?s)INSERT\s+INTO\s+\w+\.main\.t\(\s*"",\s*a\s*\).*RETURNING\s+""\s+AS\s+"",\s*a\s+AS\s+a
+
+query TT
+EXPLAIN (SQL) UPDATE t SET a = 5 WHERE "" = 1 RETURNING "", a;
+----
+sql	<REGEX>:(?s)UPDATE\s+\w+\.main\.t\s+SET\s+a\s+=.*RETURNING\s+""\s+AS\s+"",\s*a\s+AS\s+a
+
+query TT
+EXPLAIN (SQL) UPDATE t SET "" = 6 RETURNING *;
+----
+sql	<REGEX>:(?s)UPDATE\s+\w+\.main\.t\s+SET\s+""\s+=.*RETURNING\s+""\s+AS\s+"",\s*a\s+AS\s+a
+
+query TT
+EXPLAIN (SQL) DELETE FROM t RETURNING *;
+----
+sql	<REGEX>:(?s)DELETE\s+FROM\s+\w+\.main\.t.*RETURNING\s+""\s+AS\s+"",\s*a\s+AS\s+a
+
+query TT
+EXPLAIN (SQL) DELETE FROM t WHERE a = 2 RETURNING "" + 1 AS "";
+----
+sql	<REGEX>:(?s)DELETE\s+FROM\s+\w+\.main\.t.*RETURNING\s+.*""\s*,.*\s+AS\s+""
+
+# explaining does not execute the statements
+query II
+SELECT "", a FROM t;
+----
+1	2
+
+# the statements run with the same results
+query II
+INSERT INTO t VALUES (3, 4) RETURNING *;
+----
+3	4
+
+query II
+UPDATE t SET a = 5 WHERE "" = 1 RETURNING "", a;
+----
+1	5
+
+query I
+DELETE FROM t WHERE a = 5 RETURNING "" + 1 AS "";
+----
+2
+
+query II
+DELETE FROM t RETURNING *;
+----
+3	4

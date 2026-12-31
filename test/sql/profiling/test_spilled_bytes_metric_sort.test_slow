@@ -1,0 +1,9 @@
+# name: test/sql/profiling/test_spilled_bytes_metric_sort.test_slow
+# description: Test the system.total_bytes_spilled profiling metric
+# group: [profiling]
+
+set variable memory_limit 100MB
+
+set variable row_count 20000000
+
+include test/sql/profiling/test_spilled_bytes_metric.test_template

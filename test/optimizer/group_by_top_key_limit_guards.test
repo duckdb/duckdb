@@ -335,11 +335,11 @@ EXPLAIN SELECT * FROM (SELECT k1, count(*) c FROM t GROUP BY k1) WHERE c = 20 LI
 ----
 logical_opt	<!REGEX>:.*Top N.*
 
-query II
+query II rowsort
 SELECT * FROM (SELECT k1, count(*) c FROM t GROUP BY k1) WHERE c = 20 LIMIT 3
 ----
-3	20
 13	20
+3	20
 
 # an ungrouped aggregate
 query II

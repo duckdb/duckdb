@@ -21,9 +21,11 @@ unique_ptr<CreateStatement> PEGTransformerFactory::TransformCreateSecretStmt(
 	auto on_conflict = if_not_exists ? OnCreateConflict::IGNORE_ON_CONFLICT : OnCreateConflict::ERROR_ON_CONFLICT;
 	auto info = make_uniq<CreateSecretInfo>(on_conflict, SecretPersistType::DEFAULT);
 	if (secret_name) {
+		VerifyNonEmptyName(*secret_name, "secret");
 		info->SetSecretName(*secret_name);
 	}
 	if (secret_storage_specifier) {
+		VerifyNonEmptyName(*secret_storage_specifier, "secret storage");
 		info->storage_type = Identifier(StringUtil::Lower(secret_storage_specifier->GetIdentifierName()));
 	}
 	for (const auto &option : generic_copy_option_list) {
@@ -45,7 +47,7 @@ unique_ptr<CreateStatement> PEGTransformerFactory::TransformCreateSecretStmt(
 		}
 		info->options.insert({lower_name, option.GetFirstChildOrExpression()});
 	}
-	if (info->GetSecretName().empty()) {
+	if (!info->GetSecretName().IsSet()) {
 		if (!info->type) {
 			throw ParserException("Failed to create secret - secret must have a type defined");
 		}

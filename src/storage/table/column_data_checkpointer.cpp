@@ -1,9 +1,10 @@
 #include "duckdb/storage/table/column_data_checkpointer.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/storage/compression/standard_compression_state.hpp"
 
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/storage.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/storage/partial_block_manager.hpp"

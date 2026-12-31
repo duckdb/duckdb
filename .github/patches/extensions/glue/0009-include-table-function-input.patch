@@ -1,0 +1,24 @@
+diff --git a/src/functions/glue_functions.cpp b/src/functions/glue_functions.cpp
+index c7ae622..d5209b7 100644
+--- a/src/functions/glue_functions.cpp
++++ b/src/functions/glue_functions.cpp
+@@ -4,6 +4,7 @@
+ #include "duckdb/catalog/entry_lookup_info.hpp"
+ #include "duckdb/common/exception.hpp"
+ #include "duckdb/common/vector_operations/vector_operations.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/client_context.hpp"
+ #include "duckdb/parser/qualified_name.hpp"
+ 
+diff --git a/src/functions/glue_partition_functions.cpp b/src/functions/glue_partition_functions.cpp
+index 8079719..b1cde40 100644
+--- a/src/functions/glue_partition_functions.cpp
++++ b/src/functions/glue_partition_functions.cpp
+@@ -6,6 +6,7 @@
+ #include "duckdb/common/optional.hpp"
+ #include "duckdb/common/hive_partitioning.hpp"
+ #include "duckdb/common/string_util.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/client_context.hpp"
+ 
+ #include "api/glue_api.hpp"

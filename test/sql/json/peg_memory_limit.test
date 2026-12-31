@@ -10,7 +10,7 @@ SET VARIABLE oversized_statement = 'SELECT [' || repeat('1,', 400000) || '1]';
 statement ok
 SET VARIABLE oversized_type = (
     SELECT '"STRUCT(' || string_agg('c' || i || ' INTEGER', ',') || ')"'
-    FROM range(10000) t(i)
+    FROM range(40000) t(i)
 );
 
 statement ok

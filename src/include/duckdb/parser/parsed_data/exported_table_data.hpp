@@ -34,7 +34,7 @@ struct ExportedTableData {
 };
 
 struct ExportedTableInfo {
-	ExportedTableInfo(TableCatalogEntry &entry, ExportedTableData table_data_p, vector<Identifier> &not_null_columns_p);
+	ExportedTableInfo(TableCatalogEntry &entry, ExportedTableData table_data_p, vector<Identifier> not_null_columns_p);
 	ExportedTableInfo(ClientContext &context, ExportedTableData table_data);
 
 	TableCatalogEntry &entry;

@@ -1,0 +1,11 @@
+# name: test/sql/cte/recursive_cte_key_finalized_values_scale.test_slow
+# description: Materialized finalized values of keyed recursive state stay correct across reads, updates and reuse
+# group: [cte]
+
+set variable last_key 2500
+
+set variable key_count 2501
+
+set variable distinct_keys 20000
+
+include test/sql/cte/recursive_cte_key_finalized_values.test_template

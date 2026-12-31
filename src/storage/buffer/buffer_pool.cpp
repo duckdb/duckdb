@@ -3,7 +3,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/common/typedefs.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parallel/concurrentqueue.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/block_allocator.hpp"
@@ -432,12 +432,11 @@ BufferPool::EvictionResult BufferPool::EvictObjectCacheEntries(MemoryTag tag, id
 
 void BufferPool::FlushForAllocation(const idx_t extra_memory, const idx_t memory_limit) {
 	static constexpr idx_t BULK_DEALLOCATION_FLUSH_DIVISOR = 16;
-	const auto used_memory = GetUsedMemory(false);
-	const auto memory_headroom = memory_limit - MinValue(memory_limit, used_memory);
+	const auto budget = CacheTrimBudget::ForPool(*this, memory_limit);
 	if (extra_memory > allocator_bulk_deallocation_flush_threshold) {
-		block_allocator.FlushForAllocation(extra_memory, memory_headroom);
+		block_allocator.FlushForAllocation(extra_memory, budget);
 	} else {
-		block_allocator.TryFlushDeallocated(memory_limit / BULK_DEALLOCATION_FLUSH_DIVISOR, memory_headroom);
+		block_allocator.TryFlushDeallocated(memory_limit / BULK_DEALLOCATION_FLUSH_DIVISOR, budget);
 	}
 }
 

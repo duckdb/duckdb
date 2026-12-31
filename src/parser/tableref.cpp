@@ -113,7 +113,7 @@ void TableRef::VerifyDeserialized() const {
 			break;
 		}
 		for (auto &group : pivot_ref.groups) {
-			if (group.empty()) {
+			if (!group.IsSet()) {
 				throw invalid("empty group name");
 			}
 		}

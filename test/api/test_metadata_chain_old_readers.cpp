@@ -1,6 +1,6 @@
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/storage.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/block_manager.hpp"
@@ -69,9 +69,7 @@ idx_t CountNextPointersToFreeBlocks(Connection &con, idx_t table_count) {
 
 } // namespace
 
-TEST_CASE("Metadata of a file for older versions has no next pointers into free blocks", "[storage]") {
-	// every storage format below v1.5.0
-	auto storage_version = GENERATE(as<string> {}, "v1.0.0", "v1.2.0", "v1.3.0", "v1.4.0");
+static void CheckMetadataChain(const string &storage_version) {
 	INFO("storage version " << storage_version);
 	auto path = TestCreatePath("metadata_chain_old_readers.db");
 	DeleteDatabase(path);
@@ -115,4 +113,13 @@ TEST_CASE("Metadata of a file for older versions has no next pointers into free 
 	REQUIRE(CHECK_COLUMN(result, 0, {Value::UBIGINT(table_count)}));
 	REQUIRE(CountNextPointersToFreeBlocks(con, table_count) == 0);
 	DeleteDatabase(path);
+}
+
+TEST_CASE("Metadata of a v1.0.0 file has no next pointers into free blocks", "[storage]") {
+	CheckMetadataChain("v1.0.0");
+}
+
+TEST_CASE("Metadata of other pre-v1.5.0 files has no next pointers into free blocks", "[storage][.]") {
+	auto storage_version = GENERATE(as<string> {}, "v1.2.0", "v1.3.0", "v1.4.0");
+	CheckMetadataChain(storage_version);
 }

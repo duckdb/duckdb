@@ -1,0 +1,99 @@
+# name: test/sql/join/hash_join/wide_integer_probe_filter.test_slow
+# description: Parallel hash joins publish wide exact bitmaps, retain their reservation, and fall back to Bloom
+# group: [hash_join]
+
+require skip_reload
+
+statement ok
+SET threads=4;
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,unused_columns';
+
+statement ok
+SET VARIABLE check_filters = NOT current_setting('debug_force_external')
+    AND NOT current_setting('debug_disable_optimizer') AND NOT current_setting('debug_verify_serializer');
+
+# This domain exceeds the scan's small exact-filter budget and needs the join-selected bitmap.
+statement ok
+CREATE TABLE build_keys AS SELECT i * 40 AS k FROM range(1750000) t(i);
+
+statement ok
+CREATE TABLE probe_keys AS SELECT i * 20 AS k FROM range(3500000) t(i);
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+query II
+SELECT count(*), sum(b.k) FROM probe_keys p JOIN build_keys b ON p.k=b.k;
+----
+1750000	61249965000000
+
+statement ok
+CALL disable_logging();
+
+# Hash finalize reserves the exact bitmap once. Unique membership subsequently releases the bucket array.
+query I
+SELECT NOT getvariable('check_filters') OR (
+    count(*) FILTER (WHERE event='PublishRuntimeFilter' AND info['kind']='PREFIX_RANGE')=1
+    AND count(*) FILTER (WHERE event='Lookup' AND info['backend']='membership')=1
+    AND count(*) FILTER (WHERE event='BuildReservation' AND info['build_size']=info['reservation'])=2
+    AND max(info['build_size']::BIGINT) FILTER (WHERE event='BuildReservation')
+        - max(info['build_size']::BIGINT) FILTER (WHERE event='Finalize')=8750064
+    AND min(info['build_size']::BIGINT) FILTER (WHERE event='BuildReservation')
+        < max(info['build_size']::BIGINT) FILTER (WHERE event='Finalize'))
+FROM duckdb_logs_parsed('PhysicalOperator') WHERE class='PhysicalHashJoin';
+----
+true
+
+# A duplicate requires ordinary row lookup but retains the same bitmap through probing.
+statement ok
+INSERT INTO build_keys VALUES (0);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+query II
+SELECT count(*), sum(b.k) FROM range(3500002) p(i) JOIN build_keys b ON p.i % 3500000 * 20 = b.k;
+----
+1750003	61249965000000
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT NOT getvariable('check_filters') OR (
+    count(*) FILTER (WHERE event='Lookup' AND info['backend']='membership')=0
+    AND count(*) FILTER (WHERE event='BuildReservation' AND info['build_size']=info['reservation'])=1
+    AND max(info['build_size']::BIGINT) FILTER (WHERE event='BuildReservation')
+        - max(info['build_size']::BIGINT) FILTER (WHERE event='Finalize')=8750064)
+FROM duckdb_logs_parsed('PhysicalOperator') WHERE class='PhysicalHashJoin';
+----
+true
+
+# One million keys, spaced 66 apart, would fill nearly all of the lossy prefix bitmap.
+statement ok
+CREATE TABLE sparse_keys AS SELECT i * 66 AS k FROM range(1000000) t(i);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+query II
+SELECT count(*), sum(b.k) FROM range(2000000) p(i) JOIN sparse_keys b ON p.i % 1000000007=b.k;
+----
+30304	30303969696
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT NOT getvariable('check_filters') OR count(*)=1 FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='JoinHashTable' AND event='Build' AND info['probe_filter']='BLOOM_FILTER';
+----
+true

@@ -5,7 +5,8 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/memory.hpp"
+#include "duckdb/main/settings/execution.hpp"
 #include "duckdb/main/user_settings.hpp"
 #include "duckdb/parallel/task_scheduler_pool.hpp"
 #include "duckdb/parallel/task_scheduler_queue.hpp"
@@ -282,8 +283,9 @@ void TaskScheduler::ExecuteForever(atomic<bool> *marker, const TaskSchedulerType
 							break;
 						}
 					}
-				} else {
-					TryDequeueTask(GetQueue(pool_type), *consumer, worker_task);
+				} else if (TryDequeueTask(GetQueue(pool_type), *consumer, worker_task) &&
+				           !worker_task.task->IsMaintenanceTask()) {
+					pool.StartThreads(*this);
 				}
 				if (worker_task.task) {
 					flush_pending = ran_task = true;

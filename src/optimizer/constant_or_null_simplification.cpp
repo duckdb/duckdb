@@ -111,12 +111,19 @@ void ConstantOrNullSimplification::OptimizeFilter(unique_ptr<LogicalOperator> &o
 
 	vector<unique_ptr<Expression>> remaining_expressions;
 	remaining_expressions.reserve(filter.expressions.size());
+	bool volatile_seen = false;
 	for (auto &expr : filter.expressions) {
 		expr = SimplifyExpression(*filter.children[0], std::move(expr), analyzer, allow_folding);
 		auto value = GetBooleanConstant(*expr);
 		if (!value.has_value()) {
+			volatile_seen = volatile_seen || expr->IsVolatile();
 			remaining_expressions.push_back(std::move(expr));
 		} else if (!value.value()) {
+			if (volatile_seen) {
+				// the constant empties the result only after the volatile predicate in front of it was evaluated
+				remaining_expressions.push_back(std::move(expr));
+				continue;
+			}
 			op = make_uniq<LogicalEmptyResult>(std::move(op));
 			return;
 		}

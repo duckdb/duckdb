@@ -43,6 +43,12 @@ TEST_CASE("Runner regression passing", "[test_runner]") {
 	}
 }
 
+TEST_CASE("Base test names have no drive colon", "[test_runner]") {
+	string path = "{BASE_TEST_NAME}_files";
+	TestConfiguration::Get().ProcessPath(path, "D:/a/duckdb/test/sql/example.test");
+	REQUIRE(path == "D__a_duckdb_test_sql_example.test_files");
+}
+
 TEST_CASE("Failure summaries follow nested test environments", "[test_runner]") {
 	TestEnvironmentScope outer;
 	TestConfiguration::Get().ParseOption("summarize_failures", Value(true));

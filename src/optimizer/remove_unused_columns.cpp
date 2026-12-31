@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/remove_unused_columns.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/pair.hpp"
@@ -17,7 +18,6 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
-#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
@@ -720,7 +720,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		// for inner joins with equality predicates in the form of (X=Y)
 		// we can replace any references to the RHS (Y) to references to the LHS (X)
 		// this reduces the amount of columns we need to extract from the join hash table
-		// (except in the case of floating point numbers which have +0 and -0, equal but different).
+		// (except for types whose equal values can differ, e.g. +0 and -0, also inside a nested type).
 		for (idx_t condition_idx = 0; condition_idx < comp_join.conditions.size(); condition_idx++) {
 			auto &cond = comp_join.conditions[condition_idx];
 			if (!cond.IsComparison() || cond.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
@@ -732,10 +732,10 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			if (cond.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 				continue;
 			}
-			if (cond.GetLHS().Cast<BoundColumnRefExpression>().GetReturnType().IsFloating()) {
+			if (!cond.GetLHS().Cast<BoundColumnRefExpression>().GetReturnType().EqualValuesAreIdentical()) {
 				continue;
 			}
-			if (cond.GetRHS().Cast<BoundColumnRefExpression>().GetReturnType().IsFloating()) {
+			if (!cond.GetRHS().Cast<BoundColumnRefExpression>().GetReturnType().EqualValuesAreIdentical()) {
 				continue;
 			}
 			// comparison join between two bound column refs
@@ -1447,14 +1447,7 @@ static bool CanExtractScanFilterInputs(const Expression &expression, array_ptr<c
 
 void RemoveUnusedColumns::RegisterScanFilterColumns(LogicalGet &get, vector<ScanFilterExpression> &filter_expressions,
                                                     vector<unique_ptr<Expression>> &retained_columns) {
-	bool preserve_filter_order = false;
-	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
-		const auto &expression = *ExpressionFilter::GetExpressionFilter(filter, "RemoveUnusedColumns::VisitGet").expr;
-		preserve_filter_order |= !ExpressionFilter::IsPruningOnlyExpression(expression) &&
-		                         (!expression.IsConsistent() || expression.CanThrow() || expression.HasParameter() ||
-		                          ExpressionBarrier::Contains(expression) ||
-		                          ExpressionFilter::ContainsInternalTableFilterFunction(expression));
-	});
+	const bool preserve_filter_order = !get.CanReorderFilters();
 	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
 		auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RemoveUnusedColumns::VisitGet");
 		if (!preserve_filter_order && get.function.pushdown_expression &&
@@ -1581,22 +1574,21 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 
 	vector<unique_ptr<Expression>> changed_filters;
 	if (!extracted_columns.empty()) {
-		get.table_filters.TransformFilters(
-		    [&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns, unique_ptr<Expression> &) {
-			    for (auto column : columns) {
-				    if (extracted_columns.find(column) == extracted_columns.end()) {
-					    continue;
-				    }
-				    for (auto &candidate : filter_expressions) {
-					    if (candidate.expression && &candidate.filter.get() == &filter) {
-						    changed_filters.push_back(std::move(candidate.expression));
-						    return false;
-					    }
-				    }
-				    throw InternalException("RemoveUnusedColumns: extracted an input of a retained filter");
-			    }
-			    return true;
-		    });
+		get.table_filters.RetainFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns) {
+			for (auto column : columns) {
+				if (extracted_columns.find(column) == extracted_columns.end()) {
+					continue;
+				}
+				for (auto &candidate : filter_expressions) {
+					if (candidate.expression && &candidate.filter.get() == &filter) {
+						changed_filters.push_back(std::move(candidate.expression));
+						return false;
+					}
+				}
+				throw InternalException("RemoveUnusedColumns: extracted an input of a retained filter");
+			}
+			return true;
+		});
 	}
 	// remap table filters so they point towards the new set of ids
 	if (get.table_filters.HasFilters()) {
@@ -1651,9 +1643,7 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 		FilterCombiner combiner(context);
 		vector<unique_ptr<Expression>> residual;
 		for (auto &expression : changed_filters) {
-			// Reader admission may mutate its candidate even when it declines the predicate.
-			auto candidate = expression->Copy();
-			if (combiner.TryPushdownGenericExpression(get, *candidate) != FilterPushdownResult::PUSHED_DOWN_FULLY) {
+			if (combiner.TryPushdownGenericExpression(get, *expression) != FilterPushdownResult::PUSHED_DOWN_FULLY) {
 				residual.push_back(std::move(expression));
 			}
 		}

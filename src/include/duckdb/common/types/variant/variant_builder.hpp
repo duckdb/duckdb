@@ -543,6 +543,25 @@ struct VariantBuilder {
 		child_value_ids[block + i] = LocalValue();
 		child_key_ids[block + i] = VARIANT_INVALID_KEY;
 	}
+
+	//! Emit an OBJECT value whose 'n' key slots are all taken before any child is emitted, the layout of a normalized
+	//! VARIANT. 'key_fn(i)' returns the key of child i; 'emit_fn(i)' must emit exactly one value for child i.
+	template <class KEY_FN, class EMIT_FN>
+	void EmitObjectKeysFirst(idx_t n, KEY_FN &&key_fn, EMIT_FN &&emit_fn) {
+		const auto block = BeginContainer(VariantLogicalType::OBJECT, n);
+		if (!block.IsValid()) {
+			return;
+		}
+		const auto first_key = LocalKey();
+		for (idx_t i = 0; i < n; i++) {
+			key_slots.push_back(GetOrCreateKeyIndex(key_fn(i)));
+		}
+		for (idx_t i = 0; i < n; i++) {
+			child_value_ids[block.GetIndex() + i] = LocalValue();
+			child_key_ids[block.GetIndex() + i] = first_key + NumericCast<uint32_t>(i);
+			emit_fn(i);
+		}
+	}
 };
 
 //===--------------------------------------------------------------------===//

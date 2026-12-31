@@ -77,22 +77,22 @@ EXPLAIN WITH cte AS MATERIALIZED (
 	SELECT i + 1 AS x, md5(i::VARCHAR) AS payload
 	FROM range(100) t(i)
 )
-SELECT sum(length(payload))
+SELECT sum(length(payload)), min(x)
 FROM cte
 WHERE x < 10;
 ----
 logical_opt	<REGEX>:(?s).*Expressions: x,.*payload.*Expressions: x < 10.*Expressions: x, i.*
 
-query I
+query II
 WITH cte AS MATERIALIZED (
 	SELECT i + 1 AS x, md5(i::VARCHAR) AS payload
 	FROM range(100) t(i)
 )
-SELECT sum(length(payload))
+SELECT sum(length(payload)), min(x)
 FROM cte
 WHERE x < 10;
 ----
-288
+288	1
 
 # Ordinary filter pushdown also splits throwing inputs from unrelated projection expressions
 query II

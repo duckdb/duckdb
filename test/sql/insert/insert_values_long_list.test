@@ -1,0 +1,20 @@
+# name: test/sql/insert/insert_values_long_list.test
+# description: Test single-row VALUES with long lists on both folded and runtime expression scan paths
+# group: [insert]
+
+statement ok
+CREATE TABLE fl (id INTEGER, l BIGINT[]);
+
+# Folded at plan time into a one-row chunk
+statement ok
+INSERT INTO fl VALUES (1, range(5000));
+
+# random() keeps the runtime expression scan
+statement ok
+INSERT INTO fl VALUES (2, range(5000 + CAST(random() * 0 AS BIGINT)));
+
+query III
+SELECT id, len(l), l[5000] FROM fl ORDER BY id;
+----
+1	5000	4999
+2	5000	4999

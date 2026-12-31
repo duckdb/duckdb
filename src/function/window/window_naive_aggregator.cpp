@@ -269,7 +269,6 @@ void WindowNaiveLocalState::Evaluate(ExecutionContext &context, const WindowAggr
                                      InterruptState &interrupt) {
 	const auto &aggr = gsink.aggr;
 	auto &filter_mask = gsink.filter_mask;
-	const auto types = cursor->chunk.GetTypes();
 
 	auto fdata = FlatVector::GetDataMutable<data_ptr_t>(statef);
 	auto pdata = FlatVector::GetDataMutable<data_ptr_t>(statep);

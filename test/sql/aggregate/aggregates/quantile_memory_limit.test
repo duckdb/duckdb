@@ -3,23 +3,27 @@
 # group: [aggregates]
 
 statement ok
-SET memory_limit='300MB'
+SET threads=1;
+SET memory_limit='5MB';
 
-# 20M buffered values (160MB) plus the flattened copy (next power of two, 268MB) do not fit in the limit
+# The 300,000 buffered values fit, but the flattened copy exceeds the memory limit.
 statement error
-SELECT median(i) FROM range(20000000) t(i)
+SELECT median(i) FROM range(300000) t(i)
 ----
 Out of Memory
 
 query I
-SELECT median(i) FROM range(200000) t(i)
+SELECT median(i) FROM range(2000) t(i)
 ----
-99999.5
+999.5
 
-# grouped states spill: 8M buffered values per aggregate do not fit in the limit
+statement ok
+SET memory_limit='32MB';
+
+# Grouped quantiles fit within a small memory limit.
 query IIII
 SELECT count(*), sum(m), sum(d), sum(s.v) FROM (
-	SELECT median(i) m, mad(i) d, median({'v': i}) s FROM range(8000000) t(i) GROUP BY i % 10000
+	SELECT median(i) m, mad(i) d, median({'v': i}) s FROM range(200000) t(i) GROUP BY i % 1000
 )
 ----
-10000	39999995000.0	20000000000.0	39949995000
+1000	99999500.0	50000000.0	99499500

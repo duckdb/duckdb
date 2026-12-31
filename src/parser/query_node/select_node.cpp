@@ -1,4 +1,5 @@
 #include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/parser/expression_util.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
@@ -40,7 +41,7 @@ string SelectNode::ToString() const {
 			result += ", ";
 		}
 		result += select_list[i]->ToString();
-		if (!select_list[i]->GetAlias().empty()) {
+		if (select_list[i]->HasAlias()) {
 			result += StringUtil::Format(" AS %s", SQLIdentifier(select_list[i]->GetAlias()));
 		}
 	}
@@ -110,7 +111,7 @@ string SelectNode::ToString() const {
 		result += ")";
 	}
 
-	return result + ResultModifiersToString();
+	return ResultModifiersToString(result);
 }
 
 bool SelectNode::Equals(const QueryNode *other_p) const {

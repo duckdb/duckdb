@@ -61,6 +61,11 @@ function(duckdb_link_extensions TARGET)
     set(MISSING "")
     foreach(EXT_NAME IN LISTS EXTENSIONS)
         if(TARGET ${EXT_NAME}_extension)
+            get_target_property(EXT_TARGET_TYPE ${EXT_NAME}_extension TYPE)
+            if("${EXT_TARGET_TYPE}" STREQUAL "INTERFACE_LIBRARY")
+                # a retired extension, see duckdb_retired_extension: there is nothing to link or register
+                continue()
+            endif()
             target_link_libraries(${TARGET} ${LINKAGE} ${EXT_NAME}_extension)
             list(APPEND LINKED ${EXT_NAME})
         elseif(TARGET duckdb_${EXT_NAME})
@@ -204,11 +209,17 @@ function(duckdb_make_native_lto_archive TARGET)
     if(CMAKE_LTO STREQUAL "thin" AND CMAKE_LTO_JOBS)
         set(LTO_JOB_FLAG "-flto-jobs=${CMAKE_LTO_JOBS}")
     endif()
+    set(LTO_CACHE_FLAGS "")
+    if(CMAKE_LTO STREQUAL "thin" AND NOT "$ENV{DUCKDB_THINLTO_CACHE_DIR}" STREQUAL "")
+        set(LTO_CACHE_FLAGS
+            -Xlinker "--thinlto-cache-dir=$ENV{DUCKDB_THINLTO_CACHE_DIR}"
+            -Xlinker "--thinlto-cache-policy=prune_interval=0s:cache_size_bytes=1g")
+    endif()
     add_custom_command(
         TARGET ${TARGET}
         POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E rename "$<TARGET_FILE:${TARGET}>" "${LTO_ARCHIVE}"
-        COMMAND ${CMAKE_CXX_COMPILER} -O3 -flto=${CMAKE_LTO} ${LTO_JOB_FLAG}
+        COMMAND ${CMAKE_CXX_COMPILER} -O3 -flto=${CMAKE_LTO} ${LTO_JOB_FLAG} ${LTO_CACHE_FLAGS}
                 -fuse-ld=lld -nostdlib -r -Wl,--whole-archive "${LTO_ARCHIVE}"
                 -Wl,--no-whole-archive -o "${LTO_OBJECT}"
         COMMAND ${CMAKE_AR} qc "$<TARGET_FILE:${TARGET}>" "${LTO_OBJECT}"
@@ -599,7 +610,31 @@ function(duckdb_extension_generate_version OUTPUT_VAR WORKING_DIR)
     set(${OUTPUT_VAR} ${VERSION} PARENT_SCOPE)
 endfunction()
 
+# Handles a name that is no longer an extension. Sets OUT_RETIRED, and for a retired name warns and adds an empty
+# INTERFACE <name>_extension target, so builds that still name the extension keep configuring and linking.
+function(duckdb_retired_extension NAME OUT_RETIRED)
+    string(TOLOWER "${NAME}" RETIRED_NAME)
+    if("${RETIRED_NAME}" STREQUAL "jemalloc")
+        set(RETIRED_MESSAGE "The 'jemalloc' allocator is no longer provided as an extension, use 'ENABLE_JEMALLOC=ON' to include jemalloc instead")
+        set(ENABLE_JEMALLOC ON CACHE BOOL "Use jemalloc as the memory allocator for DuckDB" FORCE)
+    elseif("${RETIRED_NAME}" STREQUAL "autocomplete")
+        set(RETIRED_MESSAGE "The 'autocomplete' extension is now part of the core library and no longer needs to be built")
+    else()
+        set(${OUT_RETIRED} FALSE PARENT_SCOPE)
+        return()
+    endif()
+    if(NOT TARGET ${RETIRED_NAME}_extension)
+        message(WARNING "${RETIRED_MESSAGE}")
+        add_library(${RETIRED_NAME}_extension INTERFACE)
+    endif()
+    set(${OUT_RETIRED} TRUE PARENT_SCOPE)
+endfunction()
+
 function(duckdb_extension_load NAME)
+    duckdb_retired_extension("${NAME}" EXT_RETIRED)
+    if(EXT_RETIRED)
+        return()
+    endif()
     duckdb_parse_extension("${NAME}" duckdb_extension_load ${ARGN})
     if(NOT duckdb_extension_load_SELECTED)
         return()
@@ -719,14 +754,8 @@ endforeach()
 
 # Load extensions passed through cmake config var
 foreach(EXT IN LISTS BUILD_EXTENSIONS)
-    if("${EXT}" STREQUAL "jemalloc")
-        message(WARNING "The 'jemalloc' allocator is no longer provided as an extension, use 'ENABLE_JEMALLOC=ON' to include jemalloc instead")
-        set(ENABLE_JEMALLOC ON CACHE BOOL "Use jemalloc as the memory allocator for DuckDB" FORCE)
-        # Backward-compat shim: downstream consumers call target_link_libraries(... ${ext}_extension).
-        # We provide an empty INTERFACE target to make sure that doesn't fail.
-        if(NOT TARGET jemalloc_extension)
-            add_library(jemalloc_extension INTERFACE)
-        endif()
+    duckdb_retired_extension("${EXT}" EXT_RETIRED)
+    if(EXT_RETIRED)
         continue()
     endif()
 

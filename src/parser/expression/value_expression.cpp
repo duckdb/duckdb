@@ -296,7 +296,7 @@ static unique_ptr<ParsedExpression> NestedValueExpression(const LogicalType &typ
 unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 	auto &type = value.type();
 	if (type.IsAggregateState()) {
-		auto storage_type = type.WithAlias("").WithExtensionInfo(nullptr);
+		auto storage_type = ExportAggregateFunction::GetStateStorageType(type);
 		Vector source(value, count_t(1));
 		Vector storage(storage_type, 1);
 		storage.Reinterpret(source);
@@ -330,8 +330,7 @@ unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 	    })) {
 		throw NotImplementedException("The nested value type has no SQL constructor");
 	}
-	if (RequiresTypeWitness(type) || type.id() == LogicalTypeId::TUPLE ||
-	    TypeExpression::HasEmptyStructMemberName(type)) {
+	if (RequiresTypeWitness(type) || type.id() == LogicalTypeId::TUPLE) {
 		return NestedValueExpression(type, value);
 	}
 	if (!value.IsNull() && type.id() == LogicalTypeId::INTERVAL) {

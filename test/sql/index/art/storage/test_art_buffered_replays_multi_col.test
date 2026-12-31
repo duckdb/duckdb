@@ -30,7 +30,7 @@ DELETE FROM tbl WHERE idx_col % 2 = 0;
 
 restart
 
-loop i 0 50
+foreach i 0 1 7 25 49 249 499
 
 query II
 EXPLAIN ANALYZE SELECT idx_col FROM tbl WHERE idx_col = {i} * 2;
@@ -44,7 +44,7 @@ SELECT EXISTS (SELECT 1 FROM tbl WHERE idx_col = {i} * 2);
 
 endloop
 
-loop i 0 50
+foreach i 0 1 7 25 49 249 499
 
 query II
 EXPLAIN ANALYZE SELECT idx_col FROM tbl WHERE idx_col = {i} * 2 + 1;

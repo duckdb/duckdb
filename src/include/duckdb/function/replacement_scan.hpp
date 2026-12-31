@@ -39,16 +39,16 @@ public:
 struct ReplacementScanInput {
 public:
 	explicit ReplacementScanInput(QualifiedName name_p)
-	    : name(std::move(name_p)), catalog_name(name.Catalog().GetIdentifierName()),
-	      schema_name(name.Schema().GetIdentifierName()), table_name(name.Name().GetIdentifierName()) {
+	    : name(std::move(name_p)), catalog_name(name.Catalog()), schema_name(name.Schema()),
+	      table_name(name.Name().GetIdentifierName()) {
 	}
 
 public:
 	//! The (optionally qualified) name being looked up
 	QualifiedName name;
-	//! Backwards-compatible accessors pointing into the QualifiedName above
-	const string &catalog_name;
-	const string &schema_name;
+	//! Accessors pointing into the QualifiedName above, the catalog and schema are unset when absent
+	const Identifier &catalog_name;
+	const Identifier &schema_name;
 	const string &table_name;
 };
 
@@ -60,6 +60,9 @@ typedef unique_ptr<TableRef> (*replacement_scan_t)(ClientContext &context, Repla
 struct ReplacementScan {
 	explicit ReplacementScan(replacement_scan_t function, unique_ptr<ReplacementScanData> data_p = nullptr)
 	    : function(function), data(std::move(data_p)) {
+	}
+	ReplacementScan(string name_p, replacement_scan_t function, unique_ptr<ReplacementScanData> data_p = nullptr)
+	    : name(std::move(name_p)), function(function), data(std::move(data_p)) {
 	}
 
 	static bool CanReplace(const string &table_name, const vector<string> &extensions) {
@@ -106,6 +109,12 @@ struct ReplacementScan {
 		return GetFullPath(input.name);
 	}
 
+	//! Optional name of the replacement scan, for introspection; empty when the registrant gave none
+	string name;
+	//! Extension that registered the replacement scan through its loader, else empty
+	string extension_name;
+	//! True for the replacement scans DuckDB provides (read_csv, read_duckdb)
+	bool internal = false;
 	replacement_scan_t function;
 	unique_ptr<ReplacementScanData> data;
 };

@@ -8,9 +8,9 @@
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/types/string_type.hpp"
-#include "duckdb/parser/expression/cast_expression.hpp"
-#include "duckdb/parser/expression/constant_expression.hpp"
-#include "duckdb/parser/parsed_expression.hpp"
+#include "duckdb/common/query_location.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/parser/peg/special_string_utils.hpp"
 #include "duckdb/parser/peg/token_type.hpp"
 #include "duckdb/common/windows_undefs.hpp"
@@ -63,6 +63,7 @@ inline string TokenTypeToString(TokenType type) {
 }
 
 class PEGTransformer; // Forward declaration
+class ParsedExpression;
 struct CompiledGrammarRule;
 class Matcher;
 
@@ -145,6 +146,9 @@ public:
 	//! Set when a collapsible rule handed this result out in place of its own, so the transformer runs this
 	//! result's rule rather than the one the parent asked for
 	bool collapsed = false;
+	//! Set when a rule that counts towards max_expression_depth collapsed into this result, so the result still counts
+	//! one level for it
+	bool collapsed_expression_depth = false;
 
 	void SetRule(const CompiledGrammarRule &rule_p) {
 		rule = rule_p;
@@ -192,6 +196,20 @@ public:
 		auto enclosing = GetLocation().Merge(child_location);
 		length = enclosing.length;
 		has_length = true;
+	}
+	//! Children are in source order, so the last located child ends the composite location
+	template <class CHILDREN>
+	void EncloseLastChild(const CHILDREN &children) {
+		if (!has_offset) {
+			return;
+		}
+		for (idx_t i = children.size(); i-- > 0;) {
+			auto &child = children[i].get();
+			if (child.GetLocation().IsValid()) {
+				EncloseChild(child);
+				return;
+			}
+		}
 	}
 
 	virtual void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
@@ -265,13 +283,16 @@ struct EndOfInputParseResult : ParseResult {
 	}
 };
 
+//! The matched token's text, which the tokens of the query keep alive for as long as any parse result exists
 struct KeywordParseResult : ParseResult {
 	static constexpr ParseResultType TYPE = ParseResultType::KEYWORD;
-	string keyword;
+	const string &keyword;
 
-	explicit KeywordParseResult(string keyword_p, optional_idx offset, optional_idx length = optional_idx())
-	    : ParseResult(TYPE, offset, length), keyword(std::move(keyword_p)) {
+	explicit KeywordParseResult(const string &keyword_p, optional_idx offset, optional_idx length = optional_idx())
+	    : ParseResult(TYPE, offset, length), keyword(keyword_p) {
 	}
+	//! The result only references the text, so a temporary cannot be passed
+	KeywordParseResult(const string &&keyword_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
 
 	void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
 	                      const std::string &indent, bool is_last) const override {
@@ -290,9 +311,7 @@ public:
 		if (named_matcher) {
 			SetNameFrom(*named_matcher);
 		}
-		for (auto &child : children) {
-			EncloseChild(child.get());
-		}
+		EncloseLastChild(children);
 	}
 
 	unsafe_array_ptr<reference<ParseResult>> GetChildren() const {
@@ -342,9 +361,7 @@ struct RepeatParseResult : ParseResult {
 
 	explicit RepeatParseResult(unsafe_array_ptr<reference<ParseResult>> results_p, optional_idx offset)
 	    : ParseResult(TYPE, offset), children(results_p) {
-		for (auto &child : children) {
-			EncloseChild(child.get());
-		}
+		EncloseLastChild(children);
 	}
 
 	unsafe_array_ptr<reference<ParseResult>> GetChildren() const {
@@ -473,15 +490,20 @@ template <>
 struct ParseResultNeedsDestructor<OptionalParseResult> : std::false_type {};
 template <>
 struct ParseResultNeedsDestructor<ChoiceParseResult> : std::false_type {};
+template <>
+struct ParseResultNeedsDestructor<KeywordParseResult> : std::false_type {};
 
 class NumberParseResult : public ParseResult {
 public:
 	static constexpr ParseResultType TYPE = ParseResultType::NUMBER;
 
-	explicit NumberParseResult(string number_p, optional_idx offset, optional_idx length = optional_idx())
-	    : ParseResult(TYPE, offset, length), number(std::move(number_p)) {
+	//! References the token text, see KeywordParseResult
+	explicit NumberParseResult(const string &number_p, optional_idx offset, optional_idx length = optional_idx())
+	    : ParseResult(TYPE, offset, length), number(number_p) {
 	}
-	string number;
+	//! The result only references the text, so a temporary cannot be passed
+	NumberParseResult(const string &&number_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
+	const string &number;
 
 	void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
 	                      const std::string &indent, bool is_last) const override {
@@ -592,21 +614,8 @@ public:
 		return escaped_result;
 	}
 
-	virtual unique_ptr<ParsedExpression> ToExpression() {
-		switch (string_type) {
-		case SpecialStringCharacter::STANDARD:
-		case SpecialStringCharacter::ESCAPE_STRING:
-			return ConstantExpression::String(result);
-		case SpecialStringCharacter::NATIONAL_STRING:
-			return make_uniq<CastExpression>(LogicalType::VARCHAR, ConstantExpression::String(result));
-		case SpecialStringCharacter::HEXADECIMAL_STRING:
-			// result contains raw hex digits (e.g. "FF" for X'FF')
-			return ConstantExpression::Hex(result);
-		case SpecialStringCharacter::BIT_STRING:
-			return ConstantExpression::Bit(result);
-		}
-		return ConstantExpression::String(result);
-	}
+	//! The literal as an expression. Defined with the transformer: the matcher does not build expressions
+	DUCKDB_API unique_ptr<ParsedExpression> ToExpression();
 
 	string result;
 
@@ -631,10 +640,13 @@ class OperatorParseResult : public ParseResult {
 public:
 	static constexpr ParseResultType TYPE = ParseResultType::OPERATOR;
 
-	explicit OperatorParseResult(string operator_p, optional_idx offset, optional_idx length = optional_idx())
-	    : ParseResult(TYPE, offset, length), operator_token(std::move(operator_p)) {
+	//! References the token text, see KeywordParseResult
+	explicit OperatorParseResult(const string &operator_p, optional_idx offset, optional_idx length = optional_idx())
+	    : ParseResult(TYPE, offset, length), operator_token(operator_p) {
 	}
-	string operator_token;
+	//! The result only references the text, so a temporary cannot be passed
+	OperatorParseResult(const string &&operator_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
+	const string &operator_token;
 
 	void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
 	                      const std::string &indent, bool is_last) const override {
@@ -642,5 +654,10 @@ public:
 		ss << ": " << operator_token << "\n";
 	}
 };
+
+template <>
+struct ParseResultNeedsDestructor<NumberParseResult> : std::false_type {};
+template <>
+struct ParseResultNeedsDestructor<OperatorParseResult> : std::false_type {};
 
 } // namespace duckdb

@@ -51,6 +51,7 @@ idx_t RowVersionManager::GetSelVector(ScanOptions options, idx_t vector_idx, Sel
 	if (!chunk_info) {
 		return max_count;
 	}
+	D_ASSERT(sel_vector.sel_data().use_count() == 1);
 	return chunk_info->GetSelVector(options, sel_vector, max_count);
 }
 
@@ -267,8 +268,9 @@ vector<MetaBlockPointer> RowVersionManager::Checkpoint(RowGroupWriter &writer, i
 	lock_guard<mutex> lock(version_lock);
 	auto &manager = *writer.GetMetadataManager();
 	auto options = writer.GetCheckpointOptions();
-	if (!oldest_uncheckpointed_delete_commit.IsValid() ||
-	    oldest_uncheckpointed_delete_commit.GetIndex() >= options.visibility_bound) {
+	if (!options.force_full_metadata_write &&
+	    (!oldest_uncheckpointed_delete_commit.IsValid() ||
+	     oldest_uncheckpointed_delete_commit.GetIndex() >= options.visibility_bound)) {
 		// nothing below the bound changed since the last checkpoint; a delete above it is written by the next one
 		// ensure the blocks we are pointing to are not marked as free
 		manager.ClearModifiedBlocks(storage_pointers);

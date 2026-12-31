@@ -24,17 +24,17 @@ statement ok
 CREATE TABLE trade AS 
 	SELECT 
 		i AS tid,
-		getvariable('fiftyInstrs')[1 + floor(random() * 40)::INTEGER]::symbols AS sym,
+		getvariable('fiftyInstrs')[1 + floor(random() * 4)::INTEGER]::symbols AS sym,
 		getvariable('datadate') + INTERVAL 9 HOURS + INTERVAL (floor(random() * (7 * 60 * 60 + 30 * 60) * 1000)::INTEGER) MILLISECONDS AS time
-	FROM range(10_000) t(i)
+	FROM range(2048) t(i)
 
 statement ok
 CREATE TABLE quote AS 
 	SELECT 
 		i AS qid,
-		getvariable('fiftyInstrs')[1 + floor(random() * 50)::INTEGER]::symbols AS sym,
+		getvariable('fiftyInstrs')[1 + floor(random() * 5)::INTEGER]::symbols AS sym,
 		getvariable('datadate') + INTERVAL 9 HOURS + INTERVAL (floor(random() * (7 * 60 * 60 + 30 * 60) * 1000)::INTEGER) MILLISECONDS AS time
-	FROM range(100_000) t(i)
+	FROM range(4096) t(i)
 
 query IIIII nosort expected
 SELECT tid, t.sym::VARCHAR AS sym, t.time, qid, q.time

@@ -1,0 +1,39 @@
+# name: test/optimizer/filter_pushdown/projected_native_filter.test
+# description: Returned predicate columns and payloads stay aligned when the native scan discards another predicate
+# group: [filter_pushdown]
+
+load {TEST_DIR}/projected_native_filter.db
+
+statement ok
+CREATE TABLE items AS SELECT i AS id, (i%13)::INTEGER AS amount,
+    CASE WHEN i%7=0 THEN NULL WHEN i>=4096 AND i%3=1 THEN 'keep' ELSE 'drop' END AS flag
+FROM range(8197) r(i);
+
+statement ok
+CHECKPOINT;
+
+# The first two vectors have no matches. Later vectors and the short final vector have survivors.
+query III
+SELECT count(*), sum(amount*id), sum(id) FROM items WHERE flag='keep' AND amount<8;
+----
+722	15520382	4437410
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE items SET flag=NULL WHERE id=4096;
+
+statement ok
+DELETE FROM items WHERE id=4099;
+
+statement ok
+INSERT INTO items VALUES (12345, 3, 'keep'), (12346, 3, 'drop');
+
+query III
+SELECT count(*), sum(amount*id), sum(id) FROM items WHERE flag='keep' AND amount<8;
+----
+721	15536925	4441560
+
+statement ok
+ROLLBACK;

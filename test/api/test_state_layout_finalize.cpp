@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/aggregate_function.hpp"

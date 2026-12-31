@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/main/capi/capi_internal.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -69,7 +70,7 @@ duckdb_logical_type duckdb_create_array_type(duckdb_logical_type type, idx_t arr
 	if (!type) {
 		return nullptr;
 	}
-	if (array_size >= duckdb::ArrayType::MAX_ARRAY_SIZE) {
+	if (array_size == 0 || array_size > duckdb::ArrayType::MAX_ARRAY_SIZE) {
 		return nullptr;
 	}
 	try {

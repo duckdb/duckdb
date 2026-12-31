@@ -1,0 +1,113 @@
+# name: test/optimizer/correlated_exists_shared_domain.test
+# description: Test which correlated EXISTS arms read a shared delimiter domain
+# group: [optimizer]
+
+require json
+
+statement ok
+SET explain_output = 'optimized_only';
+
+statement ok
+CREATE TABLE keys AS
+SELECT id, selected, id % 2 AS parity, id::DOUBLE AS float_key, id * INTERVAL '1 day' AS interval_key,
+       struct_pack(k := id) AS struct_key, [id] AS list_key, id::VARCHAR COLLATE NOCASE AS collated_key
+FROM (VALUES (1, true), (2, true), (3, false), (4, true), (NULL, true)) t(id, selected);
+
+statement ok
+CREATE VIEW two_arms AS
+SELECT o.id FROM keys o WHERE o.selected AND (
+    EXISTS (SELECT 1 FROM keys b WHERE b.id = o.id AND b.id = 2) OR
+    EXISTS (SELECT 1 FROM keys c WHERE c.id = o.id AND c.id = 4));
+
+statement ok
+CREATE VIEW three_arms AS
+SELECT o.id FROM keys o WHERE o.selected AND (
+    EXISTS (SELECT 1 FROM keys a WHERE a.id = o.id AND a.id = 1) OR
+    EXISTS (SELECT 1 FROM keys b WHERE b.id = o.id AND b.id = 2) OR
+    EXISTS (SELECT 1 FROM keys c WHERE c.id = o.id AND c.id = 4));
+
+# Each UNION arm must reference the sole deduplicated domain exactly once, regardless of join orientation.
+statement ok
+CREATE MACRO reads_shared_domain(q) AS TABLE
+    WITH nodes AS (
+        SELECT value AS op FROM json_tree(json_serialize_plan(q::VARCHAR, optimize := true)) WHERE type = 'OBJECT'
+    ), domain AS (
+        SELECT op->>'table_index' AS idx FROM nodes WHERE starts_with(op->>'ctename', '__duckdb_delim_dedup_')
+    )
+    SELECT (arm.value->>'$..cte_index') = [(SELECT idx FROM domain)] AS reads_domain
+    FROM nodes, json_each(op->'children') AS arm WHERE op->>'type' = 'LOGICAL_UNION';
+
+query I
+FROM reads_shared_domain('FROM two_arms');
+----
+true
+true
+
+query I
+FROM reads_shared_domain('FROM three_arms');
+----
+true
+true
+true
+
+# The projected integer-key arms share a domain. A volatile predicate in either arm keeps them separate.
+query II
+EXPLAIN (FORMAT JSON) SELECT EXISTS (SELECT 1 FROM keys b WHERE b.id = o.id),
+                             EXISTS (SELECT 1 FROM keys c WHERE c.id = o.id)
+FROM keys o WHERE o.selected;
+----
+logical_opt	<REGEX>:.*"CTE Name": "__duckdb_delim_dedup_[0-9]+".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT EXISTS (SELECT 1 FROM keys b WHERE b.id = o.id AND random() < 2),
+                             EXISTS (SELECT 1 FROM keys c WHERE c.id = o.id)
+FROM keys o WHERE o.selected;
+----
+logical_opt	<REGEX>:.*("CTE Name": "__duckdb_delim_[0-9]+".*){2}
+
+query II
+EXPLAIN (FORMAT JSON) SELECT EXISTS (SELECT 1 FROM keys b WHERE b.id = o.id),
+                             EXISTS (SELECT 1 FROM keys c WHERE c.id = o.id AND random() < 2)
+FROM keys o WHERE o.selected;
+----
+logical_opt	<REGEX>:.*("CTE Name": "__duckdb_delim_[0-9]+".*){2}
+
+# Sharing requires a single key with value-preserving equality.
+statement ok
+CREATE VIEW typed_keys AS SELECT *, id::VARIANT AS variant_key FROM keys;
+
+foreach key float_key interval_key struct_key list_key collated_key variant_key
+
+query II
+EXPLAIN (FORMAT JSON) SELECT EXISTS (SELECT 1 FROM typed_keys b WHERE b.{key} = o.{key} AND b.id IN (2, 4)),
+                             EXISTS (SELECT 1 FROM typed_keys c WHERE c.{key} = o.{key} AND c.id IN (1, 4))
+FROM typed_keys o WHERE o.selected;
+----
+logical_opt	<REGEX>:.*("CTE Name": "__duckdb_delim_[0-9]+".*){2}
+
+endloop
+
+statement ok
+DROP VIEW typed_keys;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT EXISTS (SELECT 1 FROM keys b WHERE b.id = o.id AND b.parity = o.parity AND b.id IN (2, 4)),
+                             EXISTS (SELECT 1 FROM keys c WHERE c.id = o.id AND c.parity = o.parity AND c.id IN (1, 4))
+FROM keys o WHERE o.selected;
+----
+logical_opt	<!REGEX>:.*"CTE Name": "__duckdb_delim_dedup_[0-9]+".*
+
+# A materialized producer must preserve both marks when its consumer reads them after filtering on their disjunction.
+query III
+WITH matches AS MATERIALIZED (
+    SELECT * FROM (
+        SELECT o.id, EXISTS (SELECT 1 FROM keys b WHERE b.id = o.id AND b.id IN (2, 4)) AS has_b,
+                     EXISTS (SELECT 1 FROM keys c WHERE c.id = o.id AND c.id IN (1, 4)) AS has_c
+        FROM keys o WHERE o.selected
+    ) m WHERE has_b OR has_c
+)
+SELECT id, has_b, has_c FROM matches ORDER BY id;
+----
+1	0	1
+2	1	0
+4	1	1

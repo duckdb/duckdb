@@ -571,7 +571,7 @@ bool LambdaRefExpression::Equals(const ParsedExpression &other) const {
 	if (lambda_idx != other_p.lambda_idx) {
 		return false;
 	}
-	if (column_name != other_p.column_name) {
+	if (column_name != other_p.column_name || column_name.IsSet() != other_p.column_name.IsSet()) {
 		return false;
 	}
 	return true;
@@ -698,6 +698,9 @@ bool FunctionExpression::Equals(const ParsedExpression &other) const {
 			return false;
 		}
 	}
+	if (catalog_owned != other_p.catalog_owned) {
+		return false;
+	}
 	return true;
 }
 
@@ -712,6 +715,7 @@ hash_t FunctionExpression::Hash() const {
 unique_ptr<ParsedExpression> FunctionExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<FunctionExpression>(new FunctionExpression());
 	copy->is_legacy_function_call = is_legacy_function_call;
+	copy->catalog_owned = catalog_owned;
 	copy->qualified_name = qualified_name;
 	copy->filter = filter ? filter->Copy() : nullptr;
 	copy->order_bys = order_bys ? unique_ptr_cast<ResultModifier, OrderModifier>(order_bys->Copy()) : nullptr;
@@ -775,7 +779,7 @@ bool ParameterExpression::Equals(const ParsedExpression &other) const {
 		return false;
 	}
 	auto &other_p = other.Cast<ParameterExpression>();
-	if (identifier != other_p.identifier) {
+	if (identifier != other_p.identifier || identifier.IsSet() != other_p.identifier.IsSet()) {
 		return false;
 	}
 	return true;
@@ -823,7 +827,7 @@ bool StarExpression::Equals(const ParsedExpression &other) const {
 		return false;
 	}
 	auto &other_p = other.Cast<StarExpression>();
-	if (relation_name != other_p.relation_name) {
+	if (relation_name != other_p.relation_name || relation_name.IsSet() != other_p.relation_name.IsSet()) {
 		return false;
 	}
 	if (exclude_list != other_p.exclude_list) {

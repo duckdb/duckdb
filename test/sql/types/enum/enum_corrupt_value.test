@@ -23,6 +23,12 @@ SELECT * FROM t0 WHERE a = 6
 ----
 Data Corruption Error: ENUM value 86 is out of range for an ENUM type with 2 values
 
+# A surviving ENUM still needs validation when only the other column is returned.
+statement error
+SELECT a FROM t0 WHERE m <> 'b'
+----
+Data Corruption Error: ENUM value 86 is out of range for an ENUM type with 2 values
+
 statement error
 SELECT m::ENUM('b', 'a', 'c') FROM t0
 ----

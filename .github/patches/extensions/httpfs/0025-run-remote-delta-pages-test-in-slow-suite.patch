@@ -1,0 +1,11 @@
+diff --git a/test/sql/copy/parquet/delta_byte_array_multiple_pages.test b/test/sql/copy/parquet/delta_byte_array_multiple_pages.test_slow
+similarity index 98%
+rename from test/sql/copy/parquet/delta_byte_array_multiple_pages.test
+rename to test/sql/copy/parquet/delta_byte_array_multiple_pages.test_slow
+index 0e04ca5..ed00432 100644
+--- a/test/sql/copy/parquet/delta_byte_array_multiple_pages.test
++++ b/test/sql/copy/parquet/delta_byte_array_multiple_pages.test_slow
+@@ -1,2 +1,2 @@
+-# name: test/sql/copy/parquet/delta_byte_array_multiple_pages.test
++# name: test/sql/copy/parquet/delta_byte_array_multiple_pages.test_slow
+ # description: Test delta byte array parquet file with multiple pages

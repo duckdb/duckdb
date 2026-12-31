@@ -8,9 +8,21 @@
     },
     {
         "name": "map",
-        "parameters": "keys,values",
-        "description": "Creates a map from a set of keys and values",
-        "example": "map(['key1', 'key2'], ['val1', 'val2'])",
+        "variants": [
+            {
+                "parameters": [],
+                "description": "Creates an empty MAP value.",
+                "example": "map()"
+            },
+            {
+                "parameters": [
+                    {"name": "keys"},
+                    {"name": "values"}
+                ],
+                "description": "Creates a MAP value from the LIST `keys` and the LIST `values`.",
+                "example": "map(['key1', 'key2'], ['val1', 'val2'])"
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
@@ -65,9 +77,35 @@
     },
     {
         "name": "switch",
-        "parameters": "key,map,value",
-        "description": "Creates a switch statement similar to CASE WHEN/THEN",
-        "example": "switch(x, map({1 : 1}, default)",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "map"}
+                ],
+                "description": "Returns the value of the first entry of `map` whose key is true, similar to `CASE WHEN ... THEN ... END`; NULL if no key is true.",
+                "example": "switch(MAP {2 > 3: 'a', 2 < 3: 'b'})"
+            },
+            {
+                "parameters": [
+                    {"name": "key"},
+                    {"name": "map"}
+                ],
+                "description": "With `key` and `map`: returns the value for `key` in `map`, or NULL if `map` has no such key. With `map` and `value`: returns the value of the first entry of `map` whose key is true, or `value` if no key is true.",
+                "examples": [
+                    "switch(2, MAP {1: 'a', 2: 'b'})",
+                    "switch(MAP {2 > 3: 'a'}, 'c')"
+                ]
+            },
+            {
+                "parameters": [
+                    {"name": "key"},
+                    {"name": "map"},
+                    {"name": "value"}
+                ],
+                "description": "Returns the value for `key` in `map`, similar to `CASE key WHEN ... THEN ... ELSE value END`; `value` if `map` has no such key.",
+                "example": "switch(3, MAP {1: 'a', 2: 'b'}, 'c')"
+            }
+        ],
         "type": "scalar_function_set"
     }
 ]

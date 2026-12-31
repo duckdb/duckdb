@@ -31,6 +31,24 @@ struct BlockAllocatorLifetimeState;
 class BlockAllocator;
 class BlockAllocatorThreadLocalState;
 
+//! Headroom available to a synchronous cache trim. A pool-backed budget reads the pool's current reservations.
+class CacheTrimBudget {
+public:
+	static CacheTrimBudget ForPool(const BufferPool &pool, idx_t effective_limit) {
+		return CacheTrimBudget(pool, effective_limit);
+	}
+	static CacheTrimBudget FixedHeadroom(idx_t bytes) {
+		return CacheTrimBudget(nullptr, bytes);
+	}
+	idx_t Headroom() const;
+
+private:
+	CacheTrimBudget(optional_ptr<const BufferPool> pool, idx_t limit) : pool(pool), limit(limit) {
+	}
+	optional_ptr<const BufferPool> pool;
+	idx_t limit;
+};
+
 //! The block cache of a worker thread. While it is initialized, the thread allocates through it instead of through the
 //! thread_local cache, whose first use registers a destructor that glibc cannot fail to allocate without ending the
 //! process
@@ -109,10 +127,11 @@ public:
 	void FlushAll() const noexcept DUCKDB_EXCLUDES(flush_lock);
 	//! Leave pool backing for unmapping and release cached fallback allocations.
 	void FlushOnShutdown() const noexcept DUCKDB_EXCLUDES(flush_lock);
-	//! Retain cached backing that fits alongside the buffer manager's live reservations.
-	void FlushForAllocation(idx_t extra_memory, idx_t memory_headroom) const noexcept DUCKDB_EXCLUDES(flush_lock);
+	//! Trim cached backing to the budget, then purge accumulated fallback frees.
+	void FlushForAllocation(idx_t extra_memory, const CacheTrimBudget &budget) const noexcept
+	    DUCKDB_EXCLUDES(flush_lock);
 	//! Trim cached backing, then purge accumulated fallback frees that do not fit in the headroom.
-	bool TryFlushDeallocated(idx_t threshold, idx_t memory_headroom) const noexcept DUCKDB_EXCLUDES(flush_lock);
+	bool TryFlushDeallocated(idx_t threshold, const CacheTrimBudget &budget) const noexcept DUCKDB_EXCLUDES(flush_lock);
 
 private:
 	//! Explicit pool geometry for tests; production construction uses the CPU-count heuristic.
@@ -132,7 +151,7 @@ private:
 	void FlushDeallocated() const noexcept DUCKDB_REQUIRES(query_activity_lock);
 	bool CanPurgeIdleMemory() const noexcept;
 	//! Trim cached backing to the headroom. Bytes released to the fallback allocator join the unflushed estimate.
-	void TrimCachedMemory(idx_t memory_headroom, optional_idx pool_block_limit = optional_idx()) const noexcept
+	void TrimCachedMemory(const CacheTrimBudget &budget, optional_idx pool_block_limit = optional_idx()) const noexcept
 	    DUCKDB_EXCLUDES(flush_lock);
 	idx_t FlushAllocationCache(idx_t byte_limit, ReclaimMode mode = ReclaimMode::FORCE) const noexcept
 	    DUCKDB_EXCLUDES(flush_lock);
@@ -146,8 +165,7 @@ private:
 	bool TryScheduleFlush(TaskScheduler &scheduler) const DUCKDB_EXCLUDES(flush_lock);
 	//! Return the unprocessed portion of the initial free-block budget.
 	idx_t FlushPool(optional_idx block_limit = optional_idx(), optional_idx task_limit = optional_idx(),
-	                ReclaimMode mode = ReclaimMode::FORCE, optional_idx cache_limit = optional_idx()) const noexcept
-	    DUCKDB_EXCLUDES(flush_lock);
+	                ReclaimMode mode = ReclaimMode::FORCE) const noexcept DUCKDB_EXCLUDES(flush_lock);
 
 private:
 	//! Identifier

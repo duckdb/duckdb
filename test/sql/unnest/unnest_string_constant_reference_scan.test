@@ -15,7 +15,7 @@ statement ok
 SET force_compression = '{compression}';
 
 statement ok
-CREATE TABLE db.{compression}_strs AS SELECT (i % 3)::VARCHAR || repeat('x', 100) || i::VARCHAR AS s FROM range(4096) t(i);
+CREATE TABLE db.{compression}_strs AS SELECT i, (i % 3)::VARCHAR || repeat('x', 100) || i::VARCHAR AS s FROM range(4096) t(i);
 
 statement ok
 CHECKPOINT db;
@@ -28,9 +28,10 @@ SET enable_fsst_vectors = true;
 foreach compression dictionary fsst
 
 query IIII
-SELECT count(*), count(DISTINCT s), min(length(s)), sum(length(s)) FROM (SELECT s, unnest(range(2100)) FROM db.{compression}_strs);
+SELECT count(*), count(DISTINCT s), min(length(s)), sum(length(s)) FROM (SELECT s, unnest(CASE WHEN i IN (1000, 3000) THEN range(5000) ELSE [0] END)
+FROM db.{compression}_strs);
 ----
-8601600	4096	102	900837000
+14094	4096	102	1478760
 
 endloop
 

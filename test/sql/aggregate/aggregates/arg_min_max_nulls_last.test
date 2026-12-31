@@ -63,6 +63,20 @@ SELECT grp, arg_min_nulls_last(arg, val, 2) FROM tbl GROUP BY grp ORDER BY grp
 2	[NULL]
 3	[1]
 
+# A non-NULL ordering key wins in either merge order
+query IIII
+WITH states AS (
+    SELECT arg_min_nulls_last(999, NULL::INTEGER) EXPORT_STATE AS min_null,
+           arg_max_nulls_last(999, NULL::INTEGER) EXPORT_STATE AS max_null,
+           arg_min_nulls_last(42, 100) EXPORT_STATE AS min_val,
+           arg_max_nulls_last(42, -100) EXPORT_STATE AS max_val
+)
+SELECT finalize(combine(min_null, min_val)), finalize(combine(min_val, min_null)),
+       finalize(combine(max_null, max_val)), finalize(combine(max_val, max_null))
+FROM states
+----
+42	42	42	42
+
 # NaN sorts after all finite values and before NULL
 foreach fp_type FLOAT DOUBLE
 

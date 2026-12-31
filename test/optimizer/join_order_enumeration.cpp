@@ -109,7 +109,7 @@ TEST_CASE("Join reconstruction preserves selected branching and deep plans", "[o
 		QueryGraphManager graph(*connection.context);
 		REQUIRE(graph.Build(optimizer, root));
 		REQUIRE(graph.relation_manager.NumRelations() == relation_count);
-		CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+		CardinalityEstimator estimator(graph);
 		estimator.Initialize(graph.relation_manager.GetRelationStats(), graph.GetJoinOperators(),
 		                     graph.relation_manager.GetColumnSources());
 		reference_map_t<JoinRelationSet, unique_ptr<DPJoinNode>> plans;
@@ -219,7 +219,7 @@ TEST_CASE("Connected hypergraphs can require original cross products", "[optimiz
 		QueryGraphManager graph(*connection.context);
 		REQUIRE(graph.Build(join_optimizer, *root));
 		REQUIRE_FALSE(graph.RequiresCrossProduct());
-		CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+		CardinalityEstimator estimator(graph);
 		CostModel cost_model(estimator);
 		PlanEnumerator enumerator(graph, cost_model, graph.GetQueryGraphEdges());
 		enumerator.InitLeafPlans();
@@ -259,7 +259,7 @@ TEST_CASE("Equivalent LEFT candidates share logical estimates in both cache orde
 	REQUIRE(graph.Build(join_optimizer, *root));
 	double cold_estimate = 0;
 	for (auto warm : {false, true}) {
-		CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+		CardinalityEstimator estimator(graph);
 		CostModel costs(estimator);
 		PlanEnumerator enumerator(graph, costs, graph.GetQueryGraphEdges());
 		enumerator.InitLeafPlans();
@@ -406,7 +406,7 @@ TEST_CASE("Scalar cross-product planning matches exhaustive costs", "[optimizer]
 			QueryGraphManager graph(*connection.context);
 			REQUIRE(graph.Build(optimizer, *plan));
 			REQUIRE(graph.relation_manager.NumRelations() == cardinalities.size());
-			CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+			CardinalityEstimator estimator(graph);
 			CostModel costs(estimator);
 			PlanEnumerator enumerator(graph, costs, graph.GetQueryGraphEdges());
 			enumerator.InitLeafPlans();
@@ -469,7 +469,7 @@ TEST_CASE("Equivalent mixed join plans share estimates and the cheapest plan sur
 		auto &root = graph.set_manager.GetJoinRelation({RelationIndex(0), RelationIndex(1), RelationIndex(2)});
 		CardinalityValue cold;
 		for (bool root_first : {false, true}) {
-			CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+			CardinalityEstimator estimator(graph);
 			CostModel costs(estimator);
 			PlanEnumerator enumerator(graph, costs, graph.GetQueryGraphEdges());
 			enumerator.InitLeafPlans();
@@ -526,7 +526,7 @@ TEST_CASE("Selected costs remain current across exact and approximate enumeratio
 				logical_root = logical_root->children[0].get();
 			}
 			REQUIRE(graph.Build(optimizer, *logical_root));
-			CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+			CardinalityEstimator estimator(graph);
 			CostModel costs(estimator);
 			PlanEnumerator enumerator(graph, costs, graph.GetQueryGraphEdges());
 			enumerator.InitLeafPlans();

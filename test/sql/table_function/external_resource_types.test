@@ -122,3 +122,20 @@ query T
 SELECT create_function FROM duckdb_external_resource_types() WHERE name = 'q@x';
 ----
 my_catalog.my_schema."weird name"
+
+# Registration is a side effect, so it runs even when the join it is in could otherwise be eliminated.
+statement ok
+CREATE TABLE t AS SELECT 1 AS i;
+
+query I
+SELECT count(DISTINCT t.i)
+FROM t
+LEFT JOIN register_external_resource_type('joined@x', kind := 'k', create_function := 'c') x
+  ON t.i = CAST(x.Success AS INT);
+----
+1
+
+query T
+SELECT create_function FROM duckdb_external_resource_types() WHERE name = 'joined@x';
+----
+c

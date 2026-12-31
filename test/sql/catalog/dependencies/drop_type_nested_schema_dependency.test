@@ -1,0 +1,40 @@
+# name: test/sql/catalog/dependencies/drop_type_nested_schema_dependency.test
+# description: Dropping a type does not affect entries in a same-named nested schema
+# group: [dependencies]
+
+statement ok
+ATTACH ':memory:' AS nested_schema_dep_db;
+
+statement ok
+USE nested_schema_dep_db;
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE SCHEMA s.x;
+
+statement ok
+CREATE TYPE s.x AS ENUM ('c');
+
+statement ok
+CREATE TYPE s.x.inner AS ENUM ('d');
+
+statement ok
+CREATE TABLE s.x.uses_inner(v s.x.inner);
+
+statement ok
+INSERT INTO s.x.uses_inner VALUES ('d');
+
+statement ok
+DROP TYPE s.x CASCADE;
+
+query I
+SELECT v FROM s.x.uses_inner;
+----
+d
+
+statement error
+DROP TYPE s.x.inner;
+----
+Dependency Error: Cannot drop entry "inner" because there are entries that depend on it.

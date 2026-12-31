@@ -1905,16 +1905,16 @@ TEST_CASE("Storage created by list_concat spills", "[column_data_compact]") {
 		return;
 	}
 	DBConfig config;
-	config.SetOptionByName("memory_limit", Value("64MB"));
+	config.SetOptionByName("memory_limit", Value("16MB"));
 	config.SetOptionByName("temp_directory", Value(TestCreatePath("concat_list_spill")));
 	DuckDB db(nullptr, &config);
 	Connection con(db);
 	// list_concat references storage of the buffer manager its context uses
 	auto &buffer_manager = con.context->GetContext().GetBufferManager();
 	ListConcatEvaluator concat(con);
-	// each concat creates 16 MiB of storage (the next power of two above 1M + 1 BIGINT entries), 16 exceed the limit
-	const idx_t length = 1024 * 1024;
-	const idx_t rounds = 16;
+	// each concat creates 4 MiB of storage, so the live results exceed the memory limit
+	const idx_t length = 256 * 1024;
+	const idx_t rounds = 8;
 	// one collection per storage, so reading one back pins only its own storage
 	vector<unique_ptr<ColumnDataCollection>> sinks;
 	for (idx_t c = 0; c < rounds; c++) {
@@ -1928,6 +1928,7 @@ TEST_CASE("Storage created by list_concat spills", "[column_data_compact]") {
 		sinks.back()->EnableSharedListChildren();
 		AppendChunk(*sinks.back(), result);
 	}
+	REQUIRE(buffer_manager.GetUsedSwap() > 0);
 	for (idx_t c = 0; c < rounds; c++) {
 		DataChunk chunk;
 		ColumnDataScanState scan_state;

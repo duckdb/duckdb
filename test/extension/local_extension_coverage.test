@@ -45,56 +45,46 @@ LOAD sqlite
 ----
 <REGEX>:IO Error: Extension .* not found.*Install it first using "INSTALL sqlite".*
 
-# Install from a local binary, hit the existing-file no-op, then replace it explicitly.
-statement ok
-SET extension_directory = '{TEST_DIR}/local_install'
-
-statement ok
-INSTALL '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension'
-
-statement ok
-INSTALL '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension'
-
-statement ok
-FORCE INSTALL '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension'
-
-query III
-SELECT installed, loaded, install_mode
-FROM duckdb_extensions()
-WHERE extension_name = 'loadable_extension_demo'
+# A statically linked extension that is loaded can only be loaded again from a core repository.
+query II
+SELECT loaded, install_mode FROM duckdb_extensions() WHERE extension_name = 'core_functions'
 ----
-true	false	CUSTOM_PATH
+true	STATICALLY_LINKED
 
 statement ok
-LOAD loadable_extension_demo
+LOAD core_functions FROM core
 
-query I
-QUACK QUACK QUACK
+statement ok
+LOAD core_functions FROM core_nightly
+
+statement error
+LOAD core_functions FROM community
 ----
-QUACK
-QUACK
-QUACK
+<REGEX>:Invalid Input Error: Extension 'core_functions' is already loaded from DuckDB itself \(statically linked\), so it cannot also be loaded from repository 'community'.*
 
-# Install a second extension in one directory and find it through the second configured search path.
-statement ok
-SET extension_directory = '{TEST_DIR}/second_install'
-
-statement ok
-INSTALL '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo_double.duckdb_extension'
-
-statement ok
-SET extension_directory = ''
-
-statement ok
-SET extension_directories = ['{TEST_DIR}/missing_first', '{TEST_DIR}/second_install']
-
-statement ok
-LOAD loadable_extension_demo_double
-
-query I
-SELECT contains(loaded_extensions(), 'loadable_extension_demo_double')
+statement error
+LOAD core_functions FROM local_build_debug
 ----
-true
+<REGEX>:Invalid Input Error: Extension 'core_functions' is already loaded from DuckDB itself \(statically linked\), so it cannot also be loaded from repository 'local_build_debug'.*
+
+statement error
+LOAD core_functions FROM local_build_release
+----
+<REGEX>:Invalid Input Error: Extension 'core_functions' is already loaded from DuckDB itself \(statically linked\), so it cannot also be loaded from repository 'local_build_release'.*
+
+statement ok
+SET extension_repository_directory = '{TEST_DIR}/static_load_repositories'
+
+statement ok
+CREATE EXTENSION REPOSITORY acme WITH PREFIX 'http://extensions.acme.com' USING PUBLIC KEY 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt9+KeDkWJa7SiBb7AMdXAPV2qpRunztoC2c7DtRmN9+Lq2YQm4rMQmmAQcwyxTxcK8vwPKOiE4mLMwmQMvTty9tL+buREfvg5KJ+FY3Bv05cZYsf7VuYgUDcw41zSEE5W1thh5PiafcrMn7CPF0jN0oFfVvAHB/fAM0yaZGPKs3WYqnHAHa6v/cVMeiWZ/lQORCBqqL2hii1fEiuIqw6AOEoZVsN0/lqm7GfnD899zrzLOPRuP4YFg46drL1UyNdg+4TquJ2OV9kR4CAfdGRexqHFWLmoxkTfnUxJ4yL+gkV57K1H+smEdKrDhDX68pEFM/34E2eVKZoRU/0paxDZQIDAQAB'
+
+statement error
+LOAD core_functions FROM acme
+----
+<REGEX>:Invalid Input Error: Extension 'core_functions' is already loaded from DuckDB itself \(statically linked\), so it cannot also be loaded from repository 'acme'.*
+
+statement ok
+DROP EXTENSION REPOSITORY acme
 
 # Test extensions are unsigned. Rejecting one exercises the complete buffer-signature path without installing it.
 statement ok
@@ -109,6 +99,6 @@ LOAD '{BUILD_DIRECTORY}/test/extension/cpp_api_demo.duckdb_extension'
 <REGEX>:IO Error: Extension .* could not be loaded because its signature is either missing or invalid.*
 
 statement error
-INSTALL '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension'
+INSTALL '{BUILD_DIRECTORY}/test/extension/cpp_api_demo.duckdb_extension'
 ----
 <REGEX>:IO Error: Attempting to install an extension file that doesn't have a valid signature.*

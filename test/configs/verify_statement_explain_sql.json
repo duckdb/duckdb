@@ -19,7 +19,8 @@
     {
       "reason": "The generated SQL changes the query pipelines whose tasks the fixture counts",
       "paths": [
-        "test/sql/json/table/json_table_in_out_threads.test"
+        "test/sql/json/table/json_table_in_out_threads.test",
+        "test/sql/json/table/json_table_in_out_threads_scale.test_slow"
       ]
     },
     {
@@ -39,7 +40,7 @@
         "test/sql/logging/test_logging_function.test",
         "test/sql/logging/logging_buffer_size.test",
         "test/sql/logging/logging_context_ids.test",
-        "test/sql/logging/http_logging.test",
+        "test/sql/logging/http_logging.test_slow",
         "test/sql/logging/file_system_logging.test",
         "test/sql/pragma/test_query_log.test",
         "test/sql/logging/logging_file_truncate_rewrite.test"
@@ -55,7 +56,8 @@
         "test/sql/optimizer/statistics/list_length_stats_functions.test",
         "test/sql/storage/list_length_stats_checkpoint.test",
         "test/sql/pragma/profiling/test_custom_profiling_row_group_metrics_local_storage.test",
-        "test/sql/optimizer/test_rowid_vector_pruning.test"
+        "test/sql/optimizer/test_rowid_vector_pruning.test",
+        "test/sql/optimizer/test_rowid_vector_pruning_scale.test_slow"
       ]
     },
     {
@@ -96,12 +98,6 @@
       "reason": "Generated SQL exposes a native IEJoin payload type mismatch with debug_verification_projection, reproducible with SQL export disabled",
       "paths": [
         "test/optimizer/projection_placement_results.test"
-      ]
-    },
-    {
-      "reason": "The native progress stress fixture folds range(500000) into a list; reconstructing and rebinding its 500000 SQL literals exceeds the configuration budget",
-      "paths": [
-        "test/sql/progress/test_verify_progress.test"
       ]
     },
     {
@@ -164,7 +160,8 @@
     {
       "reason": "The generated SQL spells out the window self-join as a GROUP BY, which lowers mode to count and arg_max instead of building the mode states the fixture overflows",
       "paths": [
-        "test/sql/aggregate/aggregates/arena_states_memory_limit.test"
+        "test/sql/aggregate/aggregates/arena_states_memory_limit.test",
+        "test/sql/aggregate/aggregates/arena_states_memory_limit_stress.test_slow"
       ]
     },
     {
@@ -195,7 +192,7 @@
       "reason": "FIXME: the rendered SQL of a pushed scan filter that was bound under another collation than its column declares rebinds under the column's collation",
       "paths": [
         "test/sql/collate/collate_rebound_function.test",
-        "test/optimizer/partitioned_execution_collated_filter.test"
+        "test/optimizer/partitioned_execution_collated_filter.test_slow"
       ]
     }
   ]

@@ -8,21 +8,25 @@
 
 #pragma once
 
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/file_system.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include <numeric>
 
 namespace duckdb {
@@ -74,6 +78,12 @@ struct MultiFileReaderInterface {
 	virtual MultiFileReadAhead GetReadAheadType(const MultiFileBindData &bind_data) const {
 		return MultiFileReadAhead::NONE;
 	}
+	//! The memory a file holds while it is open that the buffer manager cannot reclaim, e.g. decompressed data and
+	//! decoder state. Reserved before the file is opened ahead of being scanned
+	virtual idx_t GetOpenFileMemory(ClientContext &context, const MultiFileBindData &bind_data,
+	                                const OpenFileInfo &file) const {
+		return 0;
+	}
 	virtual shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                                BaseUnionData &union_data,
 	                                                const MultiFileBindData &bind_data_p) = 0;
@@ -115,6 +125,7 @@ public:
 		get_bind_info = MultiFileGetBindInfo;
 		projection_pushdown = true;
 		pushdown_complex_filter = MultiFileComplexFilterPushdown;
+		copy_pushdown = MultiFileCopyPushdown;
 		get_partition_info = MultiFileGetPartitionInfo;
 		get_virtual_columns = MultiFileGetVirtualColumns;
 		get_metrics = MultiFileGetMetrics;
@@ -278,6 +289,7 @@ public:
 		interface->InitializeInterface(context, *multi_file_reader, *file_list);
 
 		auto options = interface->InitializeOptions(context, input.info);
+		MultiFileReader::VerifySampleFilesOptions(input.named_parameters);
 		for (auto &kv : input.named_parameters) {
 			if (multi_file_reader->ParseOption(kv.first, kv.second, file_options, context)) {
 				continue;
@@ -514,10 +526,16 @@ public:
 				if (TrySkipFileFromFilters(context, bind_data, gstate, reader_data, current_file_index)) {
 					break; // skipped file - keep scanning for a real file to guarantee progress
 				}
-				reader_data.file_state = MultiFileFileState::OPENING;
 				{
+					// files opened ahead hold memory until they are closed, so only open what is granted
+					const auto memory =
+					    bind_data.interface->GetOpenFileMemory(context, bind_data, reader_data.file_to_be_opened);
+					auto open_file = read_ahead.TryReserveOpen(memory, !progress_guaranteed);
+					if (!open_file) {
+						return;
+					}
+					reader_data.file_state = MultiFileFileState::OPENING;
 					MultiFileReaderData *reader_ptr = &reader_data;
-					auto open_file = make_shared_ptr<ReadAheadOpenFile>();
 					read_ahead.ScheduleFileOpen(
 					    [&context, &bind_data, &gstate, reader_ptr, current_file_index, open_file]() {
 						    OpenMarkedFileAsync(context, bind_data, gstate, *reader_ptr, current_file_index, open_file);
@@ -706,7 +724,13 @@ public:
 
 		auto &executor = lstate.executor;
 		executor.ClearExpressions();
-		if (!projection_ids.empty()) {
+		lstate.filter_after_mapping.reset();
+		lstate.filter_projection.reset();
+		auto filter = reader_data.filter_after_mapping.get();
+		if (filter && !projection_ids.empty()) {
+			lstate.filter_projection = make_uniq<MultiFileFilterProjection>(context, reader_data, gstate, executor);
+			filter = lstate.filter_projection->filter.get();
+		} else if (!projection_ids.empty()) {
 			for (auto &id : projection_ids) {
 				executor.AddExpression(*reader_data.expressions[id]);
 			}
@@ -714,6 +738,9 @@ public:
 			for (auto &expr : reader_data.expressions) {
 				executor.AddExpression(*expr);
 			}
+		}
+		if (filter) {
+			lstate.filter_after_mapping = make_uniq<ScanFilterExecutor>(context.GetContext(), *filter);
 		}
 		lstate.scan_chunk_file_index = job.file_index;
 	}
@@ -1012,7 +1039,7 @@ public:
 			// keep. Hence, we only reset if we are not resuming from a blocked scan.
 			scan_chunk.Reset();
 		}
-		auto res = job.reader->Scan(context, *gstate.global_state, *job.scan_state, scan_chunk);
+		auto res = job.reader->ScanOrPark(context, *gstate.global_state, *job.scan_state, scan_chunk, data_p);
 
 		data.resuming_blocked_scan = res.GetResultType() == AsyncResultType::BLOCKED;
 		if (res.GetResultType() == AsyncResultType::BLOCKED) {
@@ -1023,9 +1050,26 @@ public:
 		output.SetChildCardinality(scan_chunk.size());
 		if (scan_chunk.size() > 0) {
 			data.rows_scanned += scan_chunk.size();
+			auto &mapped = data.filter_projection ? data.filter_projection->chunk : output;
+			if (data.filter_projection) {
+				mapped.Reset();
+				mapped.SetChildCardinality(scan_chunk.size());
+			}
 			bind_data.multi_file_reader->FinalizeChunk(context, bind_data, *job.reader, *job.reader_data, scan_chunk,
-			                                           output, data.executor, gstate.multi_file_reader_state);
-			output.SetChildCardinality(output.size());
+			                                           mapped, data.executor, gstate.multi_file_reader_state);
+			mapped.SetChildCardinality(mapped.size());
+			if (data.filter_after_mapping) {
+				SelectionVector selection;
+				auto count = data.filter_after_mapping->Select(mapped, selection, mapped.size());
+				if (!count) {
+					mapped.Reset();
+				} else if (count < mapped.size()) {
+					mapped.Slice(selection, count);
+				}
+				if (data.filter_projection) {
+					output.ReferenceColumns(mapped, data.filter_projection->output_columns);
+				}
+			}
 		}
 		if (res.GetResultType() == AsyncResultType::HAVE_MORE_OUTPUT) {
 			// More chunks left on this batch, lets keep going
@@ -1432,6 +1476,16 @@ public:
 			data.file_list = std::move(new_list);
 			MultiFileReader::PruneReaders(data, *data.file_list);
 		}
+	}
+
+	static void MultiFileCopyPushdown(const LogicalGet &source, LogicalGet &copy) {
+		if (!source.extra_info.total_files.IsValid()) {
+			return;
+		}
+		// the files the consumed file filters left: binding again lists every file, and the filters are gone
+		auto &data = copy.bind_data.write().Cast<MultiFileBindData>();
+		data.file_list = source.bind_data->Cast<MultiFileBindData>().file_list->Copy();
+		MultiFileReader::PruneReaders(data, *data.file_list);
 	}
 
 	static BindInfo MultiFileGetBindInfo(TableFunctionGetBindInfoInput &input) {

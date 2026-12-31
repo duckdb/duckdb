@@ -203,11 +203,25 @@
     },
     {
         "name": "log",
-        "parameters": "b,x",
-        "description": "Computes the logarithm of x to base b. b may be omitted, in which case the default 10",
-        "example": "log(2, 64)",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "x"}
+                ],
+                "description": "Computes the base-10 logarithm of `x`.",
+                "example": "log(100)"
+            },
+            {
+                "parameters": [
+                    {"name": "b"},
+                    {"name": "x"}
+                ],
+                "description": "Computes the logarithm of `x` to base `b`.",
+                "example": "log(2, 64)"
+            }
+        ],
         "type": "scalar_function_set"
-     },
+    },
     {
         "name": "nextafter",
         "parameters": "x,y",
@@ -231,9 +245,26 @@
     },
     {
         "name": "round",
-        "parameters": "x,precision",
-        "description": "Rounds x to s decimal places",
-        "example": "round(42.4332, 2)",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "x"}
+                ],
+                "description": "Rounds `x` to the nearest whole number.",
+                "example": "round(42.4332)"
+            },
+            {
+                "parameters": [
+                    {"name": "x"},
+                    {"name": "precision"}
+                ],
+                "description": "Rounds `x` to `precision` decimal places. A negative `precision` rounds to the left of the decimal point.",
+                "examples": [
+                    "round(42.4332, 2)",
+                    "round(1234.5, -2)"
+                ]
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
@@ -282,9 +313,26 @@
     },
     {
         "name": "trunc",
-        "parameters": "x,precision",
-        "description": "Truncates the number",
-        "example": "trunc(17.4)",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "x"}
+                ],
+                "description": "Truncates `x` toward zero to a whole number.",
+                "example": "trunc(17.4)"
+            },
+            {
+                "parameters": [
+                    {"name": "x"},
+                    {"name": "precision"}
+                ],
+                "description": "Truncates `x` toward zero to `precision` decimal places. A negative `precision` truncates to the left of the decimal point.",
+                "examples": [
+                    "trunc(17.4567, 2)",
+                    "trunc(1234.5, -2)"
+                ]
+            }
+        ],
         "type": "scalar_function_set"
     },
     {

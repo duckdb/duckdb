@@ -74,6 +74,16 @@ if(SHELL_DUCKDB_LIBRARY STREQUAL "duckdb_static")
   link_extension_libraries(shell "")
 endif()
 
+# Reserve the Linux default stack (8 MiB) instead of 1 MiB for the main thread
+# and default-sized threads, so deep recursion hits the depth limits first
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  if(MSVC)
+    target_link_options(shell PRIVATE /STACK:8388608)
+  elseif(MINGW)
+    target_link_options(shell PRIVATE -Wl,--stack,8388608)
+  endif()
+endif()
+
 if(NOT AMALGAMATION_BUILD AND NOT WIN32)
   target_link_libraries(shell duckdb_utf8proc)
 endif()

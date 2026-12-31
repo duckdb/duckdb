@@ -1,4 +1,5 @@
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -28,7 +29,7 @@ static void AddChild(unique_ptr<ParsedExpression> &child, expression_list_t &new
 			auto expr = Binder::GetResolvedColumnExpression(*replacement);
 			if (expr) {
 				auto &colref = expr->Cast<ColumnRefExpression>();
-				if (new_expr->GetAlias().empty()) {
+				if (!new_expr->HasAlias()) {
 					new_expr->SetAlias(colref.GetColumnName());
 				} else {
 					new_expr->SetAlias(Identifier(Binder::ReplaceColumnsAlias(

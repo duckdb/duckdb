@@ -23,6 +23,7 @@
 
 namespace duckdb {
 
+class CTEDefinitionScope;
 class ExpressionFilter;
 
 class Optimizer;
@@ -96,6 +97,11 @@ public:
 	//! Update filter statistics from a TableFilter
 	static void UpdateFilterStatistics(BaseStatistics &input, const TableFilter &filter);
 
+	//! Propagate statistics into a lambda body, given the statistics of each body reference index. Returns the
+	//! statistics of the body
+	unique_ptr<BaseStatistics> PropagateLambdaStatistics(unique_ptr<Expression> &lambda_body,
+	                                                     const vector<unique_ptr<BaseStatistics>> &lambda_ref_stats);
+
 private:
 	//! Update filter statistics from a filter with a constant
 	static void UpdateFilterStatistics(BaseStatistics &input, ExpressionType comparison_type, const Value &constant);
@@ -117,7 +123,8 @@ private:
 	void PropagateStatistics(LogicalComparisonJoin &op, unique_ptr<LogicalOperator> &node_ptr);
 	void PropagateStatistics(LogicalAnyJoin &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalSetOperation &op, unique_ptr<LogicalOperator> &node_ptr);
-	unique_ptr<NodeStatistics> PropagateStatistics(LogicalAggregate &op, unique_ptr<LogicalOperator> &node_ptr);
+	unique_ptr<NodeStatistics> PropagateStatistics(LogicalAggregate &op, unique_ptr<LogicalOperator> &node_ptr,
+	                                               optional_idx &input_max_cardinality);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalCrossProduct &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalLimit &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalOrder &op, unique_ptr<LogicalOperator> &node_ptr);
@@ -164,7 +171,7 @@ private:
 	//! Run a comparison between the statistics and the table filter; returns the prune result
 	FilterPropagateResult PropagateTableFilter(LogicalGet &get, const ExpressionFilter &filter,
 	                                           array_ptr<const ProjectionIndex> columns,
-	                                           unique_ptr<Expression> &replacement);
+	                                           unique_ptr<ExpressionFilter> &replacement);
 	//! Narrow scan inputs using conjuncts without changing the installed predicate's evaluation guards.
 	void UpdateScanFilterStatistics(const Expression &condition);
 	//! Derive value ranges only when evaluating the original expression is safe on the current input domain.
@@ -173,7 +180,7 @@ private:
 	struct ScanFilterAnalysis {
 		bool can_skip_evaluation = true;
 		FilterPropagateResult truth = FilterPropagateResult::NO_PRUNING_POSSIBLE;
-		unique_ptr<Expression> specialization;
+		unique_ptr<ExpressionFilter> specialization;
 	};
 	ScanFilterAnalysis PropagateWholeScanPredicate(LogicalGet &get, const ExpressionFilter &filter,
 	                                               array_ptr<const ProjectionIndex> columns,
@@ -203,6 +210,9 @@ private:
 	unique_ptr<BaseStatistics> PropagateExpression(BoundConstantExpression &expr, unique_ptr<Expression> &expr_ptr);
 	unique_ptr<BaseStatistics> PropagateExpression(BoundColumnRefExpression &expr, unique_ptr<Expression> &expr_ptr);
 	unique_ptr<BaseStatistics> PropagateExpression(BoundOperatorExpression &expr, unique_ptr<Expression> &expr_ptr);
+	unique_ptr<BaseStatistics> PropagateExpression(BoundReferenceExpression &expr, unique_ptr<Expression> &expr_ptr);
+	//! The statistics of a lambda are those of its captures, as a TUPLE
+	unique_ptr<BaseStatistics> PropagateExpression(BoundLambdaExpression &expr, unique_ptr<Expression> &expr_ptr);
 
 	unique_ptr<BaseStatistics> PropagateComparison(BoundFunctionExpression &expr, unique_ptr<Expression> &expr_ptr);
 	enum class ComparisonContext { SCALAR, JOIN };
@@ -217,7 +227,6 @@ private:
 
 	//! Whether an expression can be removed from the plan without an observable effect
 	static bool IsRemovable(const Expression &expr);
-	bool ExpressionIsConstant(Expression &expr, const Value &val);
 	bool ExpressionIsConstantOrNull(Expression &expr, const Value &val);
 
 	unique_ptr<NodeStatistics> PropagateUnion(LogicalSetOperation &setop, unique_ptr<LogicalOperator> &node_ptr);
@@ -239,8 +248,12 @@ private:
 	};
 	//! The map of CTE index -> statistics of its definition
 	unordered_map<TableIndex, CTEStatistics> cte_stats_map;
+	//! Definitions visible to property inference while propagating a materialized CTE's consumer.
+	optional_ptr<const CTEDefinitionScope> cte_scope;
 	//! Whether any expression, filter or join condition was removed, leaving columns that may now be unused
 	bool removed_expressions = false;
+	//! The statistics of each lambda body reference index, only set within PropagateLambdaStatistics
+	optional_ptr<const vector<unique_ptr<BaseStatistics>>> lambda_ref_stats;
 	//! Node stats for the current node
 	unique_ptr<NodeStatistics> node_stats;
 	//! Whether statistics changed which relations a filter depends on

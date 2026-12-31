@@ -1,0 +1,146 @@
+# name: test/sql/json/issues/issue30624.test
+# description: Issue #30624 - struct projection must match JSON fields by name
+# group: [issues]
+
+require json
+
+statement ok
+COPY (SELECT 1 AS id, {'y': 20, 'x': 10} AS a) TO '{TEST_DIR}/issue30624.json';
+
+query II
+SELECT id, a FROM read_json('{TEST_DIR}/issue30624.json', schema = MAP {
+	'id': {name: 'id', type: 'BIGINT', default_value: NULL},
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+});
+----
+1	{'x': 10, 'y': 20}
+
+query II
+SELECT id, a.y FROM read_json('{TEST_DIR}/issue30624.json', schema = MAP {
+	'id': {name: 'id', type: 'BIGINT', default_value: NULL},
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+});
+----
+1	20
+
+statement ok
+COPY (SELECT {'l': [10, 20], 'x': 1} AS a) TO '{TEST_DIR}/issue30624_list.json' (FORMAT JSON);
+
+query T
+SELECT a.l::VARCHAR FROM read_json('{TEST_DIR}/issue30624_list.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(l BIGINT[], x BIGINT)', default_value: NULL}
+});
+----
+[10, 20]
+
+query T
+SELECT a.l::VARCHAR FROM read_json('{TEST_DIR}/issue30624_list.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(l BIGINT[2], x BIGINT)', default_value: NULL}
+});
+----
+[10, 20]
+
+statement ok
+COPY (SELECT {'m': MAP {'': 0, 'p': 10}, 'x': 1} AS a) TO '{TEST_DIR}/issue30624_map.json' (FORMAT JSON);
+
+query T
+SELECT a.m::VARCHAR FROM read_json('{TEST_DIR}/issue30624_map.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(m MAP(VARCHAR, BIGINT), x BIGINT)', default_value: NULL}
+});
+----
+{''=0, p=10}
+
+statement ok
+COPY (SELECT {'v': {'k': 1}, 'x': 1} AS a) TO '{TEST_DIR}/issue30624_variant_field.json' (FORMAT JSON);
+
+query T
+SELECT a.v::VARCHAR FROM read_json('{TEST_DIR}/issue30624_variant_field.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(v VARIANT, x BIGINT)', default_value: NULL}
+});
+----
+{'k': 1}
+
+statement ok
+COPY (SELECT {'y': 20, 'x': 10} AS a) TO '{TEST_DIR}/issue30624_variant.json' (FORMAT JSON);
+
+query I
+SELECT a.y FROM read_json('{TEST_DIR}/issue30624_variant.json', schema = MAP {
+	'a': {name: 'a', type: 'VARIANT', default_value: NULL}
+});
+----
+20
+
+statement ok
+COPY (SELECT {'b': {'Y': 20, 'x': 10}, 'x': 1} AS a) TO '{TEST_DIR}/issue30624_nested.json' (FORMAT JSON);
+
+query I
+SELECT a.b.y FROM read_json('{TEST_DIR}/issue30624_nested.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, b STRUCT(x BIGINT, y BIGINT))', default_value: NULL}
+});
+----
+20
+
+statement ok
+COPY (SELECT {'x': 10} AS a) TO '{TEST_DIR}/issue30624_missing.json' (FORMAT JSON);
+
+query II
+SELECT a.y, a.x FROM read_json('{TEST_DIR}/issue30624_missing.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+});
+----
+NULL	10
+
+statement ok
+COPY (SELECT {'y': 20, 'x': 10} AS a) TO '{TEST_DIR}/issue30624_multi_1.json' (FORMAT JSON);
+
+statement ok
+COPY (SELECT {'x': 11, 'y': 21} AS a) TO '{TEST_DIR}/issue30624_multi_2.json' (FORMAT JSON);
+
+query I
+SELECT a.y FROM read_json('{TEST_DIR}/issue30624_multi_*.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+}) WHERE a.y > 0 ORDER BY a.y;
+----
+20
+21
+
+statement ok
+COPY (SELECT {'x': 10, 'y': 20} AS a) TO '{TEST_DIR}/issue30624_multi_missing_1.json' (FORMAT JSON);
+
+statement ok
+COPY (SELECT {'x': 11} AS a) TO '{TEST_DIR}/issue30624_multi_missing_2.json' (FORMAT JSON);
+
+query II
+SELECT a.x, a.y FROM read_json('{TEST_DIR}/issue30624_multi_missing_*.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+}) ORDER BY a.x;
+----
+10	20
+11	NULL
+
+query I
+SELECT a.y FROM read_json('{TEST_DIR}/issue30624_multi_missing_*.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+}) WHERE a.y IS NULL OR a.y > 0 ORDER BY a.x;
+----
+20
+NULL
+
+# Filters pushed into a read_duckdb scan must read the reordered STRUCT field by name
+
+statement ok
+ATTACH '{TEST_DIR}/issue30624_reordered.db' AS reordered;
+
+statement ok
+CREATE TABLE reordered.t AS SELECT 1 AS id, {'y': 20, 'x': 10} AS a;
+
+statement ok
+DETACH reordered;
+
+query II
+SELECT id, a.y FROM read_duckdb('{TEST_DIR}/issue30624_reordered.db', schema = MAP {
+	'id': {name: 'id', type: 'INTEGER', default_value: NULL},
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+}) WHERE a.y > 0;
+----
+1	20

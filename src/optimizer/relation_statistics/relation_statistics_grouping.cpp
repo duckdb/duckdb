@@ -1,8 +1,6 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 
-#include "duckdb/common/map.hpp"
-#include "duckdb/common/pair.hpp"
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -32,38 +30,6 @@ static void DeduplicateGroupingDomains(vector<idx_t> &groups, vector<DistinctCou
 	}
 	groups.resize(count);
 	domains.erase(domains.begin() + NumericCast<vector<DistinctCount>::difference_type>(count), domains.end());
-}
-
-static vector<idx_t> AliasRepresentatives(idx_t count, const vector<ColumnAlias> &aliases) {
-	vector<idx_t> representatives;
-	representatives.reserve(count);
-	for (idx_t i = 0; i < count; i++) {
-		representatives.push_back(i);
-	}
-	// Later merges can absorb earlier representatives. Resolve them first.
-	for (idx_t i = aliases.size(); i-- > 0;) {
-		representatives[aliases[i].alias] = representatives[aliases[i].representative];
-	}
-	return representatives;
-}
-
-static vector<ColumnAlias> CommonGroupingAliases(idx_t count, const vector<ColumnAlias> &input_aliases,
-                                                 const vector<ColumnAlias> &key_aliases) {
-	if (input_aliases.empty() || key_aliases.empty()) {
-		return {};
-	}
-	auto input_representatives = AliasRepresentatives(count, input_aliases);
-	auto key_representatives = AliasRepresentatives(count, key_aliases);
-	map<pair<idx_t, idx_t>, idx_t> representatives;
-	vector<ColumnAlias> common;
-	for (idx_t i = 0; i < count; i++) {
-		// A comparison dimension is redundant only in both row streams.
-		auto entry = representatives.emplace(make_pair(input_representatives[i], key_representatives[i]), i);
-		if (!entry.second) {
-			common.push_back({entry.first->second, i});
-		}
-	}
-	return common;
 }
 
 static CardinalityValue EstimateGroupsWithAliases(LogicalOperator &input, const RelationStats &input_stats,
@@ -152,7 +118,7 @@ RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &
 	auto source_rows = MaxValue(input.cardinality / input.row_retention, keys.cardinality / keys.row_retention);
 	// Remove a total comparison dimension only when both inputs prove it redundant. A diagonal
 	// on just one side still restricts the other side's Cartesian tuple space.
-	auto common = CommonGroupingAliases(input_columns.size(), input_aliases, key_aliases);
+	auto common = ColumnAlias::CommonInColumnOrder(input_columns.size(), input_aliases, key_aliases);
 	DeduplicateGroupingDomains(input_columns, total_domains, common);
 	auto total_groups = EstimateDistinctCardinality(total_domains, source_rows);
 	if (total_groups == 0) {

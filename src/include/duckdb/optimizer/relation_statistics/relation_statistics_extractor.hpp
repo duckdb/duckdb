@@ -58,6 +58,8 @@ public:
 	optional<CardinalityValue> EstimateUnionGroups(LogicalOperator &input, vector<idx_t> groups);
 	//! Statistical tuple cap from one join input, including a possible all-NULL tuple; not a proven maximum.
 	optional<CardinalityValue> EstimateGroupingSourceRows(LogicalOperator &input, vector<idx_t> groups);
+	//! Distinct count of a complete grouping tuple reached through row-preserving duplication.
+	optional<CardinalityValue> EstimatePreservedGroupDomain(LogicalOperator &input, vector<idx_t> groups);
 	//! Discard a changed node and call for its affected ancestors before reusing this view.
 	void Invalidate(LogicalOperator &op);
 
@@ -81,6 +83,8 @@ private:
 	using group_input_t = pair<reference<LogicalOperator>, vector<idx_t>>;
 
 private:
+	enum class GroupSourceUse { GROUPING_BOUND, COMPLETE_DOMAIN };
+	optional<CardinalityValue> EstimateGroupSource(LogicalOperator &input, vector<idx_t> groups, GroupSourceUse use);
 	bool CanRefineUnionGroups(LogicalOperator &op);
 	bool MapProjectionGroups(LogicalOperator &op, vector<idx_t> &groups);
 	optional_idx MapJoinGroups(LogicalOperator &op, vector<idx_t> &groups);

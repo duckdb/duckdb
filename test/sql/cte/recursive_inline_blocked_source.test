@@ -33,7 +33,7 @@ query I
 WITH RECURSIVE t(lvl, n) AS (
 	SELECT 1, 0::BIGINT
 	UNION ALL
-	SELECT lvl + 1, (SELECT count(*) FROM dbgen(sf = 0.001)) FROM t WHERE lvl < 2
+	SELECT lvl + 1, (SELECT count(*) FROM dbgen(sf = 0.00001)) FROM t WHERE lvl < 2
 )
 SELECT count(*) FROM t;
 ----

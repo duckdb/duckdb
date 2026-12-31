@@ -201,13 +201,19 @@ void Leaf::DeprecatedVacuum(ART &art, NodePtr node_ptr) {
 
 	auto &allocator = NodePtr::GetAllocator(art, LEAF);
 	while (node_ptr.HasMetadata()) {
-		NodeHandle handle(art, node_ptr);
-		auto &leaf = handle.Get<Leaf>();
-		if (leaf.next_leaf_ptr.HasMetadata() && allocator.NeedsVacuum(leaf.next_leaf_ptr)) {
-			leaf.next_leaf_ptr = allocator.VacuumPointer(leaf.next_leaf_ptr);
-			leaf.next_leaf_ptr.SetMetadata(static_cast<uint8_t>(LEAF));
+		NodePtr next_ptr;
+		{
+			ConstNodeHandle handle(art, node_ptr);
+			next_ptr = handle.Get<Leaf>().next_leaf_ptr;
 		}
-		node_ptr = leaf.next_leaf_ptr;
+		if (next_ptr.HasMetadata() && allocator.NeedsVacuum(next_ptr)) {
+			NodeHandle handle(art, node_ptr);
+			auto &leaf = handle.Get<Leaf>();
+			leaf.next_leaf_ptr = allocator.VacuumPointer(next_ptr);
+			leaf.next_leaf_ptr.SetMetadata(static_cast<uint8_t>(LEAF));
+			next_ptr = leaf.next_leaf_ptr;
+		}
+		node_ptr = next_ptr;
 	}
 }
 

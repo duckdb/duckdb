@@ -1,0 +1,43 @@
+diff --git a/src/transform/expression/transform_function.cpp b/src/transform/expression/transform_function.cpp
+index 307e9bb..cc20723 100644
+--- a/src/transform/expression/transform_function.cpp
++++ b/src/transform/expression/transform_function.cpp
+@@ -91,5 +91,5 @@ void Transformer::TransformWindowFrame(duckdb_libpgquery::PGWindowDef &window_sp
+ 	}
+ 
+-	D_ASSERT(expr.start != WindowBoundary::INVALID && expr.end != WindowBoundary::INVALID);
++	D_ASSERT(expr.WindowStart() != WindowBoundary::INVALID && expr.WindowEnd() != WindowBoundary::INVALID);
+ 	if (((window_spec.frameOptions & (FRAMEOPTION_START_OFFSET_PRECEDING | FRAMEOPTION_START_OFFSET_FOLLOWING)) &&
+ 	     !expr.StartExprMutable()) ||
+diff --git a/src/transform/expression/transform_subquery.cpp b/src/transform/expression/transform_subquery.cpp
+index 9a9c555..c2cc113 100644
+--- a/src/transform/expression/transform_subquery.cpp
++++ b/src/transform/expression/transform_subquery.cpp
+@@ -28,5 +28,5 @@ unique_ptr<ParsedExpression> Transformer::TransformSubquery(duckdb_libpgquery::P
+ 		subquery_expr->GetSubqueryTypeMutable() = SubqueryType::EXISTS;
+ 		subquery_expr->SubqueryMutable() = TransformSelectStmt(*root.subselect);
+-		D_ASSERT(subquery_expr->subquery);
++		D_ASSERT(subquery_expr->Subquery());
+ 		break;
+ 	}
+@@ -55,5 +55,5 @@ unique_ptr<ParsedExpression> Transformer::TransformSubquery(duckdb_libpgquery::P
+ 		}
+ 		subquery_expr->SubqueryMutable() = TransformSelectStmt(*root.subselect);
+-		D_ASSERT(subquery_expr->subquery);
++		D_ASSERT(subquery_expr->Subquery());
+ 		if (root.subLinkType == duckdb_libpgquery::PG_ALL_SUBLINK) {
+ 			// ALL sublink is equivalent to NOT(ANY) with inverted comparison
+@@ -71,5 +71,5 @@ unique_ptr<ParsedExpression> Transformer::TransformSubquery(duckdb_libpgquery::P
+ 		subquery_expr->GetSubqueryTypeMutable() = SubqueryType::SCALAR;
+ 		subquery_expr->SubqueryMutable() = TransformSelectStmt(*root.subselect);
+-		D_ASSERT(subquery_expr->subquery);
++		D_ASSERT(subquery_expr->Subquery());
+ 		break;
+ 	}
+@@ -81,5 +81,5 @@ unique_ptr<ParsedExpression> Transformer::TransformSubquery(duckdb_libpgquery::P
+ 
+ 		subquery_expr->SubqueryMutable() = TransformSelectStmt(*root.subselect);
+-		D_ASSERT(subquery_expr->subquery);
++		D_ASSERT(subquery_expr->Subquery());
+ 
+ 		unique_ptr<ParsedExpression> array_agg_child;

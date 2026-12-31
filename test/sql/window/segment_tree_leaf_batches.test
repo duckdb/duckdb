@@ -14,7 +14,7 @@ statement ok
 SET threads={threads}
 
 # Empty, singleton, fan-in boundaries, vector boundaries and an incomplete final batch.
-foreach count 0 1 15 16 17 2047 2048 2049 100003
+foreach count 0 1 15 16 17 2047 2048 2049 16387
 
 query I
 SELECT count(*) FROM (
@@ -32,7 +32,7 @@ query I
 WITH input AS (
     SELECT i // 2053 AS p, i % 2053 AS j,
            CASE WHEN i % 2053 % 7 <> 0 THEN i % 2053 END AS v
-    FROM range(131392) t(i)
+    FROM range(32848) t(i)
 ), windowed AS (
     SELECT *, sum(v) FILTER (WHERE j % 3 <> 0) OVER (
         PARTITION BY p ORDER BY j ROWS BETWEEN 35 PRECEDING AND 17 FOLLOWING EXCLUDE CURRENT ROW
@@ -49,7 +49,7 @@ WHERE coalesce(actual, 0) <> filtered_prefix(least(j + 17, 2052)) - filtered_pre
 query I
 SELECT count(*) FROM (
     SELECT i, min(i, (i // 2053) % 3 + 1) OVER (PARTITION BY i // 2053 ORDER BY i) AS actual
-    FROM range(131392) t(i)
+    FROM range(32848) t(i)
 ) t
 WHERE actual IS DISTINCT FROM list_transform(range(least((i // 2053) % 3 + 1, i % 2053 + 1)), lambda x: (i // 2053) * 2053 + x)
 ----

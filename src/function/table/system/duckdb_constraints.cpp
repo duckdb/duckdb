@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -12,10 +13,8 @@
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
-#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/constraints/bound_check_constraint.hpp"
-#include "duckdb/parser/parsed_expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -129,32 +128,12 @@ struct ExtraConstraintInfo {
 	vector<Identifier> referenced_columns;
 };
 
-//! The columns a CHECK reads, named as the CHECK binder resolves them. That is the first name, or the second when the
-//! first is the name of the table, while the names after it are struct fields
-void ExtractReferencedColumns(const TableCatalogEntry &table, const ParsedExpression &expr,
-                              vector<Identifier> &result) {
-	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA &&
-	    expr.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD) {
-		// the CHECK binder refuses columns in lambdas, so a lambda only names its own parameters. The arrow form is
-		// also the JSON operator, whose operands are read
-		return;
-	}
-	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
-		auto &names = expr.Cast<ColumnRefExpression>().ColumnNames();
-		const idx_t column_position = names.size() > 1 && names[0] == table.name ? 1 : 0;
-		result.emplace_back(names[column_position]);
-		return;
-	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { ExtractReferencedColumns(table, child, result); });
-}
-
 ExtraConstraintInfo GetExtraConstraintInfo(const TableCatalogEntry &table, const Constraint &constraint) {
 	ExtraConstraintInfo result;
 	switch (constraint.type) {
 	case ConstraintType::CHECK: {
 		auto &check_constraint = constraint.Cast<CheckConstraint>();
-		ExtractReferencedColumns(table, *check_constraint.expression, result.column_names);
+		result.column_names = check_constraint.GetReferencedColumns(table.name);
 		break;
 	}
 	case ConstraintType::NOT_NULL: {
@@ -320,6 +299,7 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 				}
 				constraint_name += "_" + to_string(index);
 			}
+			data.constraint_names.insert(Identifier(constraint_name));
 			constraint_index.Append(Value::BIGINT(NumericCast<int64_t>(data.unique_constraint_offset++)));
 			constraint_type_vec.Append(Value(constraint_type));
 			constraint_text.Append(Value(constraint->ToString()));
@@ -358,6 +338,7 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 		if (data.constraint_offset >= constraints.size()) {
 			data.constraint_offset = 0;
 			data.offset++;
+			data.constraint_names.clear();
 		}
 	}
 }

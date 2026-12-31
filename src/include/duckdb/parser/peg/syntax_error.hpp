@@ -35,6 +35,10 @@ struct SyntaxErrorInfo {
 	static constexpr const char *SUGGESTION_SUPPRESSED = "suggestion_suppressed";
 	//! The recovery rule that gave the hint
 	static constexpr const char *RECOVERY_RULE = "recovery_rule";
+	//! The grammar extensions that are loaded but not active and accept the failing statement as it is written, as a
+	//! JSON array of names: with one of them activated the statement matches the grammar. The hint and what it
+	//! suggests are the ones the statement gets without them.
+	static constexpr const char *INACTIVE_GRAMMAR_EXTENSIONS = "inactive_grammar_extensions";
 };
 
 //! Where the pattern of a recovery rule matches the tokens of a statement (see PEGSyntaxError::MatchRecoveryRules).

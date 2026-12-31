@@ -55,6 +55,37 @@ EXPLAIN ANALYZE SELECT count(*) FROM t WHERE x < 100 OR x > 8000;
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 2 / 4.*
 
+# The two numeric ranges overlap across the table, but not within a row group.
+statement ok
+CREATE TABLE mixed AS
+SELECT i AS a, i + 2048 AS b, CASE WHEN i >= 2048 THEN i END AS c,
+       CASE WHEN i >= 6144 THEN 'hit' ELSE 'miss' END AS s FROM range(8192) t(i);
+
+statement ok
+CHECKPOINT;
+
+query II
+EXPLAIN ANALYZE SELECT sum(a) FROM mixed WHERE a > b OR c IS NULL;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
+
+query II
+EXPLAIN ANALYZE SELECT sum(a) FROM mixed WHERE a > b OR c IS NOT NULL;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 3 / 4.*
+
+query II
+EXPLAIN ANALYZE SELECT sum(a) FROM mixed WHERE a > b OR prefix(s, 'h');
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
+
+query III
+SELECT (SELECT sum(a) FROM mixed WHERE a > b OR c IS NULL),
+       (SELECT sum(a) FROM mixed WHERE a > b OR c IS NOT NULL),
+       (SELECT sum(a) FROM mixed WHERE a > b OR prefix(s, 'h'));
+----
+2096128	31454208	14679040
+
 statement ok
 CREATE TABLE nullable_t AS
 SELECT CASE WHEN range % 2 = 0 THEN NULL ELSE range END::BIGINT AS a,
@@ -64,10 +95,11 @@ FROM range(8192);
 statement ok
 CHECKPOINT;
 
+# Whole-table statistics can rule out this predicate before scanning any row group.
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM nullable_t WHERE a < 0 OR b < 0;
 ----
-analyzed_plan	<REGEX>:.*Row Groups Scanned: 0 / 4.*
+analyzed_plan	<REGEX>:.*Empty Result.*
 
 query I
 SELECT count(*) FROM nullable_t WHERE a < 0 OR b < 0;

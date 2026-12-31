@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_function_decl.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/planner/subquery/pair_dependent_full_outer_join.hpp"

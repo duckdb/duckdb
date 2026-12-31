@@ -1,0 +1,100 @@
+# name: test/optimizer/statistics/mapped_filter_evaluation.test
+# description: Scan truth proofs preserve required expression evaluation
+# group: [statistics]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET disabled_optimizers='expression_rewriter';
+
+statement ok
+ATTACH '{TEST_DIR}/mapped_filter_evaluation.db' AS mapped_proofs (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE mapped_proofs.inputs AS
+SELECT 0::INTEGER a,
+       CASE WHEN i<2048 THEN 'bad' ELSE '1' END b,
+       CASE WHEN i<2048 THEN 0 ELSE 3 END::INTEGER c
+FROM range(4096) t(i);
+
+statement ok
+CHECKPOINT mapped_proofs;
+
+# The rejected partition still has a throwing CASE condition. COUNT must evaluate it too.
+statement error
+SELECT a FROM mapped_proofs.inputs
+WHERE (CASE WHEN CAST(b AS INTEGER)>a THEN c ELSE c END)>2;
+----
+Conversion Error
+
+statement error
+SELECT count(*) FROM mapped_proofs.inputs
+WHERE (CASE WHEN CAST(b AS INTEGER)>a THEN c ELSE c END)>2;
+----
+Conversion Error
+
+query I
+SELECT count(*) FROM mapped_proofs.inputs WHERE a+c>2;
+----
+2048
+
+statement ok
+CREATE TABLE mapped_proofs.bounded AS
+SELECT i::INTEGER a, (100-i)::INTEGER b FROM range(100) t(i);
+
+statement ok
+CHECKPOINT mapped_proofs;
+
+# Checked arithmetic can be proven safe using the original ranges of both columns.
+query II
+EXPLAIN SELECT * FROM mapped_proofs.bounded WHERE a*4+b>1000000;
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+query II
+SELECT * FROM mapped_proofs.bounded WHERE a*4+b>1000000;
+----
+
+statement ok
+SET debug_verify_stats=true;
+
+query II
+EXPLAIN SELECT * FROM mapped_proofs.bounded WHERE a*4+b>1000000;
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+query II
+SELECT * FROM mapped_proofs.bounded WHERE a*4+b>1000000;
+----
+
+statement ok
+RESET debug_verify_stats;
+
+statement ok
+CREATE TABLE mapped_proofs.floating AS
+SELECT a::DOUBLE a, b::DOUBLE b FROM mapped_proofs.bounded;
+
+query II
+EXPLAIN SELECT * FROM mapped_proofs.floating WHERE (a+b)*4e0-b>1000000e0;
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+query I
+SELECT count(*) FROM mapped_proofs.floating WHERE (a+b)*4e0-b>1000000e0;
+----
+0
+
+query II
+SELECT (1e308+1e308)='inf'::DOUBLE, (-1e308-1e308)='-inf'::DOUBLE;
+----
+true	true
+
+statement ok
+INSERT INTO mapped_proofs.bounded VALUES (NULL, 0);
+
+# TRUE for every non-NULL value cannot remove the NULL-rejecting row condition.
+query I
+SELECT count(*) FROM mapped_proofs.bounded WHERE a*4+b>=0;
+----
+100

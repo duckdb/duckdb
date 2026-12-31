@@ -41,8 +41,9 @@ add_library(
 target_include_directories(test_debug_fs_extension
                            PRIVATE "${DEBUG_FS_DIRECTORY}/include")
 
+# Internal tests share the host's engine and built-ins.
 build_extension_library(
-  test test_extension.cpp $<TARGET_OBJECTS:test_debug_fs_extension>
+  test HOST_BOUND test_extension.cpp $<TARGET_OBJECTS:test_debug_fs_extension>
   $<TARGET_OBJECTS:test_sqlite_runner>)
 foreach(TEST_TARGET test_extension test_loadable_extension)
   target_include_directories(
@@ -62,7 +63,10 @@ if(TARGET test_prebuilt_extension
       "$<$<NOT:$<BOOL:$<TARGET_PROPERTY:DUCKDB_DYNAMIC_LOADABLE_EXTENSION>>>:duckdb_static>"
   )
 endif()
+get_target_property(TEST_DYNAMIC_LOADABLE test_loadable_extension
+                    DUCKDB_DYNAMIC_LOADABLE_EXTENSION)
 if(EXTENSION_STATIC_BUILD
+   AND NOT TEST_DYNAMIC_LOADABLE
    AND NOT EMSCRIPTEN
    AND NOT WASM_LOADABLE_EXTENSIONS)
   link_extension_libraries(test_loadable_extension "")

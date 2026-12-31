@@ -113,6 +113,77 @@ FROM duckdb_logs_parsed('ExternalResource') WHERE resource_type = 'failed@local'
 ----
 1
 
+# The catalog baseline ('uri' + 'attached_db_type') is part of the status result's contract: a ready poll
+# whose result violates it is the poll's failure, not a successful poll followed by an unattributed error.
+statement ok
+CREATE MACRO no_uri_status(h) AS TABLE SELECT 'ready' AS state, MAP {'other': 'x'} AS result;
+
+statement ok
+CALL register_external_resource_type('nouri@local', kind := 'catalog', create_function := 'mock_create',
+    status_function := 'no_uri_status', destroy_function := 'mock_destroy');
+
+statement error
+SELECT * FROM create_external_resource('nouri@local');
+----
+<REGEX>:.*missing 'uri'.*
+
+query TTT
+SELECT operation, outcome, error
+FROM duckdb_logs_parsed('ExternalResource') WHERE resource_type = 'nouri@local' AND operation = 'status';
+----
+status	error	create_external_resource: catalog resource "nouri@local" is missing 'uri' in its status result
+
+# Adopting an existing handle fails the same way and does not destroy the resource.
+statement error
+SELECT * FROM create_external_resource('nouri@local', handle := MAP {'id': 'r1'});
+----
+<REGEX>:.*missing 'uri'.*
+
+query TTI
+SELECT operation, outcome, count(*)
+FROM duckdb_logs_parsed('ExternalResource') WHERE resource_type = 'nouri@local' GROUP BY ALL ORDER BY ALL;
+----
+create	ok	1
+destroy	ok	1
+status	error	2
+
+# A missing 'attached_db_type' is recorded the same way.
+statement ok
+CREATE MACRO no_db_type_status(h) AS TABLE
+  SELECT 'ready' AS state, MAP {'uri': 'quack:localhost:9494'} AS result;
+
+statement ok
+CALL register_external_resource_type('nodbtype@local', kind := 'catalog', create_function := 'mock_create',
+    status_function := 'no_db_type_status', destroy_function := 'mock_destroy');
+
+statement error
+SELECT * FROM create_external_resource('nodbtype@local');
+----
+<REGEX>:.*missing 'attached_db_type'.*
+
+query TT
+SELECT operation, outcome
+FROM duckdb_logs_parsed('ExternalResource') WHERE resource_type = 'nodbtype@local' ORDER BY operation;
+----
+create	ok
+destroy	ok
+status	error
+
+# A non-catalog resource has no baseline to meet: its ready poll succeeds without a 'uri'.
+statement ok
+CALL register_external_resource_type('nouricompute@local', kind := 'compute', create_function := 'mock_create',
+    status_function := 'no_uri_status', destroy_function := 'mock_destroy');
+
+statement ok
+SELECT * FROM create_external_resource('nouricompute@local');
+
+query TT
+SELECT operation, outcome
+FROM duckdb_logs_parsed('ExternalResource') WHERE resource_type = 'nouricompute@local' ORDER BY operation;
+----
+create	ok
+status	ok
+
 # The log envelope: the type is registered under its own name and logs at INFO.
 query TTT
 SELECT DISTINCT type, log_level, scope FROM duckdb_logs_parsed('ExternalResource');

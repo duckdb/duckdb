@@ -97,12 +97,16 @@ unique_ptr<SQLStatement>
 PEGTransformerFactory::TransformCopyFromDatabaseWithFlag(PEGTransformer &transformer, const Identifier &col_id,
                                                          const Identifier &col_id_1,
                                                          const CopyDatabaseType &copy_database_flag) {
+	VerifyNonEmptyName(col_id, "database");
+	VerifyNonEmptyName(col_id_1, "database");
 	return make_uniq<CopyDatabaseStatement>(Identifier(col_id), Identifier(col_id_1), copy_database_flag);
 }
 
 unique_ptr<SQLStatement> PEGTransformerFactory::TransformCopyFromDatabaseWithoutFlag(PEGTransformer &transformer,
                                                                                      const Identifier &col_id,
                                                                                      const Identifier &col_id_1) {
+	VerifyNonEmptyName(col_id, "database");
+	VerifyNonEmptyName(col_id_1, "database");
 	auto result = make_uniq<PragmaStatement>();
 	result->info->name = "copy_database";
 	result->info->parameters.emplace_back(ConstantExpression::String(col_id.GetIdentifierName()));

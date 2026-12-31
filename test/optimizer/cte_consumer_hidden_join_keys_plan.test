@@ -5,6 +5,9 @@
 # Debug builds add join pipeline dependencies that prevent these runtime filters.
 require notdebug
 
+# Small vectors change how many rows the runtime filters prune.
+require vector_size 2048
+
 include test/optimizer/cte_consumer_hidden_join_keys.test
 
 # The disjoint year domains exclude the intervening year as well.

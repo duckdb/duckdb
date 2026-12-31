@@ -1,0 +1,65 @@
+# name: test/sql/aggregate/aggregates/late_externalization.test_slow
+# description: Early UNION combines permit later external aggregation and partition growth
+# group: [aggregates]
+
+require skip_reload
+
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='1GB';
+
+statement ok
+SET operator_memory_limit='16MB';
+
+# A short branch finishes before the repeated groups and occasional new groups of the longer branch.
+query II
+SELECT count(*), sum(c) FROM (
+    SELECT g, count(*) AS c
+    FROM (
+        SELECT i AS g FROM range(10) t(i)
+        UNION ALL
+        SELECT CASE WHEN i % 16 = 0 THEN i ELSE i % 8000 END AS g FROM range(50000000) t(i)
+    )
+    GROUP BY g
+);
+----
+3132500	50000010
+
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='128MB';
+
+# Wide, nullable keys need row and heap blocks to spill while the pointer table is still underfull.
+query III
+SELECT count(*), sum(c), count(*) FILTER (WHERE k IS NULL) FROM (
+    SELECT k, count(*) AS c FROM (
+        SELECT NULL::VARCHAR AS k
+        UNION ALL
+        SELECT repeat(md5((i % 100000)::VARCHAR), 25) AS k FROM range(400000) t(i)
+        UNION ALL
+        SELECT repeat(md5((i % 100000)::VARCHAR), 25) AS k FROM range(300000) t(i)
+        UNION ALL
+        SELECT NULL::VARCHAR AS k
+    ) GROUP BY k
+);
+----
+100001	700002	1
+
+# Frequency-aggregate rewrites also cross the early-Combine boundary.
+query III
+SELECT count(*), sum(n), sum(m) FROM (
+    SELECT g, count(*) n, mode(v) m FROM (
+        SELECT i g, i % 7 v FROM range(100) t(i)
+        UNION ALL
+        SELECT i % 10000 g, (i % 10000) % 7 v FROM range(1000000) t(i)
+    ) GROUP BY g
+);
+----
+10000	1000100	29994
+
+statement ok
+RESET operator_memory_limit;

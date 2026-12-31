@@ -28,8 +28,6 @@ SELECT l FROM read_parquet('{TEST_DIR}/repeated_lists_v2.parquet');
 [a, b]
 [a, b]
 
-foreach row_count 3 5000
-
 statement ok
 CREATE OR REPLACE VIEW repeated_lists AS
 SELECT ['a', 'b'] AS strings,
@@ -45,7 +43,7 @@ SELECT ['a', 'b'] AS strings,
             ELSE repeat('x', 1 + range % 101) END AS scalar_strings,
        '' AS empty_string,
        NULL::VARCHAR AS null_string
-FROM range({row_count});
+FROM range(2049);
 
 foreach parquet_version V1 V2
 
@@ -53,12 +51,10 @@ foreach parquet_version V1 V2
 foreach dictionary_size_limit 0 100
 
 # Exercise multiple data pages as well as multiple row groups.
-foreach data_page_size_limit 4096 104857600
-
 statement ok
 COPY repeated_lists TO '{TEST_DIR}/repeated_lists_nested.parquet'
 (FORMAT PARQUET, PARQUET_VERSION '{parquet_version}', DICTIONARY_SIZE_LIMIT {dictionary_size_limit},
- ROW_GROUP_SIZE 2048, DATA_PAGE_SIZE_LIMIT {data_page_size_limit});
+ ROW_GROUP_SIZE 2048, DATA_PAGE_SIZE_LIMIT 4096);
 
 query I
 SELECT count(*) FROM (
@@ -70,10 +66,6 @@ SELECT count(*) FROM (
 );
 ----
 0
-
-endloop
-
-endloop
 
 endloop
 

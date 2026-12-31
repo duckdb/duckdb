@@ -1,4 +1,5 @@
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/function/cast/default_casts.hpp"
 
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
@@ -396,6 +397,11 @@ void ExtensionLoader::RegisterFileSystem(unique_ptr<BaseFileSystem> fs) {
 void ExtensionLoader::RegisterStorageExtension(const string &name, shared_ptr<StorageExtension> storage_extension) {
 	DBConfig::GetConfig(db).GetCallbackManager().Register(name, std::move(storage_extension),
 	                                                      GetRegisteredExtensionName().GetIdentifierName());
+}
+
+void ExtensionLoader::RegisterReplacementScan(ReplacementScan scan) {
+	scan.extension_name = GetRegisteredExtensionName().GetIdentifierName();
+	DBConfig::GetConfig(db).replacement_scans.push_back(std::move(scan));
 }
 
 void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target,

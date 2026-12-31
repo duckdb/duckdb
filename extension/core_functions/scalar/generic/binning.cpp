@@ -1,3 +1,7 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/types/interval.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hugeint.hpp"
 #include "duckdb/common/operator/subtract.hpp"

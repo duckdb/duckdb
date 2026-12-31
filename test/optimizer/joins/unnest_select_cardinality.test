@@ -1,0 +1,172 @@
+# name: test/optimizer/joins/unnest_select_cardinality.test
+# description: Estimate the row count of SELECT-list and lateral UNNEST
+# group: [joins]
+
+# Stored list lengths require storage version v2.1.0 to survive a reload.
+require skip_reload
+
+statement ok
+SET explain_output='optimized_only';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest(generate_series(1, 6000));
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"6000".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest(xs) FROM (SELECT generate_series(1, 6000) AS xs);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"6000".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest([i, i]) FROM range(3) t(i);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"6".*
+
+# Stored lists supply per-row widths, including after a scan filter.
+statement ok
+CREATE TABLE unnest_stored AS SELECT i, [i, i] AS xs, range(i + 2) AS varying FROM range(3) t(i);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest(xs) FROM unnest_stored;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(xs\)",\s*"Estimated Cardinality":\s*"6".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest(varying) FROM unnest_stored WHERE i = 1;
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(varying\)",\s*"Estimated Cardinality":\s*"2".*
+
+# Stored list lengths survive a window that supplies a result column.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT rn, unnest(xs)
+FROM (SELECT xs, row_number() OVER (ORDER BY xs[1] DESC) AS rn FROM unnest_stored);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"name":\s*"WINDOW".*"Expressions":\s*"UNNEST\(xs\)",\s*"Estimated Cardinality":\s*"6".*
+
+# Side-by-side lists use the largest per-row width.
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest([1, 2]), unnest([4, 5, 6]) FROM range(3);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"9".*
+
+# Empty lists preserve a zero estimate even with a projected input column.
+query II
+EXPLAIN (FORMAT JSON) SELECT i, unnest([]::INTEGER[]) FROM range(3) t(i);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"0".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT unnest(NULL::INTEGER[2]);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"0".*
+
+# The list concatenation operator propagates NULL, so list_select returns NULL too.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT unnest(list_select(xs || xs, [1, 2])) FROM (SELECT NULL::INTEGER[] AS xs);
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST[^"]*",\s*"Estimated Cardinality":\s*"0".*
+
+query I
+SELECT count(*) FROM (SELECT unnest(list_select(xs || xs, [1, 2])) FROM (SELECT NULL::INTEGER[] AS xs));
+----
+0
+
+# The list concatenation functions skip NULL inputs; selecting from the empty list returns NULL elements.
+foreach concat_function list_concat concat
+
+query II
+SELECT count(*), count(x)
+FROM (SELECT unnest(list_select({concat_function}(xs, xs), [1, 2])) AS x FROM (SELECT NULL::INTEGER[] AS xs));
+----
+2	0
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT unnest(list_select({concat_function}(xs, xs), [1, 2])) FROM (SELECT NULL::INTEGER[] AS xs);
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST[^"]*",\s*"Estimated Cardinality":\s*"2".*
+
+endloop
+
+# The unmatched row contributes no elements, even though the input lists have a fixed width.
+statement ok
+CREATE TABLE unnest_left AS SELECT i FROM range(2) t(i);
+
+statement ok
+CREATE TABLE unnest_right AS SELECT i FROM range(1) t(i);
+
+foreach join_type LEFT FULL
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT unnest(xs) AS x FROM unnest_left
+{join_type} JOIN (SELECT i, [i, i] AS xs FROM unnest_right) r USING (i);
+----
+logical_opt	<REGEX>:.*"Expressions":\s*"UNNEST\(xs\)",\s*"Estimated Cardinality":\s*"2".*
+
+endloop
+
+query I
+SELECT count(*) FROM (SELECT unnest([NULL]::INTEGER[])) u;
+----
+1
+
+# WITH ORDINALITY retains the table-in/out operator and exercises child-owned width.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT id, x, n FROM range(3) t(id), LATERAL unnest([id, id]) WITH ORDINALITY u(x, n);
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Estimated Cardinality":\s*"6".*
+
+query III rowsort
+SELECT id, x, n FROM range(3) t(id), LATERAL unnest([id, id]) WITH ORDINALITY u(x, n);
+----
+0	0	1
+0	0	2
+1	1	1
+1	1	2
+2	2	1
+2	2	2
+
+# A list supplied by a child plan can prove that the table-in/out call is empty.
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM unnest((SELECT []::INTEGER[])) WITH ORDINALITY;
+----
+logical_opt	<REGEX>:.*"name":\s*"UNNEST".*"Filters":\s*"",\s*"Estimated Cardinality":\s*"0".*
+
+statement ok
+CREATE TABLE unnest_lateral_stored AS
+SELECT range(20) AS fixed, range(i + 20) AS varying FROM range(20) t(i);
+
+query II
+SELECT count(*), sum(n)
+FROM (SELECT v, n FROM unnest_lateral_stored, LATERAL unnest(fixed) WITH ORDINALITY u(v, n)) u
+JOIN range(100) r(k) ON r.k = u.v;
+----
+400	4200
+
+query II
+SELECT count(*), sum(n)
+FROM (SELECT v, n FROM unnest_lateral_stored, LATERAL unnest(varying) WITH ORDINALITY u(v, n)) u
+JOIN range(100) r(k) ON r.k = u.v;
+----
+590	9330
+
+statement ok
+SET explain_output='physical_only';
+
+foreach list_col fixed varying
+
+# The outer hash join probes the expanded lists and builds on the range.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(n)
+FROM (SELECT v, n FROM unnest_lateral_stored, LATERAL unnest({list_col}) WITH ORDINALITY u(v, n)) u
+JOIN range(100) r(k) ON r.k = u.v;
+----
+physical_plan	<REGEX>:.*"name":\s*"HASH_JOIN".*"name":\s*"INOUT_FUNCTION".*"name":\s*"RANGE".*
+
+endloop

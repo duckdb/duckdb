@@ -1,0 +1,14 @@
+# name: test/sql/table_function/duckdb_functions_operator_docs.test
+# description: Lists the operators in duckdb_functions() that have no description or no examples, per number of parameters; none are expected
+# group: [table_function]
+
+query IIII
+SELECT DISTINCT function_name, len(parameters) AS parameter_count, description IS NULL AS no_description, coalesce(len(examples), 0) = 0 AS no_examples
+FROM duckdb_functions()
+WHERE alias_of IS NULL
+	AND NOT regexp_matches(function_name, '^[A-Za-z_]')
+	-- ->> is registered by the json extension, outside functions.json
+	AND function_name <> '->>'
+	AND (description IS NULL OR coalesce(len(examples), 0) = 0)
+ORDER BY ALL;
+----

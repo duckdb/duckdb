@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
@@ -12,7 +13,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundAggreg
 		auto filter_stats = PropagateExpression(filter);
 		if (filter_stats && filter_stats->GetType().id() == LogicalTypeId::BOOLEAN && !filter_stats->CanHaveNull() &&
 		    filter_stats->GetStatsType() == StatisticsType::NUMERIC_STATS && NumericStats::HasMinMax(*filter_stats) &&
-		    BooleanValue::Get(NumericStats::Min(*filter_stats))) {
+		    BooleanValue::Get(NumericStats::Min(*filter_stats)) && !filter->IsVolatile()) {
 			filter.reset();
 			// the columns that only the filter read can be pruned from the scan
 			removed_expressions = true;

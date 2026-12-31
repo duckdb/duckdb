@@ -47,7 +47,10 @@ struct BufferedIndexReplays {
 	unique_ptr<ColumnDataCollection> buffered_inserts;
 	unique_ptr<ColumnDataCollection> buffered_deletes;
 
-	BufferedIndexReplays() = default;
+	BufferedIndexReplays();
+	~BufferedIndexReplays();
+	BufferedIndexReplays(BufferedIndexReplays &&other) noexcept;
+	BufferedIndexReplays &operator=(BufferedIndexReplays &&other) noexcept;
 
 	unique_ptr<ColumnDataCollection> &GetBuffer(const BufferedIndexReplay replay_type) {
 		if (replay_type == BufferedIndexReplay::INSERT_ENTRY) {
@@ -118,6 +121,8 @@ public:
 	//! table_chunk uses physical table layout: data[j] holds physical column j. It may be sparse,
 	//! but all columns required by this index must be populated.
 	void BufferChunk(DataChunk &table_chunk, Vector &row_ids, BufferedIndexReplay replay_type);
+	//! Buffers a chunk for an index that is being built: the build replays it before any checkpoint
+	void BufferBuildChunk(DataChunk &table_chunk, Vector &row_ids, BufferedIndexReplay replay_type);
 	//! Binds the index, or returns nullptr for an index with mismatched stored keys when those are skipped
 	unique_ptr<BoundIndex> Bind(IndexBinder &binder, const vector<LogicalType> &physical_column_types,
 	                            bool skip_mismatched_keys = false);
@@ -128,6 +133,8 @@ public:
 	BufferedIndexReplays &GetBufferedReplays() {
 		return buffered_replays;
 	}
+	//! Removes the buffered operations and returns them
+	BufferedIndexReplays TakeBufferedReplays();
 
 	const vector<StorageIndex> &GetMappedColumnIds() const {
 		return mapped_column_ids;

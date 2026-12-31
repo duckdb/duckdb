@@ -32,12 +32,11 @@ struct TopNEntry {
 };
 
 struct TopNScanState {
-	TopNScanState() : pos(0), sel(STANDARD_VECTOR_SIZE) {
+	TopNScanState() : pos(0) {
 	}
 
 	idx_t pos;
 	vector<sel_t> scan_order;
-	SelectionVector sel;
 };
 
 struct TopNBoundaryValue {
@@ -110,6 +109,10 @@ public:
 	//! The local copy of the shared boundary as constant vectors (only valid if there is a boundary)
 	DataChunk &BoundaryValues() {
 		return boundary_values;
+	}
+	//! The local copy of the shared boundary in sort-key format (empty if there is no boundary)
+	const string &BoundaryKey() const {
+		return boundary_val;
 	}
 	//! Decodes a boundary in sort-key format into constant vectors
 	void Decode(const string &sort_key, DataChunk &target) const;
@@ -206,7 +209,7 @@ public:
 	}
 
 	idx_t InitialHeapAllocSize() const {
-		return MinValue<idx_t>(STANDARD_VECTOR_SIZE * 100ULL, ReduceThreshold()) + STANDARD_VECTOR_SIZE;
+		return MinValue<idx_t>(heap_size, STANDARD_VECTOR_SIZE * 100ULL);
 	}
 
 private:

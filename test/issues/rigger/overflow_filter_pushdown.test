@@ -32,3 +32,37 @@ SELECT c0 FROM t0 WHERE c0>=(2147483647 + 1 IS NOT NULL) ORDER BY c0;
 ----
 1
 2
+
+# Removing the overflowing null-check argument does not remove a different cast.
+statement ok
+CREATE TABLE t2(c0 INT, i INT, s VARCHAR);
+
+statement ok
+INSERT INTO t2 VALUES (0,1,'0'), (1,1,'0'), (2,1,'0');
+
+query I
+SELECT c0 FROM t2 WHERE c0 >= ((i + 2147483647 IS NOT NULL)::INTEGER + CAST(s AS INTEGER)) ORDER BY c0;
+----
+1
+2
+
+statement ok
+INSERT INTO t2 VALUES (3,1,'bad');
+
+statement error
+SELECT c0 FROM t2 WHERE c0 >= ((i + 2147483647 IS NOT NULL)::INTEGER + CAST(s AS INTEGER));
+----
+Could not convert string 'bad' to INT32
+
+# Non-null scan inputs can establish the same fold.
+statement ok
+CREATE TABLE t1(c0 INT, i INT);
+
+statement ok
+INSERT INTO t1 VALUES (0,1), (1,1), (2,1);
+
+query I
+SELECT c0 FROM t1 WHERE c0>=(i + 2147483647 IS NOT NULL) ORDER BY c0;
+----
+1
+2

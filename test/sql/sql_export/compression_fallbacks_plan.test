@@ -61,7 +61,7 @@ statement ok
 CREATE TABLE computed_groups(i INTEGER);
 
 statement ok
-INSERT INTO computed_groups VALUES (3),(4),(4),(NULL);
+INSERT INTO computed_groups SELECT CASE WHEN r % 4 = 0 THEN 3 WHEN r % 4 = 1 THEN 4 WHEN r % 4 = 2 THEN 4 ELSE NULL END FROM range(3000) t(r);
 
 query TT
 EXPLAIN (SQL) SELECT i*2 FROM computed_groups GROUP BY i*2 ORDER BY 1;

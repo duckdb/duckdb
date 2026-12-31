@@ -1,0 +1,267 @@
+# name: test/sql/storage/types/variant/variant_index_encoding_version.test
+# description: Indexes whose stored VARIANT keys have another variant_comparator encoding version are left unbound
+# group: [variant]
+
+statement ok
+ATTACH '{TEST_DIR}/variant_key_encoding.db' AS d (STORAGE_VERSION 'v2.1.0')
+
+# store the keys as if another engine had computed them with encoding version 2
+statement ok
+SET GLOBAL debug_variant_key_encoding_version = 2
+
+statement ok
+CREATE TABLE d.p(v VARIANT PRIMARY KEY, i INTEGER)
+
+statement ok
+CREATE TABLE d.c(v VARIANT REFERENCES p(v), i INTEGER)
+
+statement ok
+CREATE TABLE d.u(v VARIANT UNIQUE, i INTEGER)
+
+statement ok
+CREATE TABLE d.s(v VARIANT, i INTEGER)
+
+statement ok
+CREATE UNIQUE INDEX si ON d.s(v)
+
+statement ok
+CREATE TABLE d.n(i INTEGER PRIMARY KEY, v VARIANT)
+
+statement ok
+INSERT INTO d.p VALUES (1::VARIANT, 1), (2::VARIANT, 2)
+
+statement ok
+INSERT INTO d.c VALUES (1::VARIANT, 1)
+
+statement ok
+INSERT INTO d.u VALUES (1::VARIANT, 1)
+
+statement ok
+INSERT INTO d.s VALUES (1::VARIANT, 1)
+
+statement ok
+INSERT INTO d.n VALUES (1, 1::VARIANT)
+
+statement ok
+CHECKPOINT d
+
+statement ok
+DETACH d
+
+statement ok
+RESET GLOBAL debug_variant_key_encoding_version
+
+statement ok
+ATTACH '{TEST_DIR}/variant_key_encoding.db' AS d
+
+# reads do not need the indexes
+query II
+SELECT count(*), count(DISTINCT v) FROM d.p
+----
+2	2
+
+query I
+SELECT i FROM d.p WHERE v = 2::VARIANT
+----
+2
+
+query II
+SELECT * FROM d.c
+----
+1	1
+
+# writes that maintain an index of another encoding version are refused
+statement error
+INSERT INTO d.p VALUES (1::VARIANT, 3)
+----
+<REGEX>:Binder Error: Cannot bind index "PRIMARY_p_0" of a constraint on table "p": the stored VARIANT keys have encoding version 2, this engine computes version 1.*
+
+statement error
+INSERT INTO d.p VALUES (3::VARIANT, 3)
+----
+the stored VARIANT keys have encoding version 2
+
+statement error
+DELETE FROM d.p WHERE i = 1
+----
+the stored VARIANT keys have encoding version 2
+
+statement error
+UPDATE d.p SET i = 10 WHERE i = 2
+----
+the stored VARIANT keys have encoding version 2
+
+statement error
+INSERT INTO d.c VALUES (1::VARIANT, 2)
+----
+<REGEX>:Binder Error: Cannot bind index .* of a constraint on table "c": the stored VARIANT keys have encoding version 2.*
+
+statement error
+DELETE FROM d.c
+----
+the stored VARIANT keys have encoding version 2
+
+statement error
+INSERT INTO d.u VALUES (1::VARIANT, 2)
+----
+<REGEX>:Binder Error: Cannot bind index .* of a constraint on table "u": the stored VARIANT keys have encoding version 2.*
+
+statement error
+INSERT INTO d.s VALUES (1::VARIANT, 2)
+----
+<REGEX>:Binder Error: Cannot bind index "si" on table "s": the stored VARIANT keys have encoding version 2.*DROP INDEX.*
+
+# a new foreign key that references the primary key cannot be verified against it
+statement ok
+CREATE TABLE d.c2(v VARIANT REFERENCES p(v))
+
+statement error
+INSERT INTO d.c2 VALUES (1::VARIANT)
+----
+<REGEX>:Binder Error: Cannot bind index "PRIMARY_p_0" of a constraint on table "p": the stored VARIANT keys have encoding version 2.*
+
+# nothing was written
+query II
+SELECT count(*), count(DISTINCT v) FROM d.p
+----
+2	2
+
+query I
+SELECT count(*) FROM d.c2
+----
+0
+
+# indexes without VARIANT keys are not affected
+statement ok
+INSERT INTO d.n VALUES (2, 2::VARIANT)
+
+statement error
+INSERT INTO d.n VALUES (2, 3::VARIANT)
+----
+Constraint Error: Duplicate key
+
+# a checkpoint keeps the stored encoding version of the unbound indexes
+statement ok
+CHECKPOINT d
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/variant_key_encoding.db' AS d
+
+statement error
+INSERT INTO d.p VALUES (1::VARIANT, 3)
+----
+the stored VARIANT keys have encoding version 2
+
+statement error
+INSERT INTO d.u VALUES (1::VARIANT, 2)
+----
+the stored VARIANT keys have encoding version 2
+
+query II
+SELECT count(*), count(DISTINCT v) FROM d.p
+----
+2	2
+
+query I
+SELECT count(*) FROM d.n
+----
+2
+
+# copying the rows into a new table with the constraint recreates the index with this engine's keys
+statement ok
+CREATE TABLE d.p_new(v VARIANT PRIMARY KEY, i INTEGER)
+
+statement ok
+INSERT INTO d.p_new SELECT * FROM d.p
+
+statement error
+INSERT INTO d.p_new VALUES (1::BIGINT::VARIANT, 3)
+----
+Constraint Error: Duplicate key
+
+statement ok
+DROP INDEX d.si
+
+statement ok
+CREATE UNIQUE INDEX si ON d.s(v)
+
+statement ok
+INSERT INTO d.s VALUES (2::VARIANT, 2)
+
+statement ok
+DETACH d
+
+# an ALTER that adds a primary key logs the index to the write-ahead log, with the encoding version of its keys
+statement ok
+ATTACH '{TEST_DIR}/variant_key_encoding_wal.db' AS w (STORAGE_VERSION 'v2.1.0')
+
+statement ok
+CREATE TABLE w.a(v VARIANT, i INTEGER)
+
+statement ok
+INSERT INTO w.a VALUES (1::VARIANT, 1), (2::VARIANT, 2)
+
+statement ok
+CHECKPOINT w
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+SET GLOBAL debug_variant_key_encoding_version = 2
+
+statement ok
+ALTER TABLE w.a ADD PRIMARY KEY (v)
+
+statement ok
+DETACH w
+
+statement ok
+RESET GLOBAL debug_variant_key_encoding_version
+
+statement ok
+PRAGMA enable_checkpoint_on_shutdown
+
+statement ok
+ATTACH '{TEST_DIR}/variant_key_encoding_wal.db' AS w
+
+query I
+SELECT i FROM w.a ORDER BY i
+----
+1
+2
+
+statement error
+INSERT INTO w.a VALUES (1::VARIANT, 3)
+----
+<REGEX>:Binder Error: Cannot bind index .* of a constraint on table "a": the stored VARIANT keys have encoding version 2.*
+
+statement error
+DELETE FROM w.a WHERE i = 1
+----
+the stored VARIANT keys have encoding version 2
+
+statement ok
+CHECKPOINT w
+
+statement ok
+DETACH w
+
+statement ok
+ATTACH '{TEST_DIR}/variant_key_encoding_wal.db' AS w
+
+statement error
+INSERT INTO w.a VALUES (1::VARIANT, 3)
+----
+the stored VARIANT keys have encoding version 2
+
+query I
+SELECT count(*) FROM w.a
+----
+2

@@ -273,8 +273,8 @@ bool RoaringScanState::UseContainerStateCache(idx_t container_index, idx_t inter
 		// Not the same container
 		return false;
 	}
-	if (current_container->scanned_count != internal_offset) {
-		// Not the same scan offset
+	if (current_container->scanned_count > internal_offset) {
+		// Already past the scan offset
 		return false;
 	}
 	return true;
@@ -293,6 +293,9 @@ CompressionSegmentReader RoaringScanState::GetContainerReader(idx_t container_in
 
 ContainerScanState &RoaringScanState::LoadContainer(idx_t container_index, idx_t internal_offset) {
 	if (UseContainerStateCache(container_index, internal_offset)) {
+		if (internal_offset > current_container->scanned_count) {
+			Skip(*current_container, internal_offset - current_container->scanned_count);
+		}
 		return *current_container;
 	}
 	auto metadata = GetContainerMetadata(container_index);

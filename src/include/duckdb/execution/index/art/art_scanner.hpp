@@ -116,6 +116,73 @@ void ARTConstScanPreorder(const ART &art, const NodePtr &root_ptr, CHILD_HANDLER
 	ARTScanPreorderInternal<ConstNodeHandle, ConstPrefixHandle>(art, root_ptr, child_handler, on_pop);
 }
 
+//! Pre-order scanner that pins nodes read-only and upgrades to a mutable pin only when a child
+//! satisfies needs_update. update_child updates matching slots in place without structurally
+//! modifying the parent node. on_child runs once per child (on the post-update pointer) and returns
+//! the NodePtr to push, or an empty OptionalNodePtr to stop.
+//! on_pop runs on each popped node with no scanner-owned handles held and decides whether to scan its children.
+template <class NEEDS_UPDATE, class UPDATE_CHILD, class ON_CHILD, class ON_POP>
+void ARTScanPreorderLazy(ART &art, NodePtr &root_ptr, NEEDS_UPDATE &&needs_update, UPDATE_CHILD &&update_child,
+                         ON_CHILD &&on_child, ON_POP &&on_pop) {
+	vector<NodePtr> stack;
+	auto push = [&stack](const NodePtr node_ptr) {
+		stack.push_back(node_ptr);
+	};
+
+	if (needs_update(root_ptr)) {
+		update_child(root_ptr);
+	}
+	auto next_ptr = on_child(root_ptr);
+	if (next_ptr) {
+		push(next_ptr.Get());
+	}
+
+	while (!stack.empty()) {
+		NodePtr current_ptr = stack.back();
+		stack.pop_back();
+
+		if (on_pop(current_ptr) == ARTScanNodeResult::SKIP) {
+			continue;
+		}
+
+		idx_t resume_idx = 0;
+		bool needs_upgrade = false;
+		ARTScanChildren<ConstNodeHandle, ConstPrefixHandle>(
+		    art, current_ptr,
+		    [&](const NodePtr &child_ptr) -> OptionalNodePtr {
+			    if (needs_upgrade) {
+				    return OptionalNodePtr();
+			    }
+			    if (needs_update(child_ptr)) {
+				    needs_upgrade = true;
+				    return OptionalNodePtr();
+			    }
+			    resume_idx++;
+			    return on_child(child_ptr);
+		    },
+		    push);
+
+		if (!needs_upgrade) {
+			continue;
+		}
+
+		idx_t child_idx = 0;
+		ARTScanChildren<NodeHandle, PrefixHandle>(
+		    art, current_ptr,
+		    [&](NodePtr &child_ptr) -> OptionalNodePtr {
+			    const auto current_idx = child_idx++;
+			    if (current_idx < resume_idx) {
+				    return OptionalNodePtr();
+			    }
+			    if (current_idx == resume_idx || needs_update(child_ptr)) {
+				    update_child(child_ptr);
+			    }
+			    return on_child(child_ptr);
+		    },
+		    push);
+	}
+}
+
 //===--------------------------------------------------------------------===//
 // ARTScanPostorder
 //===--------------------------------------------------------------------===//

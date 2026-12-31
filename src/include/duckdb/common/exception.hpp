@@ -92,7 +92,8 @@ enum class ExceptionType : uint8_t {
 	INVALID_CONFIGURATION =
 	    42, // An invalid configuration was detected (e.g. a Secret param was missing, or a required setting not found)
 	DATA_CORRUPTION = 43, // Data corruption was detected in persistent storage
-	RESOURCE_IN_USE = 44  // A resource is already in use
+	RESOURCE_IN_USE = 44, // A resource is already in use
+	FILE_NOT_FOUND = 45   // A file that does not exist
 };
 
 class Exception : public std::runtime_error {
@@ -101,6 +102,11 @@ public:
 
 	DUCKDB_API Exception(const unordered_map<string, string> &extra_info, ExceptionType exception_type,
 	                     const string &message);
+	DUCKDB_API ~Exception() override;
+	Exception(const Exception &) = default;
+	Exception(Exception &&) noexcept = default;
+	Exception &operator=(const Exception &) = default;
+	Exception &operator=(Exception &&) noexcept = default;
 
 public:
 	DUCKDB_API static string ExceptionTypeToString(ExceptionType type);
@@ -197,6 +203,11 @@ public:
 class OutOfMemoryException : public Exception {
 public:
 	DUCKDB_API explicit OutOfMemoryException(const string &msg);
+	DUCKDB_API ~OutOfMemoryException() override;
+	OutOfMemoryException(const OutOfMemoryException &) = default;
+	OutOfMemoryException(OutOfMemoryException &&) noexcept = default;
+	OutOfMemoryException &operator=(const OutOfMemoryException &) = default;
+	OutOfMemoryException &operator=(OutOfMemoryException &&) noexcept = default;
 
 	template <typename... ARGS>
 	explicit OutOfMemoryException(const string &msg, ARGS &&...params)
@@ -253,6 +264,18 @@ public:
 	template <typename... ARGS>
 	explicit IOException(const unordered_map<string, string> &extra_info, const string &msg, ARGS &&...params)
 	    : IOException(extra_info, ConstructMessage(msg, std::forward<ARGS>(params)...)) {
+	}
+};
+
+//! A file that does not exist. An IOException, so handlers of those see it too.
+//! Only used by the C-API for now.
+class FileNotFoundException : public IOException {
+public:
+	DUCKDB_API explicit FileNotFoundException(const string &msg);
+
+	template <typename... ARGS>
+	explicit FileNotFoundException(const string &msg, ARGS &&...params)
+	    : FileNotFoundException(ConstructMessage(msg, std::forward<ARGS>(params)...)) {
 	}
 };
 

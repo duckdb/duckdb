@@ -153,9 +153,9 @@ TEST_CASE("Aggregate lookup recovery resets dictionary caches and preserves obse
 
 	GroupedAggregateHashTable combined(*con.context, Allocator::DefaultAllocator(), types);
 	ht.Abandon();
-	auto data = ht.AcquirePartitionedData();
-	for (auto &partition : data->GetPartitions()) {
-		combined.Combine(*partition);
+	auto data = ht.AcquireData();
+	for (auto &partition : data) {
+		combined.Combine(*partition.data);
 	}
 	REQUIRE(combined.Count() == distinct);
 }

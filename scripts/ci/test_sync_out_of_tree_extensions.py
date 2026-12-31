@@ -48,6 +48,18 @@ class ExtensionSyncTest(unittest.TestCase):
         config.write_text(content)
         return sync.parse_cmake_file(config)
 
+    def test_patch_command_handles_deletions_and_renames(self):
+        patch_file = self.root / 'test.patch'
+        for line, tool in (
+            ('deleted file mode 100644', 'git'),
+            ('rename from old.test', 'git'),
+            ('+++ /dev/null', 'git'),
+            ('+++ b/changed.test', 'patch'),
+        ):
+            with self.subTest(line=line):
+                patch_file.write_text(line + '\n')
+                self.assertEqual(sync.extension_patch_command(patch_file)[0], tool)
+
     def test_quoted_submodule_and_git_arguments(self):
         extensions = self.parse(
             '''

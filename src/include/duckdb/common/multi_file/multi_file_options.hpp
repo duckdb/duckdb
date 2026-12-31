@@ -50,7 +50,8 @@ struct MultiFileOptions {
 	//! (Optional) Column statistics given by the "column_statistics" option: a MAP of column key to a MAP of statistic
 	//! name to its value as text - "min", "max", "count", "null_count" and "distinct_count" - the shape
 	//! COPY ... (RETURN_STATS) reports them in, keys included: a quoted column path, "s"."x" for a struct field,
-	//! "l"."element" for list elements, "m"."key" / "m"."value" for a map (an unquoted key is a plain column name).
+	//! "l"."element" for the elements of a list or an array, "m"."key" / "m"."value" for a map (an unquoted key
+	//! is a plain column name).
 	//! The keys name the columns OF THE SCAN - what it produces after union_by_name, schema mapping or renames
 	//! across its files - not the columns of any one file. They stand in for the statistics the files would be
 	//! opened for, which lets a caller that knows the data (a catalog, a query coordinator) hand them to the

@@ -1,0 +1,38 @@
+# name: test/sql/merge/merge_into_mixed_committed_and_local.test
+# description: Test MERGE INTO updating mixed committed and transaction-local rows
+# group: [merge]
+
+statement ok
+CREATE TABLE mixed(id INTEGER PRIMARY KEY, a INTEGER);
+
+statement ok
+INSERT INTO mixed SELECT i, i FROM range(10) r(i);
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO mixed SELECT i, i FROM range(10, 20) r(i);
+
+# Non-matching source rows keep mixed on the hash join build side, interleaving local and committed rows in one chunk
+query I
+MERGE INTO mixed USING (
+	SELECT * FROM (VALUES (12), (5), (15), (3)) v(id)
+	UNION ALL
+	SELECT i FROM range(1000, 1100) r(i)
+) s ON mixed.id = s.id
+WHEN MATCHED THEN UPDATE SET id = mixed.id + 100;
+----
+4
+
+# Old committed keys can be reinserted only if each one was paired with its own row id
+statement ok
+INSERT INTO mixed VALUES (3, -3), (5, -5);
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(a) FROM mixed
+----
+22	182

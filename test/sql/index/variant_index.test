@@ -1,0 +1,221 @@
+# name: test/sql/index/variant_index.test
+# description: VARIANT columns can be primary keys, unique keys and index keys
+# group: [index]
+
+load {TEST_DIR}/variant_index.db readwrite v2.1.0
+
+statement ok
+CREATE TABLE pk(v VARIANT PRIMARY KEY, i INTEGER);
+
+statement ok
+INSERT INTO pk VALUES (1::TINYINT::VARIANT, 1), ('hello'::VARIANT, 2), ([1, 2, 3]::VARIANT, 3), ({'a': 1, 'b': 'x'}::VARIANT, 4);
+
+# values that compare equal as variants conflict, regardless of the physical type
+statement error
+INSERT INTO pk VALUES (1::BIGINT::VARIANT, 5);
+----
+<REGEX>:Constraint Error:.*Duplicate key.*
+
+# object key order does not matter
+statement error
+INSERT INTO pk VALUES ({'b': 'x', 'a': 1}::VARIANT, 5);
+----
+<REGEX>:Constraint Error:.*Duplicate key.*
+
+statement error
+INSERT INTO pk VALUES (NULL, 5);
+----
+<REGEX>:Constraint Error:.*NOT NULL.*
+
+statement ok
+INSERT INTO pk VALUES (2::VARIANT, 6), ([1, 2]::VARIANT, 7), ({'a': 1}::VARIANT, 8), ('1'::VARIANT, 9);
+
+statement ok
+DELETE FROM pk WHERE i = 1;
+
+statement ok
+INSERT INTO pk VALUES (1::INTEGER::VARIANT, 10);
+
+query I
+SELECT i FROM pk WHERE v = 'hello'::VARIANT
+----
+2
+
+query I
+SELECT i FROM pk WHERE v = {'a': 1, 'b': 'x'}::VARIANT
+----
+4
+
+statement ok
+UPDATE pk SET v = 100::VARIANT WHERE i = 2;
+
+statement error
+UPDATE pk SET v = 100::VARIANT WHERE i = 3;
+----
+<REGEX>:Constraint Error:.*Duplicate key.*
+
+# unique index with NULLs
+statement ok
+CREATE TABLE u(v VARIANT UNIQUE);
+
+statement ok
+INSERT INTO u VALUES (NULL), (NULL), (1::VARIANT), ('a'::VARIANT);
+
+statement error
+INSERT INTO u VALUES ('a'::VARIANT);
+----
+<REGEX>:Constraint Error:.*Duplicate key.*
+
+# standalone index on existing data
+statement ok
+CREATE TABLE t(v VARIANT);
+
+statement ok
+INSERT INTO t SELECT i::VARIANT FROM range(5000) r(i);
+
+statement ok
+CREATE INDEX t_idx ON t(v);
+
+statement ok
+INSERT INTO t VALUES (NULL), ('x'::VARIANT);
+
+query I
+SELECT count(*) FROM t WHERE v = 4999::VARIANT
+----
+1
+
+statement ok
+DELETE FROM t WHERE v = 10::VARIANT;
+
+query I
+SELECT count(*) FROM t
+----
+5001
+
+statement ok
+CREATE UNIQUE INDEX t_unique ON t(v);
+
+statement error
+INSERT INTO t VALUES (3::VARIANT);
+----
+<REGEX>:Constraint Error:.*Duplicate key.*
+
+# duplicates block creating a unique index
+statement ok
+CREATE TABLE d(v VARIANT);
+
+statement ok
+INSERT INTO d VALUES (1::TINYINT::VARIANT), (1::BIGINT::VARIANT);
+
+statement error
+CREATE UNIQUE INDEX d_idx ON d(v);
+----
+<REGEX>:Constraint Error:.*
+
+# compound key
+statement ok
+CREATE TABLE c(a INTEGER, v VARIANT, PRIMARY KEY (a, v));
+
+statement ok
+INSERT INTO c VALUES (1, 'x'::VARIANT), (1, 'y'::VARIANT), (2, 'x'::VARIANT);
+
+statement error
+INSERT INTO c VALUES (1, 'x'::VARIANT);
+----
+<REGEX>:Constraint Error:.*Duplicate key.*
+
+# joins on VARIANT keys are correct, but do not scan the VARIANT index
+query I
+SELECT count(*) FROM t JOIN pk ON (t.v = pk.v)
+----
+3
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM t JOIN pk ON (t.v = pk.v)
+----
+analyzed_plan	<!REGEX>:.*Index Scan.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE v = 4999::VARIANT
+----
+analyzed_plan	<!REGEX>:.*Index Scan.*
+
+# index_key generates the variant_comparator keys of the index
+statement ok
+CREATE TABLE kb(k BLOB);
+
+statement ok
+CREATE INDEX kb_idx ON kb(k);
+
+query I
+SELECT index_key({'table': 't', 'index': 't_idx'}, v) = index_key({'table': 'kb', 'index': 'kb_idx'}, variant_comparator(v))
+FROM (VALUES (1::TINYINT::VARIANT), ('hello'::VARIANT), ([1, 2]::VARIANT), ({'b': 1, 'a': 2}::VARIANT)) s(v)
+----
+true
+true
+true
+true
+
+query I
+SELECT index_key({'table': 't', 'index': 't_idx'}, 1::TINYINT::VARIANT) = index_key({'table': 't', 'index': 't_idx'}, 1::BIGINT::VARIANT)
+----
+true
+
+query I
+SELECT index_key({'table': 't', 'index': 't_idx'}, NULL::VARIANT)
+----
+NULL
+
+statement ok
+CREATE INDEX c_idx ON c(a, v);
+
+query I
+SELECT index_key({'table': 'c', 'index': 'c_idx'}, 1, 'x'::VARIANT) = index_key({'table': 'c', 'index': 'c_idx'}, 1, 'x'::VARCHAR::VARIANT)
+----
+true
+
+# a VARIANT key does not apply the legacy GEOMETRY conversion to modern GEOMETRY keys
+statement ok
+CREATE TABLE geo AS
+SELECT ST_GeomFromWKB(from_hex(w)) AS g, 1::VARIANT AS v, 1 AS i
+FROM (VALUES
+    ('0101000000000000000000F87F000000000000F87F'),
+    ('0101000000010000000000F87F010000000000F87F')
+) s(w);
+
+query I
+SELECT count(DISTINCT g) FROM geo
+----
+2
+
+statement ok
+CREATE UNIQUE INDEX geo_gi ON geo(g, i);
+
+statement ok
+CREATE UNIQUE INDEX geo_gv ON geo(g, v);
+
+statement ok
+CREATE TABLE geo_unique(g GEOMETRY, v VARIANT, UNIQUE (g, v));
+
+statement ok
+INSERT INTO geo_unique SELECT g, v FROM geo;
+
+query I
+SELECT count(*) FROM geo_unique
+----
+2
+
+restart
+
+statement error
+INSERT INTO pk VALUES ('1'::VARIANT, 11);
+----
+<REGEX>:Constraint Error:.*Duplicate key.*
+
+statement ok
+INSERT INTO pk VALUES ('new'::VARIANT, 11);
+
+query I
+SELECT count(*) FROM pk
+----
+9

@@ -1,0 +1,21 @@
+# name: benchmark/micro/map/set_variable_map_constant.benchmark
+# description: Set a variable to a nested MAP of 8000 entries that the optimizer folds from its text
+# group: [map]
+
+name Set Variable Map Constant
+group micro
+subgroup map
+
+load
+SET VARIABLE map_text = (
+	SELECT '{' || string_agg(format('k{:06d}={{a={}, b={}, c=x{}}}', i, i, i * 2, i % 7), ', ' ORDER BY i) || '}'
+	FROM range(8000) t(i)
+);
+
+run
+SET VARIABLE m = CAST(getvariable('map_text') AS MAP(VARCHAR, MAP(VARCHAR, VARCHAR)));
+
+result_query II
+SELECT cardinality(getvariable('m')), getvariable('m')['k007999']
+----
+8000	{a=7999, b=15998, c=x5}

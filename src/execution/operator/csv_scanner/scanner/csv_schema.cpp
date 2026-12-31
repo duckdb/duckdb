@@ -232,7 +232,7 @@ bool CSVSchema::SchemasMatch(string &error_message, SnifferResult &sniffer_resul
 	      << "\n";
 	error << "* Consider setting union_by_name=true."
 	      << "\n";
-	error << "* Consider setting files_to_sniff to a higher value (e.g., files_to_sniff = -1)"
+	error << "* Consider setting maximum_sample_files to a higher value (e.g., maximum_sample_files = -1)"
 	      << "\n";
 	if (!match) {
 		error_message = error.str();

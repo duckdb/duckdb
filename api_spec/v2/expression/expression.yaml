@@ -19,19 +19,20 @@ module: expression
 enums:
   EXPRESSION_TYPE:
     description: |
-      The type of a bound expression node. The values mirror the engine's own expression types, restricted to the
-      node types a filter predicate can contain; every other node type is reported as `EXPRESSION_TYPE_INVALID`.
+      The type of a bound expression node. The values mirror the engine's own expression types, restricted to the node
+      types a filter predicate can contain; every other node type is reported as `EXPRESSION_TYPE_INVALID`.
 
-      Comparisons, `BETWEEN` and casts are regular scalar function calls once bound: they have the function's
-      children and name, and only their type tells them apart from any other function. A `CAST` therefore has one
-      child, the value being cast, and its target type is the node's return type.
+      Comparisons, `BETWEEN` and casts are regular scalar function calls once bound: they have the function's children
+      and name, and only their type tells them apart from any other function. A `CAST` therefore has one child, the
+      value being cast, and its target type is the node's return type.
     values:
       EXPRESSION_TYPE_INVALID:
         value: 0
         description: A node type this API does not model. Its children can still be walked.
       EXPRESSION_TYPE_OPERATOR_CAST:
         value: 12
-        description: A cast. One child; the target type is the node's return type and `[[expression_cast_get_mode]]` tells a `TRY_CAST` apart.
+        description: A cast. One child; the target type is the node's return type and `[[expression_cast_get_mode]]`
+          tells a `TRY_CAST` apart.
       EXPRESSION_TYPE_OPERATOR_NOT:
         value: 13
         description: Logical `NOT`. One child.
@@ -88,10 +89,12 @@ enums:
         description: A prepared statement parameter whose value is not known yet. No children.
       EXPRESSION_TYPE_BOUND_FUNCTION:
         value: 141
-        description: A call to a scalar function other than the ones listed above. The children are its arguments; read the name with `[[expression_function_get_name]]`.
+        description: A call to a scalar function other than the ones listed above. The children are its arguments; read
+          the name with `[[expression_function_get_name]]`.
       EXPRESSION_TYPE_CASE_EXPR:
         value: 150
-        description: A `CASE` expression. The children are each `WHEN` condition followed by its `THEN` result, then the `ELSE` result.
+        description: A `CASE` expression. The children are each `WHEN` condition followed by its `THEN` result, then the
+          `ELSE` result.
       EXPRESSION_TYPE_OPERATOR_COALESCE:
         value: 152
         description: '`COALESCE`. One or more children.'
@@ -126,9 +129,9 @@ enums:
 handles:
   expression:
     description: |
-      A borrowed opaque handle to a node of a bound expression tree. Read-only and owned by the engine: valid only
-      for the duration of the callback that handed it out, and never destroyed by the caller. Child nodes borrowed
-      via `[[expression_get_child]]` share their parent's lifetime.
+      A borrowed opaque handle to a node of a bound expression tree. Read-only and owned by the engine: valid only for
+      the duration of the callback that handed it out, and never destroyed by the caller. Child nodes borrowed via
+      `[[expression_get_child]]` share their parent's lifetime.
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Functions
@@ -139,7 +142,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   expression_get_type:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the type of an expression node.
 
@@ -157,12 +160,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   expression_get_return_type:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the logical type the expression node evaluates to.
 
@@ -180,17 +184,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   expression_get_child_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the number of child nodes of an expression node.
 
-      Works for every node type, including `EXPRESSION_TYPE_INVALID`. Constants, parameters and column references
-      have no children.
+      Works for every node type, including `EXPRESSION_TYPE_INVALID`. Constants, parameters and column references have
+      no children.
     parameters:
       expression:
         type: expression
@@ -203,17 +208,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   expression_get_child:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Retrieves a child node of an expression node by index.
 
-      Fails if the index is out of bounds. Children are ordered as the node type describes (see
-      `EXPRESSION_TYPE`). The child is borrowed and shares the lifetime of its parent.
+      Fails if the index is out of bounds. Children are ordered as the node type describes (see `EXPRESSION_TYPE`). The
+      child is borrowed and shares the lifetime of its parent.
     parameters:
       expression:
         type: expression
@@ -229,7 +235,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -237,12 +244,12 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   expression_constant_get_value:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the value of a constant node.
 
-      Fails if the node is not of type `EXPRESSION_TYPE_VALUE_CONSTANT`. The returned value is owned by the caller
-      and must be destroyed via `[[value_destroy]]`.
+      Fails if the node is not of type `EXPRESSION_TYPE_VALUE_CONSTANT`. The returned value is owned by the caller and
+      must be destroyed via `[[value_destroy]]`.
     parameters:
       expression:
         type: expression
@@ -255,18 +262,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   expression_column_ref_get_index:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the column a column reference node points at.
 
-      Fails if the node is not of type `EXPRESSION_TYPE_BOUND_COLUMN_REF`. The index counts the columns of the
-      operator the predicate is evaluated against, which is not necessarily the full set of columns that operator
-      can produce: a callback resolves it through whatever handed it the expression, e.g.
+      Fails if the node is not of type `EXPRESSION_TYPE_BOUND_COLUMN_REF`. The index counts the columns of the operator
+      the predicate is evaluated against, which is not necessarily the full set of columns that operator can produce: a
+      callback resolves it through whatever handed it the expression, e.g.
       `[[table_function_filter_pushdown_get_column_index]]` for a filter offered to a table function.
     parameters:
       expression:
@@ -280,19 +288,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   expression_function_get_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the name of the scalar function a function node calls.
 
       Applies to `EXPRESSION_TYPE_BOUND_FUNCTION` and to the node types that are function calls underneath: the
-      comparisons, `EXPRESSION_TYPE_COMPARE_BETWEEN` and `EXPRESSION_TYPE_OPERATOR_CAST`. Fails for any other node
-      type. For a comparison the name is its operator, e.g. `<`; for `BETWEEN` and casts it is an internal name, so
-      dispatch on the type rather than the name for those. The name is borrowed and shares the lifetime of the node.
+      comparisons, `EXPRESSION_TYPE_COMPARE_BETWEEN` and `EXPRESSION_TYPE_OPERATOR_CAST`. Fails for any other node type.
+      For a comparison the name is its operator, e.g. `<`; for `BETWEEN` and casts it is an internal name, so dispatch
+      on the type rather than the name for those. The name is borrowed and shares the lifetime of the node.
     parameters:
       expression:
         type: expression
@@ -311,18 +320,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   expression_function_get_qname:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the qualified name of the scalar function a function node calls.
 
       Applies to the same node types as `[[expression_function_get_name]]`, and fails for any other. The name is
-      qualified with the catalog and schema the function was resolved in, where known. The returned name is owned
-      by the caller and must be destroyed via `[[qname_destroy]]`.
+      qualified with the catalog and schema the function was resolved in, where known. The returned name is owned by the
+      caller and must be destroyed via `[[qname_destroy]]`.
     parameters:
       expression:
         type: expression
@@ -335,17 +345,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   expression_cast_get_mode:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns whether a cast node is a regular `CAST` or a `TRY_CAST`.
 
-      Fails if the node is not of type `EXPRESSION_TYPE_OPERATOR_CAST`. A `TRY_CAST` yields NULL for a value it
-      cannot convert where a regular `CAST` would fail the query.
+      Fails if the node is not of type `EXPRESSION_TYPE_OPERATOR_CAST`. A `TRY_CAST` yields NULL for a value it cannot
+      convert where a regular `CAST` would fail the query.
     parameters:
       expression:
         type: expression
@@ -358,12 +369,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   expression_check_statistics:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-30" ]
+      - ["unstable", "v2.1.0", "2026-10-30"]
     description: |
       Checks a predicate over one column against the statistics of that column (`ExpressionFilter::CheckStatistics`):
       the statistics of the column are propagated through the expression - comparisons, conjunctions, IS NULL, IN, casts

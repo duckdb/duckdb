@@ -1,0 +1,30 @@
+# name: test/sql/index/variant_index_size.test
+# description: An ART over VARIANT keys takes about as much memory as one over the same keys as BLOBs
+# group: [index]
+
+# in-memory databases use the latest storage version, and their indexes stay in memory
+
+statement ok
+CREATE TABLE v AS SELECT i::VARIANT AS k FROM range(200000) r(i);
+
+statement ok
+CREATE TABLE b AS SELECT variant_comparator(k) AS k FROM v;
+
+statement ok
+CREATE UNIQUE INDEX b_idx ON b(k);
+
+statement ok
+CREATE TABLE sizes AS SELECT 'blob' AS name, sum(memory_usage_bytes) AS bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+
+statement ok
+CREATE UNIQUE INDEX v_idx ON v(k);
+
+statement ok
+INSERT INTO sizes SELECT 'both', sum(memory_usage_bytes) FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+
+query I
+SELECT (both_size.bytes - blob_size.bytes) < 1.5 * blob_size.bytes
+FROM sizes blob_size, sizes both_size
+WHERE blob_size.name = 'blob' AND both_size.name = 'both'
+----
+true

@@ -31,6 +31,7 @@ class ClientContext;
 struct TableFunctionInput;
 class ScanReadAhead;
 class ScanAffinityQueue;
+class TemporaryMemoryState;
 struct ScanReadAheadJob;
 
 class ReadAheadJobCompletion {
@@ -141,16 +142,39 @@ private:
 	vector<unique_ptr<STATE>> states DUCKDB_GUARDED_BY(lock);
 };
 
-//! Counts one file against the open file budget of all scans until destroyed
+//! Reserves the memory of the files a scan holds open with the temporary memory manager
+class ReadAheadOpenFileMemory {
+public:
+	explicit ReadAheadOpenFileMemory(ClientContext &context);
+	~ReadAheadOpenFileMemory();
+
+	//! Charge a file that is about to be opened. Returns false if the reservation does not cover it, unless forced
+	bool TryCharge(idx_t memory, bool force);
+	void Release(idx_t memory);
+
+private:
+	ClientContext &context;
+	mutex lock;
+	//! Registered once the first file with a memory cost is charged
+	unique_ptr<TemporaryMemoryState> memory_state;
+	idx_t charged = 0;
+};
+
+//! Counts one file against the open file budget of all scans until destroyed, and holds the reservation of its memory
 class ReadAheadOpenFile {
 public:
 	ReadAheadOpenFile();
+	ReadAheadOpenFile(shared_ptr<ReadAheadOpenFileMemory> reservation, idx_t memory);
 	~ReadAheadOpenFile();
 	ReadAheadOpenFile(const ReadAheadOpenFile &) = delete;
 	ReadAheadOpenFile &operator=(const ReadAheadOpenFile &) = delete;
 
 	//! Files counted by all scans of the process
 	static idx_t Count();
+
+private:
+	shared_ptr<ReadAheadOpenFileMemory> reservation;
+	idx_t memory = 0;
 };
 
 //! Outcome of scan job acquisition
@@ -210,6 +234,9 @@ public:
 	//! Whether another file may be opened when files_ahead files are already opening or open ahead of the scan
 	//! and the files held open by all scans are within the open file budget
 	bool CanScheduleOpen(idx_t files_ahead) const;
+	//! Reserve the memory a file holds while it is open: returns nullptr if the memory is not granted. The front file
+	//! of the scan is forced, so that the scan makes progress
+	shared_ptr<ReadAheadOpenFile> TryReserveOpen(idx_t memory, bool force);
 	//! Run one queued async task inline, returns false when none is queued
 	bool TryRunPendingTask();
 	//! Throw the first error recorded on the async executor, if there is one
@@ -319,6 +346,8 @@ private:
 	const idx_t open_window;
 	//! Maximum files held open by all scans, a share of the file descriptor limit
 	const idx_t open_file_budget;
+	//! The memory reservation of the files this scan holds open
+	const shared_ptr<ReadAheadOpenFileMemory> open_file_memory;
 	//! Backlog budget granted by the reservation, refreshed whenever a job is pushed
 	atomic<idx_t> backlog_budget {0};
 

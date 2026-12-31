@@ -1,4 +1,3 @@
-#include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/memory_mapped_file.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "debug_file_system.hpp"
@@ -243,15 +242,6 @@ bool DebugFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 bool DebugFileSystem::TryGetNetworkThroughput(FileHandle &handle, NetworkThroughputEstimate &result) {
 	auto &inner = *handle.Cast<DebugFileHandle>().inner;
 	return inner.file_system.TryGetNetworkThroughput(inner, result);
-}
-
-unique_ptr<FileHandle> DebugFileSystem::OpenCompressedFile(Context &context, unique_ptr<FileHandle> handle,
-                                                           bool write) {
-	auto &debug_handle = handle->Cast<DebugFileHandle>();
-	auto &inner_fs_ref = debug_handle.inner->file_system;
-	auto path = debug_handle.path;
-	auto compressed = inner_fs_ref.OpenCompressedFile(context, std::move(debug_handle.inner), write);
-	return make_uniq<DebugFileHandle>(*this, std::move(path), std::move(compressed));
 }
 
 bool DebugFileSystem::DirectoryExists(Context &context, const string &directory) {

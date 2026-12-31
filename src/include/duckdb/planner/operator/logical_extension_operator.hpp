@@ -41,5 +41,8 @@ public:
 
 	virtual void ResolveColumnBindings(ColumnBindingResolver &res, vector<ColumnBinding> &bindings);
 	virtual string GetExtensionName() const;
+
+	//! By default the largest child estimate, or one row for an operator without children
+	idx_t EstimateCardinality(ClientContext &context) override;
 };
 } // namespace duckdb

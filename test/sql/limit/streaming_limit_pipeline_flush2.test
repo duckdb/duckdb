@@ -5,10 +5,25 @@
 statement ok
 SET threads = 1;
 
+# Make the range length volatile so statistics propagation retains the streaming LIMIT.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*), sum(x)
+         FROM (
+             SELECT unnest(range(200000 + (random() * 0)::INTEGER)) AS u, x
+             FROM (
+                 SELECT lead(i, 1, 7) OVER () AS x
+                 FROM range(1) t(i)
+             )
+             LIMIT 200001
+         );
+----
+physical_plan	<REGEX>:.*"name":\s*"STREAMING_LIMIT".*
+
 query II
 SELECT count(*), sum(x)
          FROM (
-             SELECT unnest(range(200000)) AS u, x
+             SELECT unnest(range(200000 + (random() * 0)::INTEGER)) AS u, x
              FROM (
                  SELECT lead(i, 1, 7) OVER () AS x
                  FROM range(1) t(i)

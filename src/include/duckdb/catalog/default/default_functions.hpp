@@ -10,6 +10,7 @@
 
 #include "duckdb/catalog/default/default_generator.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include <functional>
 
 namespace duckdb {
 class SchemaCatalogEntry;
@@ -31,8 +32,25 @@ public:
 	static bool IsDefaultMacro(const Identifier &schema, const Identifier &name);
 
 public:
+	unique_ptr<CatalogEntry> CreateDefaultEntry(CatalogTransaction transaction, const Identifier &entry_name) override;
 	unique_ptr<CatalogEntry> CreateDefaultEntry(ClientContext &context, const Identifier &entry_name) override;
 	vector<Identifier> GetDefaultEntries() override;
+	vector<Identifier> GetDefaultEntriesWithoutContext() override {
+		return extension_names;
+	}
+	bool LockDuringCreate() const override {
+		// Creating these entries does not access the catalog.
+		return true;
+	}
+
+	//! Only one static extension list can be installed in this generator.
+	void RegisterExtensionFunctions(vector<Identifier> names,
+	                                std::function<unique_ptr<CatalogEntry>(const Identifier &)> create_entry);
+	void ClearExtensionFunctions();
+
+private:
+	vector<Identifier> extension_names;
+	std::function<unique_ptr<CatalogEntry>(const Identifier &)> create_extension_entry;
 };
 
 } // namespace duckdb

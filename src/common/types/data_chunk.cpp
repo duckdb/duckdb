@@ -13,6 +13,7 @@
 #include "duckdb/common/types/sel_cache.hpp"
 #include "duckdb/common/types/vector_cache.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/enums/debug_verification_mode.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/execution_context.hpp"
@@ -45,8 +46,7 @@ void DataChunk::Initialize(ClientContext &context, const vector<LogicalType> &ty
 }
 
 void DataChunk::Initialize(Allocator &allocator, const vector<LogicalType> &types, idx_t capacity_p) {
-	auto initialize = vector<bool>(types.size(), true);
-	Initialize(allocator, types, initialize, capacity_p);
+	InitializeInternal(allocator, types, nullptr, capacity_p);
 }
 
 void DataChunk::Initialize(ClientContext &context, const vector<LogicalType> &types, const vector<bool> &initialize,
@@ -55,8 +55,13 @@ void DataChunk::Initialize(ClientContext &context, const vector<LogicalType> &ty
 }
 
 void DataChunk::Initialize(Allocator &allocator, const vector<LogicalType> &types, const vector<bool> &initialize,
-                           idx_t capacity) {
-	D_ASSERT(types.size() == initialize.size());
+                           idx_t capacity_p) {
+	InitializeInternal(allocator, types, initialize, capacity_p);
+}
+
+void DataChunk::InitializeInternal(Allocator &allocator, const vector<LogicalType> &types,
+                                   optional_ptr<const vector<bool>> initialize, idx_t capacity) {
+	D_ASSERT(!initialize || types.size() == initialize->size());
 	D_ASSERT(data.empty());
 	data.reserve(types.size());
 	vector_caches.reserve(types.size());
@@ -68,7 +73,7 @@ void DataChunk::Initialize(Allocator &allocator, const vector<LogicalType> &type
 		// Note that for nested types, there will still be contention on the atomic(s) one level down,
 		// because this is a shallow copy (only copies LogicalTypeInfo to depth=1)
 		auto copied_type = types[i].Copy();
-		if (!initialize[i]) {
+		if (initialize && !(*initialize)[i]) {
 			data.emplace_back(copied_type, nullptr);
 			vector_caches.emplace_back();
 			continue;

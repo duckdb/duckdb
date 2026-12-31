@@ -51,6 +51,49 @@ void LimitModifier::LegacySerialize(Serializer &serializer) const {
 	legacy_serialization.Serialize(serializer);
 }
 
+bool LimitByModifier::Equals(const ResultModifier &other_p) const {
+	if (!ResultModifier::Equals(other_p)) {
+		return false;
+	}
+	auto &other = other_p.Cast<LimitByModifier>();
+	if (!ParsedExpression::Equals(limit, other.limit)) {
+		return false;
+	}
+	if (!ParsedExpression::Equals(offset, other.offset)) {
+		return false;
+	}
+	return ExpressionUtil::ListEquals(targets, other.targets);
+}
+
+unique_ptr<ResultModifier> LimitByModifier::Copy() const {
+	auto copy = make_uniq<LimitByModifier>();
+	if (limit) {
+		copy->limit = limit->Copy();
+	}
+	if (offset) {
+		copy->offset = offset->Copy();
+	}
+	for (auto &target : targets) {
+		copy->targets.push_back(target->Copy());
+	}
+	return std::move(copy);
+}
+
+string LimitByModifier::ToString() const {
+	string result = " LIMIT " + limit->ToString();
+	if (offset) {
+		result += " OFFSET " + offset->ToString();
+	}
+	result += " BY ";
+	for (idx_t i = 0; i < targets.size(); i++) {
+		if (i > 0) {
+			result += ", ";
+		}
+		result += targets[i]->ToString();
+	}
+	return result;
+}
+
 bool DistinctModifier::Equals(const ResultModifier &other_p) const {
 	if (!ResultModifier::Equals(other_p)) {
 		return false;

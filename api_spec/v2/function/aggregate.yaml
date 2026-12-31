@@ -5,59 +5,58 @@ module: aggregate
 handles:
   aggregate_function:
     description: |
-      An owned opaque handle to a custom aggregate function being built. Created with
-      `[[aggregate_function_create]]`, configured with
-      the setter functions (e.g. `[[aggregate_function_set_name]]`, `[[aggregate_function_set_update_callback]]`, etc.)
-      and the signature obtained via `[[aggregate_function_get_signature]]`, made available with
-      `[[connection_register_aggregate_function]]` or `[[extension_register_aggregate_function]]`, and destroyed with `[[aggregate_function_destroy]]`.
+      An owned opaque handle to a custom aggregate function being built. Created with `[[aggregate_function_create]]`,
+      configured with the setter functions (e.g. `[[aggregate_function_set_name]]`,
+      `[[aggregate_function_set_update_callback]]`, etc.) and the signature obtained via
+      `[[aggregate_function_get_signature]]`, made available with `[[connection_register_aggregate_function]]` or
+      `[[extension_register_aggregate_function]]`, and destroyed with `[[aggregate_function_destroy]]`.
 
   aggregate_function_bind_info:
     description: |
-      A borrowed opaque handle to the result of an aggregate function's "bind" phase. The "bind" callback receives
-      this handle next to a `[[function_bind_info]]`, which gives access to the arguments, the user data and the
-      bind data, and can use it to set the return type of the call site being bound.
+      A borrowed opaque handle to the result of an aggregate function's "bind" phase. The "bind" callback receives this
+      handle next to a `[[function_bind_info]]`, which gives access to the arguments, the user data and the bind data,
+      and can use it to set the return type of the call site being bound.
 
   aggregate_function_stats_info:
     description: |
       A borrowed opaque handle to the arguments supplied to an aggregate function during the "stats" phase of query
-      optimization. The "stats" callback receives this handle and can use it to read the statistics of the arguments
-      of the call site and narrow the statistics of its result.
+      optimization. The "stats" callback receives this handle and can use it to read the statistics of the arguments of
+      the call site and narrow the statistics of its result.
 
   aggregate_function_size_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to an aggregate function during the state sizing "size"
-      phase. The "size" callback receives this handle and must use it to report the size of a single aggregate
-      state in bytes.
+      A borrowed opaque handle to the arguments supplied to an aggregate function during the state sizing "size" phase.
+      The "size" callback receives this handle and must use it to report the size of a single aggregate state in bytes.
 
   aggregate_function_init_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to an aggregate function during the state
-      initialization "init" phase. The "init" callback receives this handle and can use it to access the array
-      of aggregate states it must initialize in place.
+      A borrowed opaque handle to the arguments supplied to an aggregate function during the state initialization "init"
+      phase. The "init" callback receives this handle and can use it to access the array of aggregate states it must
+      initialize in place.
 
   aggregate_function_update_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to an aggregate function during the "update" phase.
-      The "update" callback receives this handle and can use it to access the input argument vectors, the
-      number of rows to process, and the aggregate state each row must be aggregated into.
+      A borrowed opaque handle to the arguments supplied to an aggregate function during the "update" phase. The
+      "update" callback receives this handle and can use it to access the input argument vectors, the number of rows to
+      process, and the aggregate state each row must be aggregated into.
 
   aggregate_function_combine_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to an aggregate function during the "combine" phase.
-      The "combine" callback receives this handle and can use it to access the source and target aggregate
-      state arrays to merge.
+      A borrowed opaque handle to the arguments supplied to an aggregate function during the "combine" phase. The
+      "combine" callback receives this handle and can use it to access the source and target aggregate state arrays to
+      merge.
 
   aggregate_function_finalize_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to an aggregate function during the "finalize" phase.
-      The "finalize" callback receives this handle and can use it to access the aggregate states and the result
-      vector and offset to write their final values to.
+      A borrowed opaque handle to the arguments supplied to an aggregate function during the "finalize" phase. The
+      "finalize" callback receives this handle and can use it to access the aggregate states and the result vector and
+      offset to write their final values to.
 
   aggregate_function_destroy_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to an aggregate function during the state destruction
-      "destroy" phase. The "destroy" callback receives this handle and can use it to access the array of
-      aggregate states whose resources must be released.
+      A borrowed opaque handle to the arguments supplied to an aggregate function during the state destruction "destroy"
+      phase. The "destroy" callback receives this handle and can use it to access the array of aggregate states whose
+      resources must be released.
 #-----------------------------------------------------------------------------------------------------------------------
 # Callbacks
 #-----------------------------------------------------------------------------------------------------------------------
@@ -67,8 +66,8 @@ callbacks:
       info:
         type: function_bind_info
         description: |
-          Borrowed opaque handle providing access to the arguments of the call site being bound, the user data and
-          the bind data.
+          Borrowed opaque handle providing access to the arguments of the call site being bound, the user data and the
+          bind data.
       result:
         type: aggregate_function_bind_info
         description: Borrowed opaque handle to set the return type of the call site being bound through.
@@ -158,7 +157,8 @@ callbacks:
       err:
         type: error_info
         indirection: 1
-        description: Borrowed error info handle to use to report errors that occur during the callback. Errors reported by this callback are ignored.
+        description: Borrowed error info handle to use to report errors that occur during the callback. Errors reported
+          by this callback are ignored.
     return_type: void
 #-----------------------------------------------------------------------------------------------------------------------
 # Functions
@@ -169,13 +169,14 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   aggregate_function_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Creates a new aggregate function through a factory.
 
       The function starts out empty: configure it with the setter functions (e.g. `[[aggregate_function_set_name]]`,
       `[[aggregate_function_set_update_callback]]`, etc.) and the signature obtained via
-      `[[aggregate_function_get_signature]]`, then make it available with `[[connection_register_aggregate_function]]` or `[[extension_register_aggregate_function]]`. The caller owns the returned handle and must destroy it with
+      `[[aggregate_function_get_signature]]`, then make it available with `[[connection_register_aggregate_function]]`
+      or `[[extension_register_aggregate_function]]`. The caller owns the returned handle and must destroy it with
       `[[aggregate_function_destroy]]`, also after registration.
 
       The aggregate function can only be registered on the database the factory belongs to.
@@ -193,7 +194,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -201,12 +203,12 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   aggregate_function_set_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Sets the name of the aggregate function.
 
-      The name is borrowed and copied. Calling this again replaces the previous name.
-      A name must be set before registration.
+      The name is borrowed and copied. Calling this again replaces the previous name. A name must be set before
+      registration.
     parameters:
       function:
         type: aggregate_function
@@ -219,23 +221,25 @@ functions:
         description: The name to set. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
 
   aggregate_function_get_docs:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-09" ]
+      - ["unstable", "v2.0.0", "2026-10-09"]
     description: |
       Returns the documentation of the function so it can be filled in.
 
       Set a description with `[[function_docs_set_description]]`, and add examples and categories with
-      `[[function_docs_add_example]]` and `[[function_docs_add_category]]`. The documentation is modified in place, describes this overload only, and is
-      registered with the function. Optional.
+      `[[function_docs_add_example]]` and `[[function_docs_add_category]]`. The documentation is modified in place,
+      describes this overload only, and is registered with the function. Optional.
     parameters:
       function:
         type: aggregate_function
@@ -250,19 +254,19 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_get_signature:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Returns the function's signature so it can be configured.
 
       Add parameters with `[[function_signature_add_parameter]]` and set the return type with
-      `[[function_signature_set_return_type]]`.
-      The signature is modified in place; the function must be given a signature with a return type before
-      registration.
+      `[[function_signature_set_return_type]]`. The signature is modified in place; the function must be given a
+      signature with a return type before registration.
     parameters:
       function:
         type: aggregate_function
@@ -277,19 +281,19 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_set_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Sets arbitrary user data on the aggregate function.
 
-      Associates an opaque pointer with the function, retrievable from each callback via its user data accessor
-      (e.g. `[[function_bind_get_user_data]]`, `[[aggregate_function_update_get_user_data]]`, etc.).
-      The opaque handle bundles the pointer with an optional destructor, invoked when the data is no longer
-      needed.
+      Associates an opaque pointer with the function, retrievable from each callback via its user data accessor (e.g.
+      `[[function_bind_get_user_data]]`, `[[aggregate_function_update_get_user_data]]`, etc.). The opaque handle bundles
+      the pointer with an optional destructor, invoked when the data is no longer needed.
     parameters:
       function:
         type: aggregate_function
@@ -301,19 +305,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_set_property:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-31" ]
+      - ["unstable", "v2.0.0", "2026-08-31"]
     description: |
       Sets a property on the aggregate function.
 
       Configures a function property that influences planning and execution, such as stability, NULL handling,
-      fallibility, collation handling, or the aggregate-specific order/DISTINCT dependence. The value must be
-      one of the `[[FUNCTION_PROPERTY_VALUE]]` entries belonging to `key`; passing a value that does not belong
-      to the key, or a key that is not valid for aggregate functions, results in an error.
+      fallibility, collation handling, or the aggregate-specific order/DISTINCT dependence. The value must be one of the
+      `[[FUNCTION_PROPERTY_VALUE]]` entries belonging to `key`; passing a value that does not belong to the key, or a
+      key that is not valid for aggregate functions, results in an error.
     parameters:
       function:
         type: aggregate_function
@@ -327,19 +332,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_set_generic_property:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-12" ]
+      - ["unstable", "v2.1.0", "2026-11-12"]
     description: |
       Sets a generic, named property on the aggregate function.
 
-      Generic properties are free-form `name = value` pairs that the engine or extensions can read from a
-      function, e.g. `duckdb.collation.combinable = true` marks a collation function as combinable. Setting a
-      property that is already set replaces its value. Reading a property that is not set yields NULL, which
-      boolean properties treat as false.
+      Generic properties are free-form `name = value` pairs that the engine or extensions can read from a function, e.g.
+      `duckdb.collation.combinable = true` marks a collation function as combinable. Setting a property that is already
+      set replaces its value. Reading a property that is not set yields NULL, which boolean properties treat as false.
     parameters:
       function:
         type: aggregate_function
@@ -352,21 +357,24 @@ functions:
         description: "The name of the property, e.g. `duckdb.collation.combinable`."
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       value:
         type: value
         description: The value of the property. Borrowed (copied in).
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_get_generic_property:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-12" ]
+      - ["unstable", "v2.1.0", "2026-11-12"]
     description: |
-      Reads a generic, named property of the aggregate function, as set by `[[aggregate_function_set_generic_property]]`.
+      Reads a generic, named property of the aggregate function, as set by
+      `[[aggregate_function_set_generic_property]]`.
 
       A property that is not set is not an error: `out_value` then receives NULL.
     parameters:
@@ -381,7 +389,8 @@ functions:
         description: "The name of the property, e.g. `duckdb.collation.combinable`."
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       out_value:
         type: value
         indirection: 1
@@ -390,19 +399,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_set_bind_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Sets the optional bind callback of the aggregate function.
 
       The bind callback is invoked during query planning for each call site of the function. Through its
-      `[[function_bind_info]]` it can inspect the argument types and constant argument values and set "bind data"
-      that is shared with the other callbacks. Through its `[[aggregate_function_bind_info]]` it can set a concrete
-      return type.
+      `[[function_bind_info]]` it can inspect the argument types and constant argument values and set "bind data" that
+      is shared with the other callbacks. Through its `[[aggregate_function_bind_info]]` it can set a concrete return
+      type.
     parameters:
       function:
         type: aggregate_function
@@ -413,18 +423,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_set_size_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Sets the size callback of the aggregate function.
 
       The size callback reports the size of a single aggregate state in bytes via
-      `[[aggregate_function_size_set_state_size]]`; DuckDB uses it to allocate state memory.
-      A size callback must be set before registration.
+      `[[aggregate_function_size_set_state_size]]`; DuckDB uses it to allocate state memory. A size callback must be set
+      before registration.
     parameters:
       function:
         type: aggregate_function
@@ -435,12 +446,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_set_init_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Sets the init callback of the aggregate function.
 
@@ -456,18 +468,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_set_update_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Sets the update callback of the aggregate function.
 
-      The update callback is invoked during query execution with a batch of input rows: row i of every argument
-      vector must be aggregated into state i of the state array. An update callback must be set before
-      registration.
+      The update callback is invoked during query execution with a batch of input rows: row `i` of every argument vector
+      must be aggregated into state `i` of the state array. An update callback must be set before registration.
     parameters:
       function:
         type: aggregate_function
@@ -478,17 +490,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_set_combine_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Sets the combine callback of the aggregate function.
 
-      The combine callback merges partial aggregate states computed in parallel: source state i must be
-      combined into target state i. A combine callback must be set before registration.
+      The combine callback merges partial aggregate states computed in parallel: source state `i` must be combined into
+      target state `i`. A combine callback must be set before registration.
     parameters:
       function:
         type: aggregate_function
@@ -499,17 +512,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_set_finalize_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Sets the finalize callback of the aggregate function.
 
-      The finalize callback produces the function's result: state i must be finalized into result row
-      offset + i of the result vector. A finalize callback must be set before registration.
+      The finalize callback produces the function's result: state `i` must be finalized into result row `offset + i` of
+      the result vector. A finalize callback must be set before registration.
     parameters:
       function:
         type: aggregate_function
@@ -520,17 +534,17 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_set_destroy_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Sets the destroy callback for the aggregate function. Optional: only
-      needed when aggregate states own resources that must be released. The
-      callback runs on states that are discarded without being finalized; it
-      must not fail, an error reported through its error slot is ignored.
+      Sets the destroy callback for the aggregate function. Optional: only needed when aggregate states own resources
+      that must be released. The callback runs on states that are discarded without being finalized; it must not fail,
+      an error reported through its error slot is ignored.
     parameters:
       function:
         type: aggregate_function
@@ -541,12 +555,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_set_stats_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: |
       Sets the optional stats callback of the aggregate function.
 
@@ -564,7 +579,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -572,13 +588,13 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   aggregate_function_bind_set_return_type:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Sets the concrete return type of the call site being bound.
 
-      Overrides the return type declared in the signature. Register the function with an ANY return type and set
-      the concrete type here, derived from the argument types, to build a function whose result type depends on
-      its input. The type is borrowed and copied.
+      Overrides the return type declared in the signature. Register the function with an ANY return type and set the
+      concrete type here, derived from the argument types, to build a function whose result type depends on its input.
+      The type is borrowed and copied.
     parameters:
       info:
         type: aggregate_function_bind_info
@@ -589,7 +605,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -597,7 +614,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   aggregate_function_size_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: Retrieves the user data set via `[[aggregate_function_set_user_data]]`.
     parameters:
       info:
@@ -611,12 +628,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_size_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -630,15 +648,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_size_set_state_size:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Sets the size of a single aggregate state, in bytes. The size callback
-      must set this; DuckDB uses it to allocate state memory.
+      Sets the size of a single aggregate state, in bytes. The size callback must set this; DuckDB uses it to allocate
+      state memory.
     parameters:
       info:
         type: aggregate_function_size_info
@@ -649,7 +668,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -657,7 +677,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   aggregate_function_init_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: Retrieves the user data set via `[[aggregate_function_set_user_data]]`.
     parameters:
       info:
@@ -671,12 +691,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_init_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -690,15 +711,15 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_init_get_state_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Returns how many aggregate states this invocation must initialize.
-      This is the length of the array returned by
+      Returns how many aggregate states this invocation must initialize. This is the length of the array returned by
       `[[aggregate_function_init_get_states]]`.
     parameters:
       info:
@@ -712,17 +733,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_init_get_states:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Returns the array of aggregate states to initialize, one pointer per
-      state. Each state points to uninitialized memory of the size reported by
-      the size callback; the init callback must initialize all of them in
-      place.
+      Returns the array of aggregate states to initialize, one pointer per state. Each state points to uninitialized
+      memory of the size reported by the size callback; the init callback must initialize all of them in place.
     parameters:
       info:
         type: aggregate_function_init_info
@@ -731,11 +751,13 @@ functions:
         type: void
         indirection: 3
         kind: OUT
-        description: Receives the array of aggregate state pointers. Borrowed; valid only for the duration of the callback.
+        description: Receives the array of aggregate state pointers. Borrowed; valid only for the duration of the
+          callback.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -743,7 +765,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   aggregate_function_update_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: Retrieves the user data set via `[[aggregate_function_set_user_data]]`.
     parameters:
       info:
@@ -757,12 +779,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_update_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -776,16 +799,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_update_get_row_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Returns how many input rows this invocation carries. This is the length
-      of the argument vectors and of the state array: row i of every argument
-      vector must be aggregated into state i.
+      Returns how many input rows this invocation carries. This is the length of the argument vectors and of the state
+      array: row `i` of every argument vector must be aggregated into state `i`.
     parameters:
       info:
         type: aggregate_function_update_info
@@ -798,18 +821,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_update_get_arg_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Returns how many argument vectors this invocation carries, split into the four parts of the argument list.
 
       The parts and their order are those the bind callback saw through `[[function_bind_get_arg_count]]`, and the
-      vectors are at the same indices. Valid indices for `[[aggregate_function_update_get_arg]]` are [0, the sum of the four
-      counts). Every out-parameter may be NULL, in which case nothing is written to it.
+      vectors are at the same indices. Valid indices for `[[aggregate_function_update_get_arg]]` are
+      `[0, the sum of the four counts)`. Every out-parameter may be NULL, in which case nothing is written to it.
     parameters:
       info:
         type: aggregate_function_update_info
@@ -837,18 +861,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_update_get_arg:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Retrieves the argument vector at the given index.
 
       The index is the one the bind callback used for the argument, e.g. the index `[[function_bind_get_arg_index]]`
-      found for a name. The vector holds the argument's values for the current batch; use `[[aggregate_function_update_get_row_count]]` for the
-      number of rows. Fails if the index is out of bounds. Borrowed; valid only for the duration of the callback.
+      found for a name. The vector holds the argument's values for the current batch; use
+      `[[aggregate_function_update_get_row_count]]` for the number of rows. Fails if the index is out of bounds.
+      Borrowed; valid only for the duration of the callback.
     parameters:
       info:
         type: aggregate_function_update_info
@@ -864,16 +890,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_update_get_states:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Returns the array of aggregate states to update, one pointer per input
-      row: row i of every argument vector must be aggregated into state i.
-      Different rows may point to the same state.
+      Returns the array of aggregate states to update, one pointer per input row: row `i` of every argument vector must
+      be aggregated into state `i`. Different rows may point to the same state.
     parameters:
       info:
         type: aggregate_function_update_info
@@ -882,11 +908,13 @@ functions:
         type: void
         indirection: 3
         kind: OUT
-        description: Receives the array of aggregate state pointers. Borrowed; valid only for the duration of the callback.
+        description: Receives the array of aggregate state pointers. Borrowed; valid only for the duration of the
+          callback.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -894,7 +922,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   aggregate_function_combine_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: Retrieves the user data set via `[[aggregate_function_set_user_data]]`.
     parameters:
       info:
@@ -908,12 +936,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_combine_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -927,15 +956,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_combine_get_state_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Returns how many source/target state pairs this invocation must combine.
-      This is the length of both the sources and the targets array.
+      Returns how many source/target state pairs this invocation must combine. This is the length of both the sources
+      and the targets array.
     parameters:
       info:
         type: aggregate_function_combine_info
@@ -948,16 +978,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_combine_get_sources:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Returns the array of source aggregate states, one pointer per pair.
-      Source i must be combined into target i; the source must not be
-      modified.
+      Returns the array of source aggregate states, one pointer per pair. Source `i` must be combined into target `i`;
+      the source must not be modified.
     parameters:
       info:
         type: aggregate_function_combine_info
@@ -966,19 +996,20 @@ functions:
         type: void
         indirection: 3
         kind: OUT
-        description: Receives the array of source aggregate state pointers. Borrowed; valid only for the duration of the callback.
+        description: Receives the array of source aggregate state pointers. Borrowed; valid only for the duration of the
+          callback.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_combine_get_targets:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Returns the array of target aggregate states, one pointer per pair.
-      Source i must be combined into target i.
+      Returns the array of target aggregate states, one pointer per pair. Source `i` must be combined into target `i`.
     parameters:
       info:
         type: aggregate_function_combine_info
@@ -987,11 +1018,13 @@ functions:
         type: void
         indirection: 3
         kind: OUT
-        description: Receives the array of target aggregate state pointers. Borrowed; valid only for the duration of the callback.
+        description: Receives the array of target aggregate state pointers. Borrowed; valid only for the duration of the
+          callback.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -999,7 +1032,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   aggregate_function_finalize_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: Retrieves the user data set via `[[aggregate_function_set_user_data]]`.
     parameters:
       info:
@@ -1013,12 +1046,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_finalize_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -1032,16 +1066,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_finalize_get_state_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Returns how many aggregate states this invocation must finalize. This is
-      the length of the state array and the number of rows to write to the
-      result vector.
+      Returns how many aggregate states this invocation must finalize. This is the length of the state array and the
+      number of rows to write to the result vector.
     parameters:
       info:
         type: aggregate_function_finalize_info
@@ -1054,15 +1088,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_finalize_get_states:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Returns the array of aggregate states to finalize, one pointer per
-      state. State i must be finalized into result row offset + i.
+      Returns the array of aggregate states to finalize, one pointer per state. State `i` must be finalized into result
+      row `offset + i`.
     parameters:
       info:
         type: aggregate_function_finalize_info
@@ -1071,22 +1106,23 @@ functions:
         type: void
         indirection: 3
         kind: OUT
-        description: Receives the array of aggregate state pointers. Borrowed; valid only for the duration of the callback.
+        description: Receives the array of aggregate state pointers. Borrowed; valid only for the duration of the
+          callback.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_finalize_get_result:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Retrieves the result vector the finalize callback must write into.
 
-      State i must be finalized into result row offset + i, with the offset from
-      `[[aggregate_function_finalize_get_result_offset]]`. Borrowed; valid only for the duration of the
-      callback.
+      State `i` must be finalized into result row `offset + i`, with the offset from
+      `[[aggregate_function_finalize_get_result_offset]]`. Borrowed; valid only for the duration of the callback.
     parameters:
       info:
         type: aggregate_function_finalize_info
@@ -1099,15 +1135,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_finalize_get_result_offset:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Returns the offset in the result vector at which to start writing:
-      state i must be finalized into result row offset + i.
+      Returns the offset in the result vector at which to start writing: state `i` must be finalized into result row
+      `offset + i`.
     parameters:
       info:
         type: aggregate_function_finalize_info
@@ -1120,7 +1157,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1128,7 +1166,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   aggregate_function_destroy_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: Retrieves the user data set via `[[aggregate_function_set_user_data]]`.
     parameters:
       info:
@@ -1142,12 +1180,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_destroy_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -1161,15 +1200,15 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_destroy_get_state_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Returns how many aggregate states this invocation must destroy. This is
-      the length of the state array.
+      Returns how many aggregate states this invocation must destroy. This is the length of the state array.
     parameters:
       info:
         type: aggregate_function_destroy_info
@@ -1182,15 +1221,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_destroy_get_states:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
-      Returns the array of aggregate states to destroy, one pointer per state.
-      The callback must release any resources the states own.
+      Returns the array of aggregate states to destroy, one pointer per state. The callback must release any resources
+      the states own.
     parameters:
       info:
         type: aggregate_function_destroy_info
@@ -1199,11 +1239,13 @@ functions:
         type: void
         indirection: 3
         kind: OUT
-        description: Receives the array of aggregate state pointers. Borrowed; valid only for the duration of the callback.
+        description: Receives the array of aggregate state pointers. Borrowed; valid only for the duration of the
+          callback.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -1211,7 +1253,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   aggregate_function_stats_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: Retrieves the user data set via `[[aggregate_function_set_user_data]]`.
     parameters:
       info:
@@ -1225,12 +1267,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_stats_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: Retrieves the bind data set by the function's bind callback.
     parameters:
       info:
@@ -1244,19 +1287,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
 
   aggregate_function_stats_get_arg_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: |
       Returns how many arguments the call site has, split into the four parts of the argument list.
 
       The parts and their order are those the bind callback saw through `[[function_bind_get_arg_count]]`, and the
-      arguments are at the same indices. Valid indices for `[[aggregate_function_stats_get_arg_stats]]` are [0, the sum of
-      the four counts). Every out-parameter may be NULL, in which case nothing is written to it.
+      arguments are at the same indices. Valid indices for `[[aggregate_function_stats_get_arg_stats]]` are
+      `[0, the sum of the four counts)`. Every out-parameter may be NULL, in which case nothing is written to it.
     parameters:
       info:
         type: aggregate_function_stats_info
@@ -1284,17 +1328,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   aggregate_function_stats_get_arg_stats:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: |
       Retrieves the statistics of the argument at the given index.
 
-      The index is the one the bind callback used for the argument. The statistics are read-only. Fails if the index
-      is out of bounds. Borrowed; valid only for the duration of the callback.
+      The index is the one the bind callback used for the argument. The statistics are read-only. Fails if the index is
+      out of bounds. Borrowed; valid only for the duration of the callback.
     parameters:
       info:
         type: aggregate_function_stats_info
@@ -1310,19 +1355,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
 
   aggregate_function_stats_get_result_stats:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-02" ]
+      - ["unstable", "v2.0.0", "2026-10-02"]
     description: |
       Retrieves the statistics of the call site's result, for the callback to narrow.
 
-      The statistics start out unknown, with every kind of value possible. They describe every result the
-      aggregate produces, including the result of a group with no input rows, such as an ungrouped aggregate over
-      an empty table. Borrowed; valid only for the duration of the callback.
+      The statistics start out unknown, with every kind of value possible. They describe every result the aggregate
+      produces, including the result of a group with no input rows, such as an ungrouped aggregate over an empty table.
+      Borrowed; valid only for the duration of the callback.
     parameters:
       info:
         type: aggregate_function_stats_info
@@ -1335,7 +1381,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
 
@@ -1344,7 +1391,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   connection_register_aggregate_function:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Registers the aggregate function, making it available for use in SQL queries.
 
@@ -1372,7 +1419,7 @@ functions:
 
   extension_register_aggregate_function:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Registers the aggregate function, making it available for use in SQL queries.
 
@@ -1402,13 +1449,12 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   aggregate_function_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-28" ]
+      - ["unstable", "v2.0.0", "2026-08-28"]
     description: |
       Destroys the aggregate function, releasing its resources.
 
-      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to
-      prevent double-destruction. Destroying the handle after registration does not affect the registered
-      function.
+      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+      double-destruction. Destroying the handle after registration does not affect the registered function.
     parameters:
       function:
         type: aggregate_function

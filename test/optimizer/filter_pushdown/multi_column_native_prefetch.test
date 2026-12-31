@@ -1,0 +1,74 @@
+# name: test/optimizer/filter_pushdown/multi_column_native_prefetch.test
+# description: Exact mapped row filtering survives native scan I/O scheduling
+# group: [filter_pushdown]
+
+# The in-memory scheduling events must survive from each scan to its following assertion.
+require skip_reload
+
+load {TEST_DIR}/multi_column_native_prefetch.db
+
+statement ok
+CREATE TABLE scheduled_rows AS
+SELECT i, (i%17)::INTEGER AS a,
+       (i%17 + CASE WHEN i<245760 THEN -1 ELSE 1 END)::INTEGER AS b,
+       md5(i::VARCHAR) AS payload
+FROM range(300000) r(i);
+
+statement ok
+CHECKPOINT;
+
+# Reopen before each mode so I/O registration and completion are exercised.
+foreach depth -1 0
+
+restart
+
+statement ok
+SET threads=4;
+
+statement ok
+SET async_threads=2;
+
+statement ok
+SET read_ahead_depth={depth};
+
+statement ok
+SET debug_physical_table_scan_execution_strategy='DEFAULT';
+
+statement ok
+SET storage_block_prefetch='debug_force_always';
+
+statement ok
+CALL enable_logging('AsyncTaskSchedule');
+
+# More than one whole row group is rejected by row filtering.
+query III
+SELECT count(*), sum(i), sum(length(payload)) FROM scheduled_rows WHERE a<b;
+----
+54240	14800984080	1735680
+
+# Reject the first two vectors of the last row group, then return its remaining rows.
+# The second predicate depends on three columns, so a unary filter cannot skip those vectors.
+query III
+SELECT count(*), sum(i), sum(length(payload)) FROM scheduled_rows WHERE a<b AND a+i>b+249854;
+----
+50144	13785964560	1604608
+
+query I
+SELECT count(*)>0 FROM duckdb_logs_parsed('AsyncTaskSchedule');
+----
+true
+
+endloop
+
+statement ok
+SET debug_physical_table_scan_execution_strategy='SYNCHRONOUS';
+
+query III
+SELECT count(*), sum(i), sum(length(payload)) FROM scheduled_rows WHERE a<b;
+----
+54240	14800984080	1735680
+
+query III
+SELECT count(*), sum(i), sum(length(payload)) FROM scheduled_rows WHERE a<b AND a+i>b+249854;
+----
+50144	13785964560	1604608
