@@ -1,0 +1,13 @@
+# name: benchmark/micro/update/update_returning_primary_key.benchmark
+# description: UPDATE ... RETURNING of a column that no index covers, on a table with a primary key
+# group: [update]
+
+load
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, payload VARCHAR);
+INSERT INTO t SELECT i, i, repeat('x', 50) FROM range(2000000) r(i);
+
+run
+WITH u AS (UPDATE t SET v = v + 1 RETURNING *) SELECT count(*) FROM u
+
+result I
+2000000

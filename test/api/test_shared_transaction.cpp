@@ -1018,6 +1018,62 @@ TEST_CASE("An UPDATE planned in place fails if an index on an updated column is 
 	RequireValue(owner, "SELECT count(*) FROM t", 2);
 }
 
+TEST_CASE("An UPDATE ... RETURNING planned in place sees an index that is created before it writes",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	RegisterHolds(owner);
+	// the committed and the transaction-local row come in two chunks, so one thread keeps the second behind the hold
+	REQUIRE_NO_FAIL(owner.Query("SET threads = 1"));
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(id BIGINT PRIMARY KEY, i BIGINT, j BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (1, 1, 100)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (2, 10, 200)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+
+	// the primary key covers a column that is only returned, so the update is planned in place
+	update_hold.Arm();
+	unique_ptr<QueryResult> update_result;
+	thread update([&]() { update_result = writer.Query("UPDATE t SET i = hold_update(i) + 1 RETURNING *"); });
+	bool update_held = WaitUntil([&]() { return update_hold.held.load(); });
+	// an index on a column that the update writes
+	auto index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(i)");
+	update_hold.Release();
+	update.join();
+	REQUIRE(update_held);
+	REQUIRE_NO_FAIL(*index_result);
+	REQUIRE_FAIL(update_result);
+	REQUIRE(StringUtil::Contains(update_result->GetError(), "created after the UPDATE was planned"));
+	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(writer.Query("ROLLBACK"));
+	RequireValue(owner, "SELECT count(*) FROM t", 1);
+	RequireValue(owner, "SELECT i FROM t", 1);
+
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (2, 10, 200)"));
+	share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	update_hold.Arm();
+	thread second_update([&]() { update_result = writer.Query("UPDATE t SET i = hold_update(i) + 1 RETURNING *"); });
+	update_held = WaitUntil([&]() { return update_hold.held.load(); });
+	// an index on a column that the update only returns
+	index_result = owner.Query("CREATE UNIQUE INDEX uj ON t(j)");
+	update_hold.Release();
+	second_update.join();
+	REQUIRE(update_held);
+	REQUIRE_NO_FAIL(*index_result);
+	REQUIRE_NO_FAIL(*update_result);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	RequireValue(owner, "SELECT sum(i) FROM t", 13);
+	RequireValue(owner, "SELECT i FROM t WHERE j = 200", 11);
+	RequireValue(owner, "SELECT i FROM t WHERE id = 2", 11);
+	REQUIRE_FAIL(owner.Query("INSERT INTO t VALUES (3, 0, 200)"));
+	REQUIRE_FAIL(owner.Query("INSERT INTO t VALUES (2, 0, 300)"));
+}
+
 TEST_CASE("An UPDATE that checked its table before ALTER TABLE ADD PRIMARY KEY replaced it fails with a transaction "
           "conflict",
           "[api][transaction]") {

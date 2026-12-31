@@ -35,6 +35,9 @@ public:
 	bool capture_old_rows = false;
 	//! input-chunk index of each captured OLD physical column, in physical table order (only when capture_old_rows)
 	vector<idx_t> old_row_columns;
+	//! for an in-place update that returns rows: input-chunk index of the scanned value of each physical column, in
+	//! physical table order (INVALID_INDEX for the columns that the update assigns)
+	vector<idx_t> return_columns;
 	vector<PhysicalIndex> columns;
 	vector<unique_ptr<Expression>> bound_defaults;
 	vector<unique_ptr<BoundConstraint>> bound_constraints;

@@ -205,7 +205,14 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 		if (return_chunk) {
 			auto &mock_chunk = l_state.GetMockChunk(table);
 			// (re)reference all output columns first, then validate + set the cardinality. mock_chunk is not reset
-			// here, but with return_chunk the update projects every table column, so all columns are referenced.
+			// here: the NEW image is the assigned columns plus the scanned values of the other columns, and without
+			// return_columns the update assigns every table column, so all columns are referenced.
+			D_ASSERT(return_columns.empty() || return_columns.size() == mock_chunk.ColumnCount());
+			for (idx_t c = 0; c < return_columns.size(); c++) {
+				if (return_columns[c] != DConstants::INVALID_INDEX) {
+					mock_chunk.data[c].Reference(chunk.data[return_columns[c]]);
+				}
+			}
 			for (idx_t i = 0; i < columns.size(); i++) {
 				mock_chunk.data[columns[i].index].Reference(update_chunk.data[i]);
 			}

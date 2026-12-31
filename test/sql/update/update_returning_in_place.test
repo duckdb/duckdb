@@ -1,0 +1,534 @@
+# name: test/sql/update/update_returning_in_place.test
+# description: UPDATE ... RETURNING runs in place when it assigns no indexed column
+# group: [update]
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, payload VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 30, 'c');
+
+query II
+EXPLAIN UPDATE t SET v = v + 1 WHERE id = 2 RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query III
+UPDATE t SET v = v + 1 WHERE id = 2 RETURNING *
+----
+2	21	b
+
+# the row stays where it is
+query IIII
+SELECT rowid, * FROM t ORDER BY id
+----
+0	1	10	a
+1	2	21	b
+2	3	30	c
+
+# columns that are assigned, columns that are only read, and expressions over both
+query I
+UPDATE t SET v = v + 1 WHERE id = 2 RETURNING id
+----
+2
+
+query I
+UPDATE t SET v = v + 1 WHERE id = 2 RETURNING v
+----
+23
+
+query II rowsort
+UPDATE t SET v = v + 1 RETURNING payload || id::VARCHAR, v * 2
+----
+a1	22
+b2	48
+c3	62
+
+query III
+UPDATE t SET payload = 'x', v = DEFAULT WHERE id = 3 RETURNING *
+----
+3	NULL	x
+
+query III
+UPDATE t SET v = (SELECT 42) WHERE id = 3 RETURNING *
+----
+3	42	x
+
+query III
+UPDATE t SET v = 0 WHERE id = 99 RETURNING *
+----
+
+query IIII
+SELECT rowid, * FROM t ORDER BY id
+----
+0	1	11	a
+1	2	24	b
+2	3	42	x
+
+# the index still finds every row
+query III
+SELECT * FROM t WHERE id = 2
+----
+2	24	b
+
+statement error
+INSERT INTO t VALUES (2, 0, 'dup')
+----
+<REGEX>:Constraint Error:.*violates primary key constraint.*
+
+statement ok
+DELETE FROM t WHERE id = 2
+
+statement ok
+INSERT INTO t VALUES (2, 20, 'b')
+
+# an assigned indexed column is still a delete + insert
+query II
+EXPLAIN UPDATE t SET id = id + 10 RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+query II
+EXPLAIN UPDATE t SET id = id RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+query III
+UPDATE t SET id = id + 10 WHERE id = 1 RETURNING *
+----
+11	11	a
+
+query III
+SELECT * FROM t WHERE id = 11
+----
+11	11	a
+
+# without an index: every column assigned, and a column that is assigned a constant
+statement ok
+CREATE TABLE n (a INTEGER, b VARCHAR, c INTEGER);
+
+statement ok
+INSERT INTO n VALUES (1, 'x', 10), (2, 'y', 20);
+
+query III rowsort
+UPDATE n SET a = a + 1, b = b || '!', c = 0 RETURNING *
+----
+2	x!	0
+3	y!	0
+
+# an assigned column is not scanned
+query II
+EXPLAIN UPDATE n SET b = '' RETURNING a
+----
+physical_plan	<REGEX>:.*Seq Scan.*Projections: a, c\s+│.*
+
+query II rowsort
+UPDATE n SET b = '' RETURNING a, b
+----
+2	(empty)
+3	(empty)
+
+query III rowsort
+UPDATE n SET b = 'z', c = DEFAULT RETURNING c, b, a
+----
+NULL	z	2
+NULL	z	3
+
+query III
+SELECT * FROM n ORDER BY a
+----
+2	z	NULL
+3	z	NULL
+
+# a secondary index on a column that is only read
+statement ok
+CREATE TABLE s (a INTEGER, b INTEGER, c VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO s SELECT i, i % 10, 'c' || i::VARCHAR FROM range(5000) r(i);
+
+statement ok
+CREATE INDEX s_b ON s (b);
+
+query II
+EXPLAIN UPDATE s SET a = a + 1 RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query II
+EXPLAIN UPDATE s SET b = b + 1 RETURNING a
+----
+physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+query IIII
+WITH u AS (UPDATE s SET a = a + 1 RETURNING *) SELECT count(*), sum(a), sum(b), count(DISTINCT c) FROM u
+----
+5000	12502500	22500	5000
+
+query III
+SELECT count(*), sum(a), sum(b) FROM s
+----
+5000	12502500	22500
+
+query III
+SELECT * FROM s WHERE c = 'c4999'
+----
+5000	9	c4999
+
+query I
+SELECT count(*) FROM s WHERE b = 3
+----
+500
+
+# the changelog shape: the returned rows feed an INSERT
+statement ok
+CREATE TABLE changelog (a INTEGER, b INTEGER, c VARCHAR);
+
+statement ok
+WITH u AS (UPDATE s SET a = a * 2 WHERE b = 3 RETURNING *) INSERT INTO changelog SELECT * FROM u;
+
+query II
+SELECT count(*), sum(a) FROM changelog
+----
+500	2499000
+
+query I
+SELECT count(*) FROM s JOIN changelog USING (a, b, c)
+----
+500
+
+# a table whose columns were added and dropped
+statement ok
+CREATE TABLE alt (id INTEGER PRIMARY KEY, a INTEGER, d INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO alt VALUES (3, 1, 2, 4), (7, 5, 6, 8);
+
+statement ok
+ALTER TABLE alt ADD COLUMN n INTEGER DEFAULT 7;
+
+statement ok
+ALTER TABLE alt DROP COLUMN d;
+
+statement ok
+ALTER TABLE alt ADD COLUMN st STRUCT(x INTEGER, y VARCHAR) DEFAULT {'x': 1, 'y': 'y'};
+
+query II
+EXPLAIN UPDATE alt SET v = v + 1 RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query IIIII rowsort
+UPDATE alt SET v = v + 1 RETURNING *
+----
+3	1	5	7	{'x': 1, 'y': y}
+7	5	9	7	{'x': 1, 'y': y}
+
+query IIIII rowsort
+UPDATE alt SET n = a, a = NULL RETURNING *
+----
+3	NULL	5	1	{'x': 1, 'y': y}
+7	NULL	9	5	{'x': 1, 'y': y}
+
+query IIIII
+SELECT * FROM alt WHERE id = 7
+----
+7	NULL	9	5	{'x': 1, 'y': y}
+
+# the parent of a foreign key: no indexed column is assigned, so no key is checked
+statement ok
+CREATE TABLE parent (id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+CREATE TABLE child (id INTEGER, pid INTEGER REFERENCES parent (id));
+
+statement ok
+INSERT INTO parent VALUES (1, 1), (2, 2);
+
+statement ok
+INSERT INTO child VALUES (1, 2);
+
+query II rowsort
+UPDATE parent SET v = v + 1 RETURNING *
+----
+1	2
+2	3
+
+query II
+UPDATE child SET id = id + 1 RETURNING *
+----
+2	2
+
+statement error
+UPDATE child SET pid = 3 RETURNING *
+----
+<REGEX>:Constraint Error:.*foreign key.*
+
+# a LIST column that is only read does not force a delete + insert
+statement ok
+CREATE TABLE l (id INTEGER PRIMARY KEY, v INTEGER, l INTEGER[], st STRUCT(x INTEGER, y VARCHAR[]));
+
+statement ok
+INSERT INTO l VALUES (1, 1, [1, 2, 3], {'x': 1, 'y': ['a']}), (2, 2, NULL, NULL), (3, 3, [], {'x': NULL, 'y': []});
+
+query II
+EXPLAIN UPDATE l SET v = v + 1 RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query IIII rowsort
+UPDATE l SET v = v + 1 RETURNING *
+----
+1	2	[1, 2, 3]	{'x': 1, 'y': [a]}
+2	3	NULL	NULL
+3	4	[]	{'x': NULL, 'y': []}
+
+query II
+EXPLAIN UPDATE l SET l = [v] RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+query IIII
+UPDATE l SET l = [v] WHERE id = 2 RETURNING *
+----
+2	3	[3]	NULL
+
+# a CHECK adds its columns to the assigned columns only when the update touches it
+statement ok
+CREATE TABLE chk (id INTEGER PRIMARY KEY, b INTEGER, c INTEGER, CHECK (id < b));
+
+statement ok
+INSERT INTO chk VALUES (1, 5, 0), (2, 6, 0);
+
+query II
+EXPLAIN UPDATE chk SET c = 1 RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query II
+EXPLAIN UPDATE chk SET b = 7 RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+query III rowsort
+UPDATE chk SET c = id * 10 RETURNING *
+----
+1	5	10
+2	6	20
+
+statement error
+UPDATE chk SET b = 1 RETURNING *
+----
+<REGEX>:Constraint Error:.*CHECK constraint failed.*
+
+# NOT NULL is verified in place
+statement ok
+CREATE TABLE nn (id INTEGER PRIMARY KEY, v INTEGER NOT NULL);
+
+statement ok
+INSERT INTO nn VALUES (1, 1);
+
+statement error
+UPDATE nn SET v = NULL RETURNING *
+----
+<REGEX>:Constraint Error:.*NOT NULL constraint failed.*
+
+# a table with generated columns keeps assigning every column: they are only verified on insert
+statement ok
+CREATE TABLE g (id INTEGER PRIMARY KEY, s VARCHAR, n INTEGER AS (CAST(s AS INTEGER)), w INTEGER);
+
+statement ok
+INSERT INTO g VALUES (1, '1', 5);
+
+query II
+EXPLAIN UPDATE g SET w = w + 1 RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+statement error
+UPDATE g SET s = 'bad' RETURNING id, s
+----
+<REGEX>:Constraint Error:.*Incorrect value for generated column.*
+
+query IIII
+UPDATE g SET s = '7', w = w + 1 RETURNING *
+----
+1	7	7	6
+
+# rows that this transaction inserted or already updated
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO t VALUES (4, 40, 'd')
+
+query III rowsort
+UPDATE t SET v = v + 1 WHERE id IN (3, 4) RETURNING *
+----
+3	43	x
+4	41	d
+
+query III rowsort
+UPDATE t SET payload = payload || '!' WHERE id IN (3, 4) RETURNING *
+----
+3	43	x!
+4	41	d!
+
+query III
+SELECT * FROM t WHERE id = 4
+----
+4	41	d!
+
+statement ok
+COMMIT
+
+query III
+SELECT * FROM t ORDER BY id
+----
+2	20	b
+3	43	x!
+4	41	d!
+11	11	a
+
+# a rollback undoes the update
+statement ok
+BEGIN
+
+query III rowsort
+UPDATE t SET v = 0 RETURNING *
+----
+11	0	a
+2	0	b
+3	0	x!
+4	0	d!
+
+statement ok
+ROLLBACK
+
+query I
+SELECT sum(v) FROM t
+----
+115
+
+# a statement trigger and a trigger that reads the OLD and NEW rows
+statement ok
+CREATE TEMP TABLE audit (msg VARCHAR);
+
+statement ok
+CREATE TEMP TABLE tt (id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO tt VALUES (1, 100), (2, 200);
+
+statement ok
+CREATE TRIGGER tt_upd AFTER UPDATE ON tt REFERENCING OLD TABLE AS o NEW TABLE AS n FOR EACH STATEMENT INSERT INTO audit SELECT o.id::VARCHAR || ': ' || o.v::VARCHAR || ' -> ' || n.v::VARCHAR FROM o JOIN n USING (id);
+
+query II
+EXPLAIN UPDATE tt SET v = v + 10
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query II rowsort
+UPDATE tt SET v = v + 10 RETURNING *
+----
+1	110
+2	210
+
+query I
+SELECT msg FROM audit ORDER BY msg
+----
+1: 100 -> 110
+2: 200 -> 210
+
+# a FROM clause can match a row more than once: with an index, one match per row is stored and returned
+statement ok
+CREATE TABLE src (id INTEGER, d INTEGER);
+
+statement ok
+INSERT INTO src VALUES (2, 1), (2, 1), (3, 5);
+
+query II
+EXPLAIN UPDATE t SET v = t.v + src.d FROM src WHERE t.id = src.id RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+query III rowsort
+UPDATE t SET v = t.v + src.d FROM src WHERE t.id = src.id RETURNING *
+----
+2	21	b
+3	48	x!
+
+query III
+SELECT * FROM t ORDER BY id
+----
+2	21	b
+3	48	x!
+4	41	d!
+11	11	a
+
+# MERGE and ON CONFLICT DO UPDATE assign every column they return
+query II
+EXPLAIN MERGE INTO t USING src ON t.id = src.id WHEN MATCHED THEN UPDATE SET v = src.d RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+query IIII
+MERGE INTO t USING (SELECT 4 AS id, 400 AS v) m ON t.id = m.id WHEN MATCHED THEN UPDATE SET v = m.v RETURNING merge_action, *
+----
+UPDATE	4	400	d!
+
+query III
+INSERT INTO t VALUES (4, 0, 'e') ON CONFLICT (id) DO UPDATE SET v = t.v + 1 RETURNING *
+----
+4	401	d!
+
+query III
+SELECT * FROM t WHERE id = 4
+----
+4	401	d!
+
+# more than one row group: every returned row is the stored row (last, because configs without a file system stop here)
+statement ok
+ATTACH '{TEST_DIR}/update_returning_in_place_small_groups.db' AS small (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE small.big (id INTEGER PRIMARY KEY, v BIGINT, payload VARCHAR, arr INTEGER[2]);
+
+statement ok
+INSERT INTO small.big SELECT i, i, 'p' || i::VARCHAR, [i, i + 1] FROM range(6000) r(i);
+
+query I
+SELECT count(DISTINCT row_group_id) FROM pragma_storage_info('small.big')
+----
+3
+
+statement ok
+CREATE TABLE small.big_returned AS SELECT * FROM small.big LIMIT 0;
+
+statement ok
+WITH u AS (UPDATE small.big SET v = v * 2 + 1 WHERE id % 3 <> 0 RETURNING *) INSERT INTO small.big_returned SELECT * FROM u;
+
+query II
+SELECT count(*), sum(v) FROM small.big_returned
+----
+4000	24004000
+
+query I
+SELECT count(*) FROM (SELECT * FROM small.big_returned EXCEPT SELECT * FROM small.big)
+----
+0
+
+query II
+SELECT count(*), sum(v) FROM small.big
+----
+6000	30001000
+
+query IIII
+SELECT * FROM small.big WHERE id = 5997
+----
+5997	5997	p5997	[5997, 5998]
+
+query IIII
+SELECT * FROM small.big WHERE id = 5998
+----
+5998	11997	p5998	[5998, 5999]

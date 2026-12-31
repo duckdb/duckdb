@@ -235,9 +235,25 @@ EXPLAIN INSERT INTO t VALUES (1, 'a', 5) ON CONFLICT DO NOTHING
 ----
 physical_plan	<!REGEX>:.*Update.*
 
-# RETURNING writes every column, also in MERGE and ON CONFLICT DO UPDATE
+# RETURNING reads the columns that an UPDATE does not write
 query II
 EXPLAIN UPDATE t SET v = 1 RETURNING v
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query II
+EXPLAIN UPDATE t SET v = 1 RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query II
+EXPLAIN UPDATE t SET name = 'a' RETURNING v
+----
+physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+# with a FROM clause, and in MERGE and ON CONFLICT DO UPDATE, every column that is returned is assigned
+query II
+EXPLAIN UPDATE t SET v = s.v FROM s WHERE t.id = s.id RETURNING t.v
 ----
 physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
 
@@ -262,6 +278,11 @@ CREATE TABLE nl (a INTEGER, l INTEGER[]);
 query II
 EXPLAIN UPDATE nl SET a = 1 RETURNING a
 ----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query II
+EXPLAIN UPDATE nl SET a = 1 FROM s WHERE nl.a = s.id RETURNING a
+----
 physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
 
 # an UPDATE trigger that fires acts like RETURNING (TEMP tables, as triggers also need a newer storage version)
@@ -276,6 +297,11 @@ CREATE TRIGGER trg_pk_upd AFTER UPDATE ON trg_pk FOR EACH STATEMENT INSERT INTO 
 
 query II
 EXPLAIN UPDATE trg_pk SET v = 1
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query II
+EXPLAIN UPDATE trg_pk SET id = 1
 ----
 physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
 

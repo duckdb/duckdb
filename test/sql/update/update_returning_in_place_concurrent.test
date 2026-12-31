@@ -1,0 +1,199 @@
+# name: test/sql/update/update_returning_in_place_concurrent.test
+# description: UPDATE ... RETURNING in place conflicts with concurrent writes of the same row
+# group: [update]
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, w INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 10, 100), (2, 20, 200), (3, 30, 300);
+
+# another transaction deletes the row after our snapshot
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM t
+----
+3
+
+statement ok con2
+DELETE FROM t WHERE id = 2
+
+statement error con1
+UPDATE t SET v = v + 1 WHERE id = 2 RETURNING *
+----
+<REGEX>:TransactionContext Error:.*Conflict on update.*
+
+statement ok con1
+ROLLBACK
+
+query III
+SELECT * FROM t ORDER BY id
+----
+1	10	100
+3	30	300
+
+# another transaction changes the key of the row
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM t
+----
+2
+
+statement ok con2
+UPDATE t SET id = 5 WHERE id = 3
+
+statement error con1
+UPDATE t SET v = v + 1 WHERE id = 3 RETURNING *
+----
+<REGEX>:TransactionContext Error:.*Conflict on update.*
+
+statement ok con1
+ROLLBACK
+
+# another transaction updates a column that we only read: the returned row would not be the committed row
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM t
+----
+2
+
+statement ok con2
+UPDATE t SET w = w + 1 WHERE id = 1
+
+statement error con1
+UPDATE t SET v = v + 1 WHERE id = 1 RETURNING *
+----
+<REGEX>:TransactionContext Error:.*Conflict on update.*
+
+statement ok con1
+ROLLBACK
+
+query III
+SELECT * FROM t ORDER BY id
+----
+1	10	101
+5	30	300
+
+# an uncommitted update of the row
+statement ok con1
+BEGIN
+
+query III con1
+UPDATE t SET v = v + 1 WHERE id = 1 RETURNING *
+----
+1	11	101
+
+statement error con2
+UPDATE t SET w = 0 WHERE id = 1 RETURNING *
+----
+<REGEX>:TransactionContext Error:.*Conflict on update.*
+
+statement error con2
+DELETE FROM t WHERE id = 1
+----
+<REGEX>:TransactionContext Error:.*Conflict.*
+
+# the update is in place: an index on the updated column has to wait for it
+statement error con2
+CREATE INDEX t_v ON t (v)
+----
+<REGEX>:.*outstanding updates.*
+
+# an older snapshot keeps reading the old value
+query III con2
+SELECT * FROM t WHERE id = 1
+----
+1	10	101
+
+statement ok con1
+COMMIT
+
+query III con2
+SELECT * FROM t WHERE id = 1
+----
+1	11	101
+
+# many connections update their own rows and collect what they return
+statement ok
+CREATE TABLE acc (id INTEGER PRIMARY KEY, owner INTEGER, v BIGINT, note VARCHAR);
+
+statement ok
+INSERT INTO acc SELECT i, i % 8, 0, 'n' || i::VARCHAR FROM range(4000) r(i);
+
+statement ok
+CREATE INDEX acc_owner ON acc (owner);
+
+statement ok
+CREATE TABLE returned (id INTEGER, owner INTEGER, v BIGINT, note VARCHAR);
+
+concurrentloop threadid 0 8
+
+loop i 0 20
+
+statement ok
+WITH u AS (UPDATE acc SET v = v + 1 WHERE owner = {threadid} RETURNING *) INSERT INTO returned SELECT * FROM u
+
+endloop
+
+endloop
+
+query III
+SELECT count(*), min(v), max(v) FROM acc
+----
+4000	20	20
+
+# every returned row is a row that was committed
+query III
+SELECT count(*), count(DISTINCT (id, v)), max(v) FROM returned
+----
+80000	80000	20
+
+query I
+SELECT count(*) FROM returned r JOIN acc a USING (id, owner, note)
+----
+80000
+
+query II
+SELECT count(*), max(rowid) FROM acc WHERE owner = 3
+----
+500	3995
+
+# connections that update the same rows either succeed or conflict
+statement ok
+CREATE TABLE hot (id INTEGER PRIMARY KEY, v BIGINT, pad VARCHAR);
+
+statement ok
+INSERT INTO hot SELECT i, 0, 'p' FROM range(10) r(i);
+
+statement ok
+CREATE TABLE hot_returned (id INTEGER, v BIGINT, pad VARCHAR);
+
+concurrentloop threadid 0 8
+
+loop i 0 50
+
+statement maybe
+WITH u AS (UPDATE hot SET v = v + 1 RETURNING *) INSERT INTO hot_returned SELECT * FROM u
+----
+Conflict
+
+endloop
+
+endloop
+
+# each successful statement returned every row once with the value it committed
+query I
+SELECT count(*) FROM (SELECT id, v, count(*) c FROM hot_returned GROUP BY ALL) WHERE c <> 1
+----
+0
+
+query I
+SELECT count(*) FROM hot h JOIN (SELECT id, max(v) v, count(*) c FROM hot_returned GROUP BY id) r USING (id) WHERE h.v = r.v AND h.v = r.c
+----
+10
