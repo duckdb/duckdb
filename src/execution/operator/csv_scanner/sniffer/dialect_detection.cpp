@@ -356,7 +356,11 @@ bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, co
 			break;
 		}
 		const bool skipped = !IsBefore(scan_start.pos, scanner.GetIteratorPosition());
-		if (!skipped && (!row[0].is_comment || row[0].number_of_columns > 1)) {
+		const bool is_row = !row[0].is_comment || row[0].number_of_columns > 1;
+		// Skipped rows tell as well how the rows end
+		rows_end_with_delimiter |=
+		    is_row && row[0].last_value_always_empty && row[0].number_of_columns == set_columns.Size() + 1;
+		if (is_row && !skipped) {
 			if (GuessedCommentTakesText(row, !found_row)) {
 				return true;
 			}
@@ -366,8 +370,6 @@ bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, co
 				return true;
 			}
 			found_row = true;
-			rows_end_with_delimiter |=
-			    row[0].last_value_always_empty && row[0].number_of_columns == set_columns.Size() + 1;
 			continue;
 		}
 		found_comment |= row[0].is_comment;

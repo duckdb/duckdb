@@ -127,6 +127,21 @@ FROM stock;
 pen	1
 ink	2
 
+# rows that end with a delimiter are found as well when all of them are skipped
+statement ok
+COPY (SELECT unnest(['# exported', '# by us', 'pen,1,', 'ink,2,', '# 2 rows'])) TO '{TEST_DIR}/comment_rows_skip_all.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+COPY stock FROM '{TEST_DIR}/comment_rows_skip_all.csv' (HEADER false, SKIP 2);
+----
+Error when sniffing file
+
+query II
+FROM read_csv('{TEST_DIR}/comment_rows_skip_all.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false);
+----
+pen	1
+ink	2
+
 # an empty line that both skip is no row
 statement ok
 COPY (SELECT unnest(['# exported', '', 'pen,1', 'ink,2', '# 2 rows'])) TO '{TEST_DIR}/comment_rows_skip_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
