@@ -728,6 +728,7 @@ void SingleFileBlockManager::LoadExistingDatabase(Context &context) {
 	DatabaseHeader h2;
 	ReadAndChecksum(context, header_buffer, Storage::FILE_HEADER_SIZE * 2ULL);
 	h2 = DeserializeDatabaseHeader(main_header, header_buffer.GetDataMutable());
+	handle->ClearPrefetchedHeader();
 
 	// check the header with the highest iteration count
 	if (h1.iteration > h2.iteration) {

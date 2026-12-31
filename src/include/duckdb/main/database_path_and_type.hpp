@@ -21,8 +21,8 @@ struct PrefetchedFileData;
 struct DBPathAndType {
 	//! Parse database extension type and rest of path from combined form (type:path)
 	static void ExtractExtensionPrefix(string &path, string &db_type);
-	//! Check the magic bytes of a file and set the database type. For a DuckDB file, the prefetched header is
-	//! returned through `out_prefetch` when set.
+	//! Check the magic bytes of a file and set the database type. For a non-on-disk DuckDB file, the prefetched header
+	//! is returned through `out_prefetch` when set.
 	static void CheckMagicBytes(Context &context, FileSystem &fs, string &path, string &db_type,
 	                            optional_ptr<PrefetchedFileData> out_prefetch = nullptr);
 

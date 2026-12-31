@@ -13,8 +13,8 @@
 
 namespace duckdb {
 
-//! Header bytes read once during file-type detection and reused when opening the database, so the header
-//! reads hit memory instead of re-reading (mainly helps remote files). Bytes only, no open handle.
+//! Header bytes read once during file-type detection and reused when opening a read-only non-on-disk (e.g. remote)
+//! database, so the initial header reads hit memory instead of re-reading. Bytes only, no open handle.
 struct PrefetchedFileData {
 	//! Bytes prefetched from offset 0 (MainHeader + both DatabaseHeaders); may be shorter for a small file.
 	shared_ptr<const string> header;

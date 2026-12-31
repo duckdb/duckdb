@@ -493,8 +493,10 @@ void DatabaseManager::GetDatabaseType(ClientContext &context, AttachInfo &info, 
 	// Try to extract the database type from the path.
 	if (options.db_type.empty()) {
 		auto &fs = FileSystem::GetFileSystem(context);
-		// Prefetch the header for a DuckDB file, reused when opening it (see AttachOptions::prefetched).
-		DBPathAndType::CheckMagicBytes(context, fs, info.path, options.db_type, &options.prefetched);
+		// Prefetch the header only for read-only attaches (remote files; see AttachOptions::prefetched).
+		optional_ptr<PrefetchedFileData> prefetch =
+		    options.access_mode == AccessMode::READ_ONLY ? &options.prefetched : nullptr;
+		DBPathAndType::CheckMagicBytes(context, fs, info.path, options.db_type, prefetch);
 	}
 
 	if (options.db_type.empty()) {

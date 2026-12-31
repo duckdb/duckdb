@@ -15,8 +15,8 @@ CREATE TABLE db1.strings AS SELECT 'v' || range::VARCHAR AS s FROM range(1000);
 statement ok
 DETACH db1
 
-# Re-attach read-only: the header prefetched during the magic-byte check serves the initial header reads;
-# the database handle itself is opened fresh (late), so no handle is carried over from type detection.
+# Re-attach read-only: the database handle is opened fresh (late), so no handle is carried over from type detection,
+# and on-disk headers are read after acquiring the read lock.
 statement ok
 ATTACH '{TEST_DIR}/attach_prefetch_header.db' AS db1 (READ_ONLY)
 
@@ -38,8 +38,8 @@ SELECT COUNT(*) FROM db1.strings
 statement ok
 DETACH db1
 
-# Re-attach read-write: a fresh read-write handle is opened, and the prefetched header bytes still serve the
-# initial header reads. Verify the data is intact and the database remains writable.
+# Re-attach read-write: a fresh read-write handle is opened and headers are read after acquiring the write lock.
+# Verify the data is intact and the database remains writable.
 statement ok
 ATTACH '{TEST_DIR}/attach_prefetch_header.db' AS db1 (READ_WRITE)
 

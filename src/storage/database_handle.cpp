@@ -29,6 +29,14 @@ unique_ptr<DatabaseHandle> DatabaseHandle::Open(Context &context, AttachedDataba
 	}
 }
 
+static bool IsOnDiskFile(const DatabaseHandle &handle) {
+	try {
+		return handle.OnDiskFile();
+	} catch (const NotImplementedException &) {
+		return true;
+	}
+}
+
 unique_ptr<DatabaseHandle> DatabaseHandle::OpenFile(Context &context, AttachedDatabase &db, const string &path,
                                                     const StorageManagerOptions &options, DatabaseOpenMode open_mode) {
 	FileOpenFlags file_flags;
@@ -55,8 +63,9 @@ unique_ptr<DatabaseHandle> DatabaseHandle::OpenFile(Context &context, AttachedDa
 		throw IOException("Cannot open database \"%s\" in read-only mode: database does not exist", path);
 	}
 	auto result = make_uniq<DatabaseHandle>(std::move(file_handle));
-	// Adopt the prefetched header bytes (if any) to serve the initial header reads from memory.
-	if (options.prefetched.HasHeader()) {
+	// Only adopt a prefetched header for read-only non-on-disk (e.g. remote) files. On-disk and writable handles
+	// acquire a file lock in OpenFile above, so bytes read before the lock may already be stale.
+	if (options.prefetched.HasHeader() && options.read_only && !IsOnDiskFile(*result)) {
 		result->prefetched_header = options.prefetched.header;
 	}
 	return result;
@@ -100,6 +109,10 @@ bool DatabaseHandle::OnDiskFile() const {
 	return handle->OnDiskFile();
 }
 
+void DatabaseHandle::ClearPrefetchedHeader() {
+	prefetched_header.reset();
+}
+
 void DatabaseHandle::CheckMagicBytes(Context &context) {
 	if (mmap_handle) {
 		MainHeader::CheckMagicBytes(*mmap_handle);
@@ -133,6 +146,7 @@ void DatabaseHandle::Read(Context &context, FileBuffer &block, uint64_t location
 }
 
 void DatabaseHandle::Write(Context &context, FileBuffer &buffer, uint64_t location) {
+	prefetched_header.reset();
 	if (mmap_handle) {
 		EnsureMappedSize(location + buffer.AllocSize());
 		buffer.Write(context, *mmap_handle, location);
