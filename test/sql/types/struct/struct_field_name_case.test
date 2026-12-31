@@ -54,7 +54,7 @@ SELECT list_transform([x], lambda e: {'id': e})::VARCHAR, list_transform([x], la
 foreach groups ALL 1,2
 
 query III
-SELECT {'id': x}::VARCHAR AS a, {'ID': x}::VARCHAR AS b, count(*) FROM t GROUP BY ${groups} ORDER BY a
+SELECT {'id': x}::VARCHAR AS a, {'ID': x}::VARCHAR AS b, count(*) FROM t GROUP BY {groups} ORDER BY a
 ----
 {'id': 1}	{'ID': 1}	1
 {'id': 2}	{'ID': 2}	1
@@ -65,7 +65,7 @@ endloop
 foreach optimizer enable disable
 
 statement ok
-PRAGMA ${optimizer}_optimizer
+PRAGMA {optimizer}_optimizer
 
 query II
 SELECT max({'id': x}::VARCHAR), max({'ID': x}::VARCHAR) FROM t
