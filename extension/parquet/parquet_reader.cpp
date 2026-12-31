@@ -1284,7 +1284,7 @@ static bool IsMapGroup(const SchemaElement &element) {
 
 //! The LIST backward-compatibility rules: whether a repeated group with one field only wraps the list element
 static bool IsListWrapper(const SchemaElement &list, const SchemaElement &repeated, const SchemaElement &field) {
-	return IsListGroup(list) && field.repetition_type != FieldRepetitionType::REPEATED && repeated.name != "array" &&
+	return field.repetition_type != FieldRepetitionType::REPEATED && repeated.name != "array" &&
 	       repeated.name != list.name + "_tuple";
 }
 
@@ -1378,8 +1378,9 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 	bool is_wrapper = is_list || is_map;
 	if (!is_wrapper && is_repeated && child_schemas.size() == 1 && parent_schema_idx.IsValid()) {
 		// the single child directly follows its group in the flattened schema
-		is_wrapper = IsListWrapper(file_meta_data->schema[parent_schema_idx.GetIndex()], s_ele,
-		                           file_meta_data->schema[this_idx + 1]);
+		auto &parent = file_meta_data->schema[parent_schema_idx.GetIndex()];
+		// outside of a LIST the group is always collapsed, readers such as DuckLake rely on this
+		is_wrapper = !IsListGroup(parent) || IsListWrapper(parent, s_ele, file_meta_data->schema[this_idx + 1]);
 	}
 
 	ParquetColumnSchema result;

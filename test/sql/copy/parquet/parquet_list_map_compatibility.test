@@ -35,13 +35,13 @@ FROM 'data/parquet-testing/list_map_compat/r4_array.parquet'
 NULL
 []
 
-# a repeated group outside of a LIST or MAP is a list of structs
+# a repeated group with one field outside of a LIST or MAP is a list of that field
 query I
 FROM 'data/parquet-testing/list_map_compat/rep_group_top.parquet'
 ----
-[{'x': 1}, {'x': NULL}]
+[1, NULL]
 []
-[{'x': 3}]
+[3]
 
 query I
 SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/list_repeated_child.parquet')
@@ -66,4 +66,4 @@ INTEGER[]
 query I
 SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/repeated_second_child.parquet')
 ----
-STRUCT(x INTEGER, r STRUCT(y INTEGER)[])
+STRUCT(x INTEGER, r INTEGER[])
