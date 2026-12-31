@@ -41,13 +41,22 @@ static bool FrameOrderIsRedundant(const BoundWindowExpression &w_expr) {
 		return false;
 	}
 
+	//	Ordering ties do not imply identical values for all types (e.g., -0.0 and +0.0), so nothing can be derived from
+	//	such a key
 	vector<reference<Expression>> order_refs;
 	order_refs.reserve(w_expr.ArgOrders().size());
 	for (auto &order : w_expr.ArgOrders()) {
-		order_refs.emplace_back(*order.expression);
+		if (order.expression->GetReturnType().EqualValuesAreIdentical()) {
+			order_refs.emplace_back(*order.expression);
+		}
 	}
 	for (auto &arg : w_expr.GetChildren()) {
-		if (!BaseSelectBinder::IsFunctionallyDependent(arg, order_refs)) {
+		auto determined = BaseSelectBinder::IsFunctionallyDependent(arg, order_refs);
+		for (auto &order : w_expr.ArgOrders()) {
+			//	DISTINCT merges rows whose arguments all compare equal, and a key compares equal in rows that tie
+			determined |= w_expr.Distinct() && order.expression->Equals(*arg);
+		}
+		if (!determined) {
 			return false;
 		}
 	}
