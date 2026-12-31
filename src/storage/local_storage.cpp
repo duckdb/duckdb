@@ -58,7 +58,7 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data
                                      const vector<StorageIndex> &bound_columns, ExpressionExecutor &cast_executor,
                                      TransactionData transaction)
     : table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)), deleted_rows(parent.deleted_rows.load()),
-      optimistic_writer(new_data_table), indexes(parent.indexes) {
+      has_updates(parent.has_updates.load()), optimistic_writer(new_data_table), indexes(parent.indexes) {
 	PrepareParentForAlter(context, parent);
 	// Alter the column type.
 	auto &parent_collection = *parent.row_groups->collection;
@@ -71,7 +71,7 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent,
                                      const idx_t drop_column_index)
     : table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)), deleted_rows(parent.deleted_rows.load()),
-      optimistic_writer(new_data_table), indexes(parent.indexes) {
+      has_updates(parent.has_updates.load()), optimistic_writer(new_data_table), indexes(parent.indexes) {
 	PrepareParentForAlter(context, parent);
 	// Remove the column from the previous table storage.
 	auto &parent_collection = *parent.row_groups->collection;
@@ -83,7 +83,7 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, LocalTableStorage &parent,
                                      ColumnDefinition &new_column, ExpressionExecutor &default_executor)
     : table_ref(new_dt), allocator(Allocator::Get(new_dt.db)), deleted_rows(parent.deleted_rows.load()),
-      optimistic_writer(new_dt), indexes(parent.indexes) {
+      has_updates(parent.has_updates.load()), optimistic_writer(new_dt), indexes(parent.indexes) {
 	PrepareParentForAlter(context, parent);
 	auto &parent_collection = *parent.row_groups->collection;
 	auto new_collection = parent_collection.AddColumn(context, new_column, default_executor);
@@ -92,7 +92,7 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, 
 
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, LocalTableStorage &parent)
     : table_ref(new_dt), allocator(Allocator::Get(new_dt.db)), deleted_rows(parent.deleted_rows.load()),
-      optimistic_writer(new_dt), indexes(parent.indexes) {
+      has_updates(parent.has_updates.load()), optimistic_writer(new_dt), indexes(parent.indexes) {
 	// a new constraint does not change the data: the row groups are shared with the old version
 	PrepareParentForAlter(context, parent);
 	row_groups = CreateAlteredCollection(parent.row_groups->collection);
@@ -220,8 +220,9 @@ ErrorData LocalTableStorage::AppendToTable(DuckTransaction &transaction, TableAp
 	auto &table = table_ref.get();
 	const auto index_end = append_state.current_row;
 	try {
-		table.InitializeAppend(transaction, append_state);
 		auto &collection = *row_groups->collection;
+		const bool can_reuse_distinct_stats = deleted_rows == 0 && !has_updates;
+		table.InitializeAppend(transaction, append_state, can_reuse_distinct_stats ? &collection : nullptr);
 		for (auto &table_chunk : collection.Chunks(transaction)) {
 			// Append to the base table.
 			table.Append(table_chunk, append_state);
@@ -781,6 +782,7 @@ void LocalStorage::Update(Context &context, DataTable &table, DuckTableEntry &ta
 	CountWrite(context);
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
 	storage->GetCollection().Update(TransactionData::Unversioned(), table_entry, ids, column_ids, updates);
+	storage->has_updates = true;
 }
 
 void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &storage,

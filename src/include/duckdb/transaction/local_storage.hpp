@@ -85,6 +85,8 @@ public:
 	IndexAppendMode index_append_mode = IndexAppendMode::DEFAULT;
 	//! The number of deleted rows (parallel DELETEs update it concurrently)
 	atomic<idx_t> deleted_rows;
+	//! Whether any rows in this storage were updated (parallel UPDATEs set it concurrently)
+	atomic<bool> has_updates {false};
 
 	//! The optimistic row group collections associated with this table.
 	vector<unique_ptr<OptimisticWriteCollection>> optimistic_collections;

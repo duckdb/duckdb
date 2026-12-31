@@ -785,7 +785,7 @@ bool RowGroupCollection::CanFetch(TransactionData transaction, const row_t row_i
 //===--------------------------------------------------------------------===//
 TableAppendState::TableAppendState()
     : row_group_append_state(*this), total_append_count(0), start_row_group(nullptr),
-      transaction(TransactionData::Unversioned()), hashes(LogicalType::HASH) {
+      transaction(TransactionData::Unversioned()), hashes(LogicalType::HASH, nullptr) {
 }
 
 TableAppendState::~TableAppendState() {
@@ -797,7 +797,8 @@ bool RowGroupCollection::IsEmpty() const {
 	return row_groups->IsEmpty(l);
 }
 
-void RowGroupCollection::InitializeAppend(TransactionData transaction, TableAppendState &state) {
+void RowGroupCollection::InitializeAppend(TransactionData transaction, TableAppendState &state,
+                                          optional_ptr<RowGroupCollection> distinct_stats_source) {
 	auto next_row_id = this->next_row_id.load();
 	D_ASSERT(next_row_id >= total_rows.load());
 	state.row_start = UnsafeNumericCast<row_t>(next_row_id);
@@ -833,11 +834,20 @@ void RowGroupCollection::InitializeAppend(TransactionData transaction, TableAppe
 	state.transaction = transaction;
 	state.row_group_start = state.start_row_group->GetRowStart();
 
+	state.distinct_stats_source = distinct_stats_source;
 	// initialize thread-local stats so we have less lock contention when updating distinct statistics
 	state.stats.clear();
 	state.stats.reserve(types.size());
-	for (auto &type : types) {
-		state.stats.emplace_back(BaseStatistics::CreateEmpty(type));
+	if (distinct_stats_source) {
+		D_ASSERT(distinct_stats_source.get() != this);
+		D_ASSERT(distinct_stats_source->types == types);
+		for (auto &type : types) {
+			state.stats.emplace_back(BaseStatistics::CreateEmpty(type), nullptr);
+		}
+	} else {
+		for (auto &type : types) {
+			state.stats.emplace_back(BaseStatistics::CreateEmpty(type));
+		}
 	}
 }
 
@@ -898,8 +908,10 @@ optional_idx RowGroupCollection::Append(DataChunk &chunk, TableAppendState &stat
 	}
 	state.current_row += row_t(total_append_count);
 
-	for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
-		state.stats[col_idx].UpdateDistinctStatistics(chunk.data[col_idx], chunk.size(), state.hashes);
+	if (!state.distinct_stats_source) {
+		for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
+			state.stats[col_idx].UpdateDistinctStatistics(chunk.data[col_idx], chunk.size(), state.hashes);
+		}
 	}
 
 	return flushed_row_group_idx;
@@ -931,6 +943,10 @@ void RowGroupCollection::FinalizeAppend(TransactionData transaction, TableAppend
 	for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
 		auto &global_stats = stats.GetStats(*global_stats_lock, col_idx);
 		global_stats.Merge(state.stats[col_idx]);
+	}
+	if (state.distinct_stats_source) {
+		stats.MergeDistinctStats(*global_stats_lock, state.distinct_stats_source->stats);
+		state.distinct_stats_source = nullptr;
 	}
 
 	Verify();
@@ -1002,6 +1018,7 @@ void RowGroupCollection::RevertAppendInternal(idx_t new_end_idx) {
 }
 
 void RowGroupCollection::RevertFailedAppend(TableAppendState &state) {
+	state.distinct_stats_source = nullptr;
 	auto start_row = NumericCast<idx_t>(state.row_start);
 	auto start_row_group = state.start_row_group;
 	if (start_row_group && start_row_group->GetRowStart() < start_row) {

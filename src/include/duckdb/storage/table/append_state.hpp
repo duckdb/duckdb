@@ -24,6 +24,7 @@ class Context;
 class DataTable;
 class LocalTableStorage;
 class RowGroup;
+class RowGroupCollection;
 class UpdateSegment;
 class TableCatalogEntry;
 template <class T>
@@ -114,7 +115,9 @@ struct TableAppendState {
 	TransactionData transaction;
 	//! Column statistics gathered during the Append phase - flushed to the table in FinalizeAppend
 	vector<ColumnStatistics> stats;
-	//! Cached hash vector
+	//! Source collection whose precomputed distinct statistics are merged in FinalizeAppend instead of recomputing
+	optional_ptr<RowGroupCollection> distinct_stats_source;
+	//! Cached hash vector (lazily allocated on demand)
 	Vector hashes;
 };
 

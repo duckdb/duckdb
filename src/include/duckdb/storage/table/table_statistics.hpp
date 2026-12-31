@@ -42,6 +42,7 @@ public:
 	void MergeStats(idx_t i, BaseStatistics &stats);
 	void MergeStats(TableStatisticsLock &lock, idx_t i, BaseStatistics &stats,
 	                StatsMergeType merge_type = StatsMergeType::MERGE_STATS);
+	void MergeDistinctStats(TableStatisticsLock &lock, TableStatistics &other);
 
 	void CopyStats(TableStatistics &other);
 	void CopyStats(TableStatisticsLock &lock, TableStatistics &other);

@@ -143,9 +143,11 @@ public:
 
 	//! Initialize an append of a variable number of rows. FinalizeAppend must be called after appending is done.
 	void InitializeAppend(TableAppendState &state);
-	//! Initialize an append with a variable number of rows. FinalizeAppend should not be called after appending is
-	//! done.
-	void InitializeAppend(TransactionData transaction, TableAppendState &state);
+	//! Initialize an append with a variable number of rows. FinalizeAppend must be called after appending is done.
+	//! If distinct_stats_source is provided, it must be finalized, reflect the current values of the appended rows,
+	//! and have no concurrent modifications during FinalizeAppend.
+	void InitializeAppend(TransactionData transaction, TableAppendState &state,
+	                      optional_ptr<RowGroupCollection> distinct_stats_source = nullptr);
 	//! Appends to the row group collection. Returns the finished row group index if a new row group has been appended
 	//! to
 	optional_idx Append(DataChunk &chunk, TableAppendState &state);

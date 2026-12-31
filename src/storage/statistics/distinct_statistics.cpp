@@ -1,4 +1,5 @@
 #include "duckdb/storage/statistics/distinct_statistics.hpp"
+#include "duckdb/common/constants.hpp"
 #include "duckdb/common/no_destructor.hpp"
 
 #include "duckdb/common/random_engine.hpp"
@@ -142,7 +143,13 @@ void DistinctStatistics::Update(const Vector &new_data, idx_t count, Vector &has
 }
 
 void DistinctStatistics::UpdateInternal(const Vector &new_data, idx_t count, Vector &hashes) {
+	if (count == 0) {
+		return;
+	}
 	sample_count += count;
+	if (!hashes.GetBufferRef() || hashes.Buffer().Capacity() < count) {
+		hashes.Initialize(VectorDataInitialization::UNINITIALIZED, NextPowerOfTwo(count));
+	}
 	VectorOperations::Hash(new_data, hashes, count);
 
 	log->Update(new_data, hashes);

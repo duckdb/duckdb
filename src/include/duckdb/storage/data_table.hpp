@@ -192,7 +192,8 @@ public:
 	//! Fetches an append lock
 	void AppendLock(DuckTransaction &transaction, TableAppendState &state);
 	//! Begin appending structs to this table, obtaining necessary locks, etc
-	void InitializeAppend(DuckTransaction &transaction, TableAppendState &state);
+	void InitializeAppend(DuckTransaction &transaction, TableAppendState &state,
+	                      optional_ptr<RowGroupCollection> distinct_stats_source = nullptr);
 	//! Append a chunk to the table using the AppendState obtained from InitializeAppend
 	void Append(DataChunk &chunk, TableAppendState &state);
 	//! Finalize an append
