@@ -72,6 +72,7 @@ public:
 	bool MatchesSignature(const vector<LogicalType> &signature) const;
 
 	virtual string ToSQL() const;
+	virtual string ToSQL(const Identifier &macro_name) const;
 
 	virtual void Serialize(Serializer &serializer) const;
 	static unique_ptr<MacroFunction> Deserialize(Deserializer &deserializer);

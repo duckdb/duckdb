@@ -1,0 +1,50 @@
+# name: test/sql/catalog/function/test_macro_parameter_export.test
+# description: Macro serialization preserves user-qualified identifiers with the internal prefix
+# group: [function]
+
+statement ok
+CREATE MACRO pm("0_macro_parameters_p") AS "0_macro_parameters_p".col;
+
+query I
+SELECT pm({'col': 7});
+----
+7
+
+statement ok
+EXPORT DATABASE '{TEMP_DIR}/macro_parameter_export' (FORMAT CSV);
+
+statement ok
+DROP MACRO pm;
+
+statement ok
+IMPORT DATABASE '{TEMP_DIR}/macro_parameter_export';
+
+query I
+SELECT pm({'col': 7});
+----
+7
+
+statement ok
+CREATE MACRO e("0_macro_parameters_p", col) AS "0_macro_parameters_p".col;
+
+query I
+SELECT e({'col': 7}, 99);
+----
+7
+
+statement ok
+EXPORT DATABASE '{TEMP_DIR}/macro_parameter_export_multi' (FORMAT CSV);
+
+statement ok
+DROP MACRO e;
+
+statement ok
+DROP MACRO pm;
+
+statement ok
+IMPORT DATABASE '{TEMP_DIR}/macro_parameter_export_multi';
+
+query I
+SELECT e({'col': 7}, 99);
+----
+7
