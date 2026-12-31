@@ -851,7 +851,11 @@ idx_t ColumnData::MaxBulkFetchRun(const LogicalType &type) {
 		// VARIANT fetches one value at a time
 		return 0;
 	}
-	if (TypeIsConstantSize(type.InternalType())) {
+	const bool has_variable_size = TypeVisitor::Contains(type, [](const LogicalType &child_type) {
+		auto physical_type = child_type.InternalType();
+		return physical_type != PhysicalType::STRUCT && !TypeIsConstantSize(physical_type);
+	});
+	if (!has_variable_size) {
 		// starting a scan of fixed-size values is cheap, so long runs are faster to scan
 		return STANDARD_VECTOR_SIZE / 8;
 	}

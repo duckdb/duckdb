@@ -2,7 +2,7 @@
 # description: Fetching nested LIST columns through an index scan matches a sequential scan
 # group: [scan]
 
-load __TEST_DIR__/art_scan_list_fetch.db
+load {TEST_DIR}/art_scan_list_fetch.db
 
 statement ok
 CREATE TABLE tbl (
@@ -14,6 +14,7 @@ CREATE TABLE tbl (
 	fixed VARCHAR[][2],
 	variants VARIANT[],
 	long_ints BIGINT[],
+	long_structs STRUCT(a BIGINT, b DOUBLE)[],
 	wide INTEGER[260]
 );
 
@@ -31,6 +32,7 @@ SELECT i,
 	[['a long fixed string number ' || (i % 20)], NULL],
 	[('a long variant string number ' || (i % 10))::VARIANT, i::VARIANT],
 	CASE WHEN i % 13 = 0 THEN NULL ELSE range(i % 600) END,
+	CASE WHEN i % 19 = 0 THEN NULL ELSE list_transform(range(i % 600), lambda x: {'a': x + i, 'b': x / 2}) END,
 	CASE WHEN i % 17 = 0 THEN NULL ELSE list_transform(range(260), lambda x: x + i)::INTEGER[260] END
 FROM range(20000) t(i);
 
