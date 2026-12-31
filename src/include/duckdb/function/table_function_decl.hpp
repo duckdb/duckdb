@@ -35,6 +35,7 @@ struct TableFunctionGetStatisticsInput;
 struct GetPartitionStatsInput;
 struct TableFunctionGetBindInfoInput;
 struct TableFunctionGetMetricsInput;
+struct TableFunctionCardinalityInput;
 enum class TablePartitionInfo : uint8_t;
 struct PartitionStatistics;
 struct TableFunctionFileBindInput;
@@ -120,8 +121,7 @@ typedef bool (*table_function_supports_pushdown_extract_t)(const FunctionData &b
 typedef double (*table_function_progress_t)(ClientContext &context, const FunctionData *bind_data,
                                             const GlobalTableFunctionState *global_state);
 typedef void (*table_function_dependency_t)(LogicalDependencyList &dependencies, const FunctionData *bind_data);
-typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(ClientContext &context,
-                                                                   const FunctionData *bind_data);
+typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(TableFunctionCardinalityInput &input);
 typedef void (*table_function_get_metrics_t)(TableFunctionGetMetricsInput &input);
 typedef void (*table_function_pushdown_complex_filter_t)(ClientContext &context, LogicalGet &get,
                                                          optional_ptr<const FunctionData> bind_data,

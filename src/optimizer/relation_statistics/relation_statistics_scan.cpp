@@ -617,6 +617,13 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 	if (source_stats.has_max_cardinality) {
 		result.max_cardinality = optional_idx(source_stats.max_cardinality);
 	}
+	if (source_stats.has_post_filter_max_cardinality) {
+		auto post_filter_maximum = source_stats.post_filter_max_cardinality;
+		if (result.max_cardinality.IsValid()) {
+			post_filter_maximum = MinValue(post_filter_maximum, result.max_cardinality.GetIndex());
+		}
+		result.max_cardinality = optional_idx(post_filter_maximum);
+	}
 	result.row_retention = result.IsEmpty() ? 0 : 1;
 	result.table_name = get.GetTable() ? get.GetTable()->name : Identifier(get.GetName());
 
@@ -642,8 +649,14 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 			scan_statistics.push_back(BaseStatistics::CreateUnknown(get.GetColumnType(column_id)));
 		}
 	}
+	if (source_stats.has_post_filter_estimated_cardinality) {
+		ApplyCardinality(result, MinValue(base_table_cardinality, source_stats.post_filter_estimated_cardinality));
+	} else if (source_stats.has_post_filter_max_cardinality) {
+		ApplyCardinality(result, result.cardinality);
+	}
+	const auto scan_cardinality = result.cardinality;
 	RelationColumnStatsLookup columns(result);
-	FilterEstimate estimate {base_table_cardinality, true};
+	FilterEstimate estimate {scan_cardinality, true};
 	bool can_skip_evaluation = true;
 	get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex>) {
 		const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "ExtractGetStats");
@@ -658,13 +671,13 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		auto &statistics = scan_statistics[entry.GetIndex().GetIndex()];
 		IntegerRangeEstimate range(statistics);
 		estimate.Combine(
-		    EstimateFilterRows(base_table_cardinality, *filter.expr, columns, bindings, context, statistics, range));
+		    EstimateFilterRows(scan_cardinality, *filter.expr, columns, bindings, context, statistics, range));
 		auto fraction = range.Fraction();
 		if (fraction) {
 			// Intersect same-column bounds before applying the default-selectivity floor.
-			auto range_cardinality =
-			    *fraction == 0 ? CardinalityValue(0)
-			                   : FilterFraction(base_table_cardinality, MaxValue(DEFAULT_SELECTIVITY, *fraction));
+			auto range_cardinality = *fraction == 0
+			                             ? CardinalityValue(0)
+			                             : FilterFraction(scan_cardinality, MaxValue(DEFAULT_SELECTIVITY, *fraction));
 			estimate.Combine({range_cardinality, true, *fraction == 0});
 		}
 	}

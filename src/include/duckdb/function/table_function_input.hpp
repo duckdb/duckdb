@@ -229,6 +229,17 @@ public:
 	optional_ptr<const FunctionData> bind_data;
 };
 
+struct TableFunctionCardinalityInput {
+public:
+	TableFunctionCardinalityInput(ClientContext &context, optional_ptr<const FunctionData> bind_data_p)
+	    : context(context), bind_data(bind_data_p) {
+	}
+
+public:
+	ClientContext &context;
+	optional_ptr<const FunctionData> bind_data;
+};
+
 struct TableFunctionGetMetricsInput {
 public:
 	TableFunctionGetMetricsInput(ClientContext &context, optional_ptr<const FunctionData> bind_data_p,
