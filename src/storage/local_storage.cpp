@@ -375,9 +375,11 @@ static void ThrowAlteredTableConflict() {
 
 shared_ptr<LocalTableStorage> LocalTableManager::GetStorage(const DataTable &table) const {
 	lock_guard<mutex> l(table_storage_lock);
-	auto entry = table_storage.find(table);
-	if (entry != table_storage.end()) {
-		return entry->second;
+	if (table_storage) {
+		auto entry = table_storage->find(table);
+		if (entry != table_storage->end()) {
+			return entry->second;
+		}
 	}
 	if (altered_tables.find(table) != altered_tables.end()) {
 		ThrowAlteredTableConflict();
@@ -387,13 +389,19 @@ shared_ptr<LocalTableStorage> LocalTableManager::GetStorage(const DataTable &tab
 
 shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &context, DataTable &table) {
 	lock_guard<mutex> l(table_storage_lock);
-	auto entry = table_storage.find(table);
-	if (entry == table_storage.end()) {
+	if (!table_storage) {
+		if (altered_tables.find(table) != altered_tables.end()) {
+			ThrowAlteredTableConflict();
+		}
+		table_storage = make_uniq<local_table_storage_map_t>();
+	}
+	auto entry = table_storage->find(table);
+	if (entry == table_storage->end()) {
 		if (altered_tables.find(table) != altered_tables.end()) {
 			ThrowAlteredTableConflict();
 		}
 		auto new_storage = make_shared_ptr<LocalTableStorage>(context, table);
-		table_storage.insert(make_pair(reference<const DataTable>(table), new_storage));
+		table_storage->insert(make_pair(reference<const DataTable>(table), new_storage));
 		return new_storage;
 	}
 	return entry->second;
@@ -401,9 +409,11 @@ shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &con
 
 shared_ptr<LocalTableStorage> LocalTableManager::GetStorageForAlter(const DataTable &old_table) {
 	lock_guard<mutex> l(table_storage_lock);
-	auto entry = table_storage.find(old_table);
-	if (entry != table_storage.end()) {
-		return entry->second;
+	if (table_storage) {
+		auto entry = table_storage->find(old_table);
+		if (entry != table_storage->end()) {
+			return entry->second;
+		}
 	}
 	if (altered_tables.find(old_table) != altered_tables.end()) {
 		ThrowAlteredTableConflict();
@@ -415,39 +425,46 @@ shared_ptr<LocalTableStorage> LocalTableManager::GetStorageForAlter(const DataTa
 
 bool LocalTableManager::IsEmpty() const {
 	lock_guard<mutex> l(table_storage_lock);
-	return table_storage.empty();
+	return !table_storage || table_storage->empty();
 }
 
 shared_ptr<LocalTableStorage> LocalTableManager::MoveEntry(DataTable &table) {
 	lock_guard<mutex> l(table_storage_lock);
-	auto entry = table_storage.find(table);
-	if (entry == table_storage.end()) {
+	if (!table_storage) {
+		return nullptr;
+	}
+	auto entry = table_storage->find(table);
+	if (entry == table_storage->end()) {
 		return nullptr;
 	}
 	auto storage_entry = std::move(entry->second);
-	table_storage.erase(entry);
+	table_storage->erase(entry);
 	return storage_entry;
 }
 
 void LocalTableManager::ReplaceEntry(DataTable &old_table, DataTable &new_table, shared_ptr<LocalTableStorage> entry) {
 	lock_guard<mutex> l(table_storage_lock);
-	auto old_entry = table_storage.find(old_table);
+	const bool has_old_entry = table_storage && table_storage->find(old_table) != table_storage->end();
 	// the ALTER locked the storage, or GetStorageForAlter rejected the old version before one could be created
-	D_ASSERT((old_entry != table_storage.end()) == (entry != nullptr));
+	D_ASSERT(has_old_entry == (entry != nullptr));
 	D_ASSERT(entry || altered_tables.find(old_table) != altered_tables.end());
 	// lookups of the old version fail from now on
 	altered_tables.insert(old_table);
-	if (old_entry != table_storage.end()) {
+	if (has_old_entry) {
+		auto old_entry = table_storage->find(old_table);
 		old_entry->second->replaced_by_alter = true;
-		table_storage.erase(old_entry);
+		table_storage->erase(old_entry);
 	}
 	if (entry) {
-		D_ASSERT(table_storage.find(new_table) == table_storage.end());
-		table_storage[new_table] = std::move(entry);
+		if (!table_storage) {
+			table_storage = make_uniq<local_table_storage_map_t>();
+		}
+		D_ASSERT(table_storage->find(new_table) == table_storage->end());
+		(*table_storage)[new_table] = std::move(entry);
 	}
 }
 
-reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> LocalTableManager::MoveEntries() {
+unique_ptr<local_table_storage_map_t> LocalTableManager::MoveEntries() {
 	lock_guard<mutex> l(table_storage_lock);
 	return std::move(table_storage);
 }
@@ -455,8 +472,11 @@ reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> LocalTableManage
 vector<shared_ptr<LocalTableStorage>> LocalTableManager::GetEntries() const {
 	lock_guard<mutex> l(table_storage_lock);
 	vector<shared_ptr<LocalTableStorage>> result;
-	result.reserve(table_storage.size());
-	for (auto &entry : table_storage) {
+	if (!table_storage) {
+		return result;
+	}
+	result.reserve(table_storage->size());
+	for (auto &entry : *table_storage) {
 		result.push_back(entry.second);
 	}
 	return result;
@@ -464,8 +484,11 @@ vector<shared_ptr<LocalTableStorage>> LocalTableManager::GetEntries() const {
 
 idx_t LocalTableManager::EstimatedSize() const {
 	lock_guard<mutex> l(table_storage_lock);
+	if (!table_storage) {
+		return 0;
+	}
 	idx_t estimated_size = 0;
-	for (auto &storage : table_storage) {
+	for (auto &storage : *table_storage) {
 		estimated_size += storage.second->EstimatedSize();
 	}
 	return estimated_size;
@@ -473,8 +496,11 @@ idx_t LocalTableManager::EstimatedSize() const {
 
 void LocalTableManager::InsertEntry(DataTable &table, shared_ptr<LocalTableStorage> entry) {
 	lock_guard<mutex> l(table_storage_lock);
-	D_ASSERT(table_storage.find(table) == table_storage.end());
-	table_storage[table] = std::move(entry);
+	if (!table_storage) {
+		table_storage = make_uniq<local_table_storage_map_t>();
+	}
+	D_ASSERT(table_storage->find(table) == table_storage->end());
+	(*table_storage)[table] = std::move(entry);
 }
 
 StorageLock &LocalTableManager::GetNewIndexLock(const DataTableInfo &info) {
@@ -877,27 +903,38 @@ void LocalStorage::FlushBulkAppendBlocksAndSync(Context &context, AttachedDataba
 }
 
 void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> commit_state) {
-	// commit local storage
-	// iterate over all entries in the table storage map and commit them
-	// after this, the local storage is no longer required and can be cleared
+	// commit local storage and defer freeing single-table storages until commit/transaction locks are released
 	auto table_storage = table_manager.MoveEntries();
-	for (auto &entry : table_storage) {
+	if (!table_storage || table_storage->empty()) {
+		return;
+	}
+	const bool single_table = table_storage->size() == 1;
+	for (auto &entry : *table_storage) {
 		// release transaction-local append indexes before flushing into the global indexes
 		entry.second->GetAppendIndexes().Clear();
 	}
-	for (auto &entry : table_storage) {
+	for (auto &entry : *table_storage) {
 		auto storage = entry.second.get();
 		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
 		Flush(context, storage->table_ref, *storage, commit_state);
-		entry.second.reset();
+		if (!single_table) {
+			entry.second.reset();
+		}
+	}
+	if (single_table) {
+		retired_entries = std::move(table_storage);
 	}
 }
 
 void LocalStorage::Rollback() {
-	// rollback local storage
-	// after this, the local storage is no longer required and can be cleared
+	// Free every storage here, including one retired by a failed commit: the undo buffer rolls back next and
+	// can need the memory to load evicted undo blocks.
+	retired_entries.reset();
 	auto table_storage = table_manager.MoveEntries();
-	for (auto &entry : table_storage) {
+	if (!table_storage) {
+		return;
+	}
+	for (auto &entry : *table_storage) {
 		auto storage = entry.second.get();
 		if (!storage) {
 			continue;
@@ -905,6 +942,10 @@ void LocalStorage::Rollback() {
 		storage->Rollback();
 		entry.second.reset();
 	}
+}
+
+unique_ptr<local_table_storage_map_t> LocalStorage::TakeRetiredEntries() {
+	return std::move(retired_entries);
 }
 
 idx_t LocalStorage::AddedRows(DataTable &table) {

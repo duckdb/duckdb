@@ -72,6 +72,10 @@ LocalStorage &DuckTransaction::GetLocalStorage() {
 	return *storage;
 }
 
+unique_ptr<local_table_storage_map_t> DuckTransaction::TakeRetiredLocalStorage() {
+	return storage->TakeRetiredEntries();
+}
+
 void DuckTransaction::PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size) {
 	idx_t alloc_size = sizeof(CatalogEntry *);
 	if (extra_data_size > 0) {
@@ -320,6 +324,8 @@ ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
 		error_data = ErrorData(ex);
 	}
 
+	// Free flushed local storage first: RevertCommit() can need the memory to load evicted undo blocks.
+	storage->TakeRetiredEntries();
 	try {
 		undo_buffer.RevertCommit(iterator_state, GetTransactionId());
 		if (!db.IsSystem() && !db.IsTemporary() &&

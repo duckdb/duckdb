@@ -71,6 +71,7 @@ public:
 	                  ExpressionExecutor &default_executor);
 	~LocalTableStorage();
 
+	//! Not valid in the destructor, which can run after the transaction and commit locks are released
 	reference<DataTable> table_ref;
 	//! The DuckTableEntry visible to this transaction that references table_ref.
 	//! Updated through the append path (InitializeAppend, Append, LocalMerge) and
@@ -161,12 +162,15 @@ private:
 	mutex collections_lock;
 };
 
+class LocalTableStorage;
+using local_table_storage_map_t = reference_map_t<const DataTable, shared_ptr<LocalTableStorage>>;
+
 class LocalTableManager {
 public:
 	shared_ptr<LocalTableStorage> MoveEntry(DataTable &table);
 	//! Replaces the storage of a table, if any, by the storage of its altered version and rejects the old version
 	void ReplaceEntry(DataTable &old_table, DataTable &new_table, shared_ptr<LocalTableStorage> entry);
-	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> MoveEntries();
+	unique_ptr<local_table_storage_map_t> MoveEntries();
 	vector<shared_ptr<LocalTableStorage>> GetEntries() const;
 	//! The storage of the table, null if it has none. Throws if an ALTER of the transaction replaced the table
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table) const;
@@ -183,7 +187,7 @@ public:
 
 private:
 	mutable mutex table_storage_lock;
-	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> table_storage;
+	unique_ptr<local_table_storage_map_t> table_storage;
 	//! The old versions of the tables an ALTER of the transaction replaces, recorded with the storage or as soon as
 	//! the ALTER finds none
 	reference_set_t<const DataTable> altered_tables;
@@ -313,6 +317,8 @@ public:
 	bool SyncedFlushedBlocks() const {
 		return synced_flushed_blocks;
 	}
+	//! Transfers flushed or rolled-back table storages so they can be destroyed outside transaction/commit locks
+	unique_ptr<local_table_storage_map_t> TakeRetiredEntries();
 
 private:
 	//! The locks that are held while the storage of an altered table is replaced
@@ -326,6 +332,7 @@ private:
 	DuckTransaction &transaction;
 	//! Also holds the new-index lock of every table, see LockNewIndexShared and LockNewIndexExclusive for its order
 	LocalTableManager table_manager;
+	unique_ptr<local_table_storage_map_t> retired_entries;
 	bool synced_flushed_blocks = false;
 
 private:

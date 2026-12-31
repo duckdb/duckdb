@@ -20,6 +20,7 @@ namespace duckdb {
 class CommitDropState;
 struct DataTableInfo;
 class DuckTableEntry;
+class LocalTableStorage;
 class RowGroupCollection;
 class RowVersionManager;
 class DuckTransactionManager;
@@ -66,6 +67,8 @@ public:
 	static DuckTransaction &Get(ClientContext &context, AttachedDatabase &db);
 	static DuckTransaction &Get(ClientContext &context, Catalog &catalog);
 	LocalStorage &GetLocalStorage();
+	//! Transfers flushed or rolled-back local table storages so they can be destroyed outside transaction/commit locks
+	unique_ptr<reference_map_t<const DataTable, shared_ptr<LocalTableStorage>>> TakeRetiredLocalStorage();
 
 	void PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size);
 	void PushAttach(AttachedDatabase &db);

@@ -14,6 +14,7 @@
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection_manager.hpp"
@@ -424,6 +425,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
 	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
+	unique_ptr<local_table_storage_map_t> retired_local_storage;
 	unique_lock<mutex> t_lock(transaction_lock);
 	if (!db.IsSystem() && !db.IsTemporary()) {
 		if (transaction.ChangesMade()) {
@@ -573,9 +575,12 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	bool store_transaction = undo_properties.has_updates || info.has_index_deletes ||
 	                         undo_properties.has_catalog_changes || error.HasError();
 
-	if (!commit_wal) {
+	// take retired local storage before RemoveTransaction may destroy the transaction, and free it unlocked
+	retired_local_storage = transaction.TakeRetiredLocalStorage();
+
+	if (!commit_wal && !retired_local_storage) {
 		// Remove the transaction from the list of active transactions and gather cleanup information.
-		// A commit that needs a WAL sync stays active until the sync below has completed.
+		// A commit that needs a WAL sync or still holds retired local storage stays active until done.
 		QueueCleanup(RemoveTransaction(transaction, store_transaction));
 	}
 
@@ -586,6 +591,16 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// this prevents any concurrent transactions from happening during this time
 	if (!skip_wal_write_due_to_checkpoint && held_commit_lock.owns_lock()) {
 		held_commit_lock.unlock();
+	}
+	if (retired_local_storage) {
+		// The storage shares the indexes of its table: keep the transaction active until it is freed so no
+		// checkpoint runs between a DROP of the table and the release of its index blocks.
+		retired_local_storage.reset();
+		if (!commit_wal) {
+			t_lock.lock();
+			QueueCleanup(RemoveTransaction(transaction, store_transaction));
+			t_lock.unlock();
+		}
 	}
 
 	if (commit_wal) {
