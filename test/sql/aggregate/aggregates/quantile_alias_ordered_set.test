@@ -1,0 +1,67 @@
+# name: test/sql/aggregate/aggregates/quantile_alias_ordered_set.test
+# description: The alias quantile accepts the ordered-set form of quantile_disc; only the quantiles treat their last argument as a fraction
+# group: [aggregates]
+
+query I
+SELECT quantile(0.5 ORDER BY x) FROM range(10) t(x);
+----
+4
+
+query I
+SELECT quantile(0.5 ORDER BY x DESC) FROM range(10) t(x);
+----
+5
+
+query I
+SELECT quantile([0.25, 0.5, 0.75] ORDER BY x) FROM range(10) t(x);
+----
+[2, 4, 7]
+
+# the same results as quantile_disc
+query I
+SELECT quantile(0.5 ORDER BY x) = quantile_disc(0.5 ORDER BY x) FROM range(10) t(x);
+----
+true
+
+# the input and the fraction with ORDER BY in the call: quantile follows the direction and rejects a negative fraction,
+# as quantile_disc does
+query II
+SELECT quantile(x, 0.25 ORDER BY x DESC), quantile_disc(x, 0.25 ORDER BY x DESC) FROM range(10) t(x);
+----
+7	7
+
+statement error
+SELECT quantile(x, -0.25 ORDER BY x) FROM range(10) t(x);
+----
+PERCENTILEs can only take parameters in the range [0, 1]
+
+# an ARRAY of fractions with ORDER BY in the call, in either direction
+query III
+SELECT quantile(x, ARRAY_VALUE(0.25, 0.5) ORDER BY x), quantile_disc(x, ARRAY_VALUE(0.25, 0.5) ORDER BY x), quantile_cont(x, ARRAY_VALUE(0.25, 0.5) ORDER BY x) FROM range(10) t(x);
+----
+[2, 4]	[2, 4]	[2.25, 4.5]
+
+query II
+SELECT quantile(x, ARRAY_VALUE(0.25, 0.5) ORDER BY x DESC), quantile_disc(x, ARRAY_VALUE(0.25, 0.5) ORDER BY x DESC) FROM range(10) t(x);
+----
+[7, 5]	[7, 5]
+
+query I
+SELECT quantile_disc(ARRAY_VALUE(0.25, 0.5) ORDER BY x) FROM range(10) t(x);
+----
+[2, 4]
+
+# mode has no state type callback, so its state cannot be exported
+statement ok
+SET debug_verify_aggregate_state_export=false;
+
+# mode has no fraction: a constant input with ORDER BY in the call is neither range checked nor converted
+query I
+SELECT mode(5 ORDER BY x) FROM range(10) t(x);
+----
+5
+
+query II
+SELECT mode(ARRAY_VALUE(0, 1) ORDER BY x), typeof(mode(ARRAY_VALUE(0, 1) ORDER BY x)) FROM range(10) t(x);
+----
+[0, 1]	INTEGER[2]
