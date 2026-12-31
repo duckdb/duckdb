@@ -272,3 +272,19 @@ SELECT a, b, count(*) FROM read_csv(['{TEST_DIR}/later_first_quoted.csv', '{TEST
 ----
 pen	1	20600
 ink	2	100
+
+# a quoted value with a line break does not hide the quotes of the other values
+statement ok
+COPY (SELECT CASE WHEN i < 3000 THEN 'pen;1' WHEN i = 3000 THEN '"red' || chr(10) || 'ink";2' ELSE '"blue ink";3' END FROM range(4000) t(i)) TO '{TEST_DIR}/later_quoted_line_break.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options ignore_errors=false ignore_errors=true store_rejects=true
+
+query III
+SELECT replace(a, chr(10), '_'), b, count(*) FROM read_csv(['{TEST_DIR}/later_first_plain.csv', '{TEST_DIR}/later_quoted_line_break.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = 1, {options}) GROUP BY ALL ORDER BY b, 1;
+----
+pen	1	3001
+pad	2	1
+red_ink	2	1
+blue ink	3	999
+
+endloop

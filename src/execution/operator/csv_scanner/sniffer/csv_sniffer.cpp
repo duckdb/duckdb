@@ -179,8 +179,7 @@ void CSVSniffer::SetQuotesOfLaterFile(const CSVStateMachineOptions &first_file) 
 		idx_t count = 1;
 		for (idx_t chunk = 0; chunk < options.sample_size_chunks && !scan.FinishedFile(); chunk++) {
 			auto &rows = scan.ParseChunk();
-			// A quoted value of more than one line can start and end with quotes of the text
-			if (rows.error || rows.quoted_new_line) {
+			if (rows.error) {
 				return idx_t(0);
 			}
 			for (idx_t i = 0; i < rows.result_position; i++) {
