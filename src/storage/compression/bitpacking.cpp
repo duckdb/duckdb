@@ -1153,6 +1153,39 @@ void BitpackingScan(ColumnSegment &segment, ColumnScanState &state, idx_t scan_c
 //===--------------------------------------------------------------------===//
 // Select
 //===--------------------------------------------------------------------===//
+template <class T>
+static DUCKDB_NOINLINE idx_t BitpackingSelectBatched(BitpackingScanState<T> &scan_state, T *result_data,
+                                                     const SelectionVector &sel, idx_t first, idx_t sel_count,
+                                                     idx_t pos, idx_t end) {
+	D_ASSERT(scan_state.HasCurrentGroup());
+	// Cap stack scratch at 2 KiB (L1d-resident) while letting BitpackingScanData overlap multiple delta batches.
+	static constexpr idx_t BATCH_SIZE =
+	    MinValue<idx_t>(MaxValue<idx_t>(2048 / sizeof(T), BITPACKING_DELTA_BATCH_SIZE), 512);
+	static_assert(BATCH_SIZE % BITPACKING_DELTA_BATCH_SIZE == 0, "select batches are whole delta batches");
+	T batch[BATCH_SIZE];
+	// align the first batch to an algorithm group boundary so later batches decode whole groups
+	idx_t max_batch =
+	    BATCH_SIZE - scan_state.GetCurrentGroup().offset % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+	idx_t k = first;
+	while (pos < end) {
+		const idx_t batch_count = MinValue<idx_t>(end - pos, max_batch);
+		max_batch = BATCH_SIZE;
+		BitpackingScanData<T>(scan_state, batch_count, batch, 0);
+		while (k < sel_count) {
+			const idx_t offset = sel.get_index(k) - pos;
+			if (offset >= batch_count) {
+				break;
+			}
+			result_data[k++] = batch[offset];
+		}
+		pos += batch_count;
+	}
+	if (k < sel_count) {
+		InternalException::Throw("Error in BitpackingSelect - selection vector indices are not ordered");
+	}
+	return pos;
+}
+
 template <class T, class T_U = typename MakeUnsigned<T>::type>
 void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count, Vector &result,
                       const SelectionVector &sel, idx_t sel_count, idx_t result_offset, ScanVectorType scan_type) {
@@ -1193,18 +1226,12 @@ void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vect
 			scan_state.LoadGroup(scan_state.GetCurrentGroup().index + 1);
 		}
 	};
-	// decode through the last selected row at once and gather the rows from the first one on
+	// decode through the last selected row in L1-sized batches and gather the rows from the first one on
 	auto gather_rest = [&](idx_t first) {
-		const idx_t start = pos;
 		// a prefix sum reads every delta before the last selected row anyway
-		pos = sel.get_index(sel_count - 1) + 1;
-		auto scanned = scan_state.GetSelectBuffer(vector_count);
-		BitpackingScanData<T>(scan_state, pos - start, scanned, 0);
-		for (idx_t k = first; k < sel_count; k++) {
-			const idx_t index = sel.get_index(k);
-			D_ASSERT(index >= start && index < pos);
-			result_data[k] = scanned[index - start];
-		}
+		const idx_t end = in_order(sel.get_index(sel_count - 1), previous_index) + 1;
+		D_ASSERT(end <= vector_count);
+		pos = BitpackingSelectBatched<T>(scan_state, result_data, sel, first, sel_count, pos, end);
 		i = sel_count;
 	};
 	load_group();
