@@ -385,6 +385,22 @@ struct HugeintSumOperation
 	}
 };
 
+//! Adds HUGEINT inputs that statistics prove to fit in 64 bits, without the checked HUGEINT addition
+struct NarrowHugeintAdd {
+	template <class STATE, class T>
+	static void AddNumber(STATE &state, T input) {
+		AddToHugeint::AddValue(state.value, input.lower, input.upper >= 0);
+	}
+
+	template <class STATE, class T>
+	static void AddConstant(STATE &state, T input, idx_t count) {
+		RepeatedStateValue::AddRepeated(state, input, count);
+	}
+};
+
+struct NarrowHugeintSumOperation : public ClusteredSumOperation<BaseSumOperation<SumSetOperation, NarrowHugeintAdd>,
+                                                                ClusteredAddOp<NarrowHugeintAdd>> {};
+
 struct UhugeintSumOperation
     : public ClusteredSumOperation<BaseSumOperation<SumSetOperation, UhugeintAdd>, ClusteredAddOp<UhugeintAdd>> {
 	template <class STATE, class OP>
@@ -609,6 +625,19 @@ unique_ptr<BaseStatistics> SumPropagateStats(ClientContext &context, BoundAggreg
 		}
 		expr.FunctionMutable().SetErrorMode(cannot_overflow ? FunctionErrors::CANNOT_ERROR
 		                                                    : FunctionErrors::CAN_THROW_RUNTIME_ERROR);
+		if (cannot_overflow &&
+		    NumericStats::Min(numeric_stats).GetValueUnsafe<hugeint_t>() >=
+		        hugeint_t(NumericLimits<int64_t>::Minimum()) &&
+		    NumericStats::Max(numeric_stats).GetValueUnsafe<hugeint_t>() <=
+		        hugeint_t(NumericLimits<int64_t>::Maximum())) {
+			// only the update callbacks change: the state, the result type and the finalize stay the same
+			auto narrow =
+			    AggregateFunction::UnaryAggregate<SumState<hugeint_t>, hugeint_t, hugeint_t, NarrowHugeintSumOperation>(
+			        LogicalType::HUGEINT, LogicalType::HUGEINT);
+			auto &function = expr.FunctionMutable();
+			function.SetStateUpdateCallback(narrow.GetStateUpdateCallback());
+			function.SetStateClusterUpdateCallback(narrow.GetStateClusterUpdateCallback());
+		}
 	}
 	if (!bounds) {
 		return nullptr;

@@ -112,6 +112,10 @@ static bool TemplatedDecimalScaleUp(Vector &source, Vector &result, idx_t count,
 	DEST multiply_factor = UnsafeNumericCast<DEST>(POWERS_DEST::POWERS_OF_TEN[scale_difference]);
 	idx_t target_width = result_width - scale_difference;
 	if (source_width < target_width) {
+		if (scale_difference == 0) {
+			UnaryExecutor::Execute<SOURCE, DEST, Cast>(source, result, count);
+			return true;
+		}
 		DecimalScaleInput<SOURCE, DEST> input(result, multiply_factor, parameters);
 		// type will always fit: no need to check limit
 		UnaryExecutor::GenericExecute<SOURCE, DEST, DecimalScaleUpOperator>(source, result, count, input);

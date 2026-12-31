@@ -286,6 +286,27 @@ struct DecimalArithmeticBindData : public FunctionData {
 	bool check_overflow;
 };
 
+//! Adds HUGEINT values that statistics prove to fit in 64 bits, operands and result included
+struct NarrowHugeintAddOperator {
+	template <class TA, class TB, class TR>
+	static TR Operation(TA left, TB right) {
+		// unsigned, so that the unused values of NULL rows cannot overflow a signed integer
+		return TR(static_cast<int64_t>(left.lower + right.lower));
+	}
+};
+
+struct NarrowHugeintSubtractOperator {
+	template <class TA, class TB, class TR>
+	static TR Operation(TA left, TB right) {
+		return TR(static_cast<int64_t>(left.lower - right.lower));
+	}
+};
+
+static bool BoundsFitInt64(const Value &min, const Value &max) {
+	return min.GetValueUnsafe<hugeint_t>() >= hugeint_t(NumericLimits<int64_t>::Minimum()) &&
+	       max.GetValueUnsafe<hugeint_t>() <= hugeint_t(NumericLimits<int64_t>::Maximum());
+}
+
 template <class OP, class PROPAGATE, class BASEOP>
 unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &child_stats = input.child_stats;
@@ -368,6 +389,20 @@ unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, Functio
 			    GetScalarIntegerFunction<BASEOP>(expr.GetReturnType().InternalType()));
 		}
 		expr.FunctionMutable().SetErrorMode(FunctionErrors::CANNOT_ERROR);
+
+		// the result type stays wide, but the values allow a much cheaper 64-bit kernel
+		constexpr bool is_add = std::is_same<BASEOP, AddOperator>::value;
+		constexpr bool is_subtract = std::is_same<BASEOP, SubtractOperator>::value;
+		if constexpr (is_add || is_subtract) {
+			using NARROW_OPERATOR =
+			    typename std::conditional<is_add, NarrowHugeintAddOperator, NarrowHugeintSubtractOperator>::type;
+			if (expr.GetReturnType().InternalType() == PhysicalType::INT128 && BoundsFitInt64(new_min, new_max) &&
+			    BoundsFitInt64(NumericStats::Min(lstats), NumericStats::Max(lstats)) &&
+			    BoundsFitInt64(NumericStats::Min(rstats), NumericStats::Max(rstats))) {
+				expr.FunctionMutable().SetFunctionCallback(
+				    &ScalarFunction::BinaryFunction<hugeint_t, hugeint_t, hugeint_t, NARROW_OPERATOR>);
+			}
+		}
 	}
 	auto result = BaseStatistics::CreateEmpty(expr.GetReturnType());
 	if (bignum_tier) {

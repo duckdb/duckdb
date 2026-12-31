@@ -1,0 +1,16 @@
+# name: benchmark/micro/arithmetic/decimal_wide_sum.benchmark
+# description: Sum of a DECIMAL expression that is wider than 18 digits while its values fit in 64 bits
+# group: [arithmetic]
+
+name Sum Wide Decimal Expression
+group micro
+subgroup arithmetic
+
+load
+CREATE TABLE decimals AS SELECT (range % 100000 / 100)::DECIMAL(15,2) AS dc FROM range(10000000);
+
+run
+SELECT sum(dc * 2 + dc) FROM decimals;
+
+result I
+14999850000.00
