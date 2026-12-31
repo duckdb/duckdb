@@ -1,4 +1,6 @@
 #include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/autovec.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/transaction/commit_state.hpp"
@@ -1120,29 +1122,21 @@ void RowGroupCollection::MergeStorage(RowGroupCollection &data, optional_ptr<Dat
 //===--------------------------------------------------------------------===//
 // Delete
 //===--------------------------------------------------------------------===//
-idx_t RowGroupCollection::Delete(TransactionData transaction, DuckTableEntry &table_entry, row_t *ids, idx_t count,
-                                 optional_ptr<DeletedRowIds> deleted_ids) {
+static idx_t DeleteSorted(RowGroupSegmentTree &row_groups, TransactionData transaction, DuckTableEntry &table_entry,
+                          row_t *ids, idx_t count, optional_ptr<DeletedRowIds> deleted_ids) {
 	idx_t delete_count = 0;
-	// delete is in the row groups
-	// we need to figure out for each id to which row group it belongs
-	// usually all (or many) ids belong to the same row group
-	// we iterate over the ids and check for every id if it belongs to the same row group as their predecessor
 	idx_t pos = 0;
-	auto row_groups = GetRowGroups();
 	do {
 		idx_t start = pos;
-		auto row_group = row_groups->GetSegment(UnsafeNumericCast<idx_t>(ids[start]));
+		auto row_group = row_groups.GetSegment(UnsafeNumericCast<idx_t>(ids[start]));
 
 		auto &current_row_group = row_group->GetNode();
 		auto row_start = row_group->GetRowStart();
 		auto row_end = row_start + current_row_group.count;
 		for (pos++; pos < count; pos++) {
 			D_ASSERT(ids[pos] >= 0);
+			D_ASSERT(idx_t(ids[pos]) >= row_start);
 			// check if this id still belongs to this row group
-			if (idx_t(ids[pos]) < row_start) {
-				// id is before row_group start -> it does not
-				break;
-			}
 			if (idx_t(ids[pos]) >= row_end) {
 				// id is after row group end -> it does not
 				break;
@@ -1153,6 +1147,49 @@ idx_t RowGroupCollection::Delete(TransactionData transaction, DuckTableEntry &ta
 	} while (pos < count);
 
 	return delete_count;
+}
+
+static DUCKDB_NOINLINE idx_t DeleteUnordered(RowGroupSegmentTree &row_groups, TransactionData transaction,
+                                             DuckTableEntry &table_entry, const row_t *ids, idx_t count,
+                                             optional_ptr<DeletedRowIds> deleted_ids) {
+	row_t sorted_stack[STANDARD_VECTOR_SIZE];
+	vector<row_t> sorted_heap;
+	row_t *sorted_ids = sorted_stack;
+	if (count > STANDARD_VECTOR_SIZE) {
+		sorted_heap.resize(count);
+		sorted_ids = sorted_heap.data();
+	}
+	std::copy_n(ids, count, sorted_ids);
+	std::sort(sorted_ids, sorted_ids + count);
+	auto unique_count = UnsafeNumericCast<idx_t>(std::unique(sorted_ids, sorted_ids + count) - sorted_ids);
+
+	if (!deleted_ids) {
+		return DeleteSorted(row_groups, transaction, table_entry, sorted_ids, unique_count, nullptr);
+	}
+	D_ASSERT(!deleted_ids->has_skipped_rows && deleted_ids->row_ids.empty());
+	DeletedRowIds sorted_deleted_ids(sorted_ids);
+	auto delete_count =
+	    DeleteSorted(row_groups, transaction, table_entry, sorted_ids, unique_count, sorted_deleted_ids);
+	if (sorted_deleted_ids.has_skipped_rows) {
+		deleted_ids->has_skipped_rows = true;
+		deleted_ids->row_ids = std::move(sorted_deleted_ids.row_ids);
+	} else if (unique_count != count) {
+		deleted_ids->has_skipped_rows = true;
+		deleted_ids->row_ids.assign(sorted_ids, sorted_ids + unique_count);
+	}
+	return delete_count;
+}
+
+idx_t RowGroupCollection::Delete(TransactionData transaction, DuckTableEntry &table_entry, row_t *ids, idx_t count,
+                                 optional_ptr<DeletedRowIds> deleted_ids) {
+	if (count == 0) {
+		return 0;
+	}
+	auto row_groups = GetRowGroups();
+	if (count > 1 && !std::is_sorted(ids, ids + count)) {
+		return DeleteUnordered(*row_groups, transaction, table_entry, ids, count, deleted_ids);
+	}
+	return DeleteSorted(*row_groups, transaction, table_entry, ids, count, deleted_ids);
 }
 
 //===--------------------------------------------------------------------===//

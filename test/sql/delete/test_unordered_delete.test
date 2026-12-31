@@ -1,0 +1,180 @@
+# name: test/sql/delete/test_unordered_delete.test
+# description: Test unordered DELETE USING and MERGE DELETE across multiple row groups and vectors
+# group: [delete]
+
+statement ok
+ATTACH ':memory:' AS del_db (ROW_GROUP_SIZE 4096);
+
+# Materialized sources strictly larger than the 16384-row targets so the hash join builds on the
+# target table and emits its row ids out of order across all 4 row groups (8 vectors).
+statement ok
+CREATE TABLE del_db.src_even AS SELECT (i * 2) AS k FROM range(24576) t(i) ORDER BY hash(i);
+
+statement ok
+CREATE TABLE del_db.src_dup AS SELECT (i % 4096) * 4 AS k FROM range(24576) t(i) ORDER BY hash(i);
+
+statement ok
+CREATE TABLE del_db.src_all AS SELECT i AS k FROM range(24576) t(i) ORDER BY hash(i);
+
+# 1. Committed table spanning 4 row groups: unordered DELETE USING with RETURNING rowid, id
+# Ensures caller row_id vector is not mutated in-place and rollback restores all deleted rows.
+statement ok
+CREATE TABLE del_db.t1 AS SELECT i AS id FROM range(16384) t(i);
+
+statement ok
+CREATE TABLE del_db.t1_expected AS SELECT rowid AS rid, id FROM del_db.t1;
+
+statement ok
+BEGIN;
+
+query II rowsort unordered_returning
+DELETE FROM del_db.t1
+USING del_db.src_even
+WHERE t1.id = src_even.k
+RETURNING rowid, id;
+----
+
+query II rowsort unordered_returning
+SELECT rid, id FROM del_db.t1_expected WHERE id % 2 = 0;
+----
+
+query I
+SELECT count(*) FROM del_db.t1;
+----
+8192
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM del_db.t1;
+----
+16384
+
+# Same unordered delete without RETURNING (PhysicalDelete fast path)
+query I
+DELETE FROM del_db.t1
+USING del_db.src_even
+WHERE t1.id = src_even.k;
+----
+8192
+
+query I
+SELECT count(*) FROM del_db.t1;
+----
+8192
+
+# 2. Unordered DELETE USING with intra-chunk and cross-chunk duplicate matches on committed rows
+statement ok
+CREATE TABLE del_db.t2 AS SELECT i AS id FROM range(16384) t(i);
+
+query I
+DELETE FROM del_db.t2
+USING del_db.src_dup
+WHERE t2.id = src_dup.k;
+----
+4096
+
+query I
+SELECT count(*) FROM del_db.t2;
+----
+12288
+
+# 3. Conflict in the middle of an unordered delete rolls back cleanly
+statement ok con1
+BEGIN;
+
+statement ok con1
+DELETE FROM del_db.t2 WHERE id = 8193;
+
+statement ok con2
+BEGIN;
+
+statement error con2
+DELETE FROM del_db.t2
+USING del_db.src_all
+WHERE t2.id = src_all.k;
+----
+<REGEX>:.*Conflict.*
+
+statement ok con2
+ROLLBACK;
+
+statement ok con1
+COMMIT;
+
+query I
+SELECT count(*) FROM del_db.t2;
+----
+12287
+
+# 4. Transaction-local table with PRIMARY KEY (exercises DeletedRowIds collection)
+statement ok
+CREATE TABLE del_db.t_local (id INTEGER PRIMARY KEY);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO del_db.t_local SELECT i FROM range(16384) t(i);
+
+# 4a. Unordered delete with no duplicates (no skipped rows)
+query I
+DELETE FROM del_db.t_local
+USING del_db.src_even
+WHERE t_local.id = src_even.k;
+----
+8192
+
+# Re-inserting proves every deleted row was removed from the local unique index
+statement ok
+INSERT INTO del_db.t_local SELECT i * 2 FROM range(8192) t(i);
+
+query II
+SELECT count(*), count(DISTINCT id) FROM del_db.t_local;
+----
+16384	16384
+
+# 4b. Unordered delete with intra-chunk and cross-chunk duplicates
+query I
+DELETE FROM del_db.t_local
+USING del_db.src_dup
+WHERE t_local.id = src_dup.k;
+----
+4096
+
+# 4c. Unordered delete where every matched row was already deleted (all rows skipped, empty row_ids)
+query I
+DELETE FROM del_db.t_local
+USING del_db.src_dup
+WHERE t_local.id = src_dup.k;
+----
+0
+
+statement ok
+INSERT INTO del_db.t_local SELECT i * 4 FROM range(4096) t(i);
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), count(DISTINCT id) FROM del_db.t_local;
+----
+16384	16384
+
+# 5. Unordered MERGE INTO ... WHEN MATCHED THEN DELETE across multiple row groups
+statement ok
+CREATE TABLE del_db.t_merge AS SELECT i AS id FROM range(16384) t(i);
+
+query I
+MERGE INTO del_db.t_merge
+USING del_db.src_even
+ON t_merge.id = src_even.k
+WHEN MATCHED THEN DELETE;
+----
+8192
+
+query I
+SELECT count(*) FROM del_db.t_merge;
+----
+8192
