@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/row_group_pruner.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
+#include "duckdb/common/constants.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
@@ -10,7 +11,6 @@
 #include "duckdb/storage/table/row_group_reorderer.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -197,7 +197,28 @@ RowGroupPruner::CreateRowGroupReordererOptions(const optional_idx row_limit, con
 			auto offset_puning_result =
 			    RowGroupReorderer::GetOffsetAfterPruning(order_by, column_type, order_type, null_order, storage_index,
 			                                             row_offset.GetIndex(), partition_stats, has_secondary_order);
-			if (offset_puning_result.pruned_row_group_count > 0 || offset_puning_result.leading_null_group_offset > 0) {
+			if (offset_puning_result.HasPrunedGroups()) {
+				// Earlier versions serialize a single count for both committed and transaction-local row groups.
+				// When only one collection has row groups, store its counts for both so the local fields match
+				// their serialization defaults and older versions can still read the plan.
+				bool has_committed = false;
+				bool has_local = false;
+				for (const auto &stats : partition_stats) {
+					if (stats.row_start.IsValid() && stats.row_start.GetIndex() >= NumericCast<idx_t>(MAX_ROW_ID)) {
+						has_local = true;
+					} else {
+						has_committed = true;
+					}
+				}
+				if (!has_local) {
+					offset_puning_result.local_pruned_row_group_count = offset_puning_result.pruned_row_group_count;
+					offset_puning_result.local_leading_null_group_offset =
+					    offset_puning_result.leading_null_group_offset;
+				} else if (!has_committed) {
+					offset_puning_result.pruned_row_group_count = offset_puning_result.local_pruned_row_group_count;
+					offset_puning_result.leading_null_group_offset =
+					    offset_puning_result.local_leading_null_group_offset;
+				}
 				// We can prune row groups and/or reduce the offset by consuming definite NULL-only groups
 				if (!logical_limit.unpruned_offset.IsValid()) {
 					logical_limit.unpruned_offset = row_offset;
@@ -211,7 +232,9 @@ RowGroupPruner::CreateRowGroupReordererOptions(const optional_idx row_limit, con
 
 				return make_uniq<RowGroupOrderOptions>(storage_index, order_by, order_type, null_order, column_type,
 				                                       combined_limit, offset_puning_result.pruned_row_group_count,
-				                                       offset_puning_result.leading_null_group_offset);
+				                                       offset_puning_result.leading_null_group_offset,
+				                                       offset_puning_result.local_pruned_row_group_count,
+				                                       offset_puning_result.local_leading_null_group_offset);
 			}
 		}
 	}

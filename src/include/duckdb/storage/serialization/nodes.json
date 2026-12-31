@@ -1779,6 +1779,18 @@
         "id": 107,
         "name": "leading_null_group_offset",
         "type": "idx_t"
+      },
+      {
+        "id": 108,
+        "name": "local_row_group_offset",
+        "type": "idx_t",
+        "default": "row_group_offset"
+      },
+      {
+        "id": 109,
+        "name": "local_leading_null_group_offset",
+        "type": "idx_t",
+        "default": "leading_null_group_offset"
       }
     ],
     "constructor": [
@@ -1789,7 +1801,9 @@
       "column_type",
       "row_limit",
       "row_group_offset",
-      "leading_null_group_offset"
+      "leading_null_group_offset",
+      "local_row_group_offset",
+      "local_leading_null_group_offset"
     ]
   },
   {

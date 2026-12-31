@@ -1,0 +1,370 @@
+# name: test/sql/topn/test_top_n_row_group_pruner_local_storage.test
+# description: ORDER BY + OFFSET prunes row groups independently for committed and transaction-local storage
+# group: [topn]
+
+load {TEST_DIR}/top_n_row_group_pruner_local_storage.duckdb
+
+# Exact reproducer from issue #30294: uncommitted INSERT with smaller value + OFFSET without LIMIT
+statement ok
+CREATE TABLE t1 (i INT, f DOUBLE PRECISION);
+
+statement ok
+INSERT INTO t1 VALUES (1, 1.0), (2, 1.0), (3, 1.0), (4, 1.0);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO t1 VALUES (-10, 1.0);
+
+query II
+SELECT i, f FROM t1 ORDER BY i ASC, f ASC OFFSET 1;
+----
+1	1.0
+2	1.0
+3	1.0
+4	1.0
+
+query II
+SELECT i, f FROM t1 ORDER BY i ASC, f ASC LIMIT 2 OFFSET 1;
+----
+1	1.0
+2	1.0
+
+statement ok
+COMMIT;
+
+query II
+SELECT i, f FROM t1 ORDER BY i ASC, f ASC OFFSET 1;
+----
+1	1.0
+2	1.0
+3	1.0
+4	1.0
+
+# Uncommitted INSERT with larger value: both ASC (skip committed group) and DESC (skip local group)
+statement ok
+CREATE TABLE t_high (i INT);
+
+statement ok
+INSERT INTO t_high VALUES (1), (2), (3), (4);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO t_high VALUES (100);
+
+query I
+SELECT i FROM t_high ORDER BY i ASC OFFSET 4;
+----
+100
+
+query I
+SELECT i FROM t_high ORDER BY i ASC LIMIT 2 OFFSET 3;
+----
+4
+100
+
+query I
+SELECT i FROM t_high ORDER BY i DESC OFFSET 1;
+----
+4
+3
+2
+1
+
+query I
+SELECT i FROM t_high ORDER BY i DESC LIMIT 2 OFFSET 1;
+----
+4
+3
+
+statement ok
+ROLLBACK;
+
+# NULLS FIRST with leading NULL-only row groups in both committed and transaction-local storage
+statement ok
+CREATE TABLE t_null (i INT);
+
+statement ok
+INSERT INTO t_null VALUES (NULL), (NULL);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO t_null VALUES (NULL), (NULL);
+
+query I
+SELECT i FROM t_null ORDER BY i NULLS FIRST OFFSET 2;
+----
+NULL
+NULL
+
+query I
+SELECT i FROM t_null ORDER BY i NULLS FIRST LIMIT 1 OFFSET 2;
+----
+NULL
+
+statement ok
+ROLLBACK;
+
+# VARCHAR ordering column
+statement ok
+CREATE TABLE t_str (s VARCHAR);
+
+statement ok
+INSERT INTO t_str VALUES ('b'), ('c'), ('d');
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO t_str VALUES ('a');
+
+query I
+SELECT s FROM t_str ORDER BY s ASC OFFSET 1;
+----
+b
+c
+d
+
+statement ok
+ROLLBACK;
+
+# Multi-row-group persistent table across restart (committed row groups unloaded before scan)
+statement ok
+ATTACH '{TEST_DIR}/top_n_row_group_pruner_local_storage_data.duckdb' AS db (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE db.multi (i BIGINT);
+
+statement ok
+INSERT INTO db.multi SELECT range FROM range(2048);
+
+statement ok
+INSERT INTO db.multi SELECT range + 10000 FROM range(2048);
+
+statement ok
+CHECKPOINT db;
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_row_group_pruner_local_storage_data.duckdb' AS db (ROW_GROUP_SIZE 2048);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.multi VALUES (-10);
+
+query I
+SELECT i FROM db.multi ORDER BY i ASC LIMIT 3 OFFSET 2048;
+----
+2047
+10000
+10001
+
+query III
+SELECT count(*), min(i), max(i) FROM (SELECT i FROM db.multi ORDER BY i ASC OFFSET 1);
+----
+4096	0	12047
+
+statement ok
+INSERT INTO db.multi VALUES (99999);
+
+query I
+SELECT i FROM db.multi ORDER BY i ASC LIMIT 3 OFFSET 4095;
+----
+12046
+12047
+99999
+
+query I
+SELECT i FROM db.multi ORDER BY i DESC LIMIT 3 OFFSET 1;
+----
+12047
+12046
+12045
+
+statement ok
+ROLLBACK;
+
+# After ROLLBACK, committed-only scan returns the original rows cleanly
+query I
+SELECT i FROM db.multi ORDER BY i ASC LIMIT 3 OFFSET 2048;
+----
+10000
+10001
+10002
+
+# Prepared statement executed before and inside a transaction with uncommitted inserts
+statement ok
+PREPARE q_offset AS SELECT i FROM db.multi ORDER BY i ASC LIMIT 3 OFFSET 2048;
+
+query I
+EXECUTE q_offset;
+----
+10000
+10001
+10002
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.multi VALUES (-10);
+
+query I
+EXECUTE q_offset;
+----
+2047
+10000
+10001
+
+statement ok
+ROLLBACK;
+
+# Brand-new table created in a transaction (only transaction-local row groups, no committed row groups)
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+CREATE TABLE db.local_only (i BIGINT);
+
+statement ok
+INSERT INTO db.local_only SELECT range FROM range(2048);
+
+statement ok
+INSERT INTO db.local_only SELECT range + 10000 FROM range(2048);
+
+query III
+SELECT count(*), min(i), max(i) FROM (SELECT i FROM db.local_only ORDER BY i ASC OFFSET 2048);
+----
+2048	10000	12047
+
+query I
+SELECT i FROM db.local_only ORDER BY i ASC LIMIT 3 OFFSET 2048;
+----
+10000
+10001
+10002
+
+statement ok
+ROLLBACK;
+
+# Interleaved committed and local row groups (multiple row groups in both collections, ASC & DESC)
+statement ok
+CREATE TABLE db.interleaved (i BIGINT);
+
+statement ok
+INSERT INTO db.interleaved SELECT range + 10000 FROM range(2048);
+
+statement ok
+INSERT INTO db.interleaved SELECT range + 30000 FROM range(2048);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.interleaved SELECT range FROM range(2048);
+
+statement ok
+INSERT INTO db.interleaved SELECT range + 20000 FROM range(2048);
+
+query I
+SELECT i FROM db.interleaved ORDER BY i ASC LIMIT 3 OFFSET 2048;
+----
+10000
+10001
+10002
+
+query I
+SELECT i FROM db.interleaved ORDER BY i ASC LIMIT 3 OFFSET 4096;
+----
+20000
+20001
+20002
+
+query I
+SELECT i FROM db.interleaved ORDER BY i ASC LIMIT 3 OFFSET 6144;
+----
+30000
+30001
+30002
+
+query I
+SELECT i FROM db.interleaved ORDER BY i DESC LIMIT 3 OFFSET 2048;
+----
+22047
+22046
+22045
+
+query I
+SELECT i FROM db.interleaved ORDER BY i DESC LIMIT 3 OFFSET 4096;
+----
+12047
+12046
+12045
+
+query I
+SELECT i FROM db.interleaved ORDER BY i DESC LIMIT 3 OFFSET 6144;
+----
+2047
+2046
+2045
+
+statement ok
+ROLLBACK;
+
+# NULLS FIRST with multiple NULL-only row groups across both committed and local storage (with secondary order)
+statement ok
+CREATE TABLE db.nulls_multi (k BIGINT, id BIGINT);
+
+statement ok
+INSERT INTO db.nulls_multi SELECT NULL, range FROM range(2048);
+
+statement ok
+INSERT INTO db.nulls_multi SELECT range + 10000, range + 10000 FROM range(2048);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.nulls_multi SELECT NULL, range + 5000 FROM range(2048);
+
+statement ok
+INSERT INTO db.nulls_multi SELECT range + 20000, range + 20000 FROM range(2048);
+
+# Offset ends inside the NULL rows with a secondary sort key (must not drop local or committed NULLs)
+query II
+SELECT k, id FROM db.nulls_multi ORDER BY k NULLS FIRST, id DESC LIMIT 2 OFFSET 2048;
+----
+NULL	2047
+NULL	2046
+
+# Offset covers all NULL rows from both committed and local storage
+query II
+SELECT k, id FROM db.nulls_multi ORDER BY k NULLS FIRST, id DESC LIMIT 2 OFFSET 4096;
+----
+10000	10000
+10001	10001
+
+# Offset covers all NULL rows plus the first committed non-NULL row group
+query II
+SELECT k, id FROM db.nulls_multi ORDER BY k NULLS FIRST, id DESC LIMIT 2 OFFSET 6144;
+----
+20000	20000
+20001	20001
+
+# Descending order with NULLS FIRST after skipping both committed and local NULL-only row groups
+query II
+SELECT k, id FROM db.nulls_multi ORDER BY k DESC NULLS FIRST, id LIMIT 2 OFFSET 4096;
+----
+22047	22047
+22046	22046
+
+statement ok
+ROLLBACK;
