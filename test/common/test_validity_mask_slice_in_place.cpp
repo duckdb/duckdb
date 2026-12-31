@@ -172,3 +172,22 @@ TEST_CASE("Unaligned identity CopySel can read a borrowed view of a cached bitma
 	REQUIRE_FALSE(target.RowIsValid(66));
 	REQUIRE(target.CountValid(size) == size - 1);
 }
+
+TEST_CASE("Test ValidityMask::CheckAllValid on a range", "[validity]") {
+	constexpr idx_t ROWS = 200;
+	const vector<idx_t> positions {0, 1, 31, 63, 64, 65, 127, 128, 129, 191, 192, 199};
+	const ValidityMask no_nulls(ROWS);
+	for (auto null_row : positions) {
+		ValidityMask mask(ROWS);
+		mask.SetInvalid(null_row);
+		bool all_correct = true;
+		for (idx_t from = 0; from <= ROWS; from++) {
+			for (idx_t to = 0; to <= ROWS; to++) {
+				const bool contains_null = from <= null_row && null_row < to;
+				all_correct = all_correct && mask.CheckAllValid(to, from) == !contains_null;
+				all_correct = all_correct && no_nulls.CheckAllValid(to, from);
+			}
+		}
+		REQUIRE(all_correct);
+	}
+}

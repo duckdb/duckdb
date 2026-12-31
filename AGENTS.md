@@ -371,6 +371,15 @@ for (auto entry : lists) {
 	for (auto child : entry.GetChildValues()) { ... }
 }
 
+// FLOAT[N] - nests recursively as well
+auto arrays = vec.Values<VectorArrayType<float>>();
+for (auto entry : arrays) {
+	entry.GetArraySize();
+	for (auto child : entry.GetChildValues()) { ... }
+	auto data = entry.TryGetData(); // the elements if contiguous and not NULL, nullptr otherwise
+}
+// if arrays.CanReadAllInPlace(), entry.GetDataUnsafe() reads every array without per-row checks
+
 // VARIANT - traverses shredded and unshredded variants without unshredding
 VectorIterator<VectorVariantType> variants(vec);
 ```

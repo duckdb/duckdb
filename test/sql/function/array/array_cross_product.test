@@ -49,4 +49,14 @@ SELECT array_cross_product(array_value(1,2,3), array_value(1.0,5.0,7.0)::{TYPE}[
 ----
 [-1.0, -4.0, 3.0]
 
+# identical rows give identical results
+statement ok
+CREATE OR REPLACE TABLE identical AS
+SELECT [0.352, 0.834, 0.982]::{TYPE}[3] AS a, [0.1, 0.7, 0.3]::{TYPE}[3] AS b FROM range(5);
+
+query I
+SELECT count(DISTINCT array_cross_product(a, b)) FROM identical;
+----
+1
+
 endloop
