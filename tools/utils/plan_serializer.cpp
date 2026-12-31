@@ -58,6 +58,11 @@ int main(int argc, char **argv) {
 		statements.push_back(line);
 	}
 
+	if (statements.empty()) {
+		fprintf(stderr, "No statement found in %s\n", source_location.c_str());
+		return 1;
+	}
+
 	// Now execute all statements, except the last one which we will serialize
 	for (duckdb::idx_t i = 0; i < statements.size() - 1; i++) {
 		auto result = con.Query(statements[i]);
