@@ -49,20 +49,24 @@ class hash<libfsst::QSymbol> {
 		return h;
 	}
 };
-}
+} // namespace std
 
 namespace libfsst {
-bool isEscapeCode(u16 pos) { return pos < FSST_CODE_BASE; }
+bool isEscapeCode(u16 pos) {
+	return pos < FSST_CODE_BASE;
+}
 
-std::ostream& operator<<(std::ostream& out, const Symbol& s) {
-	for (u32 i=0; i<s.length(); i++)
+std::ostream &operator<<(std::ostream &out, const Symbol &s) {
+	for (u32 i = 0; i < s.length(); i++)
 		out << s.val.str[i];
 	return out;
 }
 
-SymbolTable *buildSymbolTable(Counters& counters, std::vector<const u8*> line, const size_t len[], bool zeroTerminated=false) {
-	SymbolTable *st = new SymbolTable(), *bestTable = new SymbolTable();
-	int bestGain = (int) -FSST_SAMPLEMAXSZ; // worst case (everything exception)
+SymbolTable *buildSymbolTable(Counters &counters, std::vector<const u8 *> line, const size_t len[],
+                              bool zeroTerminated = false) {
+	auto st = std::make_unique<SymbolTable>();
+	auto bestTable = std::make_unique<SymbolTable>();
+	int bestGain = (int)-FSST_SAMPLEMAXSZ; // worst case (everything exception)
 	size_t sampleFrac = 128;
 
 	// start by determining the terminator. We use the (lowest) most infrequent byte as terminator
@@ -230,19 +234,19 @@ SymbolTable *buildSymbolTable(Counters& counters, std::vector<const u8*> line, c
 	for(sampleFrac=8; true; sampleFrac += 30) {
 #endif
 		memset(&counters, 0, sizeof(Counters));
-		long gain = compressCount(st, counters);
+		long gain = compressCount(st.get(), counters);
 		if (gain >= bestGain) { // a new best solution!
 			counters.backup1(bestCounters);
 			*bestTable = *st; bestGain = gain;
 		}
 		if (sampleFrac >= 128) break; // we do 5 rounds (sampleFrac=8,38,68,98,128)
-		makeTable(st, counters);
+		makeTable(st.get(), counters);
 	}
-	delete st;
+	st.reset();
 	counters.restore1(bestCounters);
-	makeTable(bestTable, counters);
+	makeTable(bestTable.get(), counters);
 	bestTable->finalize(zeroTerminated); // renumber codes for more efficient compression
-	return bestTable;
+	return bestTable.release();
 }
 
 // optimized adaptive *scalar* compression method
