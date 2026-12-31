@@ -2420,6 +2420,30 @@ bool LogicalType::EqualsIncludingCollation(const LogicalType &rhs) const {
 	return !mismatch && index == collations.size();
 }
 
+static vector<string> GetFieldNames(const LogicalType &type) {
+	vector<string> names;
+	TypeVisitor::Contains(type, [&](const LogicalType &child) {
+		if ((child.id() == LogicalTypeId::STRUCT || child.id() == LogicalTypeId::UNION) && child.HasParameters()) {
+			for (auto &entry : StructType::GetChildTypes(child)) {
+				names.emplace_back(entry.first.c_str(), entry.first.size());
+			}
+		}
+		return false;
+	});
+	return names;
+}
+
+bool LogicalType::EqualsIncludingFieldNameCase(const LogicalType &rhs) const {
+	if (RefersToSameObject(type_info_, rhs.type_info_)) {
+		return true;
+	}
+	if (*this != rhs) {
+		return false;
+	}
+	// equal types have the same shape, so the names line up
+	return !IsNested() || GetFieldNames(*this) == GetFieldNames(rhs);
+}
+
 bool LogicalType::operator==(const LogicalType &rhs) const {
 	if (RefersToSameObject(type_info_, rhs.type_info_)) {
 		return true;

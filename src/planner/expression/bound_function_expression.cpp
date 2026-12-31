@@ -141,7 +141,8 @@ bool BoundFunctionExpression::Equals(const BaseExpression &other_p) const {
 	if (!FunctionData::Equals(bind_info.get(), other.bind_info.get())) {
 		return false;
 	}
-	return true;
+	// type equality ignores the casing of field names, but the names can end up in the result (e.g. to_json)
+	return GetReturnType().EqualsIncludingFieldNameCase(other.GetReturnType());
 }
 
 unique_ptr<Expression> BoundFunctionExpression::Copy() const {
