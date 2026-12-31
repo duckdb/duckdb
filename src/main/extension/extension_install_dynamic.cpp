@@ -91,6 +91,13 @@ static void CheckExtensionMetadataOnInstall(DatabaseInstance &db, void *in_buffe
 	info.version = parsed_metadata.extension_version;
 }
 
+static void TryRemoveTemporaryFile(FileSystem &fs, const string &path) {
+	try {
+		fs.TryRemoveFile(path);
+	} catch (...) { // NOLINT: the error of the install is reported
+	}
+}
+
 // Note: since this method is not atomic, this can fail in different ways, that should all be handled properly by
 // DuckDB:
 //   1. Crash after extension removal: extension is now uninstalled, metadata file still present
@@ -112,18 +119,25 @@ static void WriteExtensionFiles(Context &query_context, FileSystem &fs, const st
 		                        temp_path);
 	}
 
-	// Write extension to tmp file - the repository the extension comes from determines which keys are trusted to
-	// sign it. This also records the fingerprint of the key that signed the extension in the install info
-	WriteExtensionFileToDisk(query_context, fs, temp_path, in_buffer, file_size, db, info);
-	// When this exit, signature has already being checked (if enabled by config)
-
-	// Write metadata to tmp file
 	auto metadata_tmp_path = temp_path + ".info";
 	auto metadata_file_path = local_extension_path + ".info";
-	WriteExtensionMetadataFileToDisk(db.GetContext(), fs, metadata_tmp_path, info);
+	try {
+		// Write extension to tmp file - the repository the extension comes from determines which keys are trusted to
+		// sign it. This also records the fingerprint of the key that signed the extension in the install info
+		WriteExtensionFileToDisk(query_context, fs, temp_path, in_buffer, file_size, db, info);
+		// When this exit, signature has already being checked (if enabled by config)
 
-	fs.MoveFile(metadata_tmp_path, metadata_file_path);
-	fs.MoveFile(temp_path, local_extension_path);
+		// Write metadata to tmp file
+		WriteExtensionMetadataFileToDisk(db.GetContext(), fs, metadata_tmp_path, info);
+
+		fs.MoveFile(metadata_tmp_path, metadata_file_path);
+		fs.MoveFile(temp_path, local_extension_path);
+	} catch (...) {
+		// Every install uses new names for the tmp files, so nothing else would remove them
+		TryRemoveTemporaryFile(fs, metadata_tmp_path);
+		TryRemoveTemporaryFile(fs, temp_path);
+		throw;
+	}
 }
 
 // Install an extension using a filesystem

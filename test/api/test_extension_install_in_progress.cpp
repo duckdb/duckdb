@@ -49,3 +49,32 @@ TEST_CASE("Test that listing and updating extensions skip an install in progress
 	REQUIRE(CHECK_COLUMN(result, 1, {true}));
 	REQUIRE(CHECK_COLUMN(result, 2, {false}));
 }
+
+TEST_CASE("Test that a failed install removes its temporary files", "[api]") {
+	DBConfig config;
+	config.SetOptionByName("extension_directory", TestCreatePath("extension_install_failure"));
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	config.SetOptionByName("allow_extensions_metadata_mismatch", true);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	auto &fs = TestLocalFileSystem();
+	auto source_path = TestCreatePath("failing_install.duckdb_extension");
+	WriteExtensionDirectoryFile(fs, source_path, string(1024, '\0'));
+
+	// the metadata file cannot replace a directory that is not empty
+	auto directory = ExtensionHelper::ExtensionDirectory(*db.instance, fs);
+	auto blocked_path = fs.JoinPath(directory, "failing_install.duckdb_extension.info");
+	fs.CreateDirectory(blocked_path);
+	WriteExtensionDirectoryFile(fs, fs.JoinPath(blocked_path, "file"), "");
+
+	REQUIRE_FAIL(con.Query("INSTALL '" + source_path + "'"));
+
+	vector<string> temporary_files;
+	fs.ListFiles(directory, [&](const string &name, bool) {
+		if (StringUtil::Contains(name, ".tmp-")) {
+			temporary_files.push_back(name);
+		}
+	});
+	REQUIRE(temporary_files.empty());
+}
