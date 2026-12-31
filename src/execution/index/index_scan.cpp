@@ -199,7 +199,8 @@ private:
 	}
 
 	unique_ptr<Expression> FoldConstant(const Expression &expr) const {
-		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT || !expr.IsFoldable()) {
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT ||
+		    expr.GetExpressionClass() == ExpressionClass::BOUND_LAMBDA || !expr.IsFoldable()) {
 			return nullptr;
 		}
 		Value value;

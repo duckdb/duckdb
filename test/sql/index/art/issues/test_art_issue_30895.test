@@ -1,0 +1,45 @@
+# name: test/sql/index/art/issues/test_art_issue_30895.test
+# description: Issue #30895 - Index scan constant folding must not evaluate BOUND_LAMBDA expressions
+# group: [issues]
+
+statement ok
+CREATE TABLE t (c0 INT PRIMARY KEY, c1 VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, 'a');
+
+# Minimal UPDATE repro from #30895 (list_has_all([1], [NULL]) is true in DuckDB)
+statement ok
+UPDATE t SET c1 = 'z' WHERE [1] @> list_transform([c0], lambda x: NULL);
+
+query IT
+SELECT c0, c1 FROM t;
+----
+1	z
+
+# SELECT with constant-body lambda over indexed column
+query IT
+SELECT c0, c1 FROM t WHERE [1] @> list_transform([c0], lambda x: NULL);
+----
+1	z
+
+# Non-matching constant lambda body returns empty without internal error
+query IT
+SELECT c0, c1 FROM t WHERE [1] @> list_transform([c0], lambda x: 2);
+----
+
+# Lambda with foldable sub-expression inside body evaluates properly
+query I
+SELECT c0 FROM t WHERE [4] @> list_transform([c0], lambda x: x + (1 + 2));
+----
+1
+
+# Matching constant lambda body updates properly
+statement ok
+UPDATE t SET c1 = 'b' WHERE [1] @> list_transform([c0], lambda x: 1);
+
+# Combined index key predicate and constant lambda
+query IT
+SELECT c0, c1 FROM t WHERE c0 = 1 AND [1] @> list_transform([c0], lambda x: 1);
+----
+1	b
