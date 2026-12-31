@@ -439,7 +439,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 }
 
 bool CatalogSet::DropDependencies(CatalogTransaction transaction, const Identifier &name, bool cascade,
-                                  bool allow_drop_internal) {
+                                  bool allow_drop_internal, catalog_entry_vector_t &dropped_entries) {
 	auto entry = GetEntry(transaction, name);
 	if (!entry) {
 		return false;
@@ -450,7 +450,7 @@ bool CatalogSet::DropDependencies(CatalogTransaction transaction, const Identifi
 	// check any dependencies of this object
 	D_ASSERT(entry->ParentCatalog().IsDuckCatalog());
 	auto &duck_catalog = entry->ParentCatalog().Cast<DuckCatalog>();
-	duck_catalog.GetDependencyManager()->DropObject(transaction, *entry, cascade);
+	duck_catalog.GetDependencyManager()->DropObject(transaction, *entry, cascade, dropped_entries);
 	return true;
 }
 
@@ -485,13 +485,37 @@ bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identif
 }
 
 bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &name, bool cascade,
-                           bool allow_drop_internal) {
-	if (!DropDependencies(transaction, name, cascade, allow_drop_internal)) {
+                           bool allow_drop_internal, catalog_entry_vector_t &dropped_entries) {
+	if (!DropDependencies(transaction, name, cascade, allow_drop_internal, dropped_entries)) {
 		return false;
 	}
 	lock_guard<mutex> write_lock(catalog.GetWriteLock());
 	lock_guard<mutex> read_lock(catalog_lock);
 	return DropEntryInternal(transaction, name, allow_drop_internal);
+}
+
+bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &name, bool cascade,
+                           bool allow_drop_internal) {
+	catalog_entry_vector_t dropped_entries;
+	if (!DropEntry(transaction, name, cascade, allow_drop_internal, dropped_entries)) {
+		return false;
+	}
+	for (auto &entry_ref : dropped_entries) {
+		auto &entry = entry_ref.get();
+		if (entry.type != CatalogType::TABLE_ENTRY) {
+			continue;
+		}
+		auto fk_alters = entry.Cast<TableCatalogEntry>().GetForeignKeyAlters(AlterForeignKeyType::AFT_DELETE);
+		auto &schema = entry.ParentSchema();
+		for (auto &fk_info : fk_alters) {
+			// the referenced table may have been dropped by the same cascade
+			if (!schema.GetEntry(transaction, CatalogType::TABLE_ENTRY, fk_info->GetQualifiedName().Name())) {
+				continue;
+			}
+			schema.Alter(transaction, *fk_info);
+		}
+	}
+	return true;
 }
 
 bool CatalogSet::DropEntry(ClientContext &context, const Identifier &name, bool cascade, bool allow_drop_internal) {

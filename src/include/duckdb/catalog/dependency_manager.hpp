@@ -142,7 +142,8 @@ private:
 	void VerifyCommitDrop(CatalogTransaction transaction, VisibilityBound visibility_bound, CatalogEntry &object);
 	//! Returns the objects that should be dropped alongside the object
 	catalog_entry_set_t CheckDropDependencies(CatalogTransaction transaction, CatalogEntry &object, bool cascade);
-	void DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade);
+	void DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade,
+	                catalog_entry_vector_t &dropped_entries);
 	void AlterObject(CatalogTransaction transaction, CatalogEntry &old_obj, CatalogEntry &new_obj, AlterInfo &info);
 
 private:

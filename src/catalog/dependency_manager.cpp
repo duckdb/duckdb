@@ -707,7 +707,8 @@ catalog_entry_set_t DependencyManager::CheckDropDependencies(CatalogTransaction 
 	return to_drop;
 }
 
-void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade) {
+void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade,
+                                   catalog_entry_vector_t &dropped_entries) {
 	if (IsSystemEntry(object)) {
 		// Don't do anything for this
 		return;
@@ -717,10 +718,13 @@ void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry 
 	auto to_drop = CheckDropDependencies(transaction, object, cascade);
 	CleanupDependencies(transaction, object);
 
-	for (auto &entry : to_drop) {
-		auto set = entry.get().set;
+	for (auto &entry_ref : to_drop) {
+		auto &entry = entry_ref.get();
+		auto set = entry.set;
 		D_ASSERT(set);
-		set->DropEntry(transaction, entry.get().name, cascade);
+		if (set->DropEntry(transaction, entry.name, cascade, false, dropped_entries)) {
+			dropped_entries.push_back(entry);
+		}
 	}
 }
 
