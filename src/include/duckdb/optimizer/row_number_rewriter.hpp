@@ -21,6 +21,9 @@ public:
 
 private:
 	unique_ptr<LogicalOperator> RewritePlan(unique_ptr<LogicalOperator> op, BindingReplacementGraph &replacements);
+	//! Whether the window is a delim key, which only has to be unique, over a filtered scan that can give its rowid
+	bool CanUseRowId(LogicalOperator &op);
+	unique_ptr<LogicalOperator> RewriteToRowId(unique_ptr<LogicalOperator> op, BindingReplacementGraph &replacements);
 	bool CanOptimize(LogicalOperator &op);
 	unique_ptr<LogicalOperator> RewriteGet(unique_ptr<LogicalOperator> op, BindingReplacementGraph &replacements);
 };
