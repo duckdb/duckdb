@@ -125,10 +125,14 @@ static void ComputeGroupLocation(const Vector &group, Value &min, uintptr_t *add
 	}
 }
 
+[[noreturn]] static void ThrowGroupOutOfRange(uint64_t group, idx_t total_groups) {
+	throw DataCorruptionException("Perfect hash aggregate: aggregate group %llu exceeded total groups %llu.", group,
+	                              total_groups);
+}
+
 static inline void CheckGroupInRange(uint64_t group, idx_t total_groups) {
 	if (group >= total_groups) {
-		throw DataCorruptionException("Perfect hash aggregate: aggregate group %llu exceeded total groups %llu.", group,
-		                              total_groups);
+		ThrowGroupOutOfRange(group, total_groups);
 	}
 }
 
