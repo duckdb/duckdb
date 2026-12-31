@@ -308,7 +308,12 @@ ScalarFunctionSet AbsOperatorFun::GetFunctions() {
 			break;
 		}
 	}
-	abs.SetFallible();
+	// Floating-point abs uses fabs and cannot overflow.
+	abs.ApplyToFunctions([](ScalarFunction &fun) {
+		if (fun.GetReturnType().id() != LogicalTypeId::DOUBLE && fun.GetReturnType().id() != LogicalTypeId::FLOAT) {
+			fun.SetFallible();
+		}
+	});
 	return abs;
 }
 

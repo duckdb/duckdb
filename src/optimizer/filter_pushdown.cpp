@@ -6,7 +6,9 @@
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/cte_write_targets.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -59,36 +61,51 @@ bool FilterPushdown::BarrierCanPassThrough(LogicalOperatorType type) {
 }
 
 static unique_ptr<Expression> TryCreateJoinPrefilter(ClientContext &context, const Expression &predicate) {
-	// TRY cannot contain every error. Only speculate on a built-in cast of a column against a constant.
-	if (!BoundComparisonExpression::IsComparison(predicate) ||
-	    predicate.GetExpressionType() == ExpressionType::COMPARE_DISTINCT_FROM ||
-	    predicate.GetExpressionType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+	// Replace one fallible cast. The entire guard must then be safe to evaluate before the join.
+	auto guard = predicate.Copy();
+	unique_ptr<Expression> input_valid;
+	unique_ptr<Expression> safe_cast;
+	ExpressionIterator::EnumerateExpression(guard, [&](unique_ptr<Expression> &node) {
+		if (safe_cast || !RuntimeFilterCastUtil::IsBuiltinCast(*node)) {
+			return;
+		}
+		auto &cast = node->Cast<BoundFunctionExpression>();
+		auto &input = BoundCastExpression::Child(cast);
+		const auto &source = input.GetReturnType();
+		const auto &target = cast.GetReturnType();
+		if (source.id() != LogicalTypeId::VARCHAR || (!target.IsNumeric() && target.id() != LogicalTypeId::DATE) ||
+		    BoundCastExpression::IsTryCast(cast) ||
+		    CastFunctionSet::Get(context).CanOverrideDefaultCast(source, target) ||
+		    BoundCastExpression::CastCanThrow(source, target, true)) {
+			return;
+		}
+		input_valid = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN,
+		                                                 input.Copy());
+		node = BoundCastExpression::Create(input.Copy(), target, BoundCastExpression::GetBoundCast(cast).Copy(), true);
+		safe_cast = node->Copy();
+	});
+	if (!safe_cast || guard->CanThrow()) {
 		return nullptr;
 	}
-	auto &comparison = predicate.Cast<BoundFunctionExpression>();
-	auto &left = BoundComparisonExpression::Left(comparison);
-	auto &right = BoundComparisonExpression::Right(comparison);
-	if (!BoundCastExpression::IsCast(left) || right.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
-	    right.Cast<BoundConstantExpression>().GetValue().IsNull()) {
-		return nullptr;
+	// For a strict comparison to a non-NULL constant we can avoid a second conversion.
+	if (BoundComparisonExpression::IsComparison(*guard) &&
+	    guard->GetExpressionType() != ExpressionType::COMPARE_DISTINCT_FROM &&
+	    guard->GetExpressionType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+		auto &comparison = guard->Cast<BoundFunctionExpression>();
+		auto &right = BoundComparisonExpression::Right(comparison);
+		if (BoundComparisonExpression::Left(comparison).Equals(*safe_cast) &&
+		    right.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+		    !right.Cast<BoundConstantExpression>().GetValue().IsNull()) {
+			return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BOOLEAN,
+			                                          std::move(guard), std::move(input_valid));
+		}
 	}
-	auto &cast = left.Cast<BoundFunctionExpression>();
-	auto &column = BoundCastExpression::Child(cast);
-	if (column.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-	    column.GetReturnType().id() != LogicalTypeId::VARCHAR || !cast.GetReturnType().IsIntegral() ||
-	    !RuntimeFilterCastUtil::IsBuiltinCast(cast) ||
-	    CastFunctionSet::Get(context).CanOverrideDefaultCast(column.GetReturnType(), cast.GetReturnType()) ||
-	    BoundCastExpression::CastCanThrow(column.GetReturnType(), cast.GetReturnType(), true)) {
-		return nullptr;
-	}
-	auto safe_cast = BoundCastExpression::Create(column.Copy(), cast.GetReturnType(),
-	                                             BoundCastExpression::GetBoundCast(cast).Copy(), true);
-	auto guard = BoundComparisonExpression::Create(predicate.GetExpressionType(), std::move(safe_cast), right.Copy());
-	// Reject a NULL input but keep a failed conversion for the original predicate on matching rows.
-	auto valid =
-	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN, column.Copy());
-	return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BOOLEAN, std::move(guard),
-	                                          std::move(valid));
+	// Keep conversion failures for the original predicate to raise on matching rows.
+	auto cast_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
+	                                                    std::move(safe_cast));
+	auto failed = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(input_valid),
+	                                                    std::move(cast_null));
+	return make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(guard), std::move(failed));
 }
 
 // A pruning callback can rule out a scan without running its fallible row function.

@@ -67,6 +67,11 @@ SELECT count(*) FROM divisors d, factors f WHERE 14 // d.x::BIGINT = f.k AND d.x
 ----
 1
 
+query I
+SELECT count(*) FROM divisors d JOIN factors f ON 14 // d.x::BIGINT = f.k WHERE trim(d.x)::DOUBLE > 0;
+----
+1
+
 # Both keys are computed and the guard is on the second input.
 query II
 EXPLAIN SELECT count(*) FROM factors f, divisors d
