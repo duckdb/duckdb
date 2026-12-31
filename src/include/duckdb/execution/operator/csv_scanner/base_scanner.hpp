@@ -93,6 +93,24 @@ public:
 		return states.states[1] == state;
 	}
 
+	//! States a separator byte can leave behind without ending a new value
+	static bool IsSeparatorState(const CSVState state) {
+		return state == CSVState::DELIMITER || state == CSVState::RECORD_SEPARATOR ||
+		       state == CSVState::CARRIAGE_RETURN || state == CSVState::NOT_SET;
+	}
+
+	//! Whether a separator in `state` ends no field under whitespace_delimiter: leading, repeated and trailing
+	//! runs of spaces and tabs are a single separator and never create empty fields
+	bool SeparatorEndsNoValue(const CSVState state) const {
+		return state_machine.state_machine_options.whitespace_delimiter.GetValue() && IsSeparatorState(state);
+	}
+
+	//! The state deciding whether the last field of a row is still open: the state before a record separator
+	//! when a newline was read, otherwise the current state at the end of a buffer or file
+	CSVState RowEndState() const {
+		return states.IsCurrentNewRow() ? states.states[0] : states.states[1];
+	}
+
 	//! Results that materialize values override these, so the block scan skips the values nobody asked for
 	template <class T>
 	static inline bool CanSkipValue(const T &result) {
@@ -131,6 +149,9 @@ public:
 
 	CSVStateMachine &state_machine;
 	bool cur_line_starts_as_comment = false;
+	//! The comment starts right after a field separator, so that separator ends the previous field and no empty
+	//! field lies between it and the comment
+	bool comment_follows_separator = false;
 
 	void Print() const {
 		state_machine.Print();
@@ -264,17 +285,12 @@ protected:
 		}
 	}
 
-	static bool IsSeparatorState(const CSVState state) {
-		return state == CSVState::DELIMITER || state == CSVState::RECORD_SEPARATOR ||
-		       state == CSVState::CARRIAGE_RETURN || state == CSVState::NOT_SET;
-	}
-
 	//! The state after the data bytes [from, to) given the state `before` them, as the eligible tables have it
 	CSVState StateAfterData(const CSVState before, const idx_t from, const idx_t to) const {
 		if (from == to) {
 			return before;
 		}
-		if (to - from == 1 && buffer_handle_ptr[from] == ' ' && IsSeparatorState(before)) {
+		if (to - from == 1 && buffer_handle_ptr[from] == ' ' && ScannerResult::IsSeparatorState(before)) {
 			return CSVState::EMPTY_SPACE;
 		}
 		return CSVState::STANDARD;
@@ -465,7 +481,7 @@ protected:
 		// whether every block that holds a byte of the current value is ASCII, tracked only when a value can skip
 		// its UTF-8 check, a value that began before the block scan is validated as every other value of the byte loop
 		const bool track_ascii = TRACK_ASCII;
-		bool value_ascii = track_ascii && IsSeparatorState(states.states[1]);
+		bool value_ascii = track_ascii && ScannerResult::IsSeparatorState(states.states[1]);
 		bool block_ascii = false;
 		uint64_t candidates;
 		idx_t block_end;

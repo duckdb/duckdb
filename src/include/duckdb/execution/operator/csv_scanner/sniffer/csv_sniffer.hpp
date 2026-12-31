@@ -45,7 +45,7 @@ struct CandidateStats {
 //! All the options that will be used to sniff the dialect of the CSV file
 struct DialectCandidates {
 	//! The constructor populates all of our the options that will be used in our sniffer search space
-	explicit DialectCandidates(const CSVStateMachineOptions &options, bool force_whitespace = false);
+	explicit DialectCandidates(const CSVStateMachineOptions &options);
 
 	//! Static functions to get defaults of the search space
 	static vector<string> GetDefaultDelimiter();

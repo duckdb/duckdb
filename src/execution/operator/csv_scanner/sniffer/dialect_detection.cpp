@@ -73,13 +73,13 @@ string DialectCandidates::Print() {
 	return search_space.str();
 }
 
-DialectCandidates::DialectCandidates(const CSVStateMachineOptions &options, bool force_whitespace) {
+DialectCandidates::DialectCandidates(const CSVStateMachineOptions &options) {
 	// assert that quotes escapes and rules have equal size
 	const auto default_delimiter = GetDefaultDelimiter();
 	const auto default_comment = GetDefaultComment();
 	const auto default_quote_escape = GetDefaultQuoteEscapeCombination();
 
-	if (force_whitespace || options.whitespace_delimiter.GetValue()) {
+	if (options.whitespace_delimiter.GetValue()) {
 		// whitespace delimiter: runs of spaces and tabs separate fields
 		delim_candidates = {" "};
 		whitespace_candidate = true;
@@ -643,51 +643,6 @@ void CSVSniffer::DetectDialect() {
 	}
 	// Step 3: Loop over candidates and find if they can still produce good results for the remaining chunks
 	RefineCandidates();
-
-	// Fall back to whitespace when no other delimiter splits the header into more than one column
-	const auto &sm_options = options.dialect_options.state_machine_options;
-	if (!sm_options.delimiter.IsSetByUser() && !sm_options.whitespace_delimiter.IsSetByUser() &&
-	    (candidates.empty() || max_columns_found < 2)) {
-		// AnalyzeDialectCandidate updates sniffer-wide counters, so keep the normal pass intact if whitespace is
-		// rejected
-		const auto saved_max_columns_found = max_columns_found;
-		const auto saved_max_columns_found_error = max_columns_found_error;
-		const auto saved_lines_sniffed = lines_sniffed;
-		const auto saved_all_fail_max_line_size = all_fail_max_line_size;
-		const auto saved_line_error = line_error;
-		DialectCandidates whitespace_candidates(sm_options, true);
-		vector<unique_ptr<ColumnCountScanner>> whitespace_scanners;
-		GenerateStateMachineSearchSpace(whitespace_scanners, whitespace_candidates);
-		CandidateStats whitespace_stats;
-		vector<unique_ptr<ColumnCountScanner>> whitespace_matches;
-		for (auto &scanner : whitespace_scanners) {
-			AnalyzeDialectCandidate(std::move(scanner), whitespace_stats, whitespace_matches);
-		}
-		bool use_whitespace = false;
-		if (!whitespace_matches.empty() && whitespace_stats.best_consistent_rows > 1) {
-			auto &whitespace_result = whitespace_matches.front()->GetResult();
-			for (idx_t row = 0; row < whitespace_result.result_position; row++) {
-				if (whitespace_result.column_counts[row].is_comment) {
-					continue;
-				}
-				use_whitespace = whitespace_result.column_counts[row].number_of_columns > 1;
-				break;
-			}
-		}
-		if (use_whitespace) {
-			candidates = std::move(whitespace_matches);
-			RefineCandidates();
-			if (!candidates.empty()) {
-				max_columns_found = candidates.front()->GetStateMachine().dialect_options.num_cols;
-			}
-		} else {
-			max_columns_found = saved_max_columns_found;
-			max_columns_found_error = saved_max_columns_found_error;
-			lines_sniffed = saved_lines_sniffed;
-			all_fail_max_line_size = saved_all_fail_max_line_size;
-			line_error = saved_line_error;
-		}
-	}
 
 	// if no dialect candidate was found, we throw an exception
 	if (candidates.empty()) {

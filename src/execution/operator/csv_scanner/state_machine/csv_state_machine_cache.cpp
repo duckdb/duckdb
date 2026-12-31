@@ -227,9 +227,6 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 		} else {
 			transition_array[delimiter_first_byte][state] = CSVState::DELIMITER;
 		}
-		if (whitespace_delimiter) {
-			transition_array[static_cast<uint8_t>('\t')][state] = CSVState::DELIMITER;
-		}
 		if (pair_cr) {
 			transition_array[static_cast<uint8_t>('\r')][state] = CSVState::CARRIAGE_RETURN;
 		} else if (accepts_r) {

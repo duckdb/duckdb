@@ -1,69 +1,311 @@
 # name: test/sql/copy/csv/whitespace_delimiter.test
-# description: Test whitespace_delimiter CSV reader option and sniffer fallback
+# description: Test the whitespace_delimiter CSV reader option
 # group: [csv]
 
 # A space separated file with runs of spaces: consecutive spaces never make empty columns
 query TIT
-SELECT * FROM read_csv('data/csv/whitespace_space.txt', whitespace_delimiter = true) ORDER BY name;
+SELECT * FROM read_csv('{DATA_DIR}/csv/whitespace_space.txt', whitespace_delimiter = true) ORDER BY name;
 ----
 alice	2021	3.5
 bob	2022	4.25
 
-# The sniffer falls back to whitespace when no normal delimiter splits the header
-query TIT
-SELECT * FROM read_csv('data/csv/whitespace_space.txt') ORDER BY name;
-----
-alice	2021	3.5
-bob	2022	4.25
-
-# The fallback does not run when the user set the flag to false
+# Without the option the same file stays a single column: whitespace is never auto-detected
 query I
-SELECT count(*) FROM (DESCRIBE SELECT * FROM read_csv('data/csv/whitespace_space.txt', whitespace_delimiter = false));
+SELECT count(*) FROM (DESCRIBE SELECT * FROM read_csv('{DATA_DIR}/csv/whitespace_space.txt'));
+----
+1
+
+query I
+SELECT count(*) FROM read_csv('{DATA_DIR}/csv/whitespace_space.txt', header = true);
+----
+2
+
+query I
+SELECT count(*) FROM read_csv('{DATA_DIR}/csv/whitespace_space.txt', header = false);
+----
+3
+
+# The flag set to false also keeps the file in one column
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM read_csv('{DATA_DIR}/csv/whitespace_space.txt', whitespace_delimiter = false));
 ----
 1
 
 # A tab separated file works with the whitespace flag
 query TIT
-SELECT * FROM read_csv('data/csv/whitespace_tab.txt', whitespace_delimiter = true) ORDER BY name;
+SELECT * FROM read_csv('{DATA_DIR}/csv/whitespace_tab.txt', whitespace_delimiter = true) ORDER BY name;
 ----
 alice	2021	3.5
 bob	2022	4.25
 
 # Mixed spaces and tabs count as one separator per run
 query TIT
-SELECT * FROM read_csv('data/csv/whitespace_mixed.txt', whitespace_delimiter = true) ORDER BY name;
+SELECT * FROM read_csv('{DATA_DIR}/csv/whitespace_mixed.txt', whitespace_delimiter = true) ORDER BY name;
 ----
 alice	2021	3.5
 bob	2022	4.25
 
 # A quoted field keeps the spaces inside it, including a run of spaces
 query TIT
-SELECT * FROM read_csv('data/csv/whitespace_quoted.txt', whitespace_delimiter = true) ORDER BY id;
+SELECT * FROM read_csv('{DATA_DIR}/csv/whitespace_quoted.txt', whitespace_delimiter = true) ORDER BY id;
 ----
 1	hello world	10
 2	two  spaces	20
 
 # A NOAA-like file with comment lines and a whitespace delimiter
 query IIT
-SELECT column0, column1, column2 FROM read_csv('data/csv/whitespace_noaa.txt', whitespace_delimiter = true) ORDER BY column0, column1;
+SELECT column0, column1, column2 FROM read_csv('{DATA_DIR}/csv/whitespace_noaa.txt', whitespace_delimiter = true) ORDER BY column0, column1;
 ----
 1958	1	313.43
 1958	2	314.71
 1959	1	315.62
 
-# The sniffer picks whitespace for the NOAA-like file without the flag
-query IIT
-SELECT column0, column1, column2 FROM read_csv('data/csv/whitespace_noaa.txt') ORDER BY column0, column1;
-----
-1958	1	313.43
-1958	2	314.71
-1959	1	315.62
-
-# The sniffer prompt carries the whitespace flag
+# Without the option the NOAA-like file stays a single column as well
 query I
-SELECT IF(Prompt LIKE '%whitespace_delimiter=true%', 1, 0) FROM sniff_csv('data/csv/whitespace_space.txt');
+SELECT count(*) FROM (DESCRIBE SELECT * FROM read_csv('{DATA_DIR}/csv/whitespace_noaa.txt'));
 ----
 1
+
+# A one-column file of full names is not split at spaces without the option
+statement ok
+COPY (SELECT unnest(['John Smith', 'Jane Doe']) AS "full name") TO '{TEST_DIR}/names.csv';
+
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/names.csv'));
+----
+1
+
+query T
+SELECT * FROM read_csv('{TEST_DIR}/names.csv', header = true) ORDER BY 1;
+----
+Jane Doe
+John Smith
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/names.csv', header = false);
+----
+3
+
+# A headerless one-column file with spaces keeps all of its rows without the option
+statement ok
+COPY (SELECT unnest(['Alice Smith', 'Bob van Jones', 'Carol van Brown'])) TO '{TEST_DIR}/people.csv' (HEADER false);
+
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/people.csv', header = false));
+----
+1
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/people.csv', header = false);
+----
+3
+
+# A one-column file with a two-word header and numeric rows keeps every row when errors are ignored
+statement ok
+COPY (SELECT range AS "order id" FROM range(1000)) TO '{TEST_DIR}/ids.csv';
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/ids.csv', ignore_errors = true);
+----
+1000
+
+# whitespace_delimiter=true cannot be combined with a different explicit delimiter
+statement error
+SELECT * FROM read_csv('{DATA_DIR}/csv/whitespace_space.txt', whitespace_delimiter = true, delim = ',');
+----
+whitespace_delimiter = true cannot be combined with a different delimiter
+
+# An explicit space delimiter is accepted together with the option
+query I
+SELECT count(*) FROM read_csv('{DATA_DIR}/csv/whitespace_space.txt', whitespace_delimiter = true, delim = ' ');
+----
+2
+
+# A file without a final newline keeps a one-character final value
+statement ok
+COPY (SELECT encode(E'1 2\n3 4')) TO '{TEST_DIR}/last_no_newline.txt' (FORMAT blob);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/last_no_newline.txt', whitespace_delimiter = true, header = false);
+----
+1	2
+3	4
+
+# null_padding does not add a row for the missing newline either
+query II
+SELECT * FROM read_csv('{TEST_DIR}/last_no_newline.txt', whitespace_delimiter = true, header = false, null_padding = true);
+----
+1	2
+3	4
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/last_no_newline.txt', whitespace_delimiter = true, header = false, ignore_errors = true);
+----
+2
+
+# Trailing spaces do not create an extra column or make the sniffer disagree with the reader
+statement ok
+COPY (SELECT encode(E'1 2 \n3 4 \n')) TO '{TEST_DIR}/trailing_spaces.txt' (FORMAT blob);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/trailing_spaces.txt', whitespace_delimiter = true, header = false);
+----
+1	2
+3	4
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/trailing_spaces.txt', whitespace_delimiter = true, header = false, ignore_errors = true);
+----
+2
+
+# The last line can end in a space and lack a newline without losing the earlier rows
+statement ok
+COPY (SELECT encode(repeat(E'1 2\n', 1000) || '3 4 ')) TO '{TEST_DIR}/end_space_no_newline.txt' (FORMAT blob);
+
+query III
+SELECT count(*), sum(column0), sum(column1) FROM read_csv('{TEST_DIR}/end_space_no_newline.txt', whitespace_delimiter = true, header = false);
+----
+1001	1003	2004
+
+# A line containing only spaces or tabs counts as an empty line, not a short row
+statement ok
+COPY (SELECT encode(E'1 2\n  \n\t\n3 4\n')) TO '{TEST_DIR}/space_only_lines.txt' (FORMAT blob);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/space_only_lines.txt', whitespace_delimiter = true, header = false);
+----
+1	2
+3	4
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/space_only_lines.txt', whitespace_delimiter = true, header = false, null_padding = true);
+----
+1	2
+3	4
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/space_only_lines.txt', whitespace_delimiter = true, header = false, ignore_errors = true);
+----
+2
+
+# Leading and trailing spaces around fields are ignored
+statement ok
+COPY (SELECT encode(E'  alpha beta  \n gamma  delta \n')) TO '{TEST_DIR}/leading_trailing_spaces.txt' (FORMAT blob);
+
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/leading_trailing_spaces.txt', whitespace_delimiter = true, header = false);
+----
+alpha	beta
+gamma	delta
+
+# A comment behind a value does not create an extra column
+statement ok
+COPY (SELECT encode(E'1 2 # note\n3 4\n')) TO '{TEST_DIR}/comment_after_value.txt' (FORMAT blob);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_after_value.txt', whitespace_delimiter = true, header = false, comment = '#');
+----
+1	2
+3	4
+
+# An indented comment is a comment line, not a data row
+statement ok
+COPY (SELECT encode(E'1 2 # note\n  # indented comment\n3 4\n')) TO '{TEST_DIR}/indented_comment.txt' (FORMAT blob);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/indented_comment.txt', whitespace_delimiter = true, header = false, comment = '#');
+----
+1	2
+3	4
+
+# The edge cases read identically with a small buffer as well
+query II
+SELECT * FROM read_csv('{TEST_DIR}/trailing_spaces.txt', whitespace_delimiter = true, header = false, buffer_size = 32, parallel = false);
+----
+1	2
+3	4
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_after_value.txt', whitespace_delimiter = true, header = false, comment = '#', buffer_size = 32, parallel = false);
+----
+1	2
+3	4
+
+# A wide run of spaces in every row crosses small buffer boundaries: no empty columns are created
+statement ok
+COPY (SELECT '  a' || repeat(' ', 40) || 'b  ' AS x FROM range(200) t(i)) TO '{TEST_DIR}/boundary_runs.csv' (HEADER false);
+
+loop buffer_size 52 129
+
+query IIIII
+SELECT count(*), count(c0), count(c1), count(DISTINCT c0), count(DISTINCT c1)
+FROM read_csv('{TEST_DIR}/boundary_runs.csv', whitespace_delimiter = true, header = false, auto_detect = false,
+              columns = {'c0': 'VARCHAR', 'c1': 'VARCHAR'}, buffer_size = {buffer_size}, parallel = false);
+----
+200	200	200	1	1
+
+endloop
+
+# A column-free count(*) takes the value-skipping path across the same boundary
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/boundary_runs.csv', whitespace_delimiter = true, header = false, auto_detect = false,
+                              columns = {'c0': 'VARCHAR', 'c1': 'VARCHAR'}, buffer_size = 64, parallel = false);
+----
+200
+
+# The same file is sniffed correctly with a small buffer
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/boundary_runs.csv', whitespace_delimiter = true, header = false, buffer_size = 64, parallel = false);
+----
+200
+
+# A run of spaces crossing the default 32 MB buffer boundary creates no empty column
+statement ok
+COPY (SELECT rpad(i::VARCHAR, 17, ' ') || i FROM range(1000000, 2500000) t(i)) TO '{TEST_DIR}/default_buffer_runs.txt' (HEADER false);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/default_buffer_runs.txt', whitespace_delimiter = true, header = false);
+----
+1500000
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/default_buffer_runs.txt', whitespace_delimiter = true, header = false, ignore_errors = true);
+----
+1500000
+
+# COPY ... FROM accepts the whitespace_delimiter option
+statement ok
+CREATE TABLE whitespace_copy(a VARCHAR, b BIGINT, c DOUBLE);
+
+statement ok
+COPY whitespace_copy FROM '{DATA_DIR}/csv/whitespace_space.txt' (FORMAT csv, HEADER true, WHITESPACE_DELIMITER true);
+
+query TIT
+SELECT a, b, c FROM whitespace_copy ORDER BY a;
+----
+alice	2021	3.5
+bob	2022	4.25
+
+# Without the option the sniffer does not emit a whitespace_delimiter argument
+query I
+SELECT strpos(Prompt, 'whitespace_delimiter') FROM sniff_csv('{DATA_DIR}/csv/whitespace_space.txt');
+----
+0
+
+# With the option set by the user the prompt carries it exactly once and the returned query runs
+statement ok
+SET VARIABLE whitespace_prompt = (SELECT Prompt FROM sniff_csv('{DATA_DIR}/csv/whitespace_space.txt', whitespace_delimiter = true));
+
+query I
+SELECT (length(getvariable('whitespace_prompt')) - length(replace(getvariable('whitespace_prompt'), 'whitespace_delimiter', ''))) / length('whitespace_delimiter');
+----
+1
+
+query TIT
+SELECT * FROM query(getvariable('whitespace_prompt')) ORDER BY name;
+----
+alice	2021	3.5
+bob	2022	4.25
 
 # Existing comma separated reading is unchanged
 statement ok
