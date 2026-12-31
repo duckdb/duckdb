@@ -86,6 +86,17 @@ bool Interval::FromCString(const char *str, idx_t len, interval_t &result, strin
 		return false;
 	}
 
+	// a trailing word "ago" negates the interval, so flip each number's sign as it is read
+	auto is_space = [](char c) {
+		return c == ' ' || c == '\t' || c == '\n';
+	};
+	idx_t ago_end = len;
+	while (ago_end > 0 && is_space(str[ago_end - 1])) {
+		ago_end--;
+	}
+	const bool ago = ago_end >= 3 && StringUtil::CIEquals(string(str + ago_end - 3, 3), "ago") &&
+	                 (ago_end == 3 || is_space(str[ago_end - 4]));
+
 	switch (str[pos]) {
 	case '@':
 		pos++;
@@ -113,9 +124,9 @@ standard_interval:
 			negative = true;
 			pos++;
 			goto interval_parse_number;
-		} else if (c == 'a' || c == 'A') {
-			// parse the word "ago" as the final specifier
-			goto interval_parse_ago;
+		} else if (ago && pos == ago_end - 3) {
+			// "ago" is only allowed as the last word
+			goto end_of_string;
 		} else {
 			// unrecognized character, expected a number or end of string
 			return false;
@@ -140,11 +151,18 @@ interval_parse_number:
 		if (pos == start_pos) {
 			return false;
 		}
+		// "ago" negates the number, so "-5 days ago" is 5 days
+		const bool flip_sign = negative != ago;
+		// read the digits unsigned, so that the minimum (-2^63) fits once the sign is applied
 		string_t nr_string(str + start_pos, UnsafeNumericCast<uint32_t>(pos - start_pos));
-		if (!TryCast::Operation<string_t, int64_t>(nr_string, number)) {
+		uint64_t magnitude;
+		const auto max_magnitude = static_cast<uint64_t>(NumericLimits<int64_t>::Maximum()) + (flip_sign ? 1 : 0);
+		if (!TryCast::Operation<string_t, uint64_t>(nr_string, magnitude) || magnitude > max_magnitude) {
 			AssignInvalidInputErrorOrThrow(CastExceptionText<string_t, int64_t>(nr_string), error_message);
 			return false;
 		}
+		number =
+		    flip_sign && magnitude > 0 ? -static_cast<int64_t>(magnitude - 1) - 1 : static_cast<int64_t>(magnitude);
 		fraction = 0;
 		if (pos < len && str[pos] == '.') {
 			idx_t frac_start = 0;
@@ -158,8 +176,7 @@ interval_parse_number:
 				fraction = Cast::Operation<string_t, double>(frac_string);
 			}
 		}
-		if (negative) {
-			number = -number;
+		if (flip_sign) {
 			fraction = -fraction;
 		}
 		goto interval_parse_identifier;
@@ -168,8 +185,17 @@ interval_parse_time : {
 	// parse the remainder of the time as a Time type
 	dtime_t time;
 	idx_t pos;
-	if (!Time::TryConvertInterval(str + start_pos, len - start_pos, pos, time, false, nullptr, negative)) {
+	const bool flip_sign = negative != ago;
+	if (!Time::TryConvertInterval(str + start_pos, len - start_pos, pos, time, false, nullptr, flip_sign)) {
 		return false;
+	}
+	if (ago) {
+		// only "ago" may follow the time
+		for (pos += start_pos; pos < ago_end - 3; pos++) {
+			if (!is_space(str[pos])) {
+				return false;
+			}
+		}
 	}
 	if (!IntervalTryAddition<int64_t>(result.micros, time.value, 1, error_message)) {
 		return false;
@@ -328,41 +354,6 @@ interval_parse_identifier:
 	}
 	found_any = true;
 	goto standard_interval;
-interval_parse_ago:
-	D_ASSERT(str[pos] == 'a' || str[pos] == 'A');
-	// parse the "ago" string at the end of the interval
-	if (len - pos < 3) {
-		return false;
-	}
-	pos++;
-	if (!(str[pos] == 'g' || str[pos] == 'G')) {
-		return false;
-	}
-	pos++;
-	if (!(str[pos] == 'o' || str[pos] == 'O')) {
-		return false;
-	}
-	pos++;
-	// parse any trailing whitespace
-	for (; pos < len; pos++) {
-		char c = str[pos];
-		if (c == ' ' || c == '\t' || c == '\n') {
-			continue;
-		} else {
-			return false;
-		}
-	}
-	// invert all the values
-	if (result.months == NumericLimits<int32_t>::Minimum() || result.days == NumericLimits<int32_t>::Minimum() ||
-	    result.micros == NumericLimits<int64_t>::Minimum()) {
-		AssignOutOfRangeErrorOrThrow("AGO interval value is out of range", error_message);
-		return false;
-	}
-
-	result.months = -result.months;
-	result.days = -result.days;
-	result.micros = -result.micros;
-	goto end_of_string;
 end_of_string:
 	if (!found_any) {
 		// end of string and no identifiers were found: cannot convert empty interval

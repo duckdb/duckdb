@@ -1,0 +1,84 @@
+# name: test/sql/types/interval/interval_ago_minimum.test
+# description: AGO intervals whose negation fits, down to the minimum of each part
+# group: [interval]
+
+query I
+SELECT INTERVAL '@ 178956970 years 8 mons 2147483648 days 2562047788 hours ago'
+----
+-178956970 years -8 months -2147483648 days -2562047788:00:00
+
+query IIII
+SELECT INTERVAL '2147483648 months ago', INTERVAL '2147483648 days ago',
+       INTERVAL '9223372036854775807 microseconds 1 microsecond ago',
+       INTERVAL '2147483648 months ago' = INTERVAL '-2147483648 months'
+----
+-178956970 years -8 months	-2147483648 days	-2562047788:00:54.775808	true
+
+query III
+SELECT INTERVAL '  2147483648   DAYS   Ago  ', INTERVAL '-1 day 2147483648 days ago', INTERVAL '1 day 01:00:00 ago'
+----
+-2147483648 days	-2147483647 days	-1 day -01:00:00
+
+query III
+SELECT INTERVAL '2562047788 hours 54.775808 seconds ago', INTERVAL '2562047788:00:54.775808 ago', INTERVAL '-01:00:00 ago'
+----
+-2562047788:00:54.775808	-2562047788:00:54.775808	01:00:00
+
+query II
+SELECT INTERVAL '9223372036854775808 microseconds ago', INTERVAL '-9223372036854775808 microseconds'
+----
+-2562047788:00:54.775808	-2562047788:00:54.775808
+
+query III
+SELECT INTERVAL '1.5 days ago', INTERVAL '-1.5 hours ago', INTERVAL '-1 day -02:30:00 ago'
+----
+-1 day -12:00:00	01:30:00	1 day 02:30:00
+
+# "ago" only counts as a separate word
+query III
+SELECT INTERVAL '08:30:00 America/Chicago', INTERVAL '1 day 08:30:00 America/Chicago', INTERVAL '08:30:00 1ago'
+----
+08:30:00	1 day 08:30:00	08:30:00
+
+statement error
+SELECT INTERVAL '1 day agox'
+----
+Could not convert
+
+# one past the minimum
+statement error
+SELECT INTERVAL '2147483649 days ago'
+----
+out of range
+
+statement error
+SELECT INTERVAL '178956970 years 9 months ago'
+----
+out of range
+
+statement error
+SELECT INTERVAL '9223372036854775807 microseconds 2 microseconds ago'
+----
+out of range
+
+statement error
+SELECT INTERVAL '9223372036854775809 microseconds ago'
+----
+Could not convert string '9223372036854775809' to INT64
+
+statement error
+SELECT INTERVAL '1 day 2147483648 days ago'
+----
+out of range
+
+# the positive value still does not fit without AGO
+statement error
+SELECT INTERVAL '2147483648 days'
+----
+out of range
+
+query III
+SELECT TRY_CAST('2147483648 days ago' AS INTERVAL), TRY_CAST('2147483649 days ago' AS INTERVAL),
+       TRY_CAST('-2147483648 days ago' AS INTERVAL)
+----
+-2147483648 days	NULL	NULL
