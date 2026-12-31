@@ -30,18 +30,31 @@ PartitionedColumnData::~PartitionedColumnData() {
 
 void PartitionedColumnData::InitializeAppendState(PartitionedColumnDataAppendState &state) const {
 	state.partition_sel.Initialize();
-	state.slice_chunk.Initialize(BufferAllocator::Get(context), types);
 	InitializeAppendStateInternal(state);
+}
+
+void PartitionedColumnData::FlushPartitionBuffer(PartitionedColumnDataAppendState &state, idx_t partition_index) {
+	if (partition_index >= state.partition_buffers.size() || !state.partition_buffers[partition_index]) {
+		return;
+	}
+	auto &buffer = *state.partition_buffers[partition_index];
+	if (buffer.size() == 0) {
+		return;
+	}
+	buffered_rows -= buffer.size();
+	partitions[partition_index]->Append(*state.partition_append_states[partition_index], buffer);
+	buffer.Reset();
+}
+
+void PartitionedColumnData::FlushAppendState(PartitionedColumnDataAppendState &state) {
+	for (idx_t i = 0; i < state.partition_buffers.size(); i++) {
+		FlushPartitionBuffer(state, i);
+	}
+	D_ASSERT(buffered_rows == 0);
 }
 
 bool PartitionedColumnData::UseFixedSizeMap() const {
 	return MaxPartitionIndex() < PartitionedTupleDataAppendState::MAP_THRESHOLD;
-}
-
-unique_ptr<DataChunk> PartitionedColumnData::CreatePartitionBuffer() const {
-	auto result = make_uniq<DataChunk>();
-	result->Initialize(BufferAllocator::Get(context), types, BufferSize());
-	return result;
 }
 
 void PartitionedColumnData::Append(PartitionedColumnDataAppendState &state, DataChunk &input) {
@@ -54,6 +67,8 @@ void PartitionedColumnData::Append(PartitionedColumnDataAppendState &state, Data
 	// Early out: check if everything belongs to a single partition
 	const auto partition_index = state.GetPartitionIndexIfSinglePartition(UseFixedSizeMap());
 	if (partition_index.IsValid()) {
+		// the rows its buffer holds came first
+		FlushPartitionBuffer(state, partition_index.GetIndex());
 		auto &partition = *partitions[partition_index.GetIndex()];
 		auto &partition_append_state = *state.partition_append_states[partition_index.GetIndex()];
 		partition.Append(partition_append_state, input);
@@ -145,59 +160,46 @@ void PartitionedColumnData::AppendInternal(PartitionedColumnDataAppendState &sta
 	using GETTER = TemplatedMapGetter<list_entry_t, fixed>;
 	const auto &partition_entries = state.GetMap<fixed>();
 
-	// Loop through the partitions to append the new data to the partition buffers, and flush the buffers if necessary
-	SelectionVector partition_sel;
+	// buffer a partition's few rows, and any rows that fit while its buffer holds some
+	const idx_t half_buffer = BufferSize() / 2;
+	const idx_t small_rows = MinValue<idx_t>(SMALL_APPEND_ROWS, half_buffer);
+	auto &targets = state.partition_targets;
+	targets.clear();
+	SelectionVector stretch;
 	for (auto it = partition_entries.begin(); it != partition_entries.end(); ++it) {
-		const auto &partition_index = GETTER::GetKey(it);
-
-		// Partition, buffer, and append state for this partition index
-		auto &partition = *partitions[partition_index];
-		auto &partition_buffer = *state.partition_buffers[partition_index];
-		auto &partition_append_state = *state.partition_append_states[partition_index];
-
-		// Length and offset into the selection vector for this chunk, for this partition
-		const auto &partition_entry = GETTER::GetValue(it);
-		const auto &partition_length = partition_entry.length;
-		const auto partition_offset = partition_entry.offset - partition_length;
-
-		// Create a selection vector for this partition using the offset into the single selection vector
-		partition_sel.Initialize(state.partition_sel.data() + partition_offset,
-		                         state.partition_sel.Capacity() - partition_offset);
-
-		if (partition_length >= HalfBufferSize()) {
-			// Slice the input chunk using the selection vector
-			state.slice_chunk.Reset();
-			state.slice_chunk.Slice(input, partition_sel, partition_length);
-
-			// Append it to the partition directly
-			partition.Append(partition_append_state, state.slice_chunk);
-		} else {
-			// Append the input chunk to the partition buffer using the selection vector
-			partition_buffer.Append(input, partition_sel, partition_length);
-
-			if (partition_buffer.size() >= HalfBufferSize()) {
-				// Next batch won't fit in the buffer, flush it to the partition
-				partition.Append(partition_append_state, partition_buffer);
-				partition_buffer.Reset();
-			}
+		const auto partition_index = GETTER::GetKey(it);
+		const auto &entry = GETTER::GetValue(it);
+		if (state.partition_buffers.size() <= partition_index) {
+			state.partition_buffers.resize(partition_index + 1);
 		}
-	}
-}
-
-void PartitionedColumnData::FlushAppendState(PartitionedColumnDataAppendState &state) {
-	for (idx_t i = 0; i < state.partition_buffers.size(); i++) {
-		if (!state.partition_buffers[i]) {
+		auto &buffer = state.partition_buffers[partition_index];
+		// BuildPartitionSel left the entry's offset at the end of its stretch
+		const idx_t start = entry.offset - entry.length;
+		const idx_t buffered = buffer ? buffer->size() : 0;
+		if (entry.length < small_rows || (buffered > 0 && buffered + entry.length <= BufferSize())) {
+			if (!buffer) {
+				buffer = make_uniq<DataChunk>();
+				buffer->Initialize(BufferAllocator::Get(context), types, BufferSize());
+			}
+			stretch.Initialize(state.partition_sel.data() + start, state.partition_sel.Capacity() - start);
+			buffer->Append(input, stretch, entry.length);
+			buffered_rows += entry.length;
+			if (buffer->size() >= half_buffer) {
+				FlushPartitionBuffer(state, partition_index);
+			}
 			continue;
 		}
-		auto &partition_buffer = *state.partition_buffers[i];
-		if (partition_buffer.size() > 0) {
-			partitions[i]->Append(partition_buffer);
-			partition_buffer.Reset();
-		}
+		FlushPartitionBuffer(state, partition_index);
+		targets.push_back(
+		    {*partitions[partition_index], *state.partition_append_states[partition_index], start, entry.offset});
 	}
+	ColumnDataCollection::AppendBatch(input, state.partition_sel, input.size(), targets);
 }
 
 void PartitionedColumnData::Combine(PartitionedColumnData &other) {
+	if (other.buffered_rows != 0) {
+		throw InternalException("PartitionedColumnData::Combine: rows are still buffered, call FlushAppendState first");
+	}
 	// Now combine the state's partitions into this
 	lock_guard<mutex> guard(lock);
 
