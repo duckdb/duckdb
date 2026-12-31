@@ -1,0 +1,39 @@
+# name: test/sql/attach/external_resource_rollback_teardown.test
+# description: Rolling back the attach of an external resource tears the resource down
+# group: [attach]
+
+statement ok
+CREATE SEQUENCE destroy_seq
+
+statement ok
+CREATE MACRO r_create(p) AS TABLE SELECT MAP {'id': '1'} AS handle
+
+statement ok
+CREATE MACRO r_status(h) AS TABLE
+  SELECT 'ready' AS state, MAP {'uri': ':memory:', 'attached_db_type': 'duckdb'} AS result
+
+statement ok
+CREATE MACRO r_destroy(h) AS TABLE SELECT nextval('destroy_seq') AS status
+
+statement ok
+CALL register_external_resource_type('memory_db', kind := 'catalog', create_function := 'r_create',
+    status_function := 'r_status', destroy_function := 'r_destroy')
+
+# every rollback has to run its own teardown, not only the first one
+loop i 1 4
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH TO NEW TEMPORARY EXTERNAL RESOURCE 'memory_db' AS r
+
+statement ok
+ROLLBACK
+
+query I
+SELECT currval('destroy_seq') = {i}
+----
+true
+
+endloop
