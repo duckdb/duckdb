@@ -34,7 +34,7 @@ SELECT i, invoke(lambda x: x * 2, i), invoke(lambda x, y: x || y::VARCHAR, s, i)
 3	6	NULL
 4	8	mnopqr4
 
-# the statistics of the captured string rewrite the body, which is serialized again after the optimizer
+# the statistics of the captured string rewrite the body, and the plan read back after the optimizer is the one that runs
 query II
 SELECT i, list_transform(l, lambda x: substring(s, x, 2)) FROM t ORDER BY i;
 ----

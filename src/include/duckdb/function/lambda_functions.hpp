@@ -173,7 +173,7 @@ public:
 	static unique_ptr<FunctionData> ListLambdaPrepareBind(vector<unique_ptr<Expression>> &arguments,
 	                                                      ClientContext &context, BoundScalarFunction &bound_function);
 
-	//! Returns the ListLambdaBindData containing the lambda expression
+	//! Returns the ListLambdaBindData, the lambda expression stays a child of the function
 	static unique_ptr<FunctionData> ListLambdaBind(ClientContext &, BoundScalarFunction &bound_function,
 	                                               vector<unique_ptr<Expression>> &arguments,
 	                                               const bool has_index = false);
