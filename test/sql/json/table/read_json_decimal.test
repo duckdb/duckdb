@@ -301,3 +301,28 @@ query I
 SELECT json FROM read_json_objects('{TEMP_DIR}/too_wide.json');
 ----
 {"d": 123456789012345678901.5}
+
+# a number in exponent form fits a DECIMAL column whose digits are all behind the decimal point
+statement ok
+COPY (SELECT * FROM (VALUES
+    ('{"id": 1, "c": 0.5, "c38": -5E-38}'),
+    ('{"id": 2, "c": 1e-09, "c38": 5e-38}'),
+    ('{"id": 3, "c": -5E-9, "c38": 0}'),
+    ('{"id": 4, "c": 12345.6789e-5, "c38": 1.5E-38}')) t(j))
+TO '{TEMP_DIR}/exponent_decimals.json' (FORMAT CSV, HEADER false, QUOTE '');
+
+query III
+SELECT id, c, c38 FROM read_json('{TEMP_DIR}/exponent_decimals.json', columns = {id: 'INTEGER', c: 'DECIMAL(9,9)', c38: 'DECIMAL(38,38)'}) ORDER BY id;
+----
+1	0.500000000	-0.00000000000000000000000000000000000005
+2	0.000000001	0.00000000000000000000000000000000000005
+3	-0.000000005	0.00000000000000000000000000000000000000
+4	0.123456789	0.00000000000000000000000000000000000002
+
+statement ok
+COPY (SELECT '{"c": 1e0}' AS j) TO '{TEMP_DIR}/exponent_too_wide.json' (FORMAT CSV, HEADER false, QUOTE '');
+
+statement error
+SELECT c FROM read_json('{TEMP_DIR}/exponent_too_wide.json', columns = {c: 'DECIMAL(9,9)'});
+----
+Failed to cast value to decimal: 1e0
