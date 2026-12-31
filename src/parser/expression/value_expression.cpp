@@ -392,8 +392,10 @@ unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 	}
 	case LogicalTypeId::BIT:
 		return LiteralOrCast(Literal::Bit(value.ToString()), value);
-	case LogicalTypeId::STRUCT:
-		return StructExpression(value);
+	case LogicalTypeId::STRUCT: {
+		auto result = StructExpression(value);
+		return type.HasAlias() ? CastTo(type, std::move(result)) : std::move(result);
+	}
 	case LogicalTypeId::VARIANT: {
 		Vector vector(value, count_t(1));
 		VariantIterator iterator(vector);
@@ -408,7 +410,8 @@ unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 		if (children.empty()) {
 			return CastTo(type, ListValueExpression({}));
 		}
-		return ListValueExpression(ChildExpressions(children));
+		auto result = ListValueExpression(ChildExpressions(children));
+		return type.HasAlias() ? CastTo(type, std::move(result)) : std::move(result);
 	}
 	case LogicalTypeId::ARRAY: {
 		auto &children = ArrayValue::GetChildren(value);

@@ -3,6 +3,7 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 
@@ -35,6 +36,35 @@ struct TestRemoteStorageExtension : StorageExtension {
 		};
 	}
 };
+
+// Registers a named type the way an extension does: binding its name yields the type with its alias.
+static void RegisterNamedType(Connection &con, const LogicalType &type) {
+	con.BeginTransaction();
+	CreateTypeInfo info(type.GetAlias(), type);
+	info.temporary = true;
+	info.internal = true;
+	Catalog::GetSystemCatalog(*con.context).CreateType(*con.context, info);
+	con.Commit();
+}
+
+static LogicalType BoxType() {
+	return LogicalType::STRUCT({{"min_x", LogicalType::DOUBLE},
+	                            {"min_y", LogicalType::DOUBLE},
+	                            {"max_x", LogicalType::DOUBLE},
+	                            {"max_y", LogicalType::DOUBLE}})
+	    .WithAlias("box");
+}
+
+// A cast registered for a named type that rejects every value, like the cast of an extension can.
+static bool RejectingCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	throw InvalidInputException("this type cannot be built from its physical type");
+}
+
+// A cast registered for a named type that succeeds but produces a different value.
+static bool ChangingCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	result.Reference(Value::INTEGER(0).WithType(result.GetType()), count_t(count));
+	return true;
+}
 
 } // namespace
 
@@ -119,4 +149,64 @@ TEST_CASE("WITH clause macros are not constant-folded away with a remote catalog
 	REQUIRE(CHECK_COLUMN(result, 1, {1}));
 
 	REQUIRE_NO_FAIL(con.Query("DROP TABLE s.scoped_macro_tbl"));
+}
+
+TEST_CASE("Constant-folded values keep their named type with a remote catalog attached", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_remote_test", make_shared_ptr<TestRemoteStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_remote_test)"));
+	RegisterNamedType(con, BoxType());
+
+	// the expression depends on a column, so only its constant children are folded
+	auto result = con.Query("SELECT typeof(CASE WHEN x > 0 THEN {'min_x': -180.0, 'min_y': -90.0, 'max_x': 180.0, "
+	                        "'max_y': 90.0}::box END) FROM (SELECT 1 AS x)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"box"}));
+}
+
+TEST_CASE("A value is not constant-folded when its named type cannot be rebuilt with a remote catalog attached",
+          "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_remote_test", make_shared_ptr<TestRemoteStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_remote_test)"));
+
+	// casting a list to a named list type with the same element type does not keep the name
+	RegisterNamedType(con, LogicalType::LIST(LogicalType::INTEGER).WithAlias("int_list"));
+	auto result = con.Query("SELECT typeof(CASE WHEN x > 0 THEN ['1', '2']::int_list END) FROM (SELECT 1 AS x)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"int_list"}));
+
+	// keeping the expression preserves the column name DuckDB generates without a remote catalog
+	result = con.Query("SELECT \"CAST(list_value('1', '2') AS int_list)\" FROM (SELECT ['1', '2']::int_list)");
+	REQUIRE_NO_FAIL(*result);
+
+	// the cast registered from the physical type to the named type fails
+	auto flag_type = LogicalType(LogicalType::BOOLEAN).WithAlias("flag");
+	RegisterNamedType(con, flag_type);
+	DBConfig::GetConfig(*con.context)
+	    .GetCastFunctions()
+	    .RegisterCastFunction(LogicalType::BOOLEAN, flag_type, BoundCastInfo(RejectingCast));
+	result = con.Query("SELECT typeof(v), v::VARCHAR FROM (SELECT CASE WHEN x > 0 THEN 'true'::flag END AS v FROM "
+	                   "(SELECT 1 AS x))");
+	REQUIRE(CHECK_COLUMN(result, 0, {"flag"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"true"}));
+
+	// the cast registered from the physical type to the named type changes the value
+	auto changed_type = LogicalType(LogicalType::INTEGER).WithAlias("changed_int");
+	RegisterNamedType(con, changed_type);
+	DBConfig::GetConfig(*con.context)
+	    .GetCastFunctions()
+	    .RegisterCastFunction(LogicalType::INTEGER, changed_type, BoundCastInfo(ChangingCast));
+	result = con.Query("SELECT v::VARCHAR FROM (SELECT '42'::changed_int AS v)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"42"}));
+
+	// the name now leads to a type of the user, and the cast to it does not bind
+	RegisterNamedType(con, LogicalType::STRUCT({{"x", LogicalType::INTEGER}}).WithAlias("coord"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TYPE coord AS STRUCT(unrelated INTEGER)"));
+	result = con.Query("SELECT typeof(v) FROM (SELECT {'x': 1}::\"system\".main.coord AS v)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"coord"}));
 }

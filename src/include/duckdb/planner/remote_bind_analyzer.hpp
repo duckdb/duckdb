@@ -153,7 +153,7 @@ private:
 	CatalogPushdownResult Rewrite(BaseTableRef &ref);
 
 	enum class ConstantFoldResult {
-		//! The expression is not a foldable constant expression (contains columns, is volatile, ...)
+		//! The expression cannot become a constant (contains columns, is volatile, would lose its named type, ...)
 		NOT_FOLDABLE,
 		//! The expression was replaced with its locally-evaluated constant result
 		FOLDED,

@@ -1,8 +1,10 @@
 #include "catch.hpp"
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "test_helpers.hpp"
@@ -45,6 +47,32 @@ static void RequireExpressionRoundTrip(Connection &con, const string &expr) {
 	INFO("expr=" << expr << " FromValue=" << sql);
 	RequireSameExpressionValue(BindAndEvaluate(con, parsed->Copy()), original);
 	RequireSameExpressionValue(EvalConstantExpression(con, sql), original);
+}
+
+// Registers a named type the way an extension does: binding its name yields the type with its alias.
+static void RegisterNamedType(Connection &con, const LogicalType &type) {
+	con.BeginTransaction();
+	CreateTypeInfo info(type.GetAlias(), type);
+	info.temporary = true;
+	info.internal = true;
+	Catalog::GetSystemCatalog(*con.context).CreateType(*con.context, info);
+	con.Commit();
+}
+
+static LogicalType BoxType() {
+	return LogicalType::STRUCT({{"min_x", LogicalType::DOUBLE},
+	                            {"min_y", LogicalType::DOUBLE},
+	                            {"max_x", LogicalType::DOUBLE},
+	                            {"max_y", LogicalType::DOUBLE}})
+	    .WithAlias("box");
+}
+
+// FromValue on a value of a named type binds back to the named type, not to its anonymous physical form.
+static void RequireNamedTypeRoundTrip(Connection &con, const Value &original) {
+	auto parsed = ConstantExpression::FromValue(original);
+	INFO("FromValue=" << parsed->ToString());
+	RequireSameExpressionValue(BindAndEvaluate(con, parsed->Copy()), original);
+	RequireSameExpressionValue(EvalConstantExpression(con, parsed->ToString()), original);
 }
 
 static string Render(const Value &value) {
@@ -178,6 +206,44 @@ TEST_CASE("ConstantExpression::FromValue round-trips nested values", "[api]") {
 	RequireExpressionRoundTrip(con, "get_type(['A' COLLATE nocase])");
 	RequireExpressionRoundTrip(con, "[get_type(42), NULL]");
 	RequireExpressionRoundTrip(con, "(SELECT sum(i) EXPORT_STATE FROM range(3) t(i))");
+
+	// a named struct keeps its name, so that functions taking the named type still match
+	auto box_type = BoxType();
+	RegisterNamedType(con, box_type);
+	RequireNamedTypeRoundTrip(
+	    con, Value::STRUCT(box_type, {Value::DOUBLE(-180), Value::DOUBLE(-90), Value::DOUBLE(180), Value::DOUBLE(90)}));
+	RequireNamedTypeRoundTrip(con,
+	                          Value::STRUCT({{"b", Value::STRUCT(box_type, {Value::DOUBLE(0), Value::DOUBLE(0),
+	                                                                        Value::DOUBLE(1), Value::DOUBLE(1)})}}));
+
+	// macro parameter defaults go through FromValue, so a named struct default keeps its name too
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO box_default_type(b := {'min_x': 0.0, 'min_y': 0.0, 'max_x': 1.0, 'max_y': "
+	                          "1.0}::box) AS typeof(b)"));
+	auto macro_result = con.Query("SELECT box_default_type()");
+	REQUIRE(CHECK_COLUMN(macro_result, 0, {"box"}));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO box_default_field(b := {'min_x': 0.0, 'min_y': 0.0, 'max_x': 1.0, 'max_y': "
+	                          "1.0}::box) AS b.min_x"));
+	REQUIRE_FAIL(con.Query("SELECT box_default_field()"));
+
+	// so does every other named type, whatever its physical type
+	for (auto &named_type : {LogicalType(LogicalType::INTEGER).WithAlias("int_name"),
+	                         LogicalType(LogicalType::VARCHAR).WithAlias("text_name"),
+	                         LogicalType::MAP(LogicalType::VARCHAR, LogicalType::INTEGER).WithAlias("map_name"),
+	                         LogicalType::ARRAY(LogicalType::INTEGER, 2).WithAlias("array_name")}) {
+		RegisterNamedType(con, named_type);
+	}
+	RequireNamedTypeRoundTrip(con,
+	                          Value::INTEGER(42).WithType(LogicalType(LogicalType::INTEGER).WithAlias("int_name")));
+	RequireNamedTypeRoundTrip(con, Value("x").WithType(LogicalType(LogicalType::VARCHAR).WithAlias("text_name")));
+	RequireNamedTypeRoundTrip(
+	    con, Value::MAP(LogicalType::VARCHAR, LogicalType::INTEGER, {Value("a")}, {Value::INTEGER(1)})
+	             .WithType(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::INTEGER).WithAlias("map_name")));
+	RequireNamedTypeRoundTrip(con, Value::ARRAY(LogicalType::INTEGER, {Value::INTEGER(1), Value::INTEGER(2)})
+	                                   .WithType(LogicalType::ARRAY(LogicalType::INTEGER, 2).WithAlias("array_name")));
+	// a named list is cast to its name as well
+	auto list_type = LogicalType::LIST(LogicalType::INTEGER).WithAlias("list_name");
+	REQUIRE(Render(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(1), Value::INTEGER(2)}).WithType(list_type)) ==
+	        "CAST(\"system\".main.list_value(1, 2) AS list_name)");
 
 	// Parent metadata need not be repeated in the stored child Values.
 	auto collated = Value::ARRAY(LogicalType::VARCHAR, {Value("A")})

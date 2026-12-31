@@ -7,6 +7,8 @@
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/enums/catalog_type.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
+#include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -1190,6 +1192,23 @@ ExpressionPushdownResult RemoteBindAnalyzer::AnalyzeExpression(const ColumnRefEx
 	return state;
 }
 
+//! Whether the folded expression binds back to the value it was built from. A named type gets its name back through
+//! a cast, and the casts of a custom type belong to its extension: the cast may be missing, fail, or change the value.
+static bool BindsBackToValue(ClientContext &context, const ParsedExpression &folded, const Value &value) {
+	unique_ptr<Expression> bound;
+	try {
+		auto fold_binder = Binder::CreateBinder(context);
+		ConstantBinder constant_binder(*fold_binder, context, "remote pushdown");
+		bound = constant_binder.Bind(folded);
+	} catch (std::exception &) {
+		return false;
+	}
+	Value bound_value;
+	return bound && bound->GetReturnType() == value.type() && bound->IsFoldable() &&
+	       ExpressionExecutor::TryEvaluateScalar(context, *bound, bound_value) &&
+	       !ValueOperations::DistinctFrom(bound_value, value);
+}
+
 RemoteBindAnalyzer::ConstantFoldResult RemoteBindAnalyzer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
 	unique_ptr<Expression> bound_expr;
 	bool requires_rebind = false;
@@ -1220,6 +1239,15 @@ RemoteBindAnalyzer::ConstantFoldResult RemoteBindAnalyzer::TryConstantFold(uniqu
 		return ConstantFoldResult::FOLD_ERROR;
 	}
 	auto folded = ConstantExpression::FromValue(fold_result);
+	const bool has_named_type =
+	    TypeVisitor::Contains(fold_result.type(), [](const LogicalType &type) { return type.HasAlias(); });
+	if (has_named_type && !BindsBackToValue(binder.context, *folded, fold_result)) {
+		// the constant would not be the value the expression evaluates to - keep the expression and its generated name
+		if (!expr->HasAlias()) {
+			expr->SetAlias(Identifier(expr->ToString()));
+		}
+		return ConstantFoldResult::NOT_FOLDABLE;
+	}
 	// preserve the name DuckDB would generate for the original expression
 	folded->SetAlias(!expr->HasAlias() ? Identifier(expr->ToString()) : expr->GetAlias());
 	folded->SetQueryLocation(expr->GetQueryLocation());
@@ -1259,7 +1287,8 @@ ExpressionPushdownResult RemoteBindAnalyzer::AnalyzeExpression(const ParsedExpre
 ExpressionPushdownResult RemoteBindAnalyzer::RewriteExpression(unique_ptr<ParsedExpression> &expr,
                                                                ExpressionFoldingMode mode) {
 	// rewrite the children - foldable subtrees are folded at the last possible moment, so that
-	// every maximal foldable subtree is bound and evaluated exactly once
+	// folding is attempted only on maximal foldable subtrees (a constant of a named type is
+	// bound and evaluated a second time to verify that it retains its type and value)
 	auto result = CatalogPushdownResult::NoCatalogReference();
 	vector<reference<unique_ptr<ParsedExpression>>> foldable_children;
 	bool all_children_foldable = true;
@@ -1309,7 +1338,7 @@ CatalogPushdownResult RemoteBindAnalyzer::FoldExpression(unique_ptr<ParsedExpres
 			// evaluating is guaranteed to fail - keep the query local so the user sees DuckDB's error
 			return CatalogPushdownResult::Unknown();
 		case ConstantFoldResult::NOT_FOLDABLE:
-			// binding did not succeed after all - process the expression without re-attempting the fold
+			// the expression cannot become a constant after all - only fold its children
 			return RewriteExpression(expr, ExpressionFoldingMode::FOLD_CHILDREN_ONLY).result;
 		case ConstantFoldResult::FOLDED:
 			break;

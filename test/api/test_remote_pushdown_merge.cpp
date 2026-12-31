@@ -148,6 +148,15 @@ TEST_CASE("Every VALUES cell and select list entry is checked by the remote cata
 		REQUIRE(std::count(checked_expressions.begin(), checked_expressions.end(), cell) == 1);
 	}
 
+	// a foldable constant of a named type is still folded and pushed
+	if (!con.Query("SELECT '{}'::JSON")->HasError()) {
+		pushed_nodes.clear();
+		result = con.Query("SELECT i, json_object('a', 1 + 1) AS j FROM s.tbl");
+		REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+		REQUIRE(pushed_nodes.size() == 1);
+		REQUIRE(StringUtil::Contains(pushed_nodes[0], "CAST('{\"a\":2}' AS \"JSON\")"));
+	}
+
 	pushed_nodes.clear();
 	REQUIRE_NO_FAIL(con.Query("DETACH s"));
 	result = con.Query("SELECT count(*) FROM (VALUES (1), (2)) t(x)");
