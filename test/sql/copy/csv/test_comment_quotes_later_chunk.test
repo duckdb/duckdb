@@ -53,6 +53,15 @@ SELECT name, amount, count(*) FROM stock GROUP BY ALL ORDER BY amount;
 pen	1	7994
 6" nail	2	2
 
+# an open quote in a skipped line does not let the quotes of later rows take the first ones
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN 'Report, "draft' WHEN 3000 THEN '"6"" nail",3000' ELSE '"pen",' || i END FROM range(5001) t(i)) TO '{TEST_DIR}/comment_quotes_skipped.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT count(*), min(amount), max(amount) FROM read_csv('{TEST_DIR}/comment_quotes_skipped.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, skip = 1);
+----
+5000	1	5000
+
 # rows that end with a delimiter, the last one without
 statement ok
 COPY (SELECT CASE WHEN i = 0 THEN '# exported' WHEN i = 2999 THEN 'ink' WHEN i % 2 = 0 THEN '"pen";' ELSE 'ink;' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_delimiter.csv' (HEADER false, QUOTE '', DELIMITER '|');

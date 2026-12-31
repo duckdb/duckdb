@@ -392,6 +392,20 @@ bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, co
 	return takes_delimited_line && rows_end_with_delimiter;
 }
 
+bool CSVSniffer::SkipsLinesWithoutQuotes(const ColumnCountScanner &candidate) const {
+	auto &skip_rows = options.dialect_options.skip_rows;
+	if (!skip_rows.IsSetByUser()) {
+		return true;
+	}
+	auto machine_options = candidate.GetStateMachine().state_machine_options;
+	machine_options.quote.Set('\0', false);
+	machine_options.escape.Set('\0', false);
+	auto unquoted_machine = make_shared_ptr<CSVStateMachine>(options, machine_options, state_machine_cache);
+	const auto quoted = BaseScanner::SkipCSVRows(buffer_manager, candidate.state_machine, skip_rows.GetValue()).pos;
+	const auto unquoted = BaseScanner::SkipCSVRows(buffer_manager, unquoted_machine, skip_rows.GetValue()).pos;
+	return quoted.buffer_idx == unquoted.buffer_idx && quoted.buffer_pos == unquoted.buffer_pos;
+}
+
 void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner, CandidateStats &stats,
                                          vector<unique_ptr<ColumnCountScanner>> &successful_candidates) {
 	// The sniffed_column_counts variable keeps track of the number of columns found for each row
@@ -578,7 +592,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		auto &first_options = successful_candidates.front()->GetStateMachine().state_machine_options;
 		auto &cur_options = scanner->GetStateMachine().state_machine_options;
 		dialect_undecided = first_options.delimiter == cur_options.delimiter &&
-		                    (comment_guessed_by_all || first_options.quote == cur_options.quote);
+		                    (comment_guessed_by_all || first_options.quote == cur_options.quote) &&
+		                    SkipsLinesWithoutQuotes(*scanner);
 	}
 
 	// A single line next to guessed comments does not tell that all rows end with a delimiter

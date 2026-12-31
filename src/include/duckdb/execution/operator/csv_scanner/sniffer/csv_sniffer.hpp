@@ -166,6 +166,8 @@ private:
 	//! 2. Analyzes if a dialect candidate is a good candidate to be considered, if so, it adds it to the candidates
 	void AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner>, CandidateStats &stats,
 	                             vector<unique_ptr<ColumnCountScanner>> &successful_candidates);
+	//! If the quotes of a candidate do not change which lines "skip" leaves out
+	bool SkipsLinesWithoutQuotes(const ColumnCountScanner &candidate) const;
 	//! 3. Refine Candidates over remaining chunks, returns if one of them fits every chunk
 	bool RefineCandidates();
 
