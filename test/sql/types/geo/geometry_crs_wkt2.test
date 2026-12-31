@@ -37,3 +37,52 @@ statement error
 select typeof('POINT(0 1)'::GEOMETRY('GEOGCRS["WGS 84",foo[]'));
 ----
 Invalid Input Error: Expected ']' but got end of input at position 22
+
+# Shallow WKT2 CRS with many sibling nodes (total nodes > 1000, nesting depth = 3)
+query I
+SELECT st_crs(st_setcrs('POINT(0 1)',
+    'PROJCRS["x",' || repeat('PARAMETER["p",1],', 400) || 'ID["OGC","CRS84"]]'
+));
+----
+OGC:CRS84
+
+# Same shallow sibling case using parentheses delimiter syntax
+query I
+SELECT st_crs(st_setcrs('POINT(0 1)',
+    'PROJCRS("x",' || repeat('PARAMETER("p",1),', 400) || 'ID("OGC","CRS84"))'
+));
+----
+OGC:CRS84
+
+# Empty child lists return nullptr from ParseNode and must still decrement depth (> 1000 nullptr calls)
+query I
+SELECT st_crs(st_setcrs('POINT(0 1)',
+    'PROJCRS["x",' || repeat('A[],', 1100) || 'ID["OGC","CRS84"]]'
+));
+----
+OGC:CRS84
+
+# Adjacent deep subtrees verify depth resets across siblings (each 602 deep, > 1200 nodes total)
+query I
+SELECT st_crs(st_setcrs('POINT(0 1)',
+    'PROJCRS["x",' || repeat('A[', 600) || '"a"' || repeat(']', 600) || ','
+                   || repeat('B[', 600) || '"b"' || repeat(']', 600) || ',ID["OGC","CRS84"]]'
+));
+----
+OGC:CRS84
+
+# Exact nesting depth limit: 1000 levels succeeds (PROJCRS + 998 A[...] + leaf string)
+query I
+SELECT st_crs(st_setcrs('POINT(0 1)',
+    'PROJCRS["x",' || repeat('A[', 998) || '"a"' || repeat(']', 998) || ',ID["OGC","CRS84"]]'
+));
+----
+OGC:CRS84
+
+# Exceeding nesting depth limit: 1001 levels is still rejected
+statement error
+SELECT st_crs(st_setcrs('POINT(0 1)',
+    'PROJCRS["x",' || repeat('A[', 999) || '"a"' || repeat(']', 999) || ',ID["OGC","CRS84"]]'
+));
+----
+Invalid Input Error: WKT input is too deeply nested to parse

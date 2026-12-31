@@ -64,3 +64,19 @@ query I
 SELECT count(*) FROM wkb;
 ----
 66
+
+# A wide shallow WKT2 CRS with an unknown ID keeps its full definition across a restart
+statement ok
+CREATE TABLE wide_crs AS SELECT st_setcrs('POINT(0 1)',
+    'PROJCRS["x",' || repeat('PARAMETER["p",1],', 400) || 'ID["FOO","BAR"]]'
+) AS g;
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query I
+SELECT st_crs(g) = 'PROJCRS["x",' || repeat('PARAMETER["p",1],', 400) || 'ID["FOO","BAR"]]' FROM wide_crs;
+----
+true
