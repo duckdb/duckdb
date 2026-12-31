@@ -49,8 +49,8 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 		auto &target_attached = target_catalog.GetAttached();
 		if (create_info->type == CatalogType::TYPE_ENTRY) {
 			auto &type_info = create_info->Cast<CreateTypeInfo>();
-			if (!type_info.field_comments_map.empty() && !type_info.temporary &&
-			    target_attached.HasStorageManager() && !target_attached.IsTemporary()) {
+			if (!type_info.field_comments_map.empty() && !type_info.temporary && target_attached.HasStorageManager() &&
+			    !target_attached.IsTemporary()) {
 				auto &storage_manager = target_attached.GetStorageManager();
 				const auto since = StorageCompatibility::FromString("v2.1.0").storage_version;
 				if (!storage_manager.InMemory() && storage_manager.GetStorageVersion() < since) {

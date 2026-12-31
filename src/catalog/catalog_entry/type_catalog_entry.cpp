@@ -71,9 +71,9 @@ unique_ptr<CatalogEntry> TypeCatalogEntry::AlterEntry(ClientContext &context, Al
 	if (!temporary && attached.HasStorageManager() && !attached.IsTemporary()) {
 		auto &storage_manager = attached.GetStorageManager();
 		const auto since = StorageCompatibility::FromString("v2.1.0").storage_version;
-		if (storage_manager.IsLoaded() && !storage_manager.InMemory() &&
-		    storage_manager.GetStorageVersion() < since) {
-			string msg = "Comments on fields of a STRUCT type are only supported for storage versions v2.1.0 and higher.\n";
+		if (storage_manager.IsLoaded() && !storage_manager.InMemory() && storage_manager.GetStorageVersion() < since) {
+			string msg =
+			    "Comments on fields of a STRUCT type are only supported for storage versions v2.1.0 and higher.\n";
 			msg += "Use an in-memory database, ATTACH with (STORAGE_VERSION v2.1.0), or a TEMP type";
 			throw CatalogException(msg);
 		}
