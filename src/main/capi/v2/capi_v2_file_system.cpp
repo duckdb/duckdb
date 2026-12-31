@@ -151,13 +151,18 @@ DUCKDB_V2_ERROR duckdb_v2_file_system_open(duckdb_v2_file_system_handle file_sys
 			Convert(metadata)->FillOptions(*info.extended_info);
 		}
 
+		if (slot.shared) {
+			// The engine then keeps no client's context in what it opens, as for its own shared files.
+			open_flags |= duckdb::FileOpenFlags::FILE_FLAGS_MULTI_CLIENT_ACCESS;
+		}
 		// The context's own FileSystem passes its context itself, which is how a remote file system reaches
 		// settings and secrets.
 		auto handle = slot.fs.OpenFile(info, open_flags);
 		if (!handle) {
 			throw duckdb::IOException("Failed to open file: %s", info.path);
 		}
-		auto file = duckdb::make_uniq<CV2File>(slot.query);
+		auto &file_context = slot.shared ? slot.query.GetDatabase().GetContext() : slot.query;
+		auto file = duckdb::make_uniq<CV2File>(file_context);
 		file->handle = std::move(handle);
 		*out_file_handle = Convert(file.release());
 	});

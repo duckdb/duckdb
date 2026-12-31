@@ -106,9 +106,11 @@ public:
 	idx_t GetRemoteCatalogCount() const {
 		return remote_catalog_count.load();
 	}
-	//! Removes all databases from the catalog set. This is necessary for the database instance's destructor,
-	//! as the database manager has to be alive when destroying the catalog set objects.
+	//! Removes all databases but the system database from the catalog set. This is necessary for the database
+	//! instance's destructor, as the database manager has to be alive when destroying the catalog set objects.
 	void ResetDatabases();
+	//! Closes the system database, after ResetDatabases. Its catalog runs the destroy callbacks of what it holds.
+	void CloseSystemDatabase();
 
 	transaction_t GetNewQueryNumber() {
 		return current_query_number++;

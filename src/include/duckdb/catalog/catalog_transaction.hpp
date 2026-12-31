@@ -27,6 +27,8 @@ struct CatalogTransaction {
 	optional_ptr<ClientContext> context;
 	optional_ptr<Transaction> transaction;
 	SnapshotView view;
+	//! Whether the bound is the catalog's latest commit, read while the catalog set is locked
+	bool read_latest_commit = false;
 
 	transaction_t GetTransactionId() const {
 		return view.transaction_id;
@@ -37,9 +39,13 @@ struct CatalogTransaction {
 	ClientContext &GetContext();
 
 	static CatalogTransaction GetSystemCatalogTransaction(ClientContext &context);
-	//! The system transaction of the client of the services, or of the database if they do not belong to a client
+	//! The system transaction of the client of the services, or a read of the latest commit if they do not belong to
+	//! a client (see GetLatestCommitRead)
 	static CatalogTransaction GetSystemCatalogTransaction(Context &context);
 	static CatalogTransaction GetSystemTransaction(DatabaseInstance &db);
+	//! Reads what is committed at the time of each access, for readers without a client transaction. It must not
+	//! write, and nothing keeps the entries it reads alive: copy them while the catalog set is locked.
+	static CatalogTransaction GetLatestCommitRead(DatabaseInstance &db);
 };
 
 } // namespace duckdb

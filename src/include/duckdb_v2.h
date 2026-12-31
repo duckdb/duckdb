@@ -345,6 +345,10 @@ typedef struct _duckdb_v2_arena {
  * duration of that scope; the caller never destroys it. Within that scope a transaction is already active. A context
  * reaches the same capabilities a connection does, through `duckdb_v2_context_get_factory()`,
  * `duckdb_v2_context_get_config()`, `duckdb_v2_context_get_file_system()` and `duckdb_v2_context_log()`.
+ *
+ * A file system operation that no client performs receives a context of the database instance instead, of scope
+ * `CONTEXT_SCOPE_INSTANCE` (`duckdb_v2_context_get_scope()`), which reaches what the instance does and has no
+ * transaction. It too is valid only during the callback that received it, and must not be kept across callbacks.
  */
 typedef struct _duckdb_v2_context {
 	void *internal_ptr;
@@ -1283,6 +1287,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_get_config(duckdb_v2_connectio
  * The same scope `duckdb_v2_connection_get_config()` gives for the context's connection. The returned handle is
  * borrowed: it is valid for as long as the context is, and must not be destroyed.
  *
+ * For a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) it is the config of the instance, as
+ * `duckdb_v2_instance_get_config()` gives: GLOBAL alone.
+ *
+ * While the database shuts down (in the file system callbacks of its closing checkpoint) no connection can be created:
+ * writes, and reads of the few options DuckDB computes through a connection (such as `search_path`), return
+ * ERROR_RESOURCE_CONNECTION. Reads of other options keep working.
+ *
  * history:
  * - unstable: v2.0.0
  *
@@ -1624,6 +1635,16 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_option_get_alias(duckdb_v2_option_handle 
 
 /* --- Enums for connection --- */
 
+//! What a context belongs to, and so what a call through it reaches.
+typedef enum DUCKDB_V2_CONTEXT_SCOPE {
+	//! The database instance: its global settings and committed secrets, without a catalog or a transaction.
+	DUCKDB_V2_CONTEXT_SCOPE_INSTANCE = 0,
+
+	//! A connection: its settings, catalog and transaction.
+	DUCKDB_V2_CONTEXT_SCOPE_CONNECTION = 1,
+	DUCKDB_V2_CONTEXT_SCOPE_MAX_ENUM = 0x7FFFFFFF,
+} DUCKDB_V2_CONTEXT_SCOPE;
+
 /* --- Struct forward declarations for connection --- */
 
 /* --- Types for connection --- */
@@ -1675,6 +1696,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_create(duckdb_v2_instance_hand
  * still open is rolled back instead, and the connection's statements fail from then on. Interrupting the context's
  * query also interrupts the connection's. The caller destroys it via `duckdb_v2_connection_destroy()`.
  *
+ * A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `duckdb_v2_context_get_scope()`) has no
+ * transaction: the call fails with `ERROR_INPUT_INVALID`.
+ *
  * history:
  * - unstable: v2.1.0
  *
@@ -1698,6 +1722,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_create_in_transaction(duckdb_v
  * calls this now and then so that the query can be canceled. Returns `ERROR_RUNTIME_INTERRUPT` when the query was
  * interrupted: the callback then reports that error and returns. The check is cheap and does not block.
  *
+ * A context of the database instance (`CONTEXT_SCOPE_INSTANCE`) runs no query, so the check always succeeds.
+ *
  * history:
  * - unstable: v2.1.0
  *
@@ -1708,6 +1734,30 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_create_in_transaction(duckdb_v
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_interrupt_check(duckdb_v2_context_handle context,
                                                                duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the scope of a context: whether it is the context of a connection, or of the database instance.
+ *
+ * A file system callback that no client performs receives a context of the database instance
+ * (`duckdb_v2_vfs_info_try_get_context()`). Such a context reads the global settings and the committed secrets, logs
+ * without a connection, and has neither a catalog nor a transaction: the functions that need a connection, such as
+ * `duckdb_v2_context_get_or_create_state()`, `duckdb_v2_context_create_secret()` and
+ * `duckdb_v2_connection_create_in_transaction()`, fail on it with `ERROR_INPUT_INVALID`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param context The context.
+ * @param out_scope Receives the scope of the context.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_get_scope(duckdb_v2_context_handle context,
+                                                         DUCKDB_V2_CONTEXT_SCOPE *out_scope,
+                                                         duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -1884,6 +1934,9 @@ typedef void (*duckdb_v2_context_state_profiling_callback_fn)(duckdb_v2_context_
  * included: prefix them with the name of the extension. A key held by something that is not state of this API fails the
  * call.
  *
+ * A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `duckdb_v2_context_get_scope()`) has no connection
+ * to hold states: the call fails with `ERROR_INPUT_INVALID`.
+ *
  * history:
  * - unstable: v2.1.0
  *
@@ -1938,6 +1991,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_get_or_create_state(duckdb_v2_
  * `found` receives false if there is no state under the key, and `data` is then left untouched. The data pointer is
  * valid until the state is removed or the connection is destroyed.
  *
+ * A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `duckdb_v2_context_get_scope()`) has no connection
+ * to hold states: the call fails with `ERROR_INPUT_INVALID`.
+ *
  * history:
  * - unstable: v2.1.0
  *
@@ -1988,6 +2044,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_get_state(duckdb_v2_connection
  * callback of another state removes this one, may still run the callback of this state; the user data is then released
  * when that step is over. The destructor of the user data runs outside the lock of the connection's registered states,
  * so it may use the connection.
+ *
+ * A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `duckdb_v2_context_get_scope()`) has no connection
+ * to hold states: the call fails with `ERROR_INPUT_INVALID`.
  *
  * history:
  * - unstable: v2.1.0
@@ -3437,6 +3496,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_get_factory(duckdb_v2_connecti
  * The factory reaches the context's catalog and settings, within the transaction the context already has. The returned
  * handle is borrowed: it is valid for as long as the context is, and must not be destroyed.
  *
+ * For a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) it is a factory like that of
+ * `duckdb_v2_instance_get_factory()`, which refuses anything that needs a catalog.
+ *
  * history:
  * - unstable: v2.0.0
  *
@@ -3574,8 +3636,12 @@ typedef struct _duckdb_v2_file_system {
 
 /*!
  * An owned opaque handle to an open file, produced by `duckdb_v2_file_system_open()` and destroyed with
- * `duckdb_v2_file_destroy()`. Read, write, seek and sync through the `file_*` functions. Only usable while the file
- * system it was opened through is still valid.
+ * `duckdb_v2_file_destroy()`. Read, write, seek and sync through the `file_*` functions. Only usable while the client
+ * it was opened for is open: the connection, for a file system borrowed from a connection or from a context of a
+ * connection, or the database, for one borrowed from the instance or from a context of the instance. A file opened
+ * through the context that the open of a file shared between clients receives is bound to the database instead, and
+ * stays usable while the database is (see `duckdb_v2_context_get_file_system()`). Either way, the file can outlive the
+ * borrowed file system handle it was opened through.
  */
 typedef struct _duckdb_v2_file {
 	void *internal_ptr;
@@ -3647,7 +3713,20 @@ typedef void (*duckdb_v2_file_system_path_glob_callback_fn)(const char *path, id
 /*!
  * Borrows the file system of a context.
  *
- * The returned handle is borrowed: it is valid only for as long as the context is, and must not be destroyed.
+ * The returned handle is borrowed: it is valid only for as long as the context is, and must not be destroyed. A context
+ * is valid only during the callback that received it, so the file system must not be kept across callbacks either. A
+ * file opened through it may be kept, though: it stays usable while the client of the context is, or the database for a
+ * context of the instance.
+ *
+ * For a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) it is the file system of the database, without a
+ * client.
+ *
+ * For the context that the open of a file shared between clients receives, such as an attached database (see
+ * `duckdb_v2_vfs_info_try_get_context()`), a file opened through it is bound to the database rather than to the client,
+ * so it can outlive the client. The open reaches the secrets and settings of the client, but a file read through the
+ * external file cache (`FILE_FLAG_EXTERNAL_FILE_CACHE`) is opened with those of the database, since the cache may
+ * reopen it later. The file system itself is still valid only during the open, while the file stays usable until it is
+ * destroyed.
  *
  * history:
  * - unstable: v2.0.0
@@ -6796,6 +6875,9 @@ typedef enum DUCKDB_V2_LOG_LEVEL {
  * threshold, or log_type is not among the enabled types, the call succeeds and writes nothing. An empty log_type
  * selects the default type. Read entries back with `SELECT * FROM duckdb_logs`.
  *
+ * Through a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) the entry is attributed to the database, not to
+ * a connection.
+ *
  * history:
  * - unstable: v2.0.0
  *
@@ -9003,6 +9085,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_secret_is_key_redacted(duckdb_v2_secret_h
  *
  * The lookup also sees secrets created in the transaction with the `transaction` persist type.
  *
+ * Through a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) the lookup sees the secrets committed when it
+ * runs, even while other transactions are open, and none of a transaction or a connection.
+ *
  * history:
  * - unstable: v2.1.0
  *
@@ -9035,6 +9120,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_lookup_secret(duckdb_v2_context_h
  * the caller, to destroy via `duckdb_v2_secret_destroy()`.
  *
  * Fails with `ERROR_CONFIGURATION_INVALID` when more than one storage holds a secret of the name.
+ *
+ * Through a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) the lookup sees the secrets committed when it
+ * runs, even while other transactions are open, and none of a transaction or a connection.
  *
  * history:
  * - unstable: v2.1.0
@@ -9072,6 +9160,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_get_secret_by_name(duckdb_v2_cont
  * (`duckdb_v2_secret_get_property()` / `duckdb_v2_secret_set_property()`, skipping empty ones) and scopes, set the
  * refresh options as keys, and create it with `SECRET_ON_CONFLICT_REPLACE`. Do not copy the old secret's keys as is:
  * they are the stored values, not the provider's named parameters.
+ *
+ * A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `duckdb_v2_context_get_scope()`) has no transaction
+ * to create a secret in: the call fails with `ERROR_INPUT_INVALID`.
  *
  * history:
  * - unstable: v2.1.0
@@ -13649,6 +13740,11 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_expression_cast_get_mode(duckdb_v2_expres
  * predicate, none does, or nothing can be told. A table function uses it to skip a row group (or a file) whose
  * statistics, built with `duckdb_v2_stats_create()`, make a pushed-down filter it did not take over false for every
  * row. Every column reference of the predicate stands for the column described by `stats`.
+ *
+ * Through a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) the statistics of a function call are known
+ * only for a cast and for `struct_extract`. Comparisons, conjunctions, IS NULL and IN over the column or a cast of it
+ * are checked as through a connection. A part of the predicate that calls any other function, such as `abs`, cannot be
+ * decided, so the check prunes less.
  *
  * history:
  * - unstable: v2.1.0
@@ -18471,8 +18567,9 @@ typedef struct _duckdb_v2_vfs {
 /*!
  * A borrowed opaque handle to what every file system operation has in common, passed first to every callback, followed
  * by the handle of the operation itself. It provides access to the file system's user data, to the engine's file system
- * for delegation, and to the context of the query performing the operation when there is one. Anything a file callback
- * needs about its file -- the path, the flags -- the "open" callback stashes in the per-file state.
+ * for delegation, and to the context of the operation: that of the client performing it, or else that of the database.
+ * The context is valid only during the callback that received it. Anything a file callback needs about its file -- the
+ * path, the flags -- the "open" callback stashes in the per-file state.
  */
 typedef struct _duckdb_v2_vfs_info {
 	void *internal_ptr;
@@ -18585,9 +18682,11 @@ typedef void (*duckdb_v2_vfs_claim_callback_fn)(duckdb_v2_vfs_info_handle info, 
  *
  * It receives what `duckdb_v2_file_system_open()` takes: the path, the flags as a complete list, and the metadata
  * accompanying the open. The context of the query opening the file is read from `info`. A file the engine shares
- * between clients, such as an attached database or its WAL, outlives the query that opens it, so its open has no
- * context: `duckdb_v2_vfs_info_try_get_context()` returns null, and a callback that delegates uses
- * `duckdb_v2_vfs_info_get_file_system()`. On success the callback attaches per-file state via
+ * between clients, such as an attached database, outlives the query that opens it. Its open receives the context of the
+ * client that opens it. A callback that delegates opens the underlying file through the file system of that context
+ * (`duckdb_v2_context_get_file_system()`), which binds that file to the database, so it may stay open after the client
+ * is gone. The WAL of an attached database is opened by no client, at its first write or as it is replayed, so its open
+ * receives the context of the database. On success the callback attaches per-file state via
  * `duckdb_v2_vfs_file_open_set_data()`, which every other file callback then receives, and reports any property of the
  * file via `duckdb_v2_vfs_file_open_set_property()`. What the open learned about the file it reports through
  * `out_metadata`. For a file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in that
@@ -19352,7 +19451,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Retrieves the context of the query performing the operation, if there is one.
+ * Retrieves the context of the operation: that of the client performing it, or else that of the database.
  *
  * The context is how a backend reaches the settings and secrets of the client performing the operation. An operation
  * the engine performs for a query receives the query's context, also one as the query ends, such as writing its
@@ -19362,22 +19461,31 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  * context: a call through it joins the connection's transaction, or runs in one of its own when there is none. That
  * file system is for use outside the connection's queries: a callback of a query on the connection uses the file system
  * of the context it receives instead. The open of a file the engine shares between clients, such as an attached
- * database or its WAL, returns null, since that file outlives the query that opens it, and so does an operation that no
- * client performs, such as one through `duckdb_v2_vfs_info_get_file_system()`.
+ * database, receives the context of the client that opens it. A file opened through the file system of that context
+ * (`duckdb_v2_context_get_file_system()`) is shared as well. It is bound to the database, not to the client, so it may
+ * stay open for as long as the shared file does.
+ *
+ * An operation that no client performs receives the context of the database, of scope `CONTEXT_SCOPE_INSTANCE` (see
+ * `duckdb_v2_context_get_scope()`): one through `duckdb_v2_vfs_info_get_file_system()`, a claim, the open of a WAL, and
+ * every file callback, since the engine does not yet pass a client to individual file operations. It reads the global
+ * settings and the committed secrets, and has no transaction. A database being destroyed frees its catalog, logger and
+ * caches after it has closed its attached databases, and before it cleans up its temporary directory. An operation from
+ * that point has no context, so `context` is set to NULL.
+ *
+ * A context is valid only during the callback that received it. It must not be kept across callbacks, and neither must
+ * anything borrowed from it. A callback that needs a context retrieves the one it receives.
  *
  * A call through the connection's context takes the connection's lock, which a query on the connection holds while it
  * calls into the file system. A file system must therefore not hold a lock of its own across a call through the
  * context: the call would wait for the query, and the query for that lock. Make the call first, as the secret lookup of
  * an open, and take the lock afterwards.
  *
- * Always null in the file callbacks: the engine does not yet pass a context to individual file operations.
- *
  * history:
  * - unstable: v2.1.0
  *
  * @param info The shared info handle.
- * @param context Receives the borrowed context, or null if no client performs the operation, it opens a file shared
- * between clients, or it is a file callback.
+ * @param context Receives the borrowed context, that of the database if no client performs the operation, or NULL once
+ * a database being destroyed frees its services.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
@@ -21855,6 +21963,9 @@ typedef struct _duckdb_v2_arrow_result {
  * throughout, so an importer created in a bind callback is usable from the matching exec callback. `*out_importer` is
  * set to NULL on failure.
  *
+ * A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `duckdb_v2_context_get_scope()`) has no transaction
+ * to resolve the types in: the call fails with `ERROR_INPUT_INVALID`.
+ *
  * history:
  * - unstable: v2.0.0
  *
@@ -22002,6 +22113,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_arrow_importer_destroy(duckdb_v2_arrow_im
  * `types` and `names` are parallel arrays of `count` entries, borrowed and copied; they may be NULL only when `count`
  * is 0. Resolving reads the catalog, so `context` must have an active transaction. `*out_exporter` is set to NULL on
  * failure.
+ *
+ * A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `duckdb_v2_context_get_scope()`) has no transaction
+ * to resolve the types in: the call fails with `ERROR_INPUT_INVALID`.
  *
  * history:
  * - unstable: v2.0.0

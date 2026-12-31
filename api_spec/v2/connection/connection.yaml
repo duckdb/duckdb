@@ -1,5 +1,15 @@
 module: connection
 
+enums:
+  CONTEXT_SCOPE:
+    description: What a context belongs to, and so what a call through it reaches.
+    values:
+      CONTEXT_SCOPE_INSTANCE:
+        value: 0
+        description: "The database instance: its global settings and committed secrets, without a catalog or a transaction."
+      CONTEXT_SCOPE_CONNECTION:
+        value: 1
+        description: "A connection: its settings, catalog and transaction."
 functions:
   connection_create:
     lifecycle:
@@ -47,6 +57,9 @@ functions:
       transaction ends, typically before the callback returns: a transaction that is committed while such a connection
       is still open is rolled back instead, and the connection's statements fail from then on. Interrupting the
       context's query also interrupts the connection's. The caller destroys it via `[[connection_destroy]]`.
+
+      A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `[[context_get_scope]]`) has no transaction: the
+      call fails with `ERROR_INPUT_INVALID`.
     role: constructor
     belongs_to: connection
     parameters:
@@ -74,10 +87,40 @@ functions:
       A callback that runs for a long time without returning, such as one that generates many rows for a single input,
       calls this now and then so that the query can be canceled. Returns `ERROR_RUNTIME_INTERRUPT` when the query was
       interrupted: the callback then reports that error and returns. The check is cheap and does not block.
+
+      A context of the database instance (`CONTEXT_SCOPE_INSTANCE`) runs no query, so the check always succeeds.
     parameters:
       context:
         type: context
         description: The context of the query to check.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+  context_get_scope:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-17"]
+    description: |
+      Returns the scope of a context: whether it is the context of a connection, or of the database instance.
+
+      A file system callback that no client performs receives a context of the database instance
+      (`[[vfs_info_try_get_context]]`). Such a context reads the global settings and the committed secrets, logs without
+      a connection, and has neither a catalog nor a transaction: the functions that need a connection, such as
+      `[[context_get_or_create_state]]`, `[[context_create_secret]]` and `[[connection_create_in_transaction]]`, fail on
+      it with `ERROR_INPUT_INVALID`.
+    role: getter
+    belongs_to: context
+    parameters:
+      context:
+        type: context
+        description: The context.
+      out_scope:
+        type: CONTEXT_SCOPE
+        indirection: 1
+        kind: OUT
+        description: Receives the scope of the context.
       err:
         type: error_info
         indirection: 1

@@ -32,11 +32,18 @@ CatalogTransaction CatalogTransaction::GetSystemCatalogTransaction(Context &cont
 	if (client_context) {
 		return GetSystemCatalogTransaction(*client_context);
 	}
-	return GetSystemTransaction(context.GetDatabase());
+	return GetLatestCommitRead(context.GetDatabase());
 }
 
 CatalogTransaction CatalogTransaction::GetSystemTransaction(DatabaseInstance &db) {
 	return CatalogTransaction(db, SYSTEM_TRANSACTION_TIMESTAMP, VisibilityBound::Through(SYSTEM_TRANSACTION_TIMESTAMP));
+}
+
+CatalogTransaction CatalogTransaction::GetLatestCommitRead(DatabaseInstance &db) {
+	// no transaction has this id, so only committed versions are visible
+	CatalogTransaction result(db, MAX_TRANSACTION_ID, VisibilityBound::AllCommitted());
+	result.read_latest_commit = true;
+	return result;
 }
 
 } // namespace duckdb

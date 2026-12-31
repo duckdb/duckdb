@@ -626,6 +626,9 @@ void DatabaseManager::ResetDatabases() {
 		entry.second->Close(DatabaseCloseAction::TRY_CHECKPOINT);
 		entry.second.reset();
 	}
+}
+
+void DatabaseManager::CloseSystemDatabase() {
 	system->Close(DatabaseCloseAction::TRY_CHECKPOINT);
 }
 

@@ -164,6 +164,9 @@ functions:
       Keys are case-sensitive and shared by everything that registers state on the connection, DuckDB's extensions
       included: prefix them with the name of the extension. A key held by something that is not state of this API fails
       the call.
+
+      A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `[[context_get_scope]]`) has no connection to
+      hold states: the call fails with `ERROR_INPUT_INVALID`.
     parameters:
       context:
         type: context
@@ -246,6 +249,9 @@ functions:
 
       `found` receives false if there is no state under the key, and `data` is then left untouched. The data pointer is
       valid until the state is removed or the connection is destroyed.
+
+      A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `[[context_get_scope]]`) has no connection to
+      hold states: the call fails with `ERROR_INPUT_INVALID`.
     parameters:
       context:
         type: context
@@ -326,6 +332,9 @@ functions:
       whose callback of another state removes this one, may still run the callback of this state; the user data is then
       released when that step is over. The destructor of the user data runs outside the lock of the connection's
       registered states, so it may use the connection.
+
+      A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `[[context_get_scope]]`) has no connection to
+      hold states: the call fails with `ERROR_INPUT_INVALID`.
     parameters:
       context:
         type: context

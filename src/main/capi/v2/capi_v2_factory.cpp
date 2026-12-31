@@ -17,7 +17,7 @@ DUCKDB_V2_ERROR duckdb_v2_connection_get_factory(duckdb_v2_connection_handle con
 	DUCKDB_CHECK_ARG(conn);
 	DUCKDB_CHECK_ARG(out_factory);
 	*out_factory = nullptr;
-	return WithErrorHandler(err, [&]() { *out_factory = Convert(&Convert(conn)->context_handle.factory); });
+	return WithErrorHandler(err, [&]() { *out_factory = Convert(Convert(conn)->context_handle.factory.get()); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_context_get_factory(duckdb_v2_context_handle ctx, duckdb_v2_factory_handle *out_factory,
@@ -25,5 +25,5 @@ DUCKDB_V2_ERROR duckdb_v2_context_get_factory(duckdb_v2_context_handle ctx, duck
 	DUCKDB_CHECK_ARG(ctx);
 	DUCKDB_CHECK_ARG(out_factory);
 	*out_factory = nullptr;
-	return WithErrorHandler(err, [&]() { *out_factory = Convert(&Convert(ctx)->factory); });
+	return WithErrorHandler(err, [&]() { *out_factory = Convert(Convert(ctx)->factory.get()); });
 }

@@ -594,6 +594,19 @@ CatalogEntry &CatalogSet::GetEntryForTransaction(CatalogTransaction transaction,
 	return entry.get();
 }
 
+CatalogTransaction CatalogSet::BoundLatestCommitRead(CatalogTransaction transaction) {
+	if (!transaction.read_latest_commit) {
+		return transaction;
+	}
+	// a commit stamps its entries under the catalog set lock before it becomes the last commit
+	auto &transaction_manager = TransactionManager::Get(catalog.GetAttached());
+	if (transaction_manager.IsDuckTransactionManager()) {
+		auto last_commit = transaction_manager.Cast<DuckTransactionManager>().GetLastCommit();
+		transaction.view.visibility_bound = VisibilityBound::Through(last_commit);
+	}
+	return transaction;
+}
+
 SimilarCatalogEntry CatalogSet::SimilarEntry(CatalogTransaction transaction, const Identifier &name) {
 	// Snapshot candidate names under the lock so similarity scoring (and container cleanup) runs without holding it.
 	// Include uncreated default entries without creating them (creating a default view parses and binds its SQL).
@@ -681,7 +694,7 @@ CatalogSet::EntryLookup CatalogSet::GetEntryDetailed(CatalogTransaction transact
 
 		auto &catalog_entry = *entry_value;
 		bool visible;
-		auto &current = GetEntryForTransaction(transaction, catalog_entry, visible);
+		auto &current = GetEntryForTransaction(BoundLatestCommitRead(transaction), catalog_entry, visible);
 		if (current.deleted) {
 			if (!visible) {
 				return EntryLookup {nullptr, EntryLookup::FailureReason::INVISIBLE};
@@ -706,6 +719,29 @@ optional_ptr<CatalogEntry> CatalogSet::GetEntry(CatalogTransaction transaction, 
 
 optional_ptr<CatalogEntry> CatalogSet::GetEntry(ClientContext &context, const Identifier &name) {
 	return GetEntry(catalog.GetCatalogTransaction(context), name);
+}
+
+bool CatalogSet::GetEntry(CatalogTransaction transaction, const Identifier &name,
+                          const std::function<void(CatalogEntry &)> &callback) {
+	for (idx_t attempt = 0; attempt < 2; attempt++) {
+		{
+			lock_guard<mutex> lock(catalog_lock);
+			auto entry_value = map.GetEntry(name);
+			if (entry_value) {
+				auto &current = GetEntryForTransaction(BoundLatestCommitRead(transaction), *entry_value);
+				if (current.deleted) {
+					return false;
+				}
+				callback(current);
+				return true;
+			}
+		}
+		// not in the map: create the default entry with this name (if any), which can unlock the catalog set
+		if (attempt == 0 && !GetEntry(transaction, name)) {
+			return false;
+		}
+	}
+	return false;
 }
 
 void CatalogSet::UpdateTimestamp(CatalogEntry &entry, transaction_t timestamp) {
@@ -768,10 +804,11 @@ void CatalogSet::Scan(CatalogTransaction transaction, const std::function<void(C
 	// Lock the catalog set.
 	unique_lock<mutex> lock(catalog_lock);
 	CreateDefaultEntries(transaction, lock);
+	auto bounded = BoundLatestCommitRead(transaction);
 
 	for (auto &kv : map.Entries()) {
 		auto &entry = *kv.second;
-		auto &entry_for_transaction = GetEntryForTransaction(transaction, entry);
+		auto &entry_for_transaction = GetEntryForTransaction(bounded, entry);
 		if (!entry_for_transaction.deleted) {
 			callback(entry_for_transaction);
 		}
@@ -782,10 +819,11 @@ void CatalogSet::ScanWithReturn(CatalogTransaction transaction, const std::funct
 	// Lock the catalog set.
 	unique_lock<mutex> lock(catalog_lock);
 	CreateDefaultEntries(transaction, lock);
+	auto bounded = BoundLatestCommitRead(transaction);
 
 	for (auto &kv : map.Entries()) {
 		auto &entry = *kv.second;
-		auto &entry_for_transaction = GetEntryForTransaction(transaction, entry);
+		auto &entry_for_transaction = GetEntryForTransaction(bounded, entry);
 		if (!entry_for_transaction.deleted) {
 			if (!callback(entry_for_transaction)) {
 				return;
@@ -830,12 +868,13 @@ void CatalogSet::ScanWithPrefix(CatalogTransaction transaction, const std::funct
 	// lock the catalog set
 	unique_lock<mutex> lock(catalog_lock);
 	CreateDefaultEntries(transaction, lock);
+	auto bounded = BoundLatestCommitRead(transaction);
 
 	auto &entries = map.Entries();
 	auto &prefix_str = prefix.GetIdentifierName();
 	for (auto it = entries.lower_bound(prefix); it != entries.end() && it->first.StartsWith(prefix_str); ++it) {
 		auto &entry = *it->second;
-		auto &entry_for_transaction = GetEntryForTransaction(transaction, entry);
+		auto &entry_for_transaction = GetEntryForTransaction(bounded, entry);
 		if (!entry_for_transaction.deleted) {
 			callback(entry_for_transaction);
 		}

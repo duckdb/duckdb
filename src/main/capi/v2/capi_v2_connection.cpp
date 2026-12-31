@@ -21,7 +21,7 @@ DUCKDB_V2_ERROR duckdb_v2_connection_create_in_transaction(duckdb_v2_context_han
 	DUCKDB_CHECK_ARG(out_conn);
 	*out_conn = nullptr;
 	return WithErrorHandler(err, [&]() {
-		auto &context = Convert(ctx)->context;
+		auto &context = Convert(ctx)->GetClient("Creating a connection in its transaction");
 		auto connection = duckdb::make_uniq<CV2Connection>(duckdb::Connection::CreateInTransaction(context));
 		*out_conn = Convert(connection.release());
 	});
@@ -30,6 +30,15 @@ DUCKDB_V2_ERROR duckdb_v2_connection_create_in_transaction(duckdb_v2_context_han
 DUCKDB_V2_ERROR duckdb_v2_context_interrupt_check(duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(context);
 	return WithErrorHandler(err, [&]() { Convert(context)->context.FastInterruptCheck(); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_context_get_scope(duckdb_v2_context_handle context, DUCKDB_V2_CONTEXT_SCOPE *out_scope,
+                                            duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(context);
+	DUCKDB_CHECK_ARG(out_scope);
+	return WithErrorHandler(err, [&]() {
+		*out_scope = Convert(context)->client ? DUCKDB_V2_CONTEXT_SCOPE_CONNECTION : DUCKDB_V2_CONTEXT_SCOPE_INSTANCE;
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_connection_destroy(duckdb_v2_connection_handle *conn) {

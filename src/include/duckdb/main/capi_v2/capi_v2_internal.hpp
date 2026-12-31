@@ -254,7 +254,7 @@ inline auto Convert(CV2Config *config) -> duckdb_v2_config_handle {
 //! An instance's config: GLOBAL only.
 class CV2InstanceConfig final : public CV2Config {
 public:
-	explicit CV2InstanceConfig(CV2Instance &instance) : instance(instance) {
+	explicit CV2InstanceConfig(DatabaseInstance &db) : db(db) {
 	}
 
 	DUCKDB_V2_SETTING_SCOPE ReadValue(std::string_view name, Value &result) override;
@@ -264,7 +264,7 @@ public:
 	idx_t GetOptionCount() override;
 
 private:
-	CV2Instance &instance;
+	DatabaseInstance &db;
 };
 
 //! A factory handle: the scope values, types and data chunks are created in.
@@ -291,7 +291,7 @@ inline auto Convert(CV2Factory *factory) -> duckdb_v2_factory_handle {
 //! An instance's factory: built-in types and casts only, no catalog.
 class CV2InstanceFactory final : public CV2Factory {
 public:
-	explicit CV2InstanceFactory(CV2Instance &instance) : instance(instance) {
+	explicit CV2InstanceFactory(DatabaseInstance &db) : db(db) {
 	}
 
 	DatabaseInstance &GetDatabase() override;
@@ -301,7 +301,7 @@ public:
 	void WithTransaction(const std::function<void(ClientContext &)> &fn) override;
 
 private:
-	CV2Instance &instance;
+	DatabaseInstance &db;
 };
 
 //! The common type of a non-empty set of types, folded left to right in the factory's scope. Throws
@@ -359,6 +359,8 @@ public:
 	Context &query;
 	//! Whether it is the file system of a connection's context, which is used outside the connection's queries.
 	bool of_connection = false;
+	//! Whether its files are shared between clients, so they hold the database's context instead of `query`.
+	bool shared = false;
 };
 
 //! While alive, marks the file system operations of the calling thread as made through `slot`. A registered file
@@ -447,30 +449,53 @@ private:
 	CV2Context &context;
 };
 
-//! A context handle: the client context plus how a call through it obtains a transaction.
+//! A context handle: the services of a client, or of the database when there is none, plus how a call through it
+//! obtains a transaction.
 class CV2Context {
 public:
-	explicit CV2Context(ClientContext &context)
-	    : context(context), factory(*this), config_handle(context),
-	      file_system(FileSystem::GetFileSystem(context), context.GetContext()) {
+	//! The context of a client: its settings, catalog and transaction.
+	explicit CV2Context(ClientContext &client)
+	    : context(client.GetContext()), client(&client), factory(make_uniq<CV2ContextFactory>(*this)),
+	      config_handle(make_uniq<CV2ClientConfig>(client)),
+	      file_system(FileSystem::GetFileSystem(client), client.GetContext()) {
+	}
+	//! A context of the database itself: its global settings, logger and file system, without a client.
+	explicit CV2Context(DatabaseInstance &db)
+	    : context(db.GetContext()), factory(make_uniq<CV2InstanceFactory>(db)),
+	      config_handle(make_uniq<CV2InstanceConfig>(db)),
+	      file_system(db.GetContext().GetFileSystem(), db.GetContext()) {
 	}
 	virtual ~CV2Context() = default;
 
-	//! Runs `fn` with a transaction active on the context.
+	//! Runs `fn` with a transaction active on the client.
 	virtual void WithContext(const std::function<void(ClientContext &)> &fn) = 0;
 
-	ClientContext &context;
-	CV2ContextFactory factory;
-	CV2ClientConfig config_handle;
+	//! The client, or throws for a context of the database: `what` needs a client.
+	ClientContext &GetClient(const char *what) {
+		if (!client) {
+			throw InvalidInputException("%s needs the context of a connection, not that of the database instance",
+			                            what);
+		}
+		return *client;
+	}
+	DatabaseInstance &GetDatabase() const {
+		return context.GetDatabase();
+	}
+
+	//! The services: the client's, or the database's.
+	Context &context;
+	optional_ptr<ClientContext> client;
+	unique_ptr<CV2Factory> factory;
+	unique_ptr<CV2Config> config_handle;
 	CV2FileSystem file_system;
 };
 
 inline DatabaseInstance &CV2ContextFactory::GetDatabase() {
-	return DatabaseInstance::GetDatabase(context.context);
+	return context.GetDatabase();
 }
 
 inline optional_ptr<ClientContext> CV2ContextFactory::TryGetClientContext() {
-	return &context.context;
+	return context.client;
 }
 
 inline void CV2ContextFactory::WithTransaction(const std::function<void(ClientContext &)> &fn) {
@@ -484,7 +509,7 @@ public:
 	}
 
 	void WithContext(const std::function<void(ClientContext &)> &fn) override {
-		fn(context);
+		fn(*client);
 	}
 };
 
@@ -496,7 +521,18 @@ public:
 	}
 
 	void WithContext(const std::function<void(ClientContext &)> &fn) override {
-		context.RunFunctionInTransaction([&]() { fn(context); });
+		client->RunFunctionInTransaction([&]() { fn(*client); });
+	}
+};
+
+//! A context of the database instance, for an operation no client performs: it has no transaction to run a call in.
+class CV2InstanceContext final : public CV2Context {
+public:
+	explicit CV2InstanceContext(DatabaseInstance &db) : CV2Context(db) {
+	}
+
+	void WithContext(const std::function<void(ClientContext &)> &fn) override {
+		fn(GetClient("This call"));
 	}
 };
 
