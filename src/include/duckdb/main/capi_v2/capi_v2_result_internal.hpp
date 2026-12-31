@@ -36,8 +36,8 @@ struct ResultWrapperV2 {
 	unique_ptr<QueryResult> handle;
 	//! Live while state == STREAMING, for a statement whose result can be streamed. A QueryResultStream in `format`.
 	unique_ptr<ResultStreamBase> stream;
-	//! Decided when the handle is adopted, since a prepared execution's handle reports the EXECUTE that runs it
-	//! rather than the statement as written
+	//! Decided when the handle is adopted, using the statement type as written (which can differ from the
+	//! underlying handle's type for collector-built expanding statements or CONNECT-routed executions)
 	bool stream_when_ready = false;
 	//! The statement is submitted in this format; null is the chunk format.
 	shared_ptr<ResultFormat> format;
@@ -82,8 +82,8 @@ struct ResultWrapperV2 {
 	// WithErrorHandler) and record sticky errors before throwing.
 
 	//! Adopts an already-submitted query into the state machine: the single seam both the
-	//! stateless and prepared paths reach. written_type is the type of the statement as written, since a prepared
-	//! execution's handle reports the EXECUTE that runs it. Throws on a submission error.
+	//! stateless and prepared paths reach. written_type is the type of the statement as written, which can differ
+	//! from the handle's type for collector-built expanding or CONNECT-routed statements. Throws on a submission error.
 	void BeginPending(unique_ptr<QueryResult> handle, StatementType written_type);
 	//! Drives one unit of work; never blocks. On CHUNK, out_unit holds the
 	//! produced unit; on every other status it is reset. FORMAT must be `format`.
