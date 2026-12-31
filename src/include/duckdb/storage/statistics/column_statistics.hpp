@@ -9,15 +9,18 @@
 #pragma once
 
 #include "duckdb/storage/statistics/base_statistics.hpp"
-#include "duckdb/storage/statistics/distinct_statistics.hpp"
 
 namespace duckdb {
 class Serializer;
+class DistinctStatistics;
 
 class ColumnStatistics {
 public:
 	explicit ColumnStatistics(BaseStatistics stats_p);
 	ColumnStatistics(BaseStatistics stats_p, unique_ptr<DistinctStatistics> distinct_stats_p);
+	ColumnStatistics(ColumnStatistics &&other) noexcept;
+	ColumnStatistics &operator=(ColumnStatistics &&other) noexcept;
+	~ColumnStatistics();
 
 public:
 	static shared_ptr<ColumnStatistics> CreateEmptyStats(const LogicalType &type);

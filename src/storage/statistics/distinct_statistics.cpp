@@ -5,6 +5,7 @@
 #include "duckdb/common/random_engine.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/common/types/hyperloglog.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 
 namespace duckdb {
@@ -15,6 +16,8 @@ DistinctStatistics::DistinctStatistics() : sample_count(0), total_count(0), log(
 DistinctStatistics::DistinctStatistics(unique_ptr<HyperLogLog> log, idx_t sample_count, idx_t total_count)
     : sample_count(sample_count), total_count(total_count), log(std::move(log)) {
 }
+
+DistinctStatistics::~DistinctStatistics() = default;
 
 unique_ptr<DistinctStatistics> DistinctStatistics::Copy() const {
 	auto result = make_uniq<DistinctStatistics>(log->Copy(), sample_count.load(std::memory_order_relaxed),

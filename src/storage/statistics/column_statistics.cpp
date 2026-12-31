@@ -2,6 +2,7 @@
 
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/storage/statistics/distinct_statistics.hpp"
 
 namespace duckdb {
 
@@ -13,6 +14,10 @@ ColumnStatistics::ColumnStatistics(BaseStatistics stats_p) : stats(std::move(sta
 ColumnStatistics::ColumnStatistics(BaseStatistics stats_p, unique_ptr<DistinctStatistics> distinct_stats_p)
     : stats(std::move(stats_p)), distinct_stats(std::move(distinct_stats_p)) {
 }
+
+ColumnStatistics::ColumnStatistics(ColumnStatistics &&other) noexcept = default;
+ColumnStatistics &ColumnStatistics::operator=(ColumnStatistics &&other) noexcept = default;
+ColumnStatistics::~ColumnStatistics() = default;
 
 shared_ptr<ColumnStatistics> ColumnStatistics::CreateEmptyStats(const LogicalType &type) {
 	return make_shared_ptr<ColumnStatistics>(BaseStatistics::CreateEmpty(type));

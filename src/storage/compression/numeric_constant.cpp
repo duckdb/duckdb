@@ -1,5 +1,6 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/compression/compression.hpp"
 #include "duckdb/function/compression_function.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"

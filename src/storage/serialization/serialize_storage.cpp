@@ -8,6 +8,7 @@
 #include "duckdb/storage/block.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
 #include "duckdb/storage/data_pointer.hpp"
+#include "duckdb/common/types/hyperloglog.hpp"
 #include "duckdb/storage/statistics/distinct_statistics.hpp"
 
 namespace duckdb {

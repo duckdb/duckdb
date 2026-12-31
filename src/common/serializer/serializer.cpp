@@ -1,7 +1,30 @@
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/common/serializer/serialization_data.hpp"
 #include "duckdb/common/types/value.hpp"
 
 namespace duckdb {
+
+Serializer::Serializer() = default;
+
+Serializer::Serializer(SerializationOptions options_p) : options(std::move(options_p)) {
+}
+
+Serializer::~Serializer() = default;
+
+SerializationData &Serializer::GetSerializationData() {
+	if (!data) {
+		data = make_uniq<SerializationData>();
+	}
+	return *data;
+}
+
+void Serializer::SetSerializationData(const SerializationData &other) {
+	if (data) {
+		*data = other;
+	} else {
+		data = make_uniq<SerializationData>(other);
+	}
+}
 
 template <>
 void Serializer::WriteValue(const vector<bool> &vec) {
