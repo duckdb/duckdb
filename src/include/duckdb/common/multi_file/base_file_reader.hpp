@@ -117,6 +117,14 @@ public:
 	//! Get statistics for a virtual column the reader produces (e.g. the row number of every row within the file)
 	DUCKDB_API virtual unique_ptr<BaseStatistics> GetVirtualColumnStatistics(ClientContext &context,
 	                                                                         column_t virtual_column_id);
+	//! Thread preference for a single-file scan whose reader is open when the scan starts. A reader that requires one
+	//! thread must also refuse additional claims in TryInitializeScan.
+	virtual optional_idx MaxThreads(ClientContext &context, GlobalTableFunctionState &gstate) {
+		return optional_idx();
+	}
+	//! Add format-specific metrics to the multi-file scan; generic replacement readers have none.
+	virtual void CollectMetrics(ClientContext &context, GlobalTableFunctionState &gstate) {
+	}
 	//! Prepare reader for scanning
 	DUCKDB_API virtual void PrepareReader(ClientContext &context, GlobalTableFunctionState &);
 	//! Called after opening when the scan is driven by read-ahead, lets the reader pre-open scan resources

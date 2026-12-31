@@ -236,6 +236,9 @@ public:
 	                                   vector<Identifier> &names, MultiFileList &files, MultiFileBindData &result,
 	                                   BaseFileReaderOptions &options, MultiFileOptions &file_options);
 
+	//! Finalize a file reader after projection and filters are known. Implementations may call
+	//! MultiFileReaderData::ReplaceReader to install another non-null reader for the same file. PrepareReader is called
+	//! for readers the scan opens, not when replacing a reader that was already opened during binding.
 	DUCKDB_API virtual ReaderInitializeType InitializeReader(MultiFileReaderData &reader_data,
 	                                                         const MultiFileBindData &bind_data,
 	                                                         const vector<MultiFileColumnDefinition> &global_columns,

@@ -357,9 +357,8 @@ public:
 	                                             const vector<ColumnIndex> &global_column_ids,
 	                                             optional_ptr<TableFilterSet> table_filters, ClientContext &context,
 	                                             optional_idx file_idx, MultiFileGlobalState &global_state) {
-		auto &reader = *reader_data.reader;
 		// Mark the file in the file list we are scanning here
-		reader.file_list_idx = file_idx;
+		reader_data.reader->file_list_idx = file_idx;
 
 		// 'reader_bind.schema' could be set explicitly by:
 		// 1. The MultiFileReader::Bind call

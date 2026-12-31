@@ -135,6 +135,17 @@ struct MultiFileReaderData {
 		}
 	}
 
+	void ReplaceReader(shared_ptr<BaseFileReader> replacement) {
+		if (!reader) {
+			throw InternalException("Cannot replace a file reader that is not open");
+		}
+		if (!replacement) {
+			throw InternalException("The reader of a file can only be replaced by another reader");
+		}
+		replacement->file_list_idx = reader->file_list_idx;
+		reader = std::move(replacement);
+	}
+
 	//! Currently opened reader for the file
 	shared_ptr<BaseFileReader> reader;
 	//! The file reader after we have started all scans to the file
