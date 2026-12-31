@@ -379,6 +379,12 @@
       "paths": [
         "test/sql/json/issues/issue30624_projection_pushdown.test"
       ]
+    },
+    {
+      "reason": "Relies on the optimizer building the empty left side first, so that the right side is never evaluated.",
+      "paths": [
+        "test/optimizer/semi_join_extremum_empty_left.test"
+      ]
     }
   ]
 }

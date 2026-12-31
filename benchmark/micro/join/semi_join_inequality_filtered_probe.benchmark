@@ -1,0 +1,16 @@
+# name: benchmark/micro/join/semi_join_inequality_filtered_probe.benchmark
+# description: SEMI join on a single inequality with a few rows filtered from a large left table
+# group: [join]
+
+name SEMI join inequality, filtered probe
+group join
+
+load
+CREATE TABLE events AS SELECT i AS ts, (hash(i) % 10)::INTEGER AS kind FROM range(10000000) t(i);
+CREATE TABLE orders AS SELECT i * 10 AS ts FROM range(1000000) t(i);
+
+run
+SELECT count(*) FROM (SELECT ts FROM orders WHERE ts >= 9999000) l SEMI JOIN (SELECT ts FROM events WHERE kind = 3) r ON l.ts < r.ts;
+
+result I
+100
