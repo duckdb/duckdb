@@ -17,6 +17,7 @@
 #include "duckdb/main/query_parameters.hpp"
 #include "duckdb/planner/statement_preprocessor.hpp"
 #include "duckdb/storage/block_allocator/query_activity.hpp"
+#include "duckdb/storage/table/statement_table_snapshots.hpp"
 
 namespace duckdb {
 class BaseQueryResult;
@@ -36,6 +37,8 @@ public:
 	string query;
 	//! Prepared statement data of the statement that is running
 	shared_ptr<PreparedStatementData> prepared;
+	//! The table snapshots of the statement that is running
+	StatementTableSnapshots table_snapshots;
 	//! The executor of the statement that is running
 	unique_ptr<Executor> executor;
 	//! The progress bar of the statement that is running

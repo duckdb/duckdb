@@ -42,6 +42,7 @@
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_version_manager.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/storage/table/statement_table_snapshots.hpp"
 #include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -349,10 +350,21 @@ idx_t DataTable::MaxThreads(ClientContext &context) const {
 	return total_rows / parallel_scan_tuple_count + 1;
 }
 
+CollectionScanSnapshot DataTable::GetScanSnapshot(ClientContext &context) {
+	auto statement_snapshots = context.TryGetStatementTableSnapshots();
+	if (!statement_snapshots) {
+		// no statement is running: nothing would let go of the snapshot
+		return row_groups->SnapshotForScan();
+	}
+	return statement_snapshots->Get(row_groups);
+}
+
 void DataTable::InitializeParallelScan(ClientContext &context, ParallelTableScanState &state,
                                        const vector<ColumnIndex> &column_indexes) {
 	auto &local_storage = LocalStorage::Get(context, db);
-	row_groups->InitializeParallelScan(state.scan_state);
+	// the scans of a statement all read the same version of the table's row ids
+	const auto scan_snapshot = GetScanSnapshot(context);
+	row_groups->InitializeParallelScan(state.scan_state, scan_snapshot);
 
 	local_storage.InitializeParallelScan(*this, state.local_state);
 }
