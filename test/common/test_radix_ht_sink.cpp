@@ -170,12 +170,40 @@ TEST_CASE("Sequential aggregate sinks preserve initial sizing", "[radix_ht_sink]
 	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
 	REQUIRE(global.sink_worker_count == 1);
 	REQUIRE(global.config.sink_capacity == initial_capacity);
-	const auto expected_bits =
-	    MaxValue(initial_bits, MinValue(initial_bits + RadixHTConfig::REPARTITION_RADIX_BITS, initial_maximum_bits));
-	REQUIRE(global.config.GetRadixBits() == expected_bits);
-	REQUIRE(global.config.GetMaximumSinkRadixBits() == expected_bits);
+	REQUIRE(global.config.GetRadixBits() == initial_bits);
+	REQUIRE(global.config.GetMaximumSinkRadixBits() == initial_maximum_bits);
 	REQUIRE(global.minimum_reservation.load() == initial_reservation / initial_workers);
 	REQUIRE(global.temporary_memory_state->GetMinimumReservation() == global.minimum_reservation.load());
+}
+
+TEST_CASE("Sequential sinks with few groups fit into their minimum reservation", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("400MB", true, LogicalType::BIGINT, 8, "count(i::VARCHAR)");
+	auto &global = fixture.Global();
+	auto &context = *fixture.con.context;
+	// Another operator reserves all memory, so the sink gets no more than its minimum.
+	auto other = TemporaryMemoryManager::Get(context).Register(context);
+	other->SetMinimumReservation(global.memory_limit);
+	other->SetRemainingSizeAndUpdateReservation(context.GetContext(), global.memory_limit);
+	fixture.radix->AdjustScheduledWorkers(context, *fixture.global, 1, false);
+	REQUIRE(global.sink_worker_count == 1);
+	fixture.SetPayload(Value("value"));
+
+	constexpr idx_t GROUPS = 1000;
+	for (idx_t row = 0; row < 16 * GROUPS; row += STANDARD_VECTOR_SIZE) {
+		fixture.chunk.Reset();
+		{
+			auto writer = FlatVector::Writer<int64_t>(fixture.chunk.data[0], STANDARD_VECTOR_SIZE);
+			for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+				writer.WriteValue(UnsafeNumericCast<int64_t>(Hash(row + i) % GROUPS));
+			}
+		}
+		fixture.chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+	}
+	// Spilling so few groups would repeatedly write nearly empty partition blocks.
+	REQUIRE(!global.external);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == GROUPS);
 }
 
 TEST_CASE("Sequential scheduling preserves spillable aggregate state policy", "[radix_ht_sink]") {
@@ -228,6 +256,34 @@ TEST_CASE("Sequential sinks split ordered fixed-width groups for the source", "[
 	REQUIRE(global.partitions.size() > 1);
 }
 
+TEST_CASE("Sequential sinks split partitioned string groups for the source", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("2GB", true, LogicalType::VARCHAR, 7, "count(i::VARCHAR)");
+	auto &global = fixture.Global();
+	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
+	REQUIRE(global.sink_worker_count == 1);
+	const auto initial_bits = global.config.GetRadixBits();
+	fixture.SetPayload(Value("value"));
+
+	constexpr idx_t GROUPS = 65536;
+	for (idx_t row = 0; row < 2 * GROUPS; row += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(row, GROUPS, 32);
+		fixture.Sink();
+	}
+	REQUIRE(!global.external);
+	fixture.Combine(0);
+	REQUIRE(global.contributions.size() == 1);
+	const auto &contribution = *global.contributions.front();
+	REQUIRE(contribution.CanScanDirectly());
+	// Variable-width keys never use the unpartitioned collection.
+	REQUIRE(contribution.native[0].empty());
+	REQUIRE(contribution.MaximumRadixBits() == initial_bits);
+	const auto target_bits = global.config.GetRadixBits();
+	REQUIRE(target_bits > initial_bits);
+	const auto expected = Value::BIGINT(2);
+	REQUIRE(fixture.ScanGroupCount(expected) == GROUPS);
+	REQUIRE(global.partitions.size() > RadixPartitioning::NumberOfPartitions(initial_bits));
+}
+
 TEST_CASE("Sequential sinks split the last groups of random fixed-width keys", "[radix_ht_sink]") {
 	// The unpartitioned tail depends on the number of new groups per vector.
 	if (STANDARD_VECTOR_SIZE != 2048) {
@@ -275,7 +331,7 @@ TEST_CASE("Sequential sinks do not start with fewer partitions when memory is lo
 	const auto initial_bits = global.config.GetRadixBits();
 	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
 	REQUIRE(global.sink_worker_count == 1);
-	REQUIRE(global.config.GetRadixBits() >= initial_bits);
+	REQUIRE(global.config.GetRadixBits() == initial_bits);
 }
 
 TEST_CASE("Sequential sinks spill to as many partitions as parallel sinks", "[radix_ht_sink]") {

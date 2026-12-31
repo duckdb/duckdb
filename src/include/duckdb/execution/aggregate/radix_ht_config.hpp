@@ -27,8 +27,6 @@ public:
 	explicit RadixHTConfig(RadixHTGlobalSinkState &sink);
 
 public:
-	//! Configure partitioning for the initially scheduled sink workers.
-	void ConfigureInitialWorkers();
 	//! Restart and observe the work performed by local sinks.
 	void ResetForNewIteration(idx_t scheduled_workers);
 	//! Record local work before memory pressure can move rows out of the HT.
@@ -92,7 +90,7 @@ private:
 	//! Partition widths for this iteration and work reported by its local sinks.
 	idx_t initial_sink_radix_bits;
 	atomic<idx_t> sink_radix_bits;
-	idx_t maximum_sink_radix_bits;
+	const idx_t maximum_sink_radix_bits;
 	PaddedAtomic<idx_t> materialized_rows {0};
 
 	//! Initial partition limit and row widths at which fewer partitions reduce cache misses.

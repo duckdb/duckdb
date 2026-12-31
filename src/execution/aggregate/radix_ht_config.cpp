@@ -15,15 +15,6 @@ RadixHTConfig::RadixHTConfig(RadixHTGlobalSinkState &sink_p)
 	              "Sink radix bits exceed radix partitioning support");
 }
 
-void RadixHTConfig::ConfigureInitialWorkers() {
-	// One worker does not repartition while sinking unless it spills, so start with enough partitions for all threads.
-	// Never reduce the initial partition count when the memory-based maximum is smaller.
-	initial_sink_radix_bits = MaxValue(
-	    initial_sink_radix_bits, MinValue(initial_sink_radix_bits + REPARTITION_RADIX_BITS, maximum_sink_radix_bits));
-	sink_radix_bits = initial_sink_radix_bits;
-	maximum_sink_radix_bits = initial_sink_radix_bits;
-}
-
 void RadixHTConfig::ResetForNewIteration(const idx_t scheduled_workers) {
 	// Recursive iterations mostly run few workers over small frontiers: size the restart from the
 	// workers the scheduler actually assigns instead of the thread-count-sized default, down to a
