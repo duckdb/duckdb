@@ -649,6 +649,55 @@ TEST_CASE("A failing StatementEnd ends the query on every state", "[api]") {
 	}
 }
 
+namespace {
+
+struct CommitCountingState : ClientContextState {
+	using ClientContextState::TransactionRollback;
+
+	void TransactionCommit(MetaTransaction &, ClientContext &) override {
+		commits++;
+	}
+	void TransactionRollback(MetaTransaction &, ClientContext &) override {
+		rollbacks++;
+	}
+
+	idx_t commits = 0;
+	idx_t rollbacks = 0;
+};
+
+string PrepareError(Connection &conn, bool use_sql) {
+	if (use_sql) {
+		auto result = conn.Query("PREPARE p AS SELECT 42");
+		return result->HasError() ? result->GetError() : string();
+	}
+	auto prepared = conn.Prepare("SELECT 42");
+	return prepared->HasError() ? prepared->GetError() : string();
+}
+
+} // namespace
+
+TEST_CASE("A PREPARE commits its transaction and reports a failure to end", "[api]") {
+	DuckDB db(nullptr);
+	Connection conn(db);
+	for (bool use_sql : {false, true}) {
+		auto commit_state = make_shared_ptr<CommitCountingState>();
+		conn.context->GetContext().GetRegisteredState().Insert("commit_counter", commit_state);
+		REQUIRE(PrepareError(conn, use_sql).empty());
+		REQUIRE(commit_state->commits == 1);
+		REQUIRE(commit_state->rollbacks == 0);
+		conn.context->GetContext().GetRegisteredState().Remove("commit_counter");
+
+		FailingStatementEnds test(conn);
+		test.failures_left = 1;
+		const auto error = PrepareError(conn, use_sql);
+		REQUIRE_THAT(error, Contains(test.FirstError()));
+		test.RequireEndedOnce();
+		conn.context->GetContext().GetRegisteredState().Remove("alpha");
+		conn.context->GetContext().GetRegisteredState().Remove("beta");
+		REQUIRE_NO_FAIL(conn.Query("SELECT 42"));
+	}
+}
+
 TEST_CASE("Destroying a connection whose StatementEnd keeps failing does not terminate", "[api]") {
 	DuckDB db(nullptr);
 	{

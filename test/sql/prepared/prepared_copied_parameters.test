@@ -1,0 +1,62 @@
+# name: test/sql/prepared/prepared_copied_parameters.test
+# description: Parameters of a part of the plan that the optimizer copies keep their values
+# group: [prepared]
+
+require skip_reload
+
+statement ok
+CREATE TABLE t (id BIGINT NOT NULL, kind VARCHAR, parent BIGINT);
+
+statement ok
+PREPARE sum_twice AS WITH c AS (SELECT $1::INTEGER AS x) SELECT a.x + b.x FROM c a, c b;
+
+query I
+EXECUTE sum_twice(21::INTEGER);
+----
+42
+
+query I
+EXECUTE sum_twice(4::INTEGER);
+----
+8
+
+statement ok
+PREPARE add_pair AS WITH v(id, parent) AS (VALUES ($1::BIGINT, $2::BIGINT))
+INSERT INTO t SELECT id, 'child', parent FROM v UNION ALL SELECT parent, 'parent', NULL FROM v;
+
+statement ok
+EXECUTE add_pair(1::BIGINT, 10::BIGINT);
+
+statement ok
+EXECUTE add_pair(2::BIGINT, 20::BIGINT);
+
+query III
+SELECT * FROM t ORDER BY id;
+----
+1	child	10
+2	child	20
+10	parent	NULL
+20	parent	NULL
+
+statement ok
+PREPARE add_range AS INSERT INTO t WITH p AS (SELECT $1::BIGINT AS lo, $2::BIGINT AS hi)
+SELECT i, 'range', NULL FROM range(100, 105) r(i) WHERE i >= (SELECT lo FROM p) AND i <= (SELECT hi FROM p);
+
+statement ok
+EXECUTE add_range(101::BIGINT, 102::BIGINT);
+
+query I
+SELECT id FROM t WHERE kind = 'range' ORDER BY id;
+----
+101
+102
+
+statement ok
+PREPARE window_sum AS SELECT i, sum(i) OVER (PARTITION BY i % 2) FROM range(4) r(i) WHERE i < $1::BIGINT;
+
+query II rowsort
+EXECUTE window_sum(3::BIGINT);
+----
+0	2
+1	1
+2	2

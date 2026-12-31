@@ -5,6 +5,7 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/progress_bar/progress_bar.hpp"
 #include "duckdb/execution/executor.hpp"
+#include "duckdb/execution/operator/helper/physical_prepare.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 #include "duckdb/execution/operator/helper/physical_result_sink.hpp"
 #include "duckdb/logging/log_manager.hpp"
@@ -298,11 +299,18 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	// the writes of the statement are counted from here on
 	active_query->writes = 0;
 
+	auto &config = ClientConfig::GetConfig(*this);
+	const bool plain_result = active_query->retention == ResultLifetime::RETAINED &&
+	                          !active_query->ExpandsIntoSeveral() && !config.get_result_collector;
+	auto &root = statement_data.physical_plan->Root();
+	if (plain_result && root.type == PhysicalOperatorType::PREPARE) {
+		return RunPrepareInternal(lock, root.Cast<PhysicalPrepare>(), parameters.format);
+	}
+
 	// Create the query executor.
 	active_query->executor = make_uniq<Executor>(*this);
 	auto &executor = *active_query->executor;
 
-	auto &config = ClientConfig::GetConfig(*this);
 	if (Settings::Get<EnableProgressBarSetting>(*this)) {
 		progress_bar_display_create_func_t display_create_func = nullptr;
 		if (Settings::Get<EnableProgressBarPrintSetting>(*this)) {
@@ -419,6 +427,23 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 			return produced;
 		}
 	}
+	return result;
+}
+
+unique_ptr<QueryResult> ClientContext::RunPrepareInternal(ClientContextLock &lock, const PhysicalPrepare &prepare,
+                                                          shared_ptr<ResultFormat> format) {
+	D_ASSERT(prepare.children.empty());
+	D_ASSERT(active_query->retention == ResultLifetime::RETAINED && !active_query->ExpandsIntoSeveral());
+	D_ASSERT(!active_query->executor && !active_query->HasOpenResult());
+	if (IsInterrupted()) {
+		throw InterruptException();
+	}
+	QueryProfiler::Get(*this).Initialize(prepare);
+	auto &statement = *active_query->prepared;
+	auto result = EmptyResultInternal(statement.statement_type, statement.properties, statement.types, statement.names,
+	                                  std::move(format));
+	prepare.Register(*this);
+	CleanupInternal(lock, result.get(), false);
 	return result;
 }
 

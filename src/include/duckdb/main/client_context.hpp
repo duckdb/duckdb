@@ -63,6 +63,7 @@ class BufferedData;
 struct ClientData;
 class ClientContextState;
 class Connection;
+class PhysicalPrepare;
 class PhysicalTransaction;
 class RegisteredStateManager;
 struct TransactionInfo;
@@ -393,6 +394,9 @@ private:
 	unique_ptr<QueryResult> SubmitPreparedStatementInternal(ClientContextLock &lock,
 	                                                        shared_ptr<PreparedStatementData> statement_data_p,
 	                                                        const QueryParameters &parameters);
+	//! Runs a PREPARE without an executor. Ends the query and returns its finished result
+	unique_ptr<QueryResult> RunPrepareInternal(ClientContextLock &lock, const PhysicalPrepare &prepare,
+	                                           shared_ptr<ResultFormat> format);
 	void CheckIfPreparedStatementIsExecutable(PreparedStatementData &statement);
 
 	//! Internally prepare a SQL statement. Caller must hold the context_lock.
