@@ -14,6 +14,7 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 
 namespace duckdb {
 
@@ -473,11 +474,7 @@ void DateTruncUnaryExecutor(DatePartSpecifier type, const Vector &left, Vector &
 }
 
 template <typename TA, typename TR>
-void DateTruncFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	D_ASSERT(args.ColumnCount() == 2);
-	const auto &part_arg = args.data[0];
-	const auto &date_arg = args.data[1];
-
+void DateTruncExecute(const Vector &part_arg, const Vector &date_arg, Vector &result) {
 	if (part_arg.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 		// Common case of constant part.
 		if (ConstantVector::IsNull(part_arg)) {
@@ -488,6 +485,21 @@ void DateTruncFunction(DataChunk &args, ExpressionState &state, Vector &result) 
 	} else {
 		BinaryExecutor::ExecuteStandard<string_t, TA, TR, DateTruncBinaryOperator>(part_arg, date_arg, result);
 	}
+}
+
+template <typename TA, typename TR>
+void DateTruncFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	D_ASSERT(args.ColumnCount() == 2);
+	DateTruncExecute<TA, TR>(args.data[0], args.data[1], result);
+}
+
+void DateTruncNsFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	D_ASSERT(args.ColumnCount() == 2);
+	// floor instead of rounding, so the value stays on its own day
+	Vector micros(LogicalType::TIMESTAMP, args.size());
+	UnaryExecutor::Execute<timestamp_ns_t, timestamp_t>(args.data[1], micros, args.size(),
+	                                                    Timestamp::Truncate<timestamp_ns_t>);
+	DateTruncExecute<timestamp_t, timestamp_t>(args.data[0], micros, result);
 }
 
 template <class TA, class TR, class OP>
@@ -590,11 +602,21 @@ unique_ptr<FunctionData> DateTruncBind(BindScalarFunctionInput &input) {
 	case LogicalType::DATE:
 		bound_function.SetStatisticsCallback(DateTruncStats<date_t, timestamp_t>(part_code));
 		break;
+	case LogicalType::TIMESTAMP_NS:
+		// the statistics callback of the overload does not depend on the part, this only rejects unsupported parts
+		DateTruncStats<timestamp_t, timestamp_t>(part_code);
+		break;
 	default:
 		throw NotImplementedException("Temporal argument type for DATETRUNC");
 	}
 
 	return nullptr;
+}
+
+//! Without an overload of their own, TIMESTAMP_S and TIMESTAMP_MS would widen to TIMESTAMP_NS, the cheapest implicit
+//! cast, whose range is far smaller than theirs
+void ResolveWidenedDateTruncTypes(ResolveScalarFunctionTypesInput &input) {
+	input.GetBoundFunction().GetArguments()[1] = LogicalType::TIMESTAMP;
 }
 
 } // namespace
@@ -613,6 +635,15 @@ ScalarFunctionSet DateTruncFun::GetFunctions() {
 	date_trunc.AddFunction(NamePartTimestampArguments(
 	    ScalarFunction({}, LogicalType::TIMESTAMP, DateTruncFunction<date_t, timestamp_t>, DateTruncBind),
 	    LogicalType::DATE));
+	date_trunc.AddFunction(
+	    NamePartTimestampArguments(ScalarFunction({}, LogicalType::TIMESTAMP, DateTruncNsFunction, DateTruncBind,
+	                                              StatisticsPropagator::PropagateFiniteMonotoneBounds),
+	                               LogicalType::TIMESTAMP_NS));
+	for (auto &type : {LogicalType::TIMESTAMP_S, LogicalType::TIMESTAMP_MS}) {
+		ScalarFunction widened({}, LogicalType::TIMESTAMP, DateTruncFunction<timestamp_t, timestamp_t>, DateTruncBind);
+		widened.SetResolveTypesCallback(ResolveWidenedDateTruncTypes);
+		date_trunc.AddFunction(NamePartTimestampArguments(std::move(widened), type));
+	}
 	date_trunc.AddFunction(NamePartTimestampArguments(
 	    ScalarFunction({}, LogicalType::INTERVAL, DateTruncFunction<interval_t, interval_t>), LogicalType::INTERVAL));
 	date_trunc.ApplyToFunctions([](ScalarFunction &func) {

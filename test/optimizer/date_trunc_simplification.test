@@ -600,3 +600,106 @@ false	true	false	true
 false	true	false	true
 true	false	true	false
 false	true	false	true
+
+#
+# comparison constants outside the range of the column type
+#
+
+statement ok
+create table test_ns(d TIMESTAMP_NS);
+
+statement ok
+insert into test_ns values ('2000-01-01 00:00:00'), ('2262-04-11 12:00:00'), ('1677-09-21 12:00:00'), (NULL);
+
+query I
+select count(*) from test_ns where date_trunc('day', d) < '9999-12-31';
+----
+3
+
+query I
+select count(*) from test_ns where date_trunc('day', d) > '1500-01-01';
+----
+3
+
+query I
+select count(*) from test_ns where date_trunc('day', d) <> '3000-01-01';
+----
+3
+
+query I
+select count(*) from test_ns where date_trunc('day', d) is distinct from '3000-01-01';
+----
+4
+
+query I
+select count(*) from test_ns where date_trunc('day', d) = '2262-04-11';
+----
+1
+
+query I
+select count(*) from test_ns where date_trunc('month', d) = '1677-09-01';
+----
+1
+
+query I
+select count(*) from test_ns where date_trunc('day', d) = '2000-01-01';
+----
+1
+
+# the comparison is rewritten for a TIMESTAMP_NS column
+query II
+explain analyze select * from test_ns where date_trunc('day', d) = '2000-01-01';
+----
+analyzed_plan	<!REGEX>:.*date_trunc\(.*
+
+# values in the last half microsecond of a day stay on that day when the comparison is rewritten
+statement ok
+create table boundary_ns(d TIMESTAMP_NS);
+
+statement ok
+insert into boundary_ns values ('1999-12-31 23:59:59.9999996'), ('2000-01-01 00:00:00'), (NULL);
+
+query I
+select d from boundary_ns where date_trunc('day', d) = '1999-12-31';
+----
+1999-12-31 23:59:59.9999996
+
+query I
+select d from boundary_ns where date_trunc('day', d) >= '2000-01-01';
+----
+2000-01-01 00:00:00
+
+query I
+select d from boundary_ns where date_trunc('day', d) <= '1999-12-31';
+----
+1999-12-31 23:59:59.9999996
+
+# the smallest TIMESTAMP_NS sorts below -infinity, but its truncated value does not
+statement ok
+create table smallest_ns(d TIMESTAMP_NS);
+
+statement ok
+insert into smallest_ns values ('1677-09-21 00:12:43.145224192'), ('-infinity'), ('2000-01-01'), (NULL);
+
+query IIIIII
+select count(*) filter (date_trunc('day', d) > '-infinity'), count(*) filter (date_trunc('day', d) >= '-infinity'),
+       count(*) filter (date_trunc('day', d) < '-infinity'), count(*) filter (date_trunc('day', d) <= '-infinity'),
+       count(*) filter (date_trunc('day', d) = '-infinity'), count(*) filter ('-infinity' < date_trunc('day', d))
+from smallest_ns;
+----
+2	3	0	1	1	2
+
+query I
+select count(*) from smallest_ns where date_trunc('day', d) > '-infinity';
+----
+2
+
+query I
+select count(*) from smallest_ns where date_trunc('day', d) <= '-infinity';
+----
+1
+
+query I
+select count(*) from smallest_ns where date_trunc('day', d) <> '-infinity';
+----
+2

@@ -1,0 +1,167 @@
+# name: test/sql/types/timestamp/timestamp_ns_day_boundary.test
+# description: TIMESTAMP_NS to DATE and TIME casts and date_trunc do not round into the next day
+# group: [timestamp]
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES
+	(1, TIMESTAMP_NS '1999-12-31 23:59:59.9999996'),
+	(2, TIMESTAMP_NS '1999-12-31 23:59:59.9999994'),
+	(3, TIMESTAMP_NS '2000-01-01 00:00:00'),
+	(4, TIMESTAMP_NS '1959-12-31 23:59:59.9999996'),
+	(5, TIMESTAMP_NS '1960-01-01 00:00:00.0000004'),
+	(6, TIMESTAMP_NS '1969-12-31 23:59:59.999999999'),
+	(7, NULL),
+	(8, TIMESTAMP_NS '1677-09-21 00:12:43.145224194'),
+	(9, TIMESTAMP_NS '2262-04-11 23:47:16.854775806')
+) v(id, ts);
+
+# casts take the date and the time of day of the nanosecond value
+query III
+SELECT id, ts::DATE, ts::TIME FROM t ORDER BY id
+----
+1	1999-12-31	23:59:59.999999
+2	1999-12-31	23:59:59.999999
+3	2000-01-01	00:00:00
+4	1959-12-31	23:59:59.999999
+5	1960-01-01	00:00:00
+6	1969-12-31	23:59:59.999999
+7	NULL	NULL
+8	1677-09-21	00:12:43.145224
+9	2262-04-11	23:47:16.854775
+
+# the date agrees with the date parts and with comparisons (rows 8 and 9 leave the range in the comparisons)
+query I
+SELECT count(*) FROM t WHERE id < 8 AND ts IS NOT NULL AND (
+	day(ts) <> day(ts::DATE) OR (ts < ts::DATE + INTERVAL 1 DAY) IS NOT TRUE OR (ts >= ts::DATE) IS NOT TRUE)
+----
+0
+
+# filters on the cast
+query I
+SELECT id FROM t WHERE ts::DATE = DATE '1999-12-31' ORDER BY id
+----
+1
+2
+
+query I
+SELECT id FROM t WHERE ts::DATE = DATE '2000-01-01' ORDER BY id
+----
+3
+
+query I
+SELECT id FROM t WHERE ts::DATE < DATE '1960-01-01' ORDER BY id
+----
+4
+8
+
+# date_trunc floors the nanoseconds and still returns a TIMESTAMP
+query IIIIII
+SELECT id, date_trunc('day', ts), date_trunc('year', ts), date_trunc('second', ts), date_trunc('millisecond', ts),
+	date_trunc('microsecond', ts)
+FROM t ORDER BY id
+----
+1	1999-12-31 00:00:00	1999-01-01 00:00:00	1999-12-31 23:59:59	1999-12-31 23:59:59.999	1999-12-31 23:59:59.999999
+2	1999-12-31 00:00:00	1999-01-01 00:00:00	1999-12-31 23:59:59	1999-12-31 23:59:59.999	1999-12-31 23:59:59.999999
+3	2000-01-01 00:00:00	2000-01-01 00:00:00	2000-01-01 00:00:00	2000-01-01 00:00:00	2000-01-01 00:00:00
+4	1959-12-31 00:00:00	1959-01-01 00:00:00	1959-12-31 23:59:59	1959-12-31 23:59:59.999	1959-12-31 23:59:59.999999
+5	1960-01-01 00:00:00	1960-01-01 00:00:00	1960-01-01 00:00:00	1960-01-01 00:00:00	1960-01-01 00:00:00
+6	1969-12-31 00:00:00	1969-01-01 00:00:00	1969-12-31 23:59:59	1969-12-31 23:59:59.999	1969-12-31 23:59:59.999999
+7	NULL	NULL	NULL	NULL	NULL
+8	1677-09-21 00:00:00	1677-01-01 00:00:00	1677-09-21 00:12:43	1677-09-21 00:12:43.145	1677-09-21 00:12:43.145224
+9	2262-04-11 00:00:00	2262-01-01 00:00:00	2262-04-11 23:47:16	2262-04-11 23:47:16.854	2262-04-11 23:47:16.854775
+
+query I
+SELECT count(*) FROM t WHERE id < 8 AND (date_trunc('day', ts) > ts OR date_trunc('second', ts) > ts)
+----
+0
+
+query I
+SELECT typeof(date_trunc('day', TIMESTAMP_NS '2000-01-01'))
+----
+TIMESTAMP
+
+# a part that is not constant
+query II
+SELECT id, date_trunc(p, ts) FROM t, (VALUES ('day'), ('minute')) p(p) WHERE id IN (1, 4) ORDER BY id, p
+----
+1	1999-12-31 00:00:00
+1	1999-12-31 23:59:00
+4	1959-12-31 00:00:00
+4	1959-12-31 23:59:00
+
+# infinite timestamps
+query IIIIII
+SELECT ts::DATE, TRY_CAST(ts AS TIME), date_trunc('day', ts), date_trunc('second', ts), date_trunc('year', ts),
+	date_trunc(p, ts)
+FROM (VALUES ('infinity'::TIMESTAMP_NS, 'day'), ('-infinity'::TIMESTAMP_NS, 'hour')) v(ts, p)
+----
+infinity	NULL	infinity	infinity	infinity	infinity
+-infinity	NULL	-infinity	-infinity	-infinity	-infinity
+
+statement error
+SELECT ('infinity'::TIMESTAMP_NS)::TIME
+----
+Conversion Error
+
+# rounding casts that lower the precision of the timestamp are unchanged
+query III
+SELECT ts::TIMESTAMP, ts::TIMESTAMP_MS, ts::TIMESTAMP_S FROM t WHERE id = 1
+----
+2000-01-01 00:00:00	2000-01-01 00:00:00	2000-01-01 00:00:00
+
+# date_trunc on the other timestamp types is unchanged
+query III
+SELECT date_trunc('day', TIMESTAMP '1999-12-31 23:59:59.999999'), date_trunc('day', TIMESTAMP_S '1999-12-31 23:59:59'),
+	date_trunc('day', TIMESTAMP_MS '1999-12-31 23:59:59.999')
+----
+1999-12-31 00:00:00	1999-12-31 00:00:00	1999-12-31 00:00:00
+
+# TIMESTAMP_S and TIMESTAMP_MS keep their range, which is wider than that of TIMESTAMP_NS
+query IIII
+SELECT date_trunc('day', TIMESTAMP_S '3000-01-01 12:00:00'), date_trunc('month', TIMESTAMP_MS '9999-12-31'),
+	datetrunc('year', TIMESTAMP_S '1500-05-05'), datetrunc('hour', TIMESTAMP_MS '1500-05-05 10:20:30.123')
+----
+3000-01-01 00:00:00	9999-12-01 00:00:00	1500-01-01 00:00:00	1500-05-05 10:00:00
+
+statement ok
+CREATE TABLE wide AS SELECT * FROM (VALUES
+	(TIMESTAMP_S '1500-05-05 10:20:30', TIMESTAMP_MS '1500-05-05 10:20:30.123', 'day'),
+	(TIMESTAMP_S '9999-12-31 23:59:59', TIMESTAMP_MS '9999-12-31 23:59:59.999', 'month'),
+	('infinity', '-infinity', 'year'),
+	(NULL, NULL, 'day')
+) v(s, ms, p);
+
+query IIIII
+SELECT date_trunc('day', s), date_trunc('day', ms), date_trunc(p, s), date_trunc(p, ms), typeof(date_trunc('day', s))
+FROM wide ORDER BY s
+----
+1500-05-05 00:00:00	1500-05-05 00:00:00	1500-05-05 00:00:00	1500-05-05 00:00:00	TIMESTAMP
+9999-12-31 00:00:00	9999-12-31 00:00:00	9999-12-01 00:00:00	9999-12-01 00:00:00	TIMESTAMP
+infinity	-infinity	infinity	-infinity	TIMESTAMP
+NULL	NULL	NULL	NULL	TIMESTAMP
+
+query II
+SELECT count(*) FILTER (date_trunc('day', s) = '9999-12-31'), count(*) FILTER (date_trunc('year', ms) < '1600-01-01')
+FROM wide
+----
+1	2
+
+# an unknown part is rejected while binding, also without rows
+foreach type TIMESTAMP TIMESTAMP_S TIMESTAMP_MS TIMESTAMP_NS
+
+statement error
+SELECT date_trunc('foo', c) FROM (SELECT NULL::{type} AS c WHERE false)
+----
+<REGEX>:.*Conversion Error.*"foo" not recognized.*
+
+# parts that cannot be truncated to are rejected without rows too
+foreach part era timezone timezone_hour timezone_minute
+
+statement error
+SELECT date_trunc('{part}', c) FROM (SELECT NULL::{type} AS c WHERE false)
+----
+<REGEX>:.*Not implemented Error.*Specifier type not implemented.*
+
+endloop
+
+endloop

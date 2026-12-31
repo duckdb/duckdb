@@ -1284,13 +1284,10 @@ bool TryCast::Operation(timestamp_t input, timestamp_ms_t &result, bool strict) 
 	return TryCastTimestampBase<timestamp_t, timestamp_ms_t>(input, result, strict);
 }
 
+// the date and the time of day come from the nanoseconds, without rounding to microseconds
 template <>
 bool TryCast::Operation(timestamp_ns_t input, date_t &result, bool strict) {
-	timestamp_t us;
-	if (!TryCast::Operation<timestamp_ns_t, timestamp_t>(input, us, strict)) {
-		return false;
-	}
-	result = Timestamp::GetDate(us);
+	result = Timestamp::GetDateNS(input);
 	return true;
 }
 
@@ -1299,11 +1296,7 @@ bool TryCast::Operation(timestamp_ns_t input, dtime_t &result, bool strict) {
 	if (!input.IsFinite()) {
 		return false;
 	}
-	timestamp_t us;
-	if (!TryCast::Operation<timestamp_ns_t, timestamp_t>(input, us, strict)) {
-		return false;
-	}
-	result = Timestamp::GetTime(us);
+	result = dtime_t(Timestamp::GetTimeNs(input).value / Interval::NANOS_PER_MICRO);
 	return true;
 }
 
@@ -1465,7 +1458,7 @@ dtime_tz_t Cast::Operation(timestamp_tz_t input) {
 
 template <>
 dtime_tz_t Cast::Operation(timestamp_tz_ns_t input) {
-	return dtime_tz_t(CastTimestampTimeOperation(timestamp_ns_t(input)), 0);
+	return dtime_tz_t(Cast::Operation<timestamp_ns_t, dtime_t>(timestamp_ns_t(input)), 0);
 }
 
 template <>
@@ -1550,7 +1543,10 @@ date_t Cast::Operation(timestamp_ns_t input) {
 
 template <>
 dtime_t Cast::Operation(timestamp_ns_t input) {
-	return CastTimestampTimeOperation(input);
+	if (!input.IsFinite()) {
+		throw ConversionException("Can't get TIME of infinite TIMESTAMP");
+	}
+	return CastTimestampTargetOperation<timestamp_ns_t, dtime_t>(input);
 }
 
 template <>

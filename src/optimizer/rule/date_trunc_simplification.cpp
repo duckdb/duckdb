@@ -11,6 +11,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/filter/constant_filter_combiner.hpp"
 #include "duckdb/optimizer/matcher/expression_matcher.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
@@ -70,6 +71,10 @@ static bool TruncatesInSessionTimeZone(LogicalTypeId type) {
 	return type == LogicalTypeId::TIMESTAMP_TZ || type == LogicalTypeId::TIMESTAMP_TZ_NS;
 }
 
+static bool IsNanosecondTimestamp(LogicalTypeId type) {
+	return type == LogicalTypeId::TIMESTAMP_NS || type == LogicalTypeId::TIMESTAMP_TZ_NS;
+}
+
 static bool TruncatesToSecondOrFiner(DatePartSpecifier part) {
 	switch (part) {
 	case DatePartSpecifier::SECOND:
@@ -93,6 +98,14 @@ static unique_ptr<Expression> CopyColumnWithType(ExpressionRewriter &rewriter,
 		column = BoundCastExpression::AddCastToType(rewriter.context, std::move(column), return_type, try_cast);
 	}
 	return column;
+}
+
+static bool FitsType(const Value &value, const LogicalType &type) {
+	if (value.IsNull()) {
+		return true;
+	}
+	auto cast_value = value.DefaultTryCastAs(type);
+	return cast_value && !cast_value->IsNull();
 }
 
 static bool IsAfterFirstYear(const Value &value) {
@@ -153,8 +166,20 @@ unique_ptr<Expression> DateTruncSimplificationRule::Apply(LogicalOperator &op, v
 		return nullptr;
 	}
 
+	// a constant outside the range of the column type would become a NULL bound
+	if (!FitsType(rhs.GetValue(), return_type)) {
+		return nullptr;
+	}
+
 	// date_trunc preserves temporal infinities, so only remove the function call.
 	if (IsInfinity(rhs.GetValue())) {
+		// The smallest nanosecond timestamp sorts below -infinity, but truncates to a value above it.
+		const bool is_ordering = ConstantFilterCombiner::IsLowerBound(rhs_comparison_type) ||
+		                         ConstantFilterCombiner::IsUpperBound(rhs_comparison_type);
+		if (IsNanosecondTimestamp(column_part.GetReturnType().id()) && is_ordering &&
+		    rhs.GetValue() == Value::NegativeInfinity(rhs.GetValue().type())) {
+			return nullptr;
+		}
 		ReplaceDateTruncWithColumn(column_side, constant_side, column_part, return_type);
 		changes_made = true;
 		return nullptr;
@@ -467,6 +492,10 @@ unique_ptr<Expression> DateTruncSimplificationRule::CreateTruncAdd(const BoundCo
 	if (trunc->IsFoldable()) {
 		Value result;
 		if (!ExpressionExecutor::TryEvaluateScalar(rewriter.context, *trunc, result)) {
+			return nullptr;
+		}
+		// a bound outside the range of the column type
+		if (result.IsNull() && !rhs.GetValue().IsNull()) {
 			return nullptr;
 		}
 

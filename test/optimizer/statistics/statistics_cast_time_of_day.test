@@ -110,16 +110,21 @@ SELECT count(*) FROM edges WHERE us::TIMETZ < TIMETZ '23:59:59.999999+00';
 ----
 1
 
-# the last nanosecond of a day rounds to the next midnight in microseconds
+# the last nanosecond of a day stays in that day in microseconds
 query I
 SELECT count(*) FROM edges WHERE tzns::TIMETZ = TIMETZ '00:00:00+00';
 ----
-4
+1
 
 query I
 SELECT count(*) FROM edges WHERE ns::TIME = TIME '00:00:00';
 ----
-4
+1
+
+query I
+SELECT count(*) FROM edges WHERE ns::TIME = TIME '23:59:59.999999';
+----
+3
 
 query I
 SELECT count(*) FROM edges WHERE tzns::TIMETZ IS NOT NULL;

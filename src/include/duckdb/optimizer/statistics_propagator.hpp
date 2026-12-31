@@ -83,7 +83,7 @@ public:
 	static unique_ptr<BaseStatistics> PropagateMonotoneBounds(ClientContext &context,
 	                                                          const BoundFunctionExpression &func,
 	                                                          const vector<BaseStatistics> &child_stats);
-	//! Statistics callback for monotone functions that return NULL for infinite arguments
+	//! Statistics callback for functions that are monotone over finite arguments only
 	DUCKDB_API static unique_ptr<BaseStatistics> PropagateFiniteMonotoneBounds(ClientContext &context,
 	                                                                           FunctionStatisticsInput &input);
 	//! The statistics of a column emitted by a scan, or nullptr if the scan has none for it

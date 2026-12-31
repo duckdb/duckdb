@@ -148,18 +148,6 @@ struct DatePart {
 		return true;
 	}
 
-	template <typename TA, typename TR = timestamp_t>
-	static inline TR Truncate(const TA &input) {
-		if (!input.IsFinite()) {
-			return TR(input.value);
-		}
-		const auto scaling = TA::PRECISION / TR::PRECISION;
-		TR result;
-		int64_t frac;
-		Timestamp::SplitTime(input.value, scaling, result.value, frac);
-		return result;
-	}
-
 	template <class T, class OP, class TR = int64_t>
 	static unique_ptr<BaseStatistics> PropagateDatePartStatistics(vector<BaseStatistics> &child_stats,
 	                                                              const LogicalType &stats_type = LogicalType::BIGINT) {
@@ -511,7 +499,7 @@ struct DatePart {
 	struct EpochMicrosecondsOperator {
 		template <class TA, class TR>
 		static inline TR Operation(TA input) {
-			return Timestamp::GetEpochMicroSeconds(Truncate(input));
+			return Timestamp::GetEpochMicroSeconds(Timestamp::Truncate(input));
 		}
 
 		//! Returns false instead of throwing when the result does not fit (specialized for the types that can overflow)
@@ -741,7 +729,7 @@ struct DatePart {
 	struct JulianDayOperator {
 		template <class TA, class TR>
 		static inline TR Operation(TA input) {
-			return Timestamp::GetJulianDay(Truncate(input));
+			return Timestamp::GetJulianDay(Timestamp::Truncate(input));
 		}
 
 		template <class T>
@@ -1432,7 +1420,7 @@ int64_t DatePart::MicrosecondsOperator::Operation(timestamp_t input) {
 
 template <>
 int64_t DatePart::MicrosecondsOperator::Operation(timestamp_ns_t input) {
-	return Operation<timestamp_t, int64_t>(Truncate(input));
+	return Operation<timestamp_t, int64_t>(Timestamp::Truncate(input));
 }
 
 template <>
@@ -1465,7 +1453,7 @@ int64_t DatePart::MillisecondsOperator::Operation(timestamp_t input) {
 
 template <>
 int64_t DatePart::MillisecondsOperator::Operation(timestamp_ns_t input) {
-	return Operation<timestamp_t, int64_t>(Truncate(input));
+	return Operation<timestamp_t, int64_t>(Timestamp::Truncate(input));
 }
 
 template <>
@@ -1496,7 +1484,7 @@ int64_t DatePart::SecondsOperator::Operation(timestamp_t input) {
 
 template <>
 int64_t DatePart::SecondsOperator::Operation(timestamp_ns_t input) {
-	return Operation<timestamp_t, int64_t>(Truncate(input));
+	return Operation<timestamp_t, int64_t>(Timestamp::Truncate(input));
 }
 
 template <>
@@ -1529,7 +1517,7 @@ int64_t DatePart::MinutesOperator::Operation(timestamp_t input) {
 
 template <>
 int64_t DatePart::MinutesOperator::Operation(timestamp_ns_t input) {
-	return Operation<timestamp_t, int64_t>(Truncate(input));
+	return Operation<timestamp_t, int64_t>(Timestamp::Truncate(input));
 }
 
 template <>
@@ -1562,7 +1550,7 @@ int64_t DatePart::HoursOperator::Operation(timestamp_t input) {
 
 template <>
 int64_t DatePart::HoursOperator::Operation(timestamp_ns_t input) {
-	return Operation<timestamp_t, int64_t>(Truncate(input));
+	return Operation<timestamp_t, int64_t>(Timestamp::Truncate(input));
 }
 
 template <>
@@ -1644,7 +1632,7 @@ double DatePart::EpochOperator::Operation(timestamp_t input) {
 
 template <>
 double DatePart::EpochOperator::Operation(timestamp_ns_t input) {
-	return EpochOperator::Operation<timestamp_t, double>(Truncate(input));
+	return EpochOperator::Operation<timestamp_t, double>(Timestamp::Truncate(input));
 }
 
 template <>
@@ -1999,7 +1987,7 @@ void DatePart::StructOperator::Operation(bigint_vec &bigint_values, double_vec &
 template <>
 void DatePart::StructOperator::Operation(bigint_vec &bigint_values, double_vec &double_values, const timestamp_ns_t &ns,
                                          const idx_t idx, const part_mask_t mask) {
-	Operation(bigint_values, double_values, Truncate(ns), idx, mask);
+	Operation(bigint_values, double_values, Timestamp::Truncate(ns), idx, mask);
 }
 
 template <>

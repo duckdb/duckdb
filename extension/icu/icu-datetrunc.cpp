@@ -176,6 +176,7 @@ struct ICUDateTrunc : public ICUDateFunc {
 		// throws for unrecognized part specifiers and for dates that overflow the timestamp range
 		function.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
 		function.SetArgumentMonotonicity(1, cxx::FunctionMonotonicity::NON_DECREASING);
+		function.SetStatsCallback(PropagateFiniteMonotoneBounds);
 		reg.extension.Register(function);
 	}
 

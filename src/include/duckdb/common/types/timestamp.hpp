@@ -80,6 +80,19 @@ public:
 		}
 	}
 
+	//! Truncates a timestamp to a coarser precision, towards -infinity rather than the epoch
+	template <class SRC, class DST = timestamp_t>
+	static inline DST Truncate(const SRC &input) {
+		static_assert(SRC::PRECISION >= DST::PRECISION, "Truncate only lowers the precision");
+		if (!input.IsFinite()) {
+			return DST(input.value);
+		}
+		DST result;
+		int64_t frac;
+		SplitTime(input.value, SRC::PRECISION / DST::PRECISION, result.value, frac);
+		return result;
+	}
+
 	DUCKDB_API static dtime_t GetTime(timestamp_t timestamp);
 	DUCKDB_API static dtime_ns_t GetTimeNs(timestamp_ns_t timestamp);
 	//! whole * unit + part for a part in [0, unit], also when only the sum fits in an int64_t, as on the first

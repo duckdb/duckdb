@@ -148,6 +148,32 @@ TEST_CASE("Test dates/times/timestamps", "[api]") {
 		row_count++;
 	}
 	REQUIRE(row_count == 1);
+
+	// the date and the time of day of nanosecond timestamps are not rounded up to the next day
+	result = con.Query("SELECT TIMESTAMP_NS '1999-12-31 23:59:59.9999996', "
+	                   "TIMESTAMPTZ_NS '1999-12-31 23:59:59.9999996+00'");
+	REQUIRE_NO_FAIL(*result);
+	row_count = 0;
+	for (auto &row : *result) {
+		const auto time = Time::FromTime(23, 59, 59, 999999);
+		REQUIRE(row.GetValue<date_t>(0) == Date::FromDate(1999, 12, 31));
+		REQUIRE(row.GetValue<dtime_t>(0) == time);
+		REQUIRE(row.GetValue<dtime_tz_t>(1) == dtime_tz_t(time, 0));
+		row_count++;
+	}
+	REQUIRE(row_count == 1);
+
+	result = con.Query("SELECT TIMESTAMP_NS 'infinity', TIMESTAMPTZ_NS '-infinity'");
+	REQUIRE_NO_FAIL(*result);
+	row_count = 0;
+	for (auto &row : *result) {
+		REQUIRE_THROWS_WITH(row.GetValue<dtime_t>(0),
+		                    Catch::Matchers::Contains("Can't get TIME of infinite TIMESTAMP"));
+		REQUIRE_THROWS_WITH(row.GetValue<dtime_tz_t>(1),
+		                    Catch::Matchers::Contains("Can't get TIME of infinite TIMESTAMP"));
+		row_count++;
+	}
+	REQUIRE(row_count == 1);
 }
 
 TEST_CASE("Error in streaming result after initial query", "[api][.]") {

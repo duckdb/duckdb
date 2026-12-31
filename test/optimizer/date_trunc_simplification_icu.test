@@ -223,3 +223,54 @@ SELECT count(*) FROM trunc_values WHERE date_trunc('century', stamp) = TIMESTAMP
 
 statement ok
 RESET disable_timestamptz_casts;
+
+#
+# comparison constants outside the range of the column type
+#
+
+statement ok
+create table test_tz_ns(d TIMESTAMPTZ_NS);
+
+statement ok
+insert into test_tz_ns values ('2000-01-01 00:00:00+00'), (NULL);
+
+query I
+select count(*) from test_tz_ns where date_trunc('second', d) < '3000-01-01 00:00:00+00'::TIMESTAMPTZ;
+----
+1
+
+query I
+select count(*) from test_tz_ns where date_trunc('day', d) > '1500-01-01 00:00:00+00'::TIMESTAMPTZ;
+----
+1
+
+query I
+select count(*) from test_tz_ns where date_trunc('day', d) = '2000-01-01 00:00:00+00'::TIMESTAMPTZ;
+----
+1
+
+# the smallest TIMESTAMPTZ_NS sorts below -infinity, but its truncated value does not
+statement ok
+create table smallest_tz_ns(d TIMESTAMPTZ_NS);
+
+statement ok
+insert into smallest_tz_ns values ('1677-09-21 00:12:43.145224192+00'), ('-infinity'), ('2000-01-01 00:00:00+00'), (NULL);
+
+foreach part second day
+
+query I
+select count(*) from smallest_tz_ns where date_trunc('{part}', d) > '-infinity';
+----
+2
+
+query I
+select count(*) from smallest_tz_ns where date_trunc('{part}', d) <= '-infinity';
+----
+1
+
+query I
+select count(*) from smallest_tz_ns where date_trunc('{part}', d) < '1600-01-01 00:00:00+00'::TIMESTAMPTZ;
+----
+1
+
+endloop
