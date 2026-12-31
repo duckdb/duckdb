@@ -261,7 +261,7 @@ void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &s
 	auto &child_type = ArrayType::GetChildType(type);
 	auto array_size = ArrayType::GetSize(type);
 
-	if (FetchesRowsInBulk(child_type)) {
+	if (array_size <= MaxBulkFetchRun(child_type)) {
 		// fetch the elements of all arrays at once
 		if (state.child_states.size() < 2) {
 			state.child_states.push_back(make_uniq<ColumnFetchState>(state.context));

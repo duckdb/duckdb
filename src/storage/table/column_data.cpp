@@ -846,8 +846,16 @@ void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetc
 	}
 }
 
-bool ColumnData::FetchesRowsInBulk(const LogicalType &type) {
-	return !TypeVisitor::Contains(type, LogicalTypeId::VARIANT);
+idx_t ColumnData::MaxBulkFetchRun(const LogicalType &type) {
+	if (TypeVisitor::Contains(type, LogicalTypeId::VARIANT)) {
+		// VARIANT fetches one value at a time
+		return 0;
+	}
+	if (TypeIsConstantSize(type.InternalType())) {
+		// starting a scan of fixed-size values is cheap, so long runs are faster to scan
+		return STANDARD_VECTOR_SIZE / 8;
+	}
+	return NumericLimits<idx_t>::Maximum();
 }
 
 void ColumnData::FetchScannedRows(ColumnScanState &state, const SelectionVector &sel, idx_t count, Vector &result,

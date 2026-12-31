@@ -201,8 +201,8 @@ public:
 	//! Reads the selected rows of a scan through FetchBaseRows (debug_force_fetch_row)
 	void FetchScannedRows(ColumnScanState &state, const SelectionVector &sel, idx_t count, Vector &result,
 	                      idx_t result_offset);
-	//! Whether FetchRows of a column of this type fetches a batch of rows at once, instead of row by row
-	static bool FetchesRowsInBulk(const LogicalType &type);
+	//! The longest run of consecutive rows of this type that is fetched through FetchRows, longer runs are scanned
+	static idx_t MaxBulkFetchRun(const LogicalType &type);
 
 	virtual void Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
 	                    Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start);
