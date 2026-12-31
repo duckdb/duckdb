@@ -5,6 +5,8 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/function/aggregate_state_layout.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/normalize_intervals.hpp"
 #include "duckdb/common/operator/aggregate_operators.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/types/null_value.hpp"
@@ -311,6 +313,144 @@ static AggregateFunction GetMinMaxFunction(const LogicalType &type) {
 	return result;
 }
 
+//! Encode the normalized comparison key followed by the original value's sort key.
+//! The trailer identifies the start of the original key for finalization.
+static void CreateNormalizedValueKey(const Vector &input, Vector &result, OrderType order_type = OrderType::ASCENDING) {
+	const auto count = input.size();
+	Vector normalized(input.GetType(), MaxValue<idx_t>(count, 1));
+	normalized.Append(input, count);
+	NormalizeIntervals(normalized, count);
+	const OrderModifiers modifiers(OrderType::ASCENDING, OrderByNullType::NULLS_LAST);
+	Vector normalized_key(LogicalType::BLOB, MaxValue<idx_t>(count, 1));
+	Vector original_key(LogicalType::BLOB, MaxValue<idx_t>(count, 1));
+	CreateSortKeyHelpers::CreateSortKeyWithValidity(normalized, normalized_key,
+	                                                OrderModifiers(order_type, OrderByNullType::NULLS_LAST), count);
+	CreateSortKeyHelpers::CreateSortKeyWithValidity(input, original_key, modifiers, count);
+	UnifiedVectorFormat normalized_format, original_format;
+	normalized_key.ToUnifiedFormat(normalized_format);
+	original_key.ToUnifiedFormat(original_format);
+	auto normalized_data = UnifiedVectorFormat::GetData<string_t>(normalized_format);
+	auto original_data = UnifiedVectorFormat::GetData<string_t>(original_format);
+	auto output = FlatVector::GetDataMutable<string_t>(result);
+	auto validity = input.Validity();
+	for (idx_t i = 0; i < count; i++) {
+		if (!validity.IsValid(i)) {
+			continue;
+		}
+		auto key = normalized_data[normalized_format.sel->get_index(i)];
+		auto original = original_data[original_format.sel->get_index(i)];
+		auto key_size = key.GetSize();
+		string combined(key.GetData(), key_size);
+		combined.append(original.GetData(), original.GetSize());
+		combined.append(reinterpret_cast<const char *>(&key_size), sizeof(key_size));
+		output[i] = StringVector::AddStringOrBlob(result, combined);
+	}
+	FlatVector::SetSize(result, count);
+	FlatVector::CopyValidity(result, input, count);
+}
+
+static string_t OriginalValueKey(string_t key) {
+	decltype(key.GetSize()) normalized_size;
+	D_ASSERT(key.GetSize() >= sizeof(normalized_size));
+	memcpy(&normalized_size, key.GetData() + key.GetSize() - sizeof(normalized_size), sizeof(normalized_size));
+	D_ASSERT(normalized_size <= key.GetSize() - sizeof(normalized_size));
+	return string_t(key.GetData() + normalized_size,
+	                UnsafeNumericCast<uint32_t>(key.GetSize() - normalized_size - sizeof(normalized_size)));
+}
+
+template <class BASE>
+struct NormalizedMinMaxOperation : BASE {
+	template <class STATE>
+	static void Finalize(STATE &state, AggregateFinalizeData &data) {
+		if (!state.is_set) {
+			data.ReturnNull();
+			return;
+		}
+		CreateSortKeyHelpers::DecodeSortKey(OriginalValueKey(state.value), data.result, data.result_idx,
+		                                    OrderModifiers(OrderType::ASCENDING, OrderByNullType::NULLS_LAST));
+	}
+};
+
+template <class OP>
+static void NormalizedMinMaxUpdate(Vector inputs[], AggregateInputData &input_data, idx_t input_count,
+                                   Vector &state_vector, idx_t count) {
+	D_ASSERT(input_count == 1);
+	Vector keys(LogicalType::BLOB, MaxValue<idx_t>(count, 1));
+	CreateNormalizedValueKey(inputs[0], keys, OP::ORDER_TYPE);
+	UnifiedVectorFormat kdata, sdata;
+	keys.ToUnifiedFormat(kdata);
+	state_vector.ToUnifiedFormat(sdata);
+	auto key_data = UnifiedVectorFormat::GetData<string_t>(kdata);
+	auto states = UnifiedVectorFormat::GetData<MinMaxSortKeyState<OP::ORDER_TYPE> *>(sdata);
+	auto validity = inputs[0].Validity();
+	for (idx_t i = 0; i < count; i++) {
+		if (!validity.IsValid(i)) {
+			continue;
+		}
+		auto &state = *states[sdata.sel->get_index(i)];
+		OP::template Execute<string_t, MinMaxSortKeyState<OP::ORDER_TYPE>, OP>(state, key_data[kdata.sel->get_index(i)],
+		                                                                       input_data);
+	}
+}
+
+//! Export the original value in the same logical form as ordinary MIN/MAX states.
+template <OrderType ORDER>
+static void NormalizedMinMaxExport(Vector &states, AggregateFinalizeInputData &, Vector &result, idx_t count,
+                                   idx_t offset) {
+	using STATE = MinMaxSortKeyState<ORDER>;
+	auto entries = states.Values<STATE *>();
+	for (idx_t i = 0; i < count; i++) {
+		auto &state = *entries[i].GetValue();
+		if (!state.is_set) {
+			FlatVector::SetNull(result, offset + i, true);
+			continue;
+		}
+		CreateSortKeyHelpers::DecodeSortKey(OriginalValueKey(state.value), result, offset + i,
+		                                    OrderModifiers(OrderType::ASCENDING, OrderByNullType::NULLS_LAST));
+	}
+}
+
+// Rebuild the comparison key when an exported value is imported.
+template <OrderType ORDER>
+static void NormalizedMinMaxImport(AggregateImportInputData &input) {
+	using STATE = MinMaxSortKeyState<ORDER>;
+	const auto count = input.input_vec.size();
+	Vector keys(LogicalType::BLOB, MaxValue<idx_t>(count, 1));
+	CreateNormalizedValueKey(input.input_vec, keys, ORDER);
+	auto entries = keys.Values<string_t>();
+	for (idx_t i = 0; i < count; i++) {
+		auto &state = *reinterpret_cast<STATE *>(input.dest_buffer + i * input.layout.total_state_size);
+		memset(&state, 0, sizeof(state));
+		if (!entries[i].IsValid()) {
+			continue;
+		}
+		auto key = entries[i].GetValue();
+		if (key.IsInlined()) {
+			state.value = key;
+		} else {
+			auto ptr = input.allocator.Allocate(key.GetSize());
+			memcpy(ptr, key.GetData(), key.GetSize());
+			state.value = string_t(const_char_ptr_cast(ptr), key.GetSize());
+		}
+		state.is_set = true;
+	}
+}
+
+template <class BASE>
+static AggregateFunction GetNormalizedMinMax(const LogicalType &type) {
+	using OP = NormalizedMinMaxOperation<BASE>;
+	using STATE = MinMaxSortKeyState<OP::ORDER_TYPE>;
+	auto result =
+	    AggregateFunction({type}, type, AggregateFunction::StateSize<STATE>,
+	                      AggregateFunction::StateInitialize<STATE, OP>, NormalizedMinMaxUpdate<OP>,
+	                      AggregateFunction::StateCombine<STATE, OP>, AggregateFunction::StateVoidFinalize<STATE, OP>,
+	                      FunctionNullHandling::DEFAULT_NULL_HANDLING, AggregateFunction::NoClusterUpdate());
+	AggregateFunction::WireStructStateType<STATE>(result);
+	result.SetExportAggregateStateCallback(NormalizedMinMaxExport<OP::ORDER_TYPE>);
+	result.SetImportAggregateStateCallback(NormalizedMinMaxImport<OP::ORDER_TYPE>);
+	return result;
+}
+
 template <class OP, class OP_STRING, class OP_VECTOR>
 static AggregateFunction GetMinMaxOperator(const LogicalType &type) {
 	auto internal_type = type.InternalType();
@@ -356,6 +496,10 @@ static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input
 	case LogicalTypeId::TIME_TZ:
 	case LogicalTypeId::VARIANT:
 		return true;
+	case LogicalTypeId::UNION:
+		// Stored signatures without a key compared the interval fields directly.
+		return collation_type != CollationType::EXPLICIT_COLLATIONS &&
+		       TypeVisitor::Contains(input_type, LogicalTypeId::INTERVAL);
 	case LogicalTypeId::INTERVAL:
 		// nested values are compared by their sort keys, which order an INTERVAL by its stored fields
 		return nested;
@@ -389,7 +533,11 @@ unique_ptr<FunctionData> BindMinMax(BindAggregateFunctionInput &input) {
 	auto input_type = arguments[0]->GetReturnType();
 
 	const auto collation_type = input.GetCollationType();
-	const auto collation = MinMaxUsesCollation(context, input_type, collation_type);
+	// Rebound states contain the original value, so rebuild the normalized comparison key on import.
+	const bool normalized_interval_union =
+	    input_type.id() == LogicalTypeId::UNION && TypeVisitor::Contains(input_type, LogicalTypeId::INTERVAL) &&
+	    (arguments[0]->IsVolatile() || collation_type == CollationType::EXPLICIT_COLLATIONS);
+	const auto collation = !normalized_interval_union && MinMaxUsesCollation(context, input_type, collation_type);
 	auto collated_arg = collation ? arguments[0]->Copy() : nullptr;
 	if (collation && input.PushKeyCollation(collated_arg, 1)) {
 		// If aggr function is min/max and uses collations, replace bound_function with arg_min/arg_max
@@ -412,7 +560,8 @@ unique_ptr<FunctionData> BindMinMax(BindAggregateFunctionInput &input) {
 	auto name = function.GetName();
 
 	auto state_export_type = function.GetStateTypeCallback();
-	auto minmax_func = GetMinMaxOperator<OP, OP_STRING, OP_VECTOR>(input_type);
+	auto minmax_func = normalized_interval_union ? GetNormalizedMinMax<OP_VECTOR>(input_type)
+	                                             : GetMinMaxOperator<OP, OP_STRING, OP_VECTOR>(input_type);
 
 	if (state_export_type) {
 		minmax_func.SetStructStateExport(state_export_type);
@@ -466,6 +615,17 @@ AggregateFunction MaxFunction::GetFunction() {
 // MinMaxN
 //---------------------------------------------------
 namespace {
+
+struct NormalizedMinMaxNValue : MinMaxFallbackValue {
+	static void PrepareData(const Vector &input, EXTRA_STATE &keys, UnifiedVectorFormat &format, bool) {
+		CreateNormalizedValueKey(input, keys);
+		keys.ToUnifiedFormat(format);
+	}
+	static void Assign(Vector &vector, idx_t idx, const TYPE &value, bool) {
+		CreateSortKeyHelpers::DecodeSortKey(OriginalValueKey(value), vector, idx,
+		                                    OrderModifiers(OrderType::ASCENDING, OrderByNullType::NULLS_LAST));
+	}
+};
 
 template <class A, class COMPARATOR>
 class MinMaxNState {
@@ -636,7 +796,11 @@ unique_ptr<FunctionData> MinMaxNBind(BindAggregateFunctionInput &input) {
 		}
 	}
 	const auto collation_type = input.GetCollationType();
-	if (MinMaxUsesCollation(context, arguments[0]->GetReturnType(), collation_type)) {
+	const auto &input_type = arguments[0]->GetReturnType();
+	const bool normalized_interval_union =
+	    input_type.id() == LogicalTypeId::UNION && TypeVisitor::Contains(input_type, LogicalTypeId::INTERVAL) &&
+	    (arguments[0]->IsVolatile() || collation_type == CollationType::EXPLICIT_COLLATIONS);
+	if (!normalized_interval_union && MinMaxUsesCollation(context, input_type, collation_type)) {
 		auto collated_arg = arguments[0]->Copy();
 		if (input.PushKeyCollation(collated_arg, 1)) {
 			vector<LogicalType> types {arguments[0]->GetReturnType(), collated_arg->GetReturnType(),
@@ -661,7 +825,11 @@ unique_ptr<FunctionData> MinMaxNBind(BindAggregateFunctionInput &input) {
 	const auto val_type = arguments[0]->GetReturnType().InternalType();
 
 	// Specialize the function based on the input types
-	SpecializeMinMaxNFunction<COMPARATOR>(val_type, function);
+	if (normalized_interval_union) {
+		SpecializeMinMaxNFunction<NormalizedMinMaxNValue, COMPARATOR>(function);
+	} else {
+		SpecializeMinMaxNFunction<COMPARATOR>(val_type, function);
+	}
 	function.GetArguments()[0] = arguments[0]->GetReturnType();
 	if (arguments[1]->HasParameter()) {
 		// n is constant per execution: bind again once its value is known

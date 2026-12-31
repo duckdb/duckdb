@@ -142,6 +142,10 @@ static vector<CollationFunctionName> GetBitStringCollationFunctions(ClientContex
 
 static vector<CollationFunctionName> GetIntervalCollationFunctions(ClientContext &, const LogicalType &sql_type,
                                                                    CollationType) {
+	if (sql_type.id() == LogicalTypeId::UNION && TypeVisitor::Contains(sql_type, LogicalTypeId::INTERVAL)) {
+		// Keep comparison keys valid in expression indexes, which cannot contain lambdas.
+		return {CollationFunctionName(Identifier("union_normalize_intervals"))};
+	}
 	if (sql_type.id() != LogicalTypeId::INTERVAL) {
 		return vector<CollationFunctionName>();
 	}
@@ -407,8 +411,46 @@ optional_ptr<const Expression> CollationBinding::GetCollationSource(ClientContex
 	return nullptr;
 }
 
+//! Check whether fields outside UNIONs need a separate collation.
+static bool HasOtherNestedCollation(ClientContext &context, const LogicalType &type, CollationType collation_type,
+                                    const CollationBinding &binding) {
+	if (type.id() == LogicalTypeId::UNION || type.id() == LogicalTypeId::INTERVAL) {
+		return false;
+	}
+	if (!type.HasAlias() && StructType::IsStruct(type)) {
+		for (auto &child : StructType::GetChildTypes(type)) {
+			if (HasOtherNestedCollation(context, child.second, collation_type, binding)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	if (!type.HasAlias() && type.id() == LogicalTypeId::LIST) {
+		return HasOtherNestedCollation(context, ListType::GetChildType(type), collation_type, binding);
+	}
+	if (!type.HasAlias() && type.id() == LogicalTypeId::ARRAY) {
+		return HasOtherNestedCollation(context, ArrayType::GetChildType(type), collation_type, binding);
+	}
+	unique_ptr<Expression> ref = make_uniq<BoundReferenceExpression>(type, idx_t(0));
+	return binding.PushCollation(context, ref, type, collation_type);
+}
+
 bool CollationBinding::PushCollation(ClientContext &context, unique_ptr<Expression> &source,
                                      const LogicalType &sql_type, CollationType type) const {
+	// A scalar key keeps nested UNION comparisons usable in indexes, which disallow lambdas.
+	if (!sql_type.HasAlias() &&
+	    (StructType::IsStruct(sql_type) || sql_type.id() == LogicalTypeId::LIST ||
+	     sql_type.id() == LogicalTypeId::ARRAY) &&
+	    TypeVisitor::Contains(sql_type,
+	                          [](const LogicalType &child) {
+		                          return child.id() == LogicalTypeId::UNION &&
+		                                 TypeVisitor::Contains(child, LogicalTypeId::INTERVAL);
+	                          }) &&
+	    !HasOtherNestedCollation(context, sql_type, type, *this)) {
+		source = ApplyCollationFunction(context, CollationFunctionName(Identifier("union_normalize_intervals")),
+		                                std::move(source));
+		return true;
+	}
 	// Leave collation of aliased structs, lists and arrays to the registered callbacks.
 	if (!sql_type.HasAlias()) {
 		if (StructType::IsStruct(sql_type)) {

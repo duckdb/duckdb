@@ -7,6 +7,13 @@
         "type": "scalar_function"
     },
     {
+        "name": "union_normalize_intervals",
+        "parameters": "union",
+        "description": "Normalizes nested intervals in a UNION for comparison while preserving its tag and type",
+        "example": "union_normalize_intervals(union_value(k := INTERVAL '48 hours'))",
+        "type": "scalar_function"
+    },
+    {
         "name": "union_tag",
         "parameters": "union",
         "description": "Retrieve the currently selected tag of the union as an ENUM",

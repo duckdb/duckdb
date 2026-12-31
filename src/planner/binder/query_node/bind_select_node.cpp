@@ -602,6 +602,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	auto &result = *result_ptr;
 	result.projection_index = GenerateTableIndex();
 	result.group_index = GenerateTableIndex();
+	result.group_projection_index = GenerateTableIndex();
 	result.aggregate_index = GenerateTableIndex();
 	result.groupings_index = GenerateTableIndex();
 	result.window_index = GenerateTableIndex();
@@ -725,16 +726,29 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 
 			bind_state.RegisterCaseGroup(*group_expressions[i], *bound_expr, ProjectionIndex(i));
 
-			// the group and the first(x) aggregate below are separate expression trees, so we need our own
-			// copy - it must be made before pushing the collation, which can replace the expression
-			bool contains_subquery = bound_expr->HasSubquery();
-			unique_ptr<Expression> uncollated_expr = contains_subquery ? nullptr : bound_expr->Copy();
-
-			// push a potential collation, if necessary
-			bool requires_collation = ExpressionBinder::PushCollation(context, bound_expr, group_type);
-			if (requires_collation && contains_subquery) {
-				// bound subqueries cannot be copied, so bind the group a second time
-				uncollated_expr = group_binder.Bind(*group_expressions[i]);
+			unique_ptr<Expression> uncollated_expr;
+			bool requires_collation;
+			if (bound_expr->IsVolatile()) {
+				// Only collated groups need to share the volatile input with first(x).
+				auto input_idx = ProjectionIndex(result.staged_group_inputs.size());
+				unique_ptr<Expression> key = make_uniq<BoundColumnRefExpression>(
+				    group_type, ColumnBinding(result.group_projection_index, input_idx));
+				key->SetAlias(bound_expr->GetAlias());
+				uncollated_expr = key->Copy();
+				requires_collation = ExpressionBinder::PushCollation(context, key, group_type);
+				if (requires_collation) {
+					result.staged_group_inputs.push_back(std::move(bound_expr));
+					bound_expr = std::move(key);
+				}
+			} else {
+				// Copy before pushing the collation, which can replace the expression.
+				const bool contains_subquery = bound_expr->HasSubquery();
+				uncollated_expr = contains_subquery ? nullptr : bound_expr->Copy();
+				requires_collation = ExpressionBinder::PushCollation(context, bound_expr, group_type);
+				if (requires_collation && contains_subquery) {
+					// Bound subqueries cannot be copied, so bind the group a second time.
+					uncollated_expr = group_binder.Bind(*group_expressions[i]);
+				}
 			}
 			if (requires_collation) {
 				// if there is a collation on a group x, we should group by the collated expr,

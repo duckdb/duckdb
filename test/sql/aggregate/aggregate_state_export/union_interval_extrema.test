@@ -1,0 +1,54 @@
+# name: test/sql/aggregate/aggregate_state_export/union_interval_extrema.test
+# description: Rebind exported UNION interval extrema states
+# group: [aggregate_state_export]
+
+require noforcestorage
+
+load {TEST_DIR}/union_interval_extrema.db
+
+# Exported aggregate states can be rebound and finalized.
+statement ok
+CREATE TABLE union_extrema_states AS
+SELECT min(union_value(k := INTERVAL '1 day')) EXPORT_STATE AS lo,
+       max(union_value(k := INTERVAL '2 days')) EXPORT_STATE AS hi;
+
+query TT
+SELECT finalize(lo), finalize(hi) FROM union_extrema_states;
+----
+1 day	2 days
+
+# Volatile expressions are evaluated once, including when exporting the state.
+statement ok
+CREATE SEQUENCE volatile_export_seq;
+
+statement ok
+CREATE TABLE volatile_states AS
+SELECT range AS id,
+       min(union_value(k := CASE WHEN nextval('volatile_export_seq') = 1
+                                 THEN INTERVAL '1 month' ELSE INTERVAL '45 days' END)) EXPORT_STATE AS lo,
+       max(union_value(k := CASE WHEN range = 0 THEN INTERVAL '1 month' ELSE INTERVAL '45 days' END
+                       + to_days((nextval('volatile_export_seq') * 0)::INTEGER))) EXPORT_STATE AS hi
+FROM range(2) GROUP BY range;
+
+query I
+SELECT currval('volatile_export_seq');
+----
+4
+
+query TT
+SELECT finalize(lo), finalize(hi) FROM volatile_states ORDER BY id;
+----
+1 month	1 month
+45 days	45 days
+
+query TT
+SELECT finalize(combine_aggr(lo)), finalize(combine_aggr(hi)) FROM volatile_states;
+----
+1 month	45 days
+
+restart
+
+query TT
+SELECT finalize(combine_aggr(lo)), finalize(combine_aggr(hi)) FROM volatile_states;
+----
+1 month	45 days

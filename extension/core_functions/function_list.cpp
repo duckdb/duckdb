@@ -398,6 +398,7 @@ static const StaticFunctionDefinition core_functions[] = {
 	DUCKDB_SCALAR_FUNCTION(UnhexFun),
 	DUCKDB_SCALAR_FUNCTION(UnicodeFun),
 	DUCKDB_SCALAR_FUNCTION(UnionExtractFun),
+	DUCKDB_SCALAR_FUNCTION(UnionNormalizeIntervalsFun),
 	DUCKDB_SCALAR_FUNCTION(UnionTagFun),
 	DUCKDB_SCALAR_FUNCTION(UnionValueFun),
 	DUCKDB_SCALAR_FUNCTION(UnpivotListFun),
