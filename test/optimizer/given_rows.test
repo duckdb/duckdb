@@ -1,0 +1,286 @@
+# name: test/optimizer/given_rows.test
+# description: Plans that only pass given rows on skip the optimizers that choose operators, all other plans run them
+# group: [optimizer]
+
+require noforcestorage
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+CREATE TABLE t (i INTEGER, s VARCHAR DEFAULT upper('x'), ts TIMESTAMP);
+
+statement ok
+CREATE TABLE with_sequence (i INTEGER DEFAULT nextval('seq'), j INTEGER);
+
+statement ok
+CREATE TABLE with_key (i INTEGER PRIMARY KEY, j INTEGER);
+
+statement ok
+CREATE TABLE with_trigger (i INTEGER);
+
+statement ok
+CREATE TRIGGER trg AFTER INSERT ON with_trigger FOR EACH STATEMENT INSERT INTO with_key(i) VALUES (100);
+
+statement ok
+CALL enable_logging('Metrics');
+
+statement ok
+SET tracked_metrics = ['query.sql', 'optimizer.join_order'];
+
+statement ok
+SET profiling_coverage = 'ALL';
+
+statement ok
+SET enable_profiling = 'no_output';
+
+# given rows
+statement ok
+SELECT 42;
+
+statement ok
+SELECT 1 + 1, 'a' || 'b', NULL;
+
+statement ok
+SELECT s, i FROM (SELECT 1 AS i, 'a' AS s);
+
+statement ok
+VALUES (1, 'a'), (2, 'b');
+
+statement ok
+SELECT s, i, i, 3 FROM (VALUES (1, 'a'), (2, 'b')) v(i, s);
+
+statement ok
+SELECT * FROM (SELECT s, i FROM (VALUES (1, 'a'), (2, 'b')) v(i, s));
+
+statement ok
+EXPLAIN SELECT 42;
+
+statement ok
+PREPARE given_select AS SELECT $1, 'a';
+
+statement ok
+EXECUTE given_select(42);
+
+statement ok
+INSERT INTO t VALUES (1, 'a', NULL);
+
+statement ok
+INSERT INTO t VALUES (1::BIGINT, 'a' || 'b', now()), (1 + 1, DEFAULT, '2020-01-01');
+
+statement ok
+INSERT INTO t (ts, i) VALUES (NULL, 3);
+
+statement ok
+INSERT INTO t DEFAULT VALUES;
+
+statement ok
+INSERT INTO t (i, s) SELECT i, s FROM (VALUES ('a', 1), ('b', 2)) v(s, i);
+
+statement ok
+INSERT INTO t VALUES (4, 'd', NULL) RETURNING i;
+
+statement ok
+EXPLAIN INSERT INTO t VALUES (5, 'e', NULL);
+
+statement ok
+PREPARE given_insert AS INSERT INTO t VALUES ($1, $2, NULL);
+
+statement ok
+EXECUTE given_insert(6, 'f');
+
+statement ok
+SELECT false AND 'x'::BOOLEAN;
+
+statement ok
+INSERT INTO t VALUES ((false AND 'x'::BOOLEAN)::INTEGER, 'c', NULL);
+
+# computed values
+statement ok
+SELECT nextval('seq');
+
+statement ok
+SELECT i + 1 FROM (VALUES (1), (2)) v(i);
+
+statement ok
+INSERT INTO with_sequence VALUES (nextval('seq'), 1);
+
+statement ok
+INSERT INTO with_sequence (j) VALUES (2);
+
+statement ok
+PREPARE computed AS INSERT INTO with_sequence VALUES ($1, nextval('seq'));
+
+statement ok
+INSERT INTO t VALUES (7, 'g', NULL) RETURNING i + 1;
+
+# unread columns
+statement ok
+SELECT i FROM (VALUES (1, 'a'), (2, 'b')) v(i, s);
+
+statement ok
+SELECT 42 FROM (VALUES (1), (2)) v(i);
+
+statement ok
+INSERT INTO t(i) SELECT i FROM (VALUES (9, 10)) v(i, j);
+
+# other operators
+statement ok
+SELECT i FROM (VALUES (1), (2)) v(i) WHERE i > 1;
+
+statement ok
+SELECT b FROM (VALUES (true), (false)) v(b) WHERE b;
+
+statement ok
+VALUES (2), (1) ORDER BY 1;
+
+statement ok
+VALUES (2), (1) LIMIT 1;
+
+statement ok
+SELECT DISTINCT i FROM (VALUES (1), (1)) v(i);
+
+statement ok
+SELECT count(*) FROM (VALUES (1), (2)) v(i);
+
+statement ok
+SELECT row_number() OVER () FROM (VALUES (1), (2)) v(i);
+
+statement ok
+SELECT unnest([1, 2]);
+
+statement ok
+SELECT 1 UNION ALL SELECT 2;
+
+statement ok
+SELECT * FROM (VALUES (1)) v(i), (VALUES (2)) w(j);
+
+statement ok
+WITH c AS MATERIALIZED (VALUES (1)) SELECT * FROM c;
+
+statement ok
+SELECT 42 WHERE false;
+
+statement ok
+CREATE TABLE made AS SELECT 42 AS i;
+
+statement ok
+INSERT INTO t(i) SELECT i FROM (VALUES (9), (10)) v(i) WHERE i > 9;
+
+statement ok
+INSERT INTO t VALUES ((SELECT 8), 'h', NULL);
+
+# tables
+statement ok
+SELECT * FROM t;
+
+statement ok
+SELECT i FROM t WHERE i = 1000;
+
+statement ok
+INSERT INTO t SELECT * FROM t WHERE i = 1000;
+
+statement ok
+INSERT INTO t VALUES ((SELECT max(i) FROM t), 'h', NULL);
+
+# other inserts
+statement ok
+INSERT INTO with_key VALUES (1, 1) ON CONFLICT DO NOTHING;
+
+statement ok
+INSERT OR REPLACE INTO with_key VALUES (1, 2);
+
+statement ok
+MERGE INTO with_key USING (VALUES (2, 2)) v(i, j) USING (i) WHEN NOT MATCHED THEN INSERT VALUES (v.i, v.j);
+
+statement ok
+INSERT INTO with_trigger VALUES (1);
+
+statement ok
+WITH ins AS (INSERT INTO with_key VALUES (3, 3) RETURNING i) SELECT * FROM ins;
+
+statement ok
+CALL disable_profiling();
+
+query II
+SELECT value, query_id IN (SELECT query_id FROM duckdb_logs_parsed('Metrics') WHERE metric = 'optimizer.join_order')
+FROM duckdb_logs_parsed('Metrics')
+WHERE metric = 'query.sql' AND NOT contains(value, 'disable_profiling')
+QUALIFY row_number() OVER (PARTITION BY value ORDER BY query_id) = 1
+ORDER BY query_id;
+----
+SELECT 42;	false
+SELECT 1 + 1, 'a' || 'b', NULL;	false
+SELECT s, i FROM (SELECT 1 AS i, 'a' AS s);	false
+VALUES (1, 'a'), (2, 'b');	false
+SELECT s, i, i, 3 FROM (VALUES (1, 'a'), (2, 'b')) v(i, s);	false
+SELECT * FROM (SELECT s, i FROM (VALUES (1, 'a'), (2, 'b')) v(i, s));	false
+EXPLAIN SELECT 42;	false
+PREPARE given_select AS SELECT $1, 'a';	false
+EXECUTE given_select(42);	false
+INSERT INTO t VALUES (1, 'a', NULL);	false
+INSERT INTO t VALUES (1::BIGINT, 'a' || 'b', now()), (1 + 1, DEFAULT, '2020-01-01');	false
+INSERT INTO t (ts, i) VALUES (NULL, 3);	false
+INSERT INTO t DEFAULT VALUES;	false
+INSERT INTO t (i, s) SELECT i, s FROM (VALUES ('a', 1), ('b', 2)) v(s, i);	false
+INSERT INTO t VALUES (4, 'd', NULL) RETURNING i;	false
+EXPLAIN INSERT INTO t VALUES (5, 'e', NULL);	false
+PREPARE given_insert AS INSERT INTO t VALUES ($1, $2, NULL);	false
+EXECUTE given_insert(6, 'f');	false
+SELECT false AND 'x'::BOOLEAN;	false
+INSERT INTO t VALUES ((false AND 'x'::BOOLEAN)::INTEGER, 'c', NULL);	false
+SELECT nextval('seq');	true
+SELECT i + 1 FROM (VALUES (1), (2)) v(i);	true
+INSERT INTO with_sequence VALUES (nextval('seq'), 1);	true
+INSERT INTO with_sequence (j) VALUES (2);	true
+PREPARE computed AS INSERT INTO with_sequence VALUES ($1, nextval('seq'));	true
+INSERT INTO t VALUES (7, 'g', NULL) RETURNING i + 1;	true
+SELECT i FROM (VALUES (1, 'a'), (2, 'b')) v(i, s);	true
+SELECT 42 FROM (VALUES (1), (2)) v(i);	true
+INSERT INTO t(i) SELECT i FROM (VALUES (9, 10)) v(i, j);	true
+SELECT i FROM (VALUES (1), (2)) v(i) WHERE i > 1;	true
+SELECT b FROM (VALUES (true), (false)) v(b) WHERE b;	true
+VALUES (2), (1) ORDER BY 1;	true
+VALUES (2), (1) LIMIT 1;	true
+SELECT DISTINCT i FROM (VALUES (1), (1)) v(i);	true
+SELECT count(*) FROM (VALUES (1), (2)) v(i);	true
+SELECT row_number() OVER () FROM (VALUES (1), (2)) v(i);	true
+SELECT unnest([1, 2]);	true
+SELECT 1 UNION ALL SELECT 2;	true
+SELECT * FROM (VALUES (1)) v(i), (VALUES (2)) w(j);	true
+WITH c AS MATERIALIZED (VALUES (1)) SELECT * FROM c;	true
+SELECT 42 WHERE false;	true
+CREATE TABLE made AS SELECT 42 AS i;	true
+INSERT INTO t(i) SELECT i FROM (VALUES (9), (10)) v(i) WHERE i > 9;	true
+INSERT INTO t VALUES ((SELECT 8), 'h', NULL);	true
+SELECT * FROM t;	true
+SELECT i FROM t WHERE i = 1000;	true
+INSERT INTO t SELECT * FROM t WHERE i = 1000;	true
+INSERT INTO t VALUES ((SELECT max(i) FROM t), 'h', NULL);	true
+INSERT INTO with_key VALUES (1, 1) ON CONFLICT DO NOTHING;	true
+INSERT OR REPLACE INTO with_key VALUES (1, 2);	true
+MERGE INTO with_key USING (VALUES (2, 2)) v(i, j) USING (i) WHEN NOT MATCHED THEN INSERT VALUES (v.i, v.j);	true
+INSERT INTO with_trigger VALUES (1);	true
+WITH ins AS (INSERT INTO with_key VALUES (3, 3) RETURNING i) SELECT * FROM ins;	true
+
+# order of the rows
+query TIII
+SELECT s, i, i, 3 FROM (VALUES (2, 'b'), (1, 'a'), (NULL, NULL)) v(i, s);
+----
+b	2	2	3
+a	1	1	3
+NULL	NULL	NULL	3
+
+# estimates
+statement ok
+SET explain_output = 'optimized_only';
+
+query II
+EXPLAIN SELECT s, i FROM (VALUES (1, 'a'), (2, 'b'), (3, 'c')) v(i, s);
+----
+logical_opt	<REGEX>:.*Projection.*~3 rows.*Projection.*~3 rows.*Expression Get.*~3 rows.*
+
+query II
+EXPLAIN INSERT INTO t (i) VALUES (1), (2) RETURNING 42;
+----
+logical_opt	<REGEX>:.*Projection.*~2 rows.*Insert.*~2 rows.*Projection.*~2 rows.*Expression Get.*~2 rows.*

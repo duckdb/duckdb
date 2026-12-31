@@ -62,8 +62,11 @@
 #include "duckdb/optimizer/projection_pullup.hpp"
 #include "duckdb/optimizer/projection_placement.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/main/settings/debug.hpp"
@@ -148,6 +151,79 @@ static bool HasMaterializedCTE(const LogicalOperator &op) {
 	return false;
 }
 
+static bool HasOnlyLeafExpressions(const LogicalOperator &op) {
+	bool only_leaves = true;
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
+		switch ((*expression)->GetExpressionClass()) {
+		case ExpressionClass::BOUND_COLUMN_REF:
+		case ExpressionClass::BOUND_CONSTANT:
+		case ExpressionClass::BOUND_PARAMETER:
+			break;
+		default:
+			only_leaves = false;
+			break;
+		}
+	});
+	return only_leaves;
+}
+
+static bool ReadsAllColumns(const LogicalOperator &projection) {
+	auto &input = *projection.children[0];
+	if (input.type == LogicalOperatorType::LOGICAL_DUMMY_SCAN || input.type == LogicalOperatorType::LOGICAL_INSERT) {
+		return true;
+	}
+	column_binding_set_t read_columns;
+	for (auto &expression : projection.expressions) {
+		if (expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			read_columns.insert(expression->Cast<BoundColumnRefExpression>().Binding());
+		}
+	}
+	return read_columns.size() == input.GetColumnBindings().size();
+}
+
+//! Returns the source of a plan that only passes given rows on, or nullptr
+static optional_ptr<LogicalOperator> FindGivenRows(LogicalOperator &op) {
+	optional_ptr<LogicalOperator> source;
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+	case LogicalOperatorType::LOGICAL_CHUNK_GET:
+		source = op;
+		break;
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+		if (op.children[0]->type == LogicalOperatorType::LOGICAL_DUMMY_SCAN) {
+			source = op;
+		}
+		break;
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_INSERT:
+	case LogicalOperatorType::LOGICAL_PREPARE:
+	case LogicalOperatorType::LOGICAL_EXPLAIN:
+		if (!op.children.empty()) {
+			source = FindGivenRows(*op.children[0]);
+		}
+		break;
+	default:
+		break;
+	}
+	if (!source || !HasOnlyLeafExpressions(op)) {
+		return nullptr;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION && !ReadsAllColumns(op)) {
+		return nullptr;
+	}
+	return source;
+}
+
+static void EstimateGivenRows(ClientContext &context, LogicalOperator &plan, LogicalOperator &source) {
+	source.SetEstimatedCardinality(source.type == LogicalOperatorType::LOGICAL_CHUNK_GET
+	                                   ? source.Cast<LogicalColumnDataGet>().collection->Count()
+	                                   : source.EstimateCardinality(context));
+	for (optional_ptr<LogicalOperator> op = plan; op != &source; op = op->children[0]) {
+		// stores the estimate in the operator
+		op->EstimateCardinality(context);
+	}
+}
+
 void Optimizer::RunBuiltInOptimizers() {
 	switch (plan->type) {
 	case LogicalOperatorType::LOGICAL_TRANSACTION:
@@ -192,6 +268,14 @@ void Optimizer::RunBuiltInOptimizers() {
 		ConstantOrNullSimplification constant_or_null_simplification(context);
 		plan = constant_or_null_simplification.Optimize(std::move(plan));
 	});
+
+	// the other optimizers have no choice in a plan that only passes given rows on
+	auto given_rows = FindGivenRows(*plan);
+	if (given_rows) {
+		EstimateGivenRows(context, *plan, *given_rows);
+		plan->ResolveOperatorTypes();
+		return;
+	}
 
 	// try to inline CTEs instead of materialization
 	RunOptimizer(OptimizerType::CTE_INLINING, [&]() {
