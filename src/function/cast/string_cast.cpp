@@ -104,6 +104,18 @@ static BoundCastInfo VectorStringCastNumericSwitch(BindCastInput &input, const L
 	}
 }
 
+//! Whether any of the children in [offset, offset + length) had a value that failed to cast
+template <class VALIDITY>
+static bool HasFailedChild(const VALIDITY &varchar_validity, const VALIDITY &result_validity, idx_t offset,
+                           idx_t length) {
+	for (idx_t child_idx = offset; child_idx < offset + length; child_idx++) {
+		if (varchar_validity.IsValid(child_idx) && !result_validity.IsValid(child_idx)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //===--------------------------------------------------------------------===//
 // string -> list casting
 //===--------------------------------------------------------------------===//
@@ -152,9 +164,9 @@ bool VectorStringToList::StringToNestedTypeCastLoop(const string_t *source_data,
 	D_ASSERT(total_list_size == total);
 
 	auto &result_child = ListVector::GetChildMutable(result);
-	bool all_converted =
-	    parameters.CastChild(ListBoundCastData::ELEMENT_CAST, varchar_vector, result_child, total_list_size) &&
-	    vector_cast_data.all_converted;
+	bool all_converted = parameters.CastChild(ListBoundCastData::ELEMENT_CAST, varchar_vector, result_child,
+	                                          total_list_size, parameters.nullify_parent) &&
+	                     vector_cast_data.all_converted;
 	// set the list size after the child cast, since the cast may have replaced the child buffer
 	ListVector::SetListSize(result, total_list_size);
 	if (!all_converted && parameters.nullify_parent) {
@@ -162,14 +174,9 @@ bool VectorStringToList::StringToNestedTypeCastLoop(const string_t *source_data,
 		auto varchar_vector_validity = varchar_vector.Validity();
 		// Something went wrong in the conversion, we need to nullify the parent
 		for (idx_t i = 0; i < count; i++) {
-			if (!result_mask.RowIsValid(i)) {
-				continue;
-			}
-			for (idx_t j = list_data[i].offset; j < list_data[i].offset + list_data[i].length; j++) {
-				if (!result_child_validity.IsValid(j) && varchar_vector_validity.IsValid(j)) {
-					result_mask.SetInvalid(i);
-					break;
-				}
+			if (result_mask.RowIsValid(i) && HasFailedChild(varchar_vector_validity, result_child_validity,
+			                                                list_data[i].offset, list_data[i].length)) {
+				result_mask.SetInvalid(i);
 			}
 		}
 	}
@@ -235,8 +242,20 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 	for (idx_t child_idx = 0; child_idx < result_children.size(); child_idx++) {
 		auto &child_varchar_vector = child_vectors[child_idx];
 		auto &result_child_vector = result_children[child_idx];
-		if (!parameters.CastChild(child_idx, child_varchar_vector, result_child_vector, count)) {
-			vector_cast_data.all_converted = false;
+		if (parameters.CastChild(child_idx, child_varchar_vector, result_child_vector, count,
+		                         parameters.nullify_parent)) {
+			continue;
+		}
+		vector_cast_data.all_converted = false;
+		if (parameters.nullify_parent) {
+			auto varchar_validity = child_varchar_vector.Validity();
+			auto result_validity = result_child_vector.Validity();
+			for (idx_t i = 0; i < count; i++) {
+				if (HasFailedChild(varchar_validity, result_validity, i, 1)) {
+					result_mask.SetInvalid(i);
+					has_null_row = true;
+				}
+			}
 		}
 	}
 	if (has_null_row) {
@@ -305,10 +324,13 @@ bool VectorStringToMap::StringToNestedTypeCastLoop(const string_t *source_data, 
 
 	auto &result_key_child = MapVector::GetKeys(result);
 	auto &result_val_child = MapVector::GetValues(result);
-	if (!parameters.CastChild(MapBoundCastData::KEY_CAST, varchar_key_vector, result_key_child, total)) {
+	if (!parameters.CastChild(MapBoundCastData::KEY_CAST, varchar_key_vector, result_key_child, total,
+	                          parameters.nullify_parent)) {
 		vector_cast_data.all_converted = false;
 	}
-	if (!parameters.CastChild(MapBoundCastData::VALUE_CAST, varchar_val_vector, result_val_child, total)) {
+	const bool all_values_converted = parameters.CastChild(MapBoundCastData::VALUE_CAST, varchar_val_vector,
+	                                                       result_val_child, total, parameters.nullify_parent);
+	if (!all_values_converted) {
 		vector_cast_data.all_converted = false;
 	}
 	// set the list size after the child casts, since the casts may have replaced the child buffers
@@ -330,6 +352,16 @@ bool VectorStringToMap::StringToNestedTypeCastLoop(const string_t *source_data, 
 					                                           vector_cast_data);
 					break;
 				}
+			}
+		}
+	}
+	if (!all_values_converted && parameters.nullify_parent) {
+		auto varchar_validity = varchar_val_vector.Validity();
+		auto result_validity = result_val_child.Validity();
+		for (idx_t i = 0; i < count; i++) {
+			if (result_mask.RowIsValid(i) &&
+			    HasFailedChild(varchar_validity, result_validity, list_data[i].offset, list_data[i].length)) {
+				result_mask.SetInvalid(i);
 			}
 		}
 	}
@@ -419,8 +451,20 @@ bool VectorStringToArray::StringToNestedTypeCastLoop(const string_t *source_data
 	D_ASSERT(total == child_count);
 
 	auto &result_child = ArrayVector::GetChildMutable(result);
-	bool cast_result =
-	    parameters.CastChild(ArrayBoundCastData::ELEMENT_CAST, varchar_vector, result_child, child_count);
+	bool cast_result = parameters.CastChild(ArrayBoundCastData::ELEMENT_CAST, varchar_vector, result_child, child_count,
+	                                        parameters.nullify_parent);
+	if (!cast_result && parameters.nullify_parent) {
+		// SetNull recurses into the elements, and a cast can leave a nested element that is not flat (a VARIANT)
+		result_child.Flatten();
+		auto varchar_validity = varchar_vector.Validity();
+		auto result_validity = result_child.Validity();
+		for (idx_t i = 0; i < count; i++) {
+			if (result_mask.RowIsValid(i) &&
+			    HasFailedChild(varchar_validity, result_validity, i * array_size, array_size)) {
+				FlatVector::SetNull(result, i, true);
+			}
+		}
+	}
 
 	return all_lengths_match && cast_result && vector_cast_data.all_converted;
 }

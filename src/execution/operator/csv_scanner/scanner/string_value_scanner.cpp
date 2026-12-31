@@ -168,8 +168,7 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 	}
 	// Initialize Parse Chunk
 	parse_chunk.Initialize(buffer_allocator, logical_types, result_size);
-	// one slot more, the cast error search of Flush can stop one past the last row
-	line_positions_per_row.resize(result_size + 1);
+	line_positions_per_row.resize(result_size);
 	for (auto &col : parse_chunk.data) {
 		vector_ptr.push_back(FlatVector::GetDataMutable(col));
 		validity_mask.push_back(&FlatVector::ValidityMutable(col));
@@ -1329,7 +1328,6 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 				result_vector.Reinterpret(parse_vector);
 			} else {
 				string error_message;
-				idx_t line_error = 0;
 				if (VectorOperations::TryCast(buffer_manager->context, parse_vector, result_vector, parse_chunk.size(),
 				                              &error_message, false, true)) {
 					continue;
@@ -1337,76 +1335,52 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 				// An error happened, to propagate it we need to figure out the exact line where the casting failed.
 				auto inserted_validity = result_vector.Validity();
 				auto parse_validity = parse_vector.Validity();
+				bool found_failed_row = false;
+				string type_name;
 
-				for (; line_error < parse_chunk.size(); line_error++) {
-					if (!inserted_validity.IsValid(line_error) && parse_validity.IsValid(line_error)) {
-						break;
+				for (idx_t line_error = 0; line_error < parse_chunk.size(); line_error++) {
+					if (inserted_validity.IsValid(line_error) || !parse_validity.IsValid(line_error)) {
+						continue;
 					}
-				}
-				{
-					if (state_machine->options.ignore_errors.GetValue()) {
-						vector<Value> row;
-						for (idx_t col = 0; col < parse_chunk.ColumnCount(); col++) {
-							row.push_back(parse_chunk.GetValue(col, line_error));
+					found_failed_row = true;
+					result.borked_rows.insert(line_error);
+					if (state_machine->options.IgnoreErrors()) {
+						continue;
+					}
+					if (type_name.empty()) {
+						// the full name of an ENUM lists all its values, too much to store with every rejected row
+						type_name = type.ToString();
+						if (type_name.size() > 200) {
+							type_name = LogicalTypeIdToString(type.id());
 						}
 					}
-					if (!state_machine->options.IgnoreErrors()) {
-						LinesPerBoundary lines_per_batch(iterator.GetBoundaryIdx(),
-						                                 lines_read - parse_chunk.size() + line_error);
-						bool first_nl = false;
-						auto borked_line = result.line_positions_per_row[line_error].ReconstructCurrentLine(
-						    first_nl, result.buffer_handles, result.PrintErrorLine());
-						std::ostringstream error;
-						error << "Could not convert string \"" << parse_vector.GetValue(line_error) << "\" to \'"
-						      << type.ToString() << "\'";
-						string error_msg = error.str();
-						FullLinePosition::SanitizeError(error_msg);
-						idx_t row_byte_pos = 0;
-						if (!(result.line_positions_per_row[line_error].begin ==
-						      result.line_positions_per_row[line_error].end)) {
-							row_byte_pos = result.line_positions_per_row[line_error].begin.GetGlobalPosition(
-							    result.result_size, first_nl);
-						}
-						auto csv_error =
-						    CSVError::CastError(state_machine->options, names[file_col_idx], error_msg, file_col_idx,
-						                        borked_line, lines_per_batch, row_byte_pos, optional_idx::Invalid(),
-						                        result_vector.GetType().id(), result.path);
-						error_handler->Error(csv_error);
+					LinesPerBoundary lines_per_batch(iterator.GetBoundaryIdx(),
+					                                 lines_read - parse_chunk.size() + line_error);
+					bool first_nl = false;
+					auto borked_line = result.line_positions_per_row[line_error].ReconstructCurrentLine(
+					    first_nl, result.buffer_handles, result.PrintErrorLine());
+					std::ostringstream error;
+					error << "Could not convert string \"" << parse_vector.GetValue(line_error) << "\" to \'"
+					      << type_name << "\'";
+					string error_msg = error.str();
+					FullLinePosition::SanitizeError(error_msg);
+					idx_t row_byte_pos = 0;
+					if (!(result.line_positions_per_row[line_error].begin ==
+					      result.line_positions_per_row[line_error].end)) {
+						row_byte_pos = result.line_positions_per_row[line_error].begin.GetGlobalPosition(
+						    result.result_size, first_nl);
 					}
+					auto csv_error = CSVError::CastError(state_machine->options, names[file_col_idx], error_msg,
+					                                     file_col_idx, borked_line, lines_per_batch, row_byte_pos,
+					                                     optional_idx::Invalid(), type.id(), result.path);
+					error_handler->Error(csv_error);
 				}
-				result.borked_rows.insert(line_error++);
+				if (!found_failed_row) {
+					// an extension cast can report a failure without marking any row
+					throw ConversionException(error_message);
+				}
 				// Either we are ignoring errors, or the error waits for the line counts of the earlier boundaries
 				D_ASSERT(state_machine->options.ignore_errors.GetValue() || error_handler->AnyErrors());
-				// We must continue but ignoring borked-rows
-				for (; line_error < parse_chunk.size(); line_error++) {
-					if (!inserted_validity.IsValid(line_error) && parse_validity.IsValid(line_error)) {
-						result.borked_rows.insert(line_error);
-						vector<Value> row;
-						for (idx_t col = 0; col < parse_chunk.ColumnCount(); col++) {
-							row.push_back(parse_chunk.GetValue(col, line_error));
-						}
-						if (!state_machine->options.IgnoreErrors()) {
-							LinesPerBoundary lines_per_batch(iterator.GetBoundaryIdx(),
-							                                 lines_read - parse_chunk.size() + line_error);
-							bool first_nl = false;
-							auto borked_line = result.line_positions_per_row[line_error].ReconstructCurrentLine(
-							    first_nl, result.buffer_handles, result.PrintErrorLine());
-							std::ostringstream error;
-							// Casting Error Message
-							error << "Could not convert string \"" << parse_vector.GetValue(line_error) << "\" to \'"
-							      << LogicalTypeIdToString(type.id()) << "\'";
-							string error_msg = error.str();
-							FullLinePosition::SanitizeError(error_msg);
-							auto csv_error =
-							    CSVError::CastError(state_machine->options, names[file_col_idx], error_msg,
-							                        file_col_idx, borked_line, lines_per_batch,
-							                        result.line_positions_per_row[line_error].begin.GetGlobalPosition(
-							                            result.result_size, first_nl),
-							                        optional_idx::Invalid(), result_vector.GetType().id(), result.path);
-							error_handler->Error(csv_error);
-						}
-					}
-				}
 			}
 		}
 		if (!result.borked_rows.empty()) {

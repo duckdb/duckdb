@@ -1,0 +1,114 @@
+# name: test/sql/copy/csv/test_ignore_errors_nested.test
+# description: A failed cast of a field inside a nested value must be reported for its row
+# group: [csv]
+
+statement ok
+COPY (SELECT if(range % 10 = 5, '{''k'': x}', '{''k'': 1}') AS s, range AS i FROM range(10000)) TO '{TEST_DIR}/struct_errors.csv'
+
+query III
+SELECT count(*), count(s.k), count(*) FILTER (i % 10 = 5)
+FROM read_csv('{TEST_DIR}/struct_errors.csv', columns = {'s': 'STRUCT(k INTEGER)', 'i': 'BIGINT'}, header = true, auto_detect = false, delim = ',', quote = '"', ignore_errors = true)
+----
+9000	9000	0
+
+statement error
+FROM read_csv('{TEST_DIR}/struct_errors.csv', columns = {'s': 'STRUCT(k INTEGER)', 'i': 'BIGINT'}, header = true, auto_detect = false, delim = ',', quote = '"')
+----
+<REGEX>:Conversion Error.*Line: 7.*
+
+statement ok
+FROM read_csv('{TEST_DIR}/struct_errors.csv', columns = {'s': 'STRUCT(k INTEGER)', 'i': 'BIGINT'}, header = true, auto_detect = false, delim = ',', quote = '"', store_rejects = true)
+
+query II
+SELECT count(*), min(line) FROM reject_errors
+----
+1000	7
+
+# rows that are already NULL in the file are kept
+statement ok
+COPY (SELECT * FROM (VALUES (1, '[1]'), (2, NULL), (3, '[x]'), (4, '[2]')) t(i, s)) TO '{TEST_DIR}/list_errors.csv'
+
+foreach nested_type INTEGER[] INTEGER[1]
+
+query II
+FROM read_csv('{TEST_DIR}/list_errors.csv', columns = {'i': 'INTEGER', 's': '{nested_type}'}, header = true, auto_detect = false, delim = ',', quote = '"', ignore_errors = true)
+----
+1	[1]
+2	NULL
+4	[2]
+
+endloop
+
+statement ok
+COPY (SELECT * FROM (VALUES ('{a=1}'), ('{a=x}'), ('{a=2}')) t(s)) TO '{TEST_DIR}/map_errors.csv'
+
+query I
+FROM read_csv('{TEST_DIR}/map_errors.csv', columns = {'s': 'MAP(VARCHAR, INTEGER)'}, header = true, auto_detect = false, delim = ',', quote = '"', ignore_errors = true)
+----
+{a=1}
+{a=2}
+
+# the failing field sits inside another nested value
+statement ok
+COPY (SELECT * FROM (VALUES (1, '[[1]]', '[{''k'': 1}]', '{''l'': [1]}'), (2, '[[x]]', NULL, NULL), (3, NULL, '[{''k'': x}]', NULL), (4, NULL, NULL, '{''l'': [x]}')) t(i, ll, ls, sl)) TO '{TEST_DIR}/nested_twice.csv'
+
+query IIII
+FROM read_csv('{TEST_DIR}/nested_twice.csv', columns = {'i': 'INTEGER', 'll': 'INTEGER[][]', 'ls': 'STRUCT(k INTEGER)[]', 'sl': 'STRUCT(l INTEGER[])'}, header = true, auto_detect = false, delim = ',', quote = '"', rejects_table = 'nested_rejects', rejects_scan = 'nested_scans')
+----
+1	[[1]]	[{'k': 1}]	{'l': [1]}
+
+query II
+SELECT line, column_name FROM nested_rejects ORDER BY line
+----
+3	ll
+4	ls
+5	sl
+
+# the failing field sits inside an ARRAY or MAP inside a STRUCT
+statement ok
+COPY (SELECT * FROM (VALUES (1, '{''a'': [1]}', '{''m'': {a=1}}'), (2, '{''a'': [x]}', NULL), (3, NULL, '{''m'': {a=x}}')) t(i, sa, sm)) TO '{TEST_DIR}/nested_mixed.csv'
+
+query III
+FROM read_csv('{TEST_DIR}/nested_mixed.csv', columns = {'i': 'INTEGER', 'sa': 'STRUCT(a INTEGER[1])', 'sm': 'STRUCT(m MAP(VARCHAR, INTEGER))'}, header = true, auto_detect = false, delim = ',', quote = '"', ignore_errors = true)
+----
+1	{'a': [1]}	{'m': {a=1}}
+
+# the failing field sits inside a nested value that is an ARRAY element, a MAP value or a MAP key
+statement ok
+COPY (SELECT * FROM (VALUES (1, '[[1]]', '{a=[1]}', '{[1]=1}'), (2, '[[x]]', NULL, NULL), (3, NULL, '{a=[x]}', NULL), (4, NULL, NULL, '{[x]=1}')) t(i, al, mv, mk)) TO '{TEST_DIR}/nested_outer.csv'
+
+query IIII
+FROM read_csv('{TEST_DIR}/nested_outer.csv', columns = {'i': 'INTEGER', 'al': 'INTEGER[][1]', 'mv': 'MAP(VARCHAR, INTEGER[])', 'mk': 'MAP(INTEGER[], INTEGER)'}, header = true, auto_detect = false, delim = ',', quote = '"', rejects_table = 'outer_rejects', rejects_scan = 'outer_scans')
+----
+1	[[1]]	{a=[1]}	{[1]=1}
+
+query II
+SELECT line, column_name FROM outer_rejects ORDER BY line
+----
+3	al
+4	mv
+5	mk
+
+# a bad row in an array that sits directly inside another, with VARIANT elements
+statement ok
+COPY (SELECT * FROM (VALUES (1, '[[1], [2]]'), (2, '[[], [3]]')) t(i, v)) TO '{TEST_DIR}/variant_arrays.csv'
+
+query II
+FROM read_csv('{TEST_DIR}/variant_arrays.csv', columns = {'i': 'INTEGER', 'v': 'VARIANT[1][2]'}, header = true, auto_detect = false, delim = ',', quote = '"', ignore_errors = true)
+----
+1	[[1], [2]]
+
+# the name of a type that is too long is shortened in the error
+statement ok
+CREATE TYPE category AS ENUM (SELECT 'value_' || range FROM range(250))
+
+statement ok
+COPY (SELECT 'unknown' AS e) TO '{TEST_DIR}/long_enum.csv'
+
+statement ok
+FROM read_csv('{TEST_DIR}/long_enum.csv', columns = {'e': 'category'}, header = true, auto_detect = false, rejects_table = 'enum_rejects', rejects_scan = 'enum_scans')
+
+query I
+SELECT strlen(error_message) < 100 FROM enum_rejects
+----
+true
