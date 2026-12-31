@@ -150,6 +150,11 @@ static bool ParquetScanPushdownExpression(ClientContext &context, const LogicalG
 
 static bool ParquetScanSupportPushdownExtract(const FunctionData &bind_data_p, const LogicalIndex &col_idx) {
 	auto &bind_data = bind_data_p.Cast<MultiFileBindData>();
+	// Generated columns (e.g., Hive partitions) come from the path rather than the Parquet reader; pushing extracts
+	// down causes pre-open and runtime filter pushdown to mismatch the full column type.
+	if (bind_data.IsGeneratedColumn(col_idx.index)) {
+		return false;
+	}
 
 	auto &column = bind_data.columns[col_idx.index];
 	auto &column_type = column.type;
