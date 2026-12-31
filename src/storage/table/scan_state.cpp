@@ -323,14 +323,14 @@ optional_ptr<AdaptiveFilter> ScanFilterInfo::GetAdaptiveFilter() {
 }
 
 AdaptiveFilterState ScanFilterInfo::BeginFilter() const {
-	if (!adaptive_filter) {
+	if (!adaptive_filter || always_true_filters + 1 >= filter_list.size()) {
 		return AdaptiveFilterState();
 	}
 	return adaptive_filter->BeginFilter();
 }
 
 void ScanFilterInfo::EndFilter(AdaptiveFilterState state) {
-	if (!adaptive_filter) {
+	if (!adaptive_filter || always_true_filters + 1 >= filter_list.size()) {
 		return;
 	}
 	adaptive_filter->EndFilter(state);
