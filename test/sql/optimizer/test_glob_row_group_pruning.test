@@ -18,7 +18,7 @@ CREATE TABLE t AS
          FROM range(6144);
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE s GLOB 'mmm*';
+EXPLAIN ANALYZE SELECT s FROM t WHERE s GLOB 'mmm*';
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
 

@@ -99,3 +99,174 @@ query I
 SELECT count(*) FROM (SELECT 1 AS a FROM t0 HAVING true)
 ----
 1
+
+# String range predicates with exact bounds fold count/min/max on row-group zonemaps
+statement ok
+CREATE TABLE s_exact AS
+SELECT CASE
+    WHEN i < 2048 THEN '2026-01-' || (10 + (i % 16))::VARCHAR
+    WHEN i < 4096 THEN '2026-02-' || (10 + (i % 16))::VARCHAR
+    ELSE '2026-03-' || (10 + (i % 16))::VARCHAR
+END AS d
+FROM range(6144) _(i);
+
+statement ok
+CHECKPOINT;
+
+query II
+EXPLAIN SELECT count(*) FROM s_exact WHERE d > '2026-01-25'
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM s_exact WHERE d > '2026-01-25'
+----
+4096
+
+query II
+EXPLAIN SELECT count(*) FROM s_exact WHERE d >= '2026-02-10'
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM s_exact WHERE d >= '2026-02-10'
+----
+4096
+
+query II
+EXPLAIN SELECT count(*) FROM s_exact WHERE d < '2026-03-10'
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM s_exact WHERE d < '2026-03-10'
+----
+4096
+
+query II
+EXPLAIN SELECT count(*) FROM s_exact WHERE d <= '2026-02-25'
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM s_exact WHERE d <= '2026-02-25'
+----
+4096
+
+query II
+EXPLAIN SELECT count(*), min(d), max(d) FROM s_exact WHERE d BETWEEN '2026-02-10' AND '2026-02-25'
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query III
+SELECT count(*), min(d), max(d) FROM s_exact WHERE d BETWEEN '2026-02-10' AND '2026-02-25'
+----
+2048	2026-02-10	2026-02-25
+
+query II
+EXPLAIN SELECT count(*) FROM s_exact WHERE d LIKE '2026-02%'
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM s_exact WHERE d LIKE '2026-02%'
+----
+2048
+
+# A boundary strictly inside a row group must still scan and aggregate
+query II
+EXPLAIN SELECT count(*) FROM s_exact WHERE d >= '2026-02-18'
+----
+physical_plan	<REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM s_exact WHERE d >= '2026-02-18'
+----
+3072
+
+# Truncated string bounds (>12 bytes) still prove always-true on safe boundaries
+statement ok
+CREATE TABLE s_truncated AS
+SELECT CASE
+    WHEN i < 2048 THEN 'aaaaaaaaaaaa_' || (100 + (i % 16))::VARCHAR
+    WHEN i < 4096 THEN 'bbbbbbbbbbbb_' || (100 + (i % 16))::VARCHAR
+    ELSE 'cccccccccccc_' || (100 + (i % 16))::VARCHAR
+END AS s
+FROM range(6144) _(i);
+
+statement ok
+CHECKPOINT;
+
+query II
+EXPLAIN SELECT count(*) FROM s_truncated WHERE s >= 'bbbbbbbbbbbb'
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM s_truncated WHERE s >= 'bbbbbbbbbbbb'
+----
+4096
+
+query II
+EXPLAIN SELECT count(*) FROM s_truncated WHERE s > 'bbbbbbbbbbbb'
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM s_truncated WHERE s > 'bbbbbbbbbbbb'
+----
+4096
+
+query II
+EXPLAIN SELECT count(*) FROM s_truncated WHERE s < 'cccccccccccc'
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM s_truncated WHERE s < 'cccccccccccc'
+----
+4096
+
+# Constants extending a truncated min or max prefix must not fold to always-true
+query II
+EXPLAIN SELECT count(*) FROM s_truncated WHERE s <= 'bbbbbbbbbbbb_107'
+----
+physical_plan	<REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM s_truncated WHERE s <= 'bbbbbbbbbbbb_107'
+----
+3072
+
+query II
+EXPLAIN SELECT count(*) FROM s_truncated WHERE s >= 'bbbbbbbbbbbb_108'
+----
+physical_plan	<REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM s_truncated WHERE s >= 'bbbbbbbbbbbb_108'
+----
+3072
+
+# Row groups containing NULLs must not treat a range predicate as always-true
+statement ok
+CREATE TABLE s_nullable AS
+SELECT CASE
+    WHEN i < 2048 THEN 'a'
+    WHEN i % 2 = 0 THEN NULL
+    ELSE 'z'
+END AS s
+FROM range(4096) _(i);
+
+statement ok
+CHECKPOINT;
+
+query II
+EXPLAIN SELECT count(*) FROM s_nullable WHERE s >= 'm'
+----
+physical_plan	<REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM s_nullable WHERE s >= 'm'
+----
+1024
