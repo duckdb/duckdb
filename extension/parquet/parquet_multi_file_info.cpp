@@ -150,12 +150,10 @@ static bool ParquetScanPushdownExpression(ClientContext &context, const LogicalG
 
 static bool ParquetScanSupportPushdownExtract(const FunctionData &bind_data_p, const LogicalIndex &col_idx) {
 	auto &bind_data = bind_data_p.Cast<MultiFileBindData>();
-	// Hive partition values come from the file path rather than the Parquet reader; pushing extracts down causes
-	// pre-open and runtime filter pushdown to mismatch the full partition column type.
-	for (const auto &partition : bind_data.reader_bind.hive_partitioning_indexes) {
-		if (partition.index == col_idx.index) {
-			return false;
-		}
+	// Generated columns (e.g., Hive partitions) come from the path rather than the Parquet reader; pushing extracts
+	// down causes pre-open and runtime filter pushdown to mismatch the full column type.
+	if (bind_data.IsGeneratedColumn(col_idx.index)) {
+		return false;
 	}
 
 	auto &column = bind_data.columns[col_idx.index];

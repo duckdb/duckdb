@@ -78,7 +78,7 @@ SELECT s.k FROM read_parquet('{TEST_DIR}/hive_struct_null/*/*.parquet', hive_typ
 ----
 NULL
 
-# multi-file queries on a STRUCT hive partition field (Top-N, JOIN, IN, window, scalar subquery, GROUP BY, to_json)
+# multi-file queries on a STRUCT hive partition field (Top-N, JOIN, IN, window, scalar subquery, GROUP BY)
 statement ok
 COPY (SELECT i AS id, {'k': i % 3} AS s FROM range(6) t(i)) TO '{TEST_DIR}/hive_struct_multi' (FORMAT PARQUET, PARTITION_BY (s))
 
@@ -126,3 +126,9 @@ SELECT s.k, count(*) FROM read_parquet('{TEST_DIR}/hive_struct_multi/*/*.parquet
 0	2
 1	2
 2	2
+
+# VARIANT hive partition column with field extraction
+query I
+SELECT s.k FROM read_parquet('{TEST_DIR}/hive_struct_scalar/*/*.parquet', hive_types={'s': 'VARIANT'})
+----
+NULL
