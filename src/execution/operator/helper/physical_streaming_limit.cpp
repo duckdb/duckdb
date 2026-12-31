@@ -29,7 +29,12 @@ public:
 		PhysicalLimit::SetInitialLimits(op.limit_val, op.offset_val, limit, offset);
 	}
 
+	bool IsInputFinished() const override {
+		return limit_reached.load(std::memory_order_relaxed);
+	}
+
 	std::atomic<idx_t> current_offset;
+	atomic<bool> limit_reached {false};
 	//! Expression-valued limit and offset, evaluated once so that every thread uses the same values
 	mutex lock;
 	optional_idx limit;
@@ -65,12 +70,15 @@ OperatorResultType PhysicalStreamingLimit::Execute(ExecutionContext &context, Da
 	idx_t max_element;
 	if (!PhysicalLimit::ComputeOffset(context, input, limit, offset, current_offset, max_element, limit_val,
 	                                  offset_val)) {
+		gstate.limit_reached.store(true, std::memory_order_relaxed);
 		return OperatorResultType::FINISHED;
 	}
 	if (PhysicalLimit::HandleOffset(input, current_offset, offset.GetIndex(), limit.GetIndex())) {
 		chunk.Reference(input);
 	}
-	if (current_offset >= limit.GetIndex() + offset.GetIndex()) {
+	if (current_offset >= max_element) {
+		// Publish the limit now, but still forward the last non-empty chunk.
+		gstate.limit_reached.store(true, std::memory_order_relaxed);
 		return chunk.size() == 0 ? OperatorResultType::FINISHED : OperatorResultType::HAVE_MORE_OUTPUT;
 	}
 	return OperatorResultType::NEED_MORE_INPUT;

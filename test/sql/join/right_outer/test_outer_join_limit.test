@@ -1,0 +1,217 @@
+# name: test/sql/join/right_outer/test_outer_join_limit.test
+# description: Early termination must not expose unprobed outer join rows to a filter
+# group: [right_outer]
+
+statement ok
+CREATE TABLE axis AS SELECT 'label ' || i AS label, i AS number FROM range(2049) t(i);
+
+# Keep a.id inside the range of b.id, but distinct from every even key.
+statement ok
+CREATE TABLE a AS SELECT 1::BIGINT AS id;
+
+statement ok
+CREATE TABLE b AS SELECT i * 2 AS id FROM range(6000) t(i);
+
+statement ok
+CREATE TABLE c AS SELECT i * 2 AS id FROM range(6000) t(i);
+
+statement ok
+PRAGMA verify_parallelism;
+
+foreach threads 1 4
+
+statement ok
+SET threads = {threads};
+
+# The optimizer may flip this LEFT join to a RIGHT join.
+query I
+SELECT (r.label = 'label ' || k.number)::INTEGER
+FROM axis r LEFT JOIN axis k ON r.label = k.label
+WHERE k.label IS NOT NULL OR error('no match for ' || r.label)::BOOLEAN
+LIMIT 1;
+----
+1
+
+statement ok
+SET disabled_optimizers = 'build_side_probe_side';
+
+# A limit inside the probe input must not suppress genuine unmatched rows.
+query II
+SELECT count(*), count(*) FILTER (WHERE k.label IS NULL)
+FROM (SELECT * FROM axis LIMIT 1) k RIGHT JOIN axis r ON r.label = k.label;
+----
+2049	2048
+
+# The first arm only fills the offset. The second arm must still supply a probe row.
+query II
+SELECT count(*), count(k.number)
+FROM (
+    SELECT number FROM axis WHERE number < 2048
+    UNION ALL SELECT 2048
+    LIMIT 1 OFFSET 2048
+) k RIGHT JOIN axis r ON k.number = r.number;
+----
+2049	1
+
+# With one probe vector every row is matched before the limit stops the pipeline.
+query I
+SELECT (label = 'label ' || number)::INTEGER
+FROM (
+    SELECT DISTINCT r.label, k.number
+    FROM (SELECT * FROM axis WHERE number < 2048) k
+    RIGHT JOIN (SELECT * FROM axis WHERE number < 2048) r ON r.label = k.label
+    WHERE k.label IS NOT NULL OR error('no match for ' || r.label)::BOOLEAN
+    LIMIT 1
+) t;
+----
+1
+
+# Keep the RIGHT join even when build_side_probe_side is disabled.
+query I
+SELECT (r.label = 'label ' || k.number)::INTEGER
+FROM axis k RIGHT JOIN axis r ON r.label = k.label
+WHERE k.label IS NOT NULL OR error('no match for ' || r.label)::BOOLEAN
+LIMIT 1;
+----
+1
+
+# A LIMIT inside a recursive CTE must not produce spurious unmatched rows in later iterations.
+query I
+WITH RECURSIVE t(i) AS (
+	SELECT 0
+	UNION ALL
+	SELECT i + 1
+	FROM (
+		SELECT t.i
+		FROM (axis k RIGHT JOIN axis r ON r.label = k.label), t
+		WHERE k.label IS NOT NULL OR error('no match for ' || r.label)::BOOLEAN
+		LIMIT 1
+	)
+	WHERE i < 5
+)
+SELECT max(i) FROM t;
+----
+5
+
+# Resetting a pipeline must also check its sink, here a limited DISTINCT.
+query I
+WITH RECURSIVE t(i) AS (
+    SELECT 0
+    UNION ALL
+    SELECT i + 1
+    FROM (
+        SELECT DISTINCT t.i
+        FROM (axis k RIGHT JOIN axis r ON r.label = k.label), t
+        WHERE k.label IS NOT NULL OR error('no match for ' || r.label)::BOOLEAN
+        LIMIT 1
+    )
+    WHERE i < 5
+)
+SELECT max(i) FROM t;
+----
+5
+
+# The sample stops on the last chunk of the LIMIT, so the LIMIT does not run again.
+query I
+SELECT count(*)
+FROM (
+    SELECT r.label
+    FROM axis k RIGHT JOIN axis r ON r.label = k.label
+    WHERE k.label IS NOT NULL OR error('no match for ' || r.label)::BOOLEAN
+    LIMIT 1
+) t
+USING SAMPLE reservoir(0 ROWS);
+----
+0
+
+# A LIMIT that turns out to be zero at run time finishes without taking a row.
+query I
+SELECT count(*)
+FROM (
+    SELECT r.label
+    FROM axis k RIGHT JOIN axis r ON r.label = k.label
+    WHERE k.label IS NOT NULL OR error('no match for ' || r.label)::BOOLEAN
+    LIMIT (random() * 0)::BIGINT
+) t;
+----
+0
+
+# All rows of the FULL join have a match on both sides.
+query I
+SELECT (r.label = 'label ' || k.number)::INTEGER
+FROM axis k FULL JOIN axis r ON r.label = k.label
+WHERE k.label IS NOT NULL OR error('no match for ' || r.label)::BOOLEAN
+LIMIT 1;
+----
+1
+
+# The limited distinct sink can stop before the streaming limit runs.
+query I
+SELECT (label = 'label ' || number)::INTEGER
+FROM (
+    SELECT DISTINCT r.label, k.number
+    FROM axis k RIGHT JOIN axis r ON r.label = k.label
+    WHERE k.label IS NOT NULL OR error('no match for ' || r.label)::BOOLEAN
+    LIMIT 1
+) t;
+----
+1
+
+# The first RIGHT join emits unmatched b rows. They all match c in the second RIGHT join.
+query I
+SELECT (c.id = j.id)::INTEGER
+FROM (SELECT b.id FROM a RIGHT JOIN b ON a.id = b.id) j
+RIGHT JOIN c ON j.id = c.id
+WHERE j.id IS NOT NULL OR error('no match for ' || c.id)::BOOLEAN
+LIMIT 1;
+----
+1
+
+# Both UNION ALL branches supply probe rows to the same join.
+query I
+SELECT (c.id = j.id)::INTEGER
+FROM (SELECT id FROM b WHERE id < 6000 UNION ALL SELECT id FROM b WHERE id >= 6000) j
+RIGHT JOIN c ON j.id = c.id
+WHERE j.id IS NOT NULL OR error('no match for ' || c.id)::BOOLEAN
+LIMIT 1;
+----
+1
+
+# Compare the absolute difference to exercise a blockwise nested loop join.
+query I
+SELECT (c.id = j.id)::INTEGER
+FROM b j
+RIGHT JOIN c ON abs(j.id - c.id) < 1
+WHERE j.id IS NOT NULL OR error('no match for ' || c.id)::BOOLEAN
+LIMIT 1;
+----
+1
+
+# Only the last probe row matches 2048 in this nested loop join.
+query I
+SELECT (k.i >= r.j)::INTEGER
+FROM range(2049) k(i) RIGHT JOIN range(2047, 2049) r(j) ON k.i >= r.j
+WHERE k.i IS NOT NULL OR error('no match for ' || r.j)::BOOLEAN
+LIMIT 1;
+----
+1
+
+# Only the last probe row matches 2048 in this piecewise merge join.
+query I
+SELECT (k.i >= r.j)::INTEGER
+FROM range(2049) k(i) RIGHT JOIN range(2044, 2049) r(j) ON k.i >= r.j
+WHERE k.i IS NOT NULL OR error('no match for ' || r.j)::BOOLEAN
+LIMIT 1;
+----
+1
+
+statement ok
+RESET disabled_optimizers;
+
+endloop
+
+statement ok
+RESET threads;
+
+statement ok
+PRAGMA disable_verify_parallelism;

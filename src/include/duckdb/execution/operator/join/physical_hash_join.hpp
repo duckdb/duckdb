@@ -101,6 +101,7 @@ protected:
 	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
 	                                 OperatorSourceInput &input) const override;
 
+	void SourceFinished(ClientContext &context, GlobalSourceState &gstate) const override;
 	ProgressData GetProgress(ClientContext &context, GlobalSourceState &gstate) const override;
 
 	//! Becomes a source when it is an external join
