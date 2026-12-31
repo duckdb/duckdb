@@ -193,8 +193,7 @@ ParquetColumnSchema ParquetColumnSchema::FileRowGroupNumber() {
 unique_ptr<BaseStatistics> ParquetColumnSchema::Stats(const FileMetaData &file_meta_data,
                                                       const ParquetOptions &parquet_options, idx_t row_group_idx_p,
                                                       const duckdb_parquet::ColumnChunkList &columns) const {
-	if (schema_type == ParquetColumnSchemaType::EXPRESSION ||
-	    schema_type == ParquetColumnSchemaType::OMITTED_MAP_VALUE) {
+	if (schema_type == ParquetColumnSchemaType::EXPRESSION) {
 		return nullptr;
 	}
 	D_ASSERT(row_group_idx_p < file_meta_data.row_groups.size());

@@ -928,7 +928,8 @@ unique_ptr<ColumnReader> ParquetReader::CreateReaderRecursive(ClientContext &con
 	case ParquetColumnSchemaType::FILE_ROW_GROUP_NUMBER:
 		return make_uniq<RowGroupColumnReader>(*this, schema);
 	case ParquetColumnSchemaType::OMITTED_MAP_VALUE:
-		return make_uniq<OmittedColumnReader>(*this, schema);
+		// the struct reader sets a child without a reader to NULL
+		return nullptr;
 	case ParquetColumnSchemaType::GEOMETRY: {
 		return GeometryColumnReader::Create(*this, schema, context);
 	}
@@ -1271,15 +1272,20 @@ static bool IsListGroup(const SchemaElement &element) {
 }
 
 //! MAP, or the legacy MAP_KEY_VALUE annotation on the outer group instead of MAP
-static bool IsMapGroup(const SchemaElement &element) {
+static bool IsMapGroup(const duckdb_parquet::ParquetVector<SchemaElement> &schema, idx_t schema_idx) {
+	auto &element = schema[schema_idx];
+	if (element.__isset.logicalType && element.logicalType.__isset.MAP) {
+		return true;
+	}
 	if (!element.__isset.converted_type) {
 		return false;
 	}
 	if (element.converted_type == ConvertedType::MAP) {
 		return true;
 	}
-	return element.converted_type == ConvertedType::MAP_KEY_VALUE &&
-	       element.repetition_type != FieldRepetitionType::REPEATED && element.num_children == 1;
+	// only the MAP group has a repeated child, the fields of its entries are not repeated
+	return element.converted_type == ConvertedType::MAP_KEY_VALUE && element.num_children == 1 &&
+	       schema[schema_idx + 1].repetition_type == FieldRepetitionType::REPEATED;
 }
 
 //! The LIST backward-compatibility rules: whether a repeated group with one field only wraps the list element
@@ -1313,8 +1319,8 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 	}
 
 	bool is_repeated = frame.repetition_type == FieldRepetitionType::REPEATED;
-	const bool is_list = s_ele.__isset.converted_type && s_ele.converted_type == ConvertedType::LIST;
-	const bool is_map = IsMapGroup(s_ele);
+	const bool is_list = IsListGroup(s_ele);
+	const bool is_map = IsMapGroup(file_meta_data->schema, this_idx);
 	bool is_map_kv = !is_map && s_ele.__isset.converted_type && s_ele.converted_type == ConvertedType::MAP_KEY_VALUE;
 	bool is_variant = s_ele.__isset.logicalType && s_ele.logicalType.__isset.VARIANT == true;
 	if (!is_variant && parquet_options.variant_legacy_encoding && IsVariantType(s_ele, child_schemas)) {
@@ -1348,7 +1354,8 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 	if (!is_map_kv && parent_schema_idx.IsValid()) {
 		// check if the parent node of this is a map
 		auto &p_ele = file_meta_data->schema[parent_schema_idx.GetIndex()];
-		is_map_kv = IsMapGroup(p_ele) && p_ele.num_children == 1;
+		is_map_kv =
+		    IsMapGroup(file_meta_data->schema, parent_schema_idx.GetIndex()) && p_ele.num_children == 1;
 	}
 
 	if (is_map_kv) {

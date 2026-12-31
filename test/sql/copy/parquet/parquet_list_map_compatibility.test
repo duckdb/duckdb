@@ -35,7 +35,7 @@ FROM 'data/parquet-testing/list_map_compat/r4_array.parquet'
 NULL
 []
 
-# a repeated group with one field outside of a LIST or MAP is a list of that field
+# the specification reads this as a list of structs, DuckLake relies on a list of the field
 query I
 FROM 'data/parquet-testing/list_map_compat/rep_group_top.parquet'
 ----
@@ -49,9 +49,36 @@ SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/lis
 STRUCT(y INTEGER[])[]
 
 query I
+FROM 'data/parquet-testing/list_map_compat/list_repeated_child.parquet'
+----
+[{'y': [1, 2]}, {'y': []}]
+NULL
+[]
+
+query I
 SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/list_of_two_level_lists.parquet')
 ----
 INTEGER[][]
+
+query I
+FROM 'data/parquet-testing/list_map_compat/list_of_two_level_lists.parquet'
+----
+[[1, 2], []]
+NULL
+[]
+
+# LIST and MAP are also recognised by their logicalType annotation alone
+query I
+SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/list_logical_type_only.parquet')
+----
+INTEGER[][]
+
+query I
+FROM 'data/parquet-testing/list_map_compat/list_logical_type_only.parquet'
+----
+[[1, 2], []]
+NULL
+[]
 
 query I
 SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/list_tuple.parquet')
@@ -59,11 +86,76 @@ SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/lis
 STRUCT(y INTEGER)[]
 
 query I
+FROM 'data/parquet-testing/list_map_compat/list_tuple.parquet'
+----
+[{'y': 1}, {'y': NULL}]
+NULL
+[]
+
+query I
 SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/list_wrapper.parquet')
 ----
 INTEGER[]
 
 query I
+FROM 'data/parquet-testing/list_map_compat/list_wrapper.parquet'
+----
+[1, NULL]
+NULL
+[]
+
+query I
 SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/repeated_second_child.parquet')
 ----
 STRUCT(x INTEGER, r INTEGER[])
+
+query I
+FROM 'data/parquet-testing/list_map_compat/repeated_second_child.parquet'
+----
+{'x': 7, 'r': [1, NULL]}
+NULL
+{'x': NULL, 'r': []}
+
+query I
+SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/map_logical_type_only.parquet')
+----
+MAP(INTEGER, INTEGER)
+
+query I
+FROM 'data/parquet-testing/list_map_compat/map_logical_type_only.parquet'
+----
+{1=2, 3=NULL}
+NULL
+{}
+
+# a two-level list of legacy MAP_KEY_VALUE maps
+query I
+SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/list_of_legacy_maps.parquet')
+----
+MAP(VARCHAR, INTEGER)[]
+
+query I
+FROM 'data/parquet-testing/list_map_compat/list_of_legacy_maps.parquet'
+----
+[{a=1, b=NULL}, {}]
+NULL
+[]
+
+# a MAP without values whose keys are lists
+query I
+SELECT column_type FROM (DESCRIBE FROM 'data/parquet-testing/list_map_compat/map_list_keys_only.parquet')
+----
+MAP(INTEGER[], "NULL")
+
+query I
+FROM 'data/parquet-testing/list_map_compat/map_list_keys_only.parquet'
+----
+{[1, 2]=NULL, []=NULL}
+NULL
+{}
+
+# a MAP without values that spans more than one vector
+query III
+SELECT count(*), sum(map_keys(m)[1]), count(map_values(m)[1]) FROM 'data/parquet-testing/list_map_compat/map_keys_only_large.parquet'
+----
+3000	4498500	0
