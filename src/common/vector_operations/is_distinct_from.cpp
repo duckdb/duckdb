@@ -93,15 +93,6 @@ idx_t VectorOperations::DistinctGreaterThanNullsFirst(const Vector &left, const 
 	                                VectorOperations::DistinctComparatorNullsFirstFill, [](int8_t v) { return v > 0; });
 }
 
-// true := A >= B with nulls being maximal
-idx_t VectorOperations::DistinctGreaterThanEquals(const Vector &left, const Vector &right,
-                                                  optional_ptr<const SelectionVector> sel, idx_t count,
-                                                  optional_ptr<SelectionVector> true_sel,
-                                                  optional_ptr<SelectionVector> false_sel,
-                                                  optional_ptr<ValidityMask> null_mask) {
-	return DistinctComparatorSelect(left, right, sel, count, true_sel, false_sel,
-	                                VectorOperations::DistinctComparatorFill, [](int8_t v) { return v >= 0; });
-}
 // true := A < B with nulls being maximal
 idx_t VectorOperations::DistinctLessThan(const Vector &left, const Vector &right,
                                          optional_ptr<const SelectionVector> sel, idx_t count,
@@ -120,16 +111,6 @@ idx_t VectorOperations::DistinctLessThanNullsFirst(const Vector &left, const Vec
                                                    optional_ptr<ValidityMask> null_mask) {
 	return DistinctComparatorSelect(left, right, sel, count, true_sel, false_sel,
 	                                VectorOperations::DistinctComparatorNullsFirstFill, [](int8_t v) { return v < 0; });
-}
-
-// true := A <= B with nulls being maximal
-idx_t VectorOperations::DistinctLessThanEquals(const Vector &left, const Vector &right,
-                                               optional_ptr<const SelectionVector> sel, idx_t count,
-                                               optional_ptr<SelectionVector> true_sel,
-                                               optional_ptr<SelectionVector> false_sel,
-                                               optional_ptr<ValidityMask> null_mask) {
-	return DistinctComparatorSelect(left, right, sel, count, true_sel, false_sel,
-	                                VectorOperations::DistinctComparatorFill, [](int8_t v) { return v <= 0; });
 }
 
 } // namespace duckdb
