@@ -11,6 +11,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
 #include "duckdb/logging/log_type.hpp"
@@ -455,10 +456,12 @@ static void DestroyExternalResourceFunction(ClientContext &context, TableFunctio
 	auto callback_con = CreateExternalResourceCallbackConnection(DatabaseInstance::GetDatabase(context), &context);
 	auto &con = *callback_con;
 	auto deleter = QualifiedName::Parse(bind_data.deleter_function);
-	if (deleter.Catalog().empty()) {
-		// Resolve a deleter without an explicit catalog (e.g. `d` or `s.d`) against the caller's search path
-		// (SET search_path / USE), not this fresh internal connection's default path. Keep the default path for
-		// fully qualified deleters so unqualified references in their bodies match DESTROY EXTERNAL RESOURCE / DETACH.
+	auto catalog = deleter.Catalog();
+	if (catalog.empty() || !DatabaseManager::Get(context).GetDatabase(context, catalog)) {
+		// Resolve a deleter without an attached catalog prefix (e.g. `d`, `s.d`, or nested `s1.s2.d`) against
+		// the caller's search path (SET search_path / USE), not this fresh internal connection's default path.
+		// Keep the default path for fully qualified deleters so unqualified references in their bodies match
+		// DESTROY EXTERNAL RESOURCE / DETACH.
 		auto &set_paths = ClientData::Get(context).catalog_search_path->GetSetPaths();
 		if (!set_paths.empty()) {
 			ClientData::Get(*con.context).catalog_search_path = make_uniq<CatalogSearchPath>(*con.context, set_paths);

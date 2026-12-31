@@ -11,6 +11,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 
 namespace duckdb {
@@ -74,17 +75,38 @@ void ResourceDeleter::TryDelete() {
 	}
 }
 
-string QualifyTableCallback(ClientContext &context, const string &name) {
-	EntryLookupInfo table_fn(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName::Parse(name));
+static optional_ptr<CatalogEntry> LookupTableCallback(ClientContext &context, const QualifiedName &name) {
+	EntryLookupInfo table_fn(CatalogType::TABLE_FUNCTION_ENTRY, name);
 	auto entry = Catalog::GetEntry(context, table_fn, OnEntryNotFound::RETURN_NULL);
 	if (!entry) {
-		EntryLookupInfo table_macro(CatalogType::TABLE_MACRO_ENTRY, QualifiedName::Parse(name));
+		EntryLookupInfo table_macro(CatalogType::TABLE_MACRO_ENTRY, name);
 		entry = Catalog::GetEntry(context, table_macro, OnEntryNotFound::RETURN_NULL);
+	}
+	return entry;
+}
+
+string QualifyTableCallback(ClientContext &context, const string &name) {
+	auto callback = QualifiedName::Parse(name);
+	auto entry = LookupTableCallback(context, callback);
+	if (!entry && callback.Catalog().empty() && !callback.Schema().empty()) {
+		// `x.name` also names a function of database x.
+		entry = LookupTableCallback(context, QualifiedName(callback.Schema(), Identifier(), callback.Name()));
+	} else if (!entry && !callback.Catalog().empty() &&
+	           !DatabaseManager::Get(context).GetDatabase(context, callback.Catalog())) {
+		// `s1.s2.name` without an attached catalog prefix is a nested schema path in the default catalog.
+		auto default_db = DatabaseManager::TryGetDefaultDatabase(context);
+		if (!IsInvalidCatalog(default_db)) {
+			vector<Identifier> full_path;
+			full_path.reserve(callback.Path().size() + 1);
+			full_path.push_back(std::move(default_db));
+			full_path.insert(full_path.end(), callback.Path().begin(), callback.Path().end());
+			entry = LookupTableCallback(context, QualifiedName::FromPath(std::move(full_path)));
+		}
 	}
 	if (!entry) {
 		return string();
 	}
-	return QualifiedName(entry->ParentCatalog().GetName(), entry->ParentSchema().name, entry->name).ToString();
+	return entry->ParentSchema().GetQualifiedName(entry->name).ToString();
 }
 
 ExternalResourcesManager &ExternalResourcesManager::Get(DatabaseInstance &db) {
