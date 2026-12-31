@@ -1216,26 +1216,12 @@ private:
 	}
 
 	static void ClearProjectionMaps(LogicalOperator &op) {
-		switch (op.type) {
-		case LogicalOperatorType::LOGICAL_ANY_JOIN:
-		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
-		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
-			auto &join = op.Cast<LogicalJoin>();
-			join.left_projection_map.clear();
-			join.right_projection_map.clear();
-			break;
-		}
-		case LogicalOperatorType::LOGICAL_FILTER:
-			op.Cast<LogicalFilter>().projection_map.clear();
-			break;
-		case LogicalOperatorType::LOGICAL_ORDER_BY:
-			op.Cast<LogicalOrder>().projection_map.clear();
-			break;
-		default:
-			break;
-		}
-		for (auto &child : op.children) {
-			ClearProjectionMaps(*child);
+		for (idx_t child_idx = 0; child_idx < op.children.size(); child_idx++) {
+			auto projection_map = LogicalOperatorVisitor::GetProjectionMap(op, child_idx);
+			if (projection_map) {
+				projection_map->clear();
+			}
+			ClearProjectionMaps(*op.children[child_idx]);
 		}
 	}
 
