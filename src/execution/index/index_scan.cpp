@@ -565,6 +565,10 @@ IndexScanResult ScanIndex(const IndexScanTableInput &input, const IndexType &ind
 	}
 	const auto max_rows = row_limit.IsValid() ? row_limit.GetIndex() : NumericLimits<idx_t>::Maximum();
 
+	if (!scan_row_ids.GetBufferRef()) {
+		scan_row_ids.Initialize();
+	}
+
 	IndexScanInput scan_input {input.context, index, index_type.index_info.get(), *state};
 	while (true) {
 		const auto count = index_type.scan(scan_input, scan_row_ids);
@@ -600,6 +604,9 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 	// writers are excluded while the handle is held; other scans are not
 	auto handle = entry.GetReadHandle<BoundIndex>();
 	auto &index = *handle;
+	if (!index.SupportsIndexScan()) {
+		return false;
+	}
 	if (!index.SupportsDeltaIndexes() && !entry.RemovalsVisibleTo(input.visibility_bound)) {
 		// a commit this transaction does not see removed rows from the index
 		return false;
@@ -610,7 +617,7 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 		return false;
 	}
 
-	Vector scan_row_ids(LogicalType::ROW_TYPE);
+	Vector scan_row_ids(LogicalType::ROW_TYPE, nullptr);
 	optional_idx row_limit;
 	if (ScanIndex(input, index_type, index, scan_keys, scan_row_ids, row_ids, row_limit) !=
 	    IndexScanResult::COMPLETED) {
