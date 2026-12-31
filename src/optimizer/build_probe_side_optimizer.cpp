@@ -464,7 +464,50 @@ static optional_ptr<LogicalOperator> FindCorrelatedDomainAttachment(LogicalCTE &
 }
 
 //! A SEMI / ANTI join on one inequality only needs the MAX (for < and <=) or MIN (for > and >=) of its right side
-static bool CanReduceInequalityBuildSide(const LogicalComparisonJoin &join) {
+bool BuildProbeSideOptimizer::IsFilteredInput(const LogicalOperator &op) const {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_GET:
+		return op.Cast<LogicalGet>().table_filters.HasFilters();
+	case LogicalOperatorType::LOGICAL_FILTER:
+	case LogicalOperatorType::LOGICAL_TOP_N:
+		return true;
+	case LogicalOperatorType::LOGICAL_CTE_REF: {
+		auto definition = cte_scope ? cte_scope->Find(op.Cast<LogicalCTERef>().cte_index) : nullptr;
+		return definition && IsFilteredInput(*definition);
+	}
+	default:
+		break;
+	}
+	for (auto &child : op.children) {
+		if (IsFilteredInput(*child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool BuildProbeSideOptimizer::IsUnstableInput(const LogicalOperator &op) const {
+	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		auto definition = cte_scope ? cte_scope->Find(op.Cast<LogicalCTERef>().cte_index) : nullptr;
+		if (definition && IsUnstableInput(*definition)) {
+			return true;
+		}
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_GET &&
+	    op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
+		return true;
+	}
+	bool unstable = op.HasSideEffects();
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
+		unstable = unstable || (*expr)->IsVolatile() || (*expr)->CanThrow();
+	});
+	for (idx_t i = 0; i < op.children.size() && !unstable; i++) {
+		unstable = IsUnstableInput(*op.children[i]);
+	}
+	return unstable;
+}
+
+bool BuildProbeSideOptimizer::CanReduceInequalityBuildSide(LogicalComparisonJoin &join) const {
 	if (join.conditions.size() != 1 || !join.conditions[0].IsComparison()) {
 		return false;
 	}
@@ -484,12 +527,18 @@ static bool CanReduceInequalityBuildSide(const LogicalComparisonJoin &join) {
 	    type.id() != LogicalTypeId::TIMESTAMP_TZ) {
 		return false;
 	}
+	// a recursive CTE builds a right side that does not read it only once, but runs an aggregate in every iteration
+	if (!active_recursive_cte_indexes.empty() &&
+	    !RecursiveJoinProperties::Extract(*join.children[1], active_recursive_cte_indexes).depends_on_recursive_input) {
+		return false;
+	}
 	// the right side is already a single row
 	if (join.children[1]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
 	    join.children[1]->Cast<LogicalAggregate>().groups.empty()) {
 		return false;
 	}
-	return !condition.GetRHS().IsVolatile() && !condition.GetRHS().CanThrow();
+	// the aggregate reads the right side even when the left side is empty
+	return !condition.GetRHS().IsVolatile() && !condition.GetRHS().CanThrow() && !IsUnstableInput(*join.children[1]);
 }
 
 static void ReduceInequalityBuildSide(ClientContext &context, Binder &binder, LogicalComparisonJoin &join) {
@@ -539,11 +588,11 @@ void BuildProbeSideOptimizer::OptimizeSemiAntiJoin(LogicalComparisonJoin &join) 
 	const bool flipped = ((has_equality && !prefer_range_joins) || single_range) && TryFlipJoinChildren(join);
 
 	if (flipped) {
-		// the LHS is now the build side: a small one skips most of the RHS through runtime filters
+		// the LHS is now the build side: a small or filtered one skips most of the RHS through runtime filters
 		auto &build = *join.children[1];
 		const auto build_cardinality =
 		    build.has_estimated_cardinality ? build.estimated_cardinality : build.EstimateCardinality(context);
-		if (has_equality || build_cardinality <= MAX_RANGE_SEMI_BUILD_CARDINALITY) {
+		if (has_equality || build_cardinality <= MAX_RANGE_SEMI_BUILD_CARDINALITY || IsFilteredInput(build)) {
 			return;
 		}
 		FlipChildren(join);

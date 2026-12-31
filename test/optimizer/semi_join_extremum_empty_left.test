@@ -3,7 +3,7 @@
 # group: [optimizer]
 
 statement ok
-CREATE TABLE staging AS SELECT * FROM (VALUES ('1'), ('x')) t(v);
+CREATE TABLE staging AS SELECT * FROM (VALUES ('1'), ('2'), ('x')) t(v);
 
 statement ok
 CREATE TABLE keyed AS SELECT * FROM (VALUES (1, 10), (3, 30)) t(id, b);
@@ -14,9 +14,12 @@ SELECT b FROM (SELECT b FROM keyed WHERE id = 2) l
 SEMI JOIN (SELECT v::INTEGER AS a FROM staging) r ON l.b < r.a
 ----
 
-# nor evaluate a condition that can throw or is volatile: the left side is estimated large but is empty
+# nor evaluate anything that can throw or is volatile: the left side is estimated large, unfiltered and empty
 statement ok
 CREATE TABLE numbers AS SELECT i FROM range(100000) t(i);
+
+statement ok
+CREATE TABLE seen AS FROM numbers;
 
 statement ok
 CREATE TABLE words AS SELECT 'x' || i AS v FROM range(200000) t(i);
@@ -25,11 +28,23 @@ statement ok
 CREATE SEQUENCE seq;
 
 query I
-SELECT i FROM (SELECT i FROM numbers WHERE (i * 2) % 1000 = 999) l SEMI JOIN words r ON l.i < r.v::INTEGER
+SELECT i FROM (SELECT i FROM numbers EXCEPT SELECT i FROM seen) l SEMI JOIN words r ON l.i < r.v::INTEGER
 ----
 
 query I
-SELECT i FROM (SELECT i FROM numbers WHERE (i * 2) % 1000 = 999) l SEMI JOIN words r ON l.i < length(r.v) + nextval('seq')
+SELECT i FROM (SELECT i FROM numbers EXCEPT SELECT i FROM seen) l
+SEMI JOIN words r ON l.i < length(r.v) + nextval('seq')
+----
+
+# the same below the condition
+query I
+SELECT i FROM (SELECT i FROM numbers EXCEPT SELECT i FROM seen) l
+SEMI JOIN (SELECT v::INTEGER AS b FROM words) r ON l.i < r.b
+----
+
+query I
+SELECT i FROM (SELECT i FROM numbers EXCEPT SELECT i FROM seen) l
+SEMI JOIN (SELECT length(v) + nextval('seq') AS b FROM words) r ON l.i < r.b
 ----
 
 query I

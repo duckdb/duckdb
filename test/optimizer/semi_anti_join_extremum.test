@@ -79,12 +79,12 @@ SELECT x FROM u SEMI JOIN u r ON u.x < r.x
 1
 
 # DATE and DECIMAL, with a right side that holds a NULL
-foreach type DATE DECIMAL(18,3) TIMESTAMP
+foreach type DATE TIMESTAMP TIMESTAMPTZ
 
 query I
 SELECT count(*) FROM (VALUES ('2020-01-01'), ('2020-01-03'), ('2020-01-05')) l(a)
 ANTI JOIN (VALUES ('2020-01-03'), (NULL)) r(b)
-ON TRY_CAST(l.a AS DATE) < TRY_CAST(r.b AS DATE)
+ON TRY_CAST(l.a AS {type}) < TRY_CAST(r.b AS {type})
 ----
 2
 
@@ -127,9 +127,49 @@ physical_plan	<REGEX>:(?s).*RIGHT_SEMI.*
 query II
 EXPLAIN SELECT * FROM many SEMI JOIN more ON many.i < more.i
 ----
-physical_plan	<!REGEX>:(?s).*RIGHT_SEMI.*
+physical_plan	<REGEX>:(?s).*(max\(|Column Data Scan).*
 
 query I
 SELECT count(*) FROM many SEMI JOIN more ON many.i >= more.i
 ----
 100000
+
+# a filtered left side keeps the RIGHT SEMI join, however many rows the optimizer expects
+query II
+EXPLAIN SELECT * FROM (SELECT i FROM many WHERE i >= 99900) l SEMI JOIN more ON l.i < more.i
+----
+physical_plan	<REGEX>:(?s).*RIGHT_SEMI.*
+
+query II
+EXPLAIN WITH l AS MATERIALIZED (SELECT i FROM many WHERE i >= 99900)
+SELECT * FROM l SEMI JOIN more ON l.i < more.i
+----
+physical_plan	<REGEX>:(?s).*RIGHT_SEMI.*
+
+# a recursive CTE keeps a right side that does not read it: it is built once, not aggregated in every iteration
+query II
+EXPLAIN WITH RECURSIVE t(a) AS (
+	SELECT 0
+	UNION ALL
+	SELECT a + 1 FROM t ANTI JOIN (SELECT i FROM more WHERE i > 100) r ON t.a > r.i WHERE a < 200
+)
+SELECT count(*) FROM t
+----
+physical_plan	<!REGEX>:(?s).*min\(.*
+
+query I
+WITH RECURSIVE t(a) AS (
+	SELECT 0
+	UNION ALL
+	SELECT a + 1 FROM t ANTI JOIN (SELECT i FROM more WHERE i > 100) r ON t.a > r.i WHERE a < 200
+)
+SELECT count(*) FROM t
+----
+103
+
+# a right side that reads an unstable CTE is not aggregated
+query II
+EXPLAIN WITH r AS MATERIALIZED (SELECT i + 1 AS i FROM more)
+SELECT * FROM many SEMI JOIN r ON many.i < r.i
+----
+physical_plan	<!REGEX>:(?s).*max\(.*

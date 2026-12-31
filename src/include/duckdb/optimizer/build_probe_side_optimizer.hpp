@@ -47,6 +47,11 @@ public:
 private:
 	bool TryFlipJoinChildren(LogicalOperator &op);
 	void OptimizeSemiAntiJoin(LogicalComparisonJoin &join);
+	bool CanReduceInequalityBuildSide(LogicalComparisonJoin &join) const;
+	//! Whether a filter reduces the rows of `op`, also through the definition of a CTE read there
+	bool IsFilteredInput(const LogicalOperator &op) const;
+	//! Whether evaluating `op`, or the definition of a CTE read there, may fail or do more than return rows
+	bool IsUnstableInput(const LogicalOperator &op) const;
 	static idx_t ChildHasJoins(LogicalOperator &op);
 	RecursiveProbeSidePreference GetRecursiveProbeSidePreference(const LogicalOperator &op) const;
 
