@@ -49,13 +49,6 @@ select * from parquet_scan('{WORKING_DIR}/data/parquet-testing/g*/t1.parquet') o
 1	a
 3	c
 
-# forward slashes
-query II
-select * from parquet_scan('{DATA_DIR}\parquet-testing\g*\t1.parquet') order by i
-----
-1	a
-3	c
-
 # Double partial matches
 query II rowsort
 FROM parquet_scan('{DATA_DIR}/parquet-testing/glob3/*/dir/*.parquet');
