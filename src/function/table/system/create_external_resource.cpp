@@ -456,7 +456,7 @@ static void DestroyExternalResourceFunction(ClientContext &context, TableFunctio
 	auto callback_con = CreateExternalResourceCallbackConnection(DatabaseInstance::GetDatabase(context), &context);
 	auto &con = *callback_con;
 	auto deleter = QualifiedName::Parse(bind_data.deleter_function);
-	auto catalog = deleter.Catalog();
+	const auto &catalog = deleter.Catalog();
 	if (catalog.empty() || !DatabaseManager::Get(context).GetDatabase(context, catalog)) {
 		// Resolve a deleter without an attached catalog prefix (e.g. `d`, `s.d`, or nested `s1.s2.d`) against
 		// the caller's search path (SET search_path / USE), not this fresh internal connection's default path.
