@@ -311,3 +311,97 @@ TEST_CASE("Arrow scan of LIST(dict int32) with an unknown null count", "[arrow]"
 	    ScanMatches(col.schema, col.array,
 	                "SELECT [CASE WHEN r IN (2, 5) THEN NULL ELSE (10 * (r % 3 + 1))::INT END] FROM range(8) t(r)"));
 }
+
+TEST_CASE("Arrow scan of dict STRUCT(int32 and string) with a NULL index", "[arrow]") {
+	// the NULL index selects the extra dictionary entry, whose struct children must be NULL as well
+	const int32_t offsets[4] = {0, 2, 5, 6};
+	const void *string_buffers[3] = {nullptr, offsets, "aabbbc"};
+	const void *struct_buffers[1] = {nullptr};
+	DictChild ints(3, {});
+	DictChild strings(3, {});
+	ints.schema.dictionary = nullptr;
+	ints.array.dictionary = nullptr;
+	strings.schema.dictionary = nullptr;
+	strings.array.dictionary = nullptr;
+	strings.schema.format = "u";
+	strings.schema.name = "s";
+	strings.array.n_buffers = 3;
+	strings.array.buffers = string_buffers;
+	ArrowSchema *schemas[2] = {&ints.schema, &strings.schema};
+	ArrowArray *arrays[2] = {&ints.array, &strings.array};
+
+	DictChild col(4, {1});
+	col.dict_schema.format = "+s";
+	col.dict_schema.n_children = 2;
+	col.dict_schema.children = schemas;
+	col.dict_array.n_buffers = 1;
+	col.dict_array.buffers = struct_buffers;
+	col.dict_array.n_children = 2;
+	col.dict_array.children = arrays;
+	REQUIRE(ScanMatches(col.schema, col.array,
+	                    "SELECT * FROM (VALUES ({'item': 0::INT, 's': 'aa'}), (NULL), ({'item': 2, 's': 'c'}), "
+	                    "({'item': 0, 's': 'aa'})) t(a)"));
+}
+
+TEST_CASE("Arrow scan of dict ARRAY(int32) with a NULL index", "[arrow]") {
+	const void *array_buffers[1] = {nullptr};
+	DictChild ints(6, {});
+	ints.schema.dictionary = nullptr;
+	ints.array.dictionary = nullptr;
+	ArrowSchema *schemas[1] = {&ints.schema};
+	ArrowArray *arrays[1] = {&ints.array};
+
+	DictChild col(4, {1});
+	col.dict_schema.format = "+w:2";
+	col.dict_schema.n_children = 1;
+	col.dict_schema.children = schemas;
+	col.dict_array.n_buffers = 1;
+	col.dict_array.buffers = array_buffers;
+	col.dict_array.n_children = 1;
+	col.dict_array.children = arrays;
+	REQUIRE(ScanMatches(col.schema, col.array,
+	                    "SELECT * FROM (VALUES ([0, 1]::INT[2]), (NULL), ([1, 2]::INT[2]), ([0, 1]::INT[2])) t(a)"));
+}
+
+TEST_CASE("Arrow scan of a large dict STRUCT with a NULL index", "[arrow]") {
+	// more dictionary entries than fit in one vector
+	const void *struct_buffers[1] = {nullptr};
+	DictChild ints(5000, {});
+	ints.schema.dictionary = nullptr;
+	ints.array.dictionary = nullptr;
+	ArrowSchema *schemas[1] = {&ints.schema};
+	ArrowArray *arrays[1] = {&ints.array};
+
+	DictChild col(4, {1});
+	col.indices[2] = 4999;
+	col.dict_schema.format = "+s";
+	col.dict_schema.n_children = 1;
+	col.dict_schema.children = schemas;
+	col.dict_array.length = 5000;
+	col.dict_array.n_buffers = 1;
+	col.dict_array.buffers = struct_buffers;
+	col.dict_array.n_children = 1;
+	col.dict_array.children = arrays;
+	REQUIRE(ScanMatches(col.schema, col.array,
+	                    "SELECT * FROM (VALUES ({'item': 0::INT}), (NULL), ({'item': 1}), ({'item': 0})) t(a)"));
+}
+
+TEST_CASE("Arrow scan of dict LIST(int32) with a NULL index", "[arrow]") {
+	const int32_t offsets[4] = {0, 2, 4, 6};
+	const void *list_buffers[2] = {nullptr, offsets};
+	DictChild ints(6, {});
+	ints.schema.dictionary = nullptr;
+	ints.array.dictionary = nullptr;
+	ArrowSchema *schemas[1] = {&ints.schema};
+	ArrowArray *arrays[1] = {&ints.array};
+
+	DictChild col(4, {1});
+	col.dict_schema.format = "+l";
+	col.dict_schema.n_children = 1;
+	col.dict_schema.children = schemas;
+	col.dict_array.n_buffers = 2;
+	col.dict_array.buffers = list_buffers;
+	col.dict_array.n_children = 1;
+	col.dict_array.children = arrays;
+	REQUIRE(ScanMatches(col.schema, col.array, "SELECT * FROM (VALUES ([0, 1]), (NULL), ([1, 2]), ([0, 1])) t(a)"));
+}

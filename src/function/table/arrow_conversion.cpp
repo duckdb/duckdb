@@ -1,6 +1,7 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 
 #include "duckdb/common/exception/conversion_exception.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/types/arrow_aux_data.hpp"
@@ -1407,7 +1408,6 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 		auto base_vector = make_uniq<Vector>(vector.GetType(), dict_length + 1);
 		ArrowToDuckDBConversion::SetValidityMask(*base_vector, *array.dictionary, chunk_offset, dict_length, 0, 0,
 		                                         has_nulls);
-		auto owned_values = FlatVector::GetData(*base_vector);
 		auto &dictionary_type = arrow_type.GetDictionary();
 		auto arrow_physical_type = dictionary_type.GetPhysicalType();
 		;
@@ -1427,20 +1427,13 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 		default:
 			throw NotImplementedException("ArrowArrayPhysicalType not recognized");
 		};
-		// a zero-copy conversion points the vector at the Arrow buffer, which has no slot for the NULL entry
-		if (base_vector->GetVectorType() == VectorType::FLAT_VECTOR &&
-		    FlatVector::GetData(*base_vector) != owned_values) {
-			if (dict_length > 0) {
-				memcpy(owned_values, FlatVector::GetData(*base_vector),
-				       dict_length * GetTypeIdSize(base_vector->GetType().InternalType()));
-			}
-			FlatVector::SetData(*base_vector, owned_values);
-		}
-		// some conversions write the validity again, so the NULL entry is marked after them
-		if (base_vector->GetVectorType() == VectorType::FLAT_VECTOR) {
-			FlatVector::Validity(*base_vector).SetInvalid(dict_length);
-		}
-		array_state.AddDictionary(std::move(base_vector), array.dictionary);
+		// Copy the dictionary into a vector that owns all its data and has room for the NULL entry: a conversion can
+		// point the vector, or one of its STRUCT and ARRAY children, at an Arrow buffer of dict_length entries.
+		auto dictionary_values = make_uniq<Vector>(vector.GetType(), dict_length + 1);
+		VectorOperations::Copy(*base_vector, *dictionary_values, dict_length, 0, 0);
+		// the children of a STRUCT or ARRAY NULL entry must be NULL too
+		FlatVector::SetNull(*dictionary_values, dict_length, true);
+		array_state.AddDictionary(std::move(dictionary_values), array.dictionary);
 	}
 	auto offset_type = arrow_type.GetDuckType();
 	//! Get Pointer to Indices of Dictionary
