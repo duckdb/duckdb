@@ -335,12 +335,9 @@ void LogicalOperator::Verify(ClientContext &context) {
 		stream.Rewind();
 
 		bound_parameter_map_t parameters;
-		auto deserialized_expression = BinaryDeserializer::Deserialize<Expression>(stream, context, parameters);
-
-		// FIXME: expressions might not be equal yet because of statistics propagation
-		continue;
-		D_ASSERT(Expression::Equals(expressions[expr_idx], deserialized_expression));
-		D_ASSERT(expressions[expr_idx]->Hash() == deserialized_expression->Hash());
+		// functions are rebuilt when they are read back, so the result can differ from the original
+		// https://github.com/duckdb/duckdb/issues/31016
+		BinaryDeserializer::Deserialize<Expression>(stream, context, parameters);
 	}
 	D_ASSERT(!ToString().empty());
 	for (auto &child : children) {
