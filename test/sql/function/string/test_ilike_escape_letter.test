@@ -1,0 +1,163 @@
+# name: test/sql/function/string/test_ilike_escape_letter.test
+# description: ILIKE ... ESCAPE with a letter escape character recognizes the escape in its exact case and keeps opposite-case literals literal (issue #30632)
+# group: [string]
+
+# Lower-casing the whole pattern (and the escape character) before matching made an
+# opposite-case literal indistinguishable from an escape introducer. The escape character
+# is therefore recognized in the original pattern, while ordinary characters are folded.
+
+# === exact reproducer from issue #30632 (constant pattern/escape => fast path) ===
+
+query T
+SELECT 'hello' ILIKE 'Ehello' ESCAPE 'E';
+----
+true
+
+query T
+SELECT 'hllo' ILIKE 'Ehello' ESCAPE 'E';
+----
+false
+
+query T
+SELECT 'xa' ILIKE 'Axa' ESCAPE 'A';
+----
+true
+
+# NOT ILIKE follows the same corrected matching
+query T
+SELECT 'hllo' NOT ILIKE 'Ehello' ESCAPE 'E';
+----
+true
+
+query T
+SELECT 'hello' NOT ILIKE 'Ehello' ESCAPE 'E';
+----
+false
+
+# === table scan exercises the vectorized constant-pattern path over many rows ===
+
+statement ok
+CREATE TABLE letters(id INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO letters VALUES
+	(1, 'hello'),
+	(2, 'hllo'),
+	(3, 'HELLO'),
+	(4, 'Hello'),
+	(5, 'xa'),
+	(6, 'Xa'),
+	(7, 'ex'),
+	(8, 'eex'),
+	(9, 'e'),
+	(10, 'E'),
+	(11, '%'),
+	(12, 'a%b'),
+	(13, 'a_b'),
+	(14, 'axb');
+
+# 'E' escapes the following 'h'; the lower-case 'e' later in the pattern is a literal.
+query I
+SELECT id FROM letters WHERE s ILIKE 'Ehello' ESCAPE 'E' ORDER BY id;
+----
+1
+3
+4
+
+# 'A' escapes 'x'; the trailing lower-case 'a' is a literal, not an escape.
+query I
+SELECT id FROM letters WHERE s ILIKE 'Axa' ESCAPE 'A' ORDER BY id;
+----
+5
+6
+
+# Lower-case escape 'e' with an upper-case 'E' literal: the opposite-case letter must
+# stay a literal instead of becoming an escape introducer.
+query I
+SELECT id FROM letters WHERE s ILIKE 'Ex' ESCAPE 'e' ORDER BY id;
+----
+7
+
+query I
+SELECT id FROM letters WHERE s ILIKE 'E' ESCAPE 'e' ORDER BY id;
+----
+9
+10
+
+# Lower-case escape with an upper-case opposite literal next to a real escape sequence:
+# the folded upper-case literal must stay a literal instead of becoming an introducer.
+query T
+SELECT 'e%' ILIKE 'Ee%' ESCAPE 'e';
+----
+true
+
+query T
+SELECT 'ex' ILIKE 'Ee%' ESCAPE 'e';
+----
+false
+
+# A letter escape still escapes wildcards.
+query I
+SELECT id FROM letters WHERE s ILIKE '%E%%' ESCAPE 'E' ORDER BY id;
+----
+11
+12
+
+query I
+SELECT id FROM letters WHERE s ILIKE '%E_%' ESCAPE 'E' ORDER BY id;
+----
+13
+
+# A letter escape can escape itself.
+query T
+SELECT 'E' ILIKE 'EE' ESCAPE 'E';
+----
+true
+
+query T
+SELECT 'e' ILIKE 'EE' ESCAPE 'E';
+----
+true
+
+query T
+SELECT 'ee' ILIKE 'EE' ESCAPE 'E';
+----
+false
+
+# A genuinely trailing escape is still a syntax error.
+statement error
+SELECT 'abc' ILIKE 'abcE' ESCAPE 'E';
+----
+Like pattern must not end with escape character
+
+# === non-constant pattern/escape => generic per-row ternary path ===
+
+statement ok
+CREATE TABLE pats(id INTEGER, s VARCHAR, pat VARCHAR, esc VARCHAR);
+
+statement ok
+INSERT INTO pats VALUES
+	(1, 'hello', 'Ehello', 'E'),
+	(2, 'hllo',  'Ehello', 'E'),
+	(3, 'xa',    'Axa',    'A'),
+	(4, 'ex',    'Ex',     'e'),
+	(5, 'E',     'E',      'e'),
+	(6, 'a%b',   '%\%%',   '\'),
+	(7, 'e%',    'Ee%',    'e'),
+	(8, 'ex',    'Ee%',    'e');
+
+query I
+SELECT id FROM pats WHERE s ILIKE pat ESCAPE esc ORDER BY id;
+----
+1
+3
+4
+5
+6
+7
+
+query I
+SELECT id FROM pats WHERE s NOT ILIKE pat ESCAPE esc ORDER BY id;
+----
+2
+8
