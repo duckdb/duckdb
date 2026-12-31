@@ -11,6 +11,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/pair.hpp"
+#include "duckdb/common/query_location.hpp"
 #include <limits>
 #include <cmath>
 
@@ -96,6 +97,12 @@ public:
 	//! - IS a complete CRS definition (e.g. PROJJSON or WKT2), returns the CRS as is.
 	//! Otherwise, returns the identified CRS in the most compact form possible (AUTH:CODE > SRID > PROJJSON > WKT2)
 	static unique_ptr<CoordinateReferenceSystem> TryIdentify(ClientContext &context, const string &source_crs);
+
+	//! Identify the CRS of a geometry/geography type, throws a BinderException if it is not recognized
+	//! Returns nullptr instead if the "ignore_unknown_crs" setting is enabled
+	static unique_ptr<CoordinateReferenceSystem> Identify(ClientContext &context, const string &source_crs,
+	                                                      LogicalTypeId type_id,
+	                                                      QueryLocation error_location = QueryLocation());
 
 	//! Try to convert the CRS to another format
 	//! Returns nullptr if no conversion could be performed

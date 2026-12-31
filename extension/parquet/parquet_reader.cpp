@@ -1208,7 +1208,12 @@ bool ParquetReader::ParseSchemaElement(ClientContext &context, idx_t depth, idx_
 		// Try to parse the CRS
 		LogicalType target_type;
 
-		auto lookup = CoordinateReferenceSystem::TryIdentify(context, crs);
+		unique_ptr<CoordinateReferenceSystem> lookup;
+		if (!crs.empty()) {
+			const auto type_id = is_geography ? LogicalTypeId::GEOGRAPHY : LogicalTypeId::GEOMETRY;
+			lookup = parquet_options.ignore_unknown_crs ? CoordinateReferenceSystem::TryIdentify(context, crs)
+			                                            : CoordinateReferenceSystem::Identify(context, crs, type_id);
+		}
 		if (is_geography) {
 			target_type = lookup ? LogicalType::GEOGRAPHY(*lookup) : LogicalType::GEOGRAPHY();
 		} else {

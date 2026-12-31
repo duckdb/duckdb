@@ -39,6 +39,8 @@ struct TableFunctionFileBindInput {
 	//! Whether the scan reads several files. Options that describe the schema then describe the scan rather than
 	//! this one file, so the bind should not hold this file to them exactly
 	bool multi_file_scan = false;
+	//! Whether the types of the scan are provided (by a catalog or the "schema" option) instead of read from its files
+	bool has_provided_schema = false;
 	//! Whether the file is only bound to determine the schema of the scan - it is not read with the resulting bind
 	//! data, so the bind should not keep resources around for scanning it
 	bool schema_only = false;
@@ -167,6 +169,8 @@ public:
 	shared_ptr<FunctionData> schema_bind_data;
 	//! Whether the scan reads several files
 	bool multi_file_scan = false;
+	//! Whether the types of the scan are provided - see TableFunctionFileBindInput
+	bool has_provided_schema = false;
 };
 
 //! Bind data of a multi-file function that wraps a single-file table function

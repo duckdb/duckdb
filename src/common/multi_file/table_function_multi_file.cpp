@@ -110,6 +110,7 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 	TableFunctionFileBindInput file_input;
 	file_input.multi_file_options = file_options;
 	file_input.multi_file_scan = options.multi_file_scan;
+	file_input.has_provided_schema = options.has_provided_schema;
 	file_input.schema_only = schema_only;
 	file_input.file_bind_data = file_bind_data;
 	if (!options.expected_names.empty()) {
@@ -614,6 +615,7 @@ void TableFunctionMultiFileWrapper::ReadFilesForStatistics(ClientContext &contex
 
 void TableFunctionMultiFileWrapper::FinalizeBindData(MultiFileBindData &multi_file_data) {
 	auto &data = multi_file_data.bind_data->Cast<TableFunctionMultiFileData>();
+	data.options.has_provided_schema = !multi_file_data.reader_bind.schema.empty();
 	if (multi_file_data.initial_reader) {
 		// the cardinality estimate comes from the first file - keep it, as a filter pushdown can prune that file's
 		// reader before the optimizer asks for the estimate

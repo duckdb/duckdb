@@ -341,6 +341,8 @@ struct ParquetOptions {
 	StringColumnReader::Utf8ValidationOption utf8_validation_option =
 	    StringColumnReader::Utf8ValidationOption::STRICT_UTF8;
 	ParquetInt96AsOption int96_as = ParquetInt96AsOption::TIMESTAMP;
+	//! Always drop an unrecognized CRS, set if the types of the file are not used as the types of the scan
+	bool ignore_unknown_crs = false;
 
 	//! Whether invalid UTF-8 in a VARCHAR column (not JSON) is changed as it is read, so that the values no longer lie
 	//! within the statistics and bloom filters of the stored bytes

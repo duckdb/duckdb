@@ -11,7 +11,6 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/types/geometry_crs.hpp"
-#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/function/type_constructor.hpp"
 
@@ -348,8 +347,6 @@ LogicalType BindDefaultGeographyType(BindLogicalTypeInput &input) {
 }
 
 static LogicalType BindGeoType(BindLogicalTypeInput &input, bool geography) {
-	const char *type_name = geography ? "GEOGRAPHY" : "GEOMETRY";
-
 	// FIXME: Use extension/ClientContext to expand incomplete/shorthand CRS definitions
 	auto &crs = StringValue::Get(input.modifiers[0].GetValue());
 
@@ -358,22 +355,11 @@ static LogicalType BindGeoType(BindLogicalTypeInput &input, bool geography) {
 		return LogicalType::INVALID;
 	}
 
-	const auto crs_result = CoordinateReferenceSystem::TryIdentify(*input.context, crs);
+	const auto type_id = geography ? LogicalTypeId::GEOGRAPHY : LogicalTypeId::GEOMETRY;
+	const auto crs_result = CoordinateReferenceSystem::Identify(*input.context, crs, type_id, input.GetLocation(0));
 	if (!crs_result) {
-		if (Settings::Get<IgnoreUnknownCrsSetting>(*input.context)) {
-			// Ignored by user configuration - return generic GEOMETRY/GEOGRAPHY type
-			return BindDefaultGeoType(geography);
-		}
-
-		throw BinderException(
-		    input.GetLocation(0),
-		    "Encountered unrecognized coordinate system '%s' when trying to create %s type\n"
-		    "The coordinate system definition may be incomplete or invalid. Your options are as follows:\n"
-		    "* Load an extension that can identify this coordinate system\n"
-		    "* Provide a full coordinate system definition in e.g. \"PROJJSON\" or \"WKT2\" format\n"
-		    "* Set the 'ignore_unknown_crs' configuration option to drop the coordinate system from the resulting "
-		    "type and make this error go away",
-		    crs, type_name);
+		// Ignored by user configuration - return generic GEOMETRY/GEOGRAPHY type
+		return BindDefaultGeoType(geography);
 	}
 
 	return geography ? LogicalType::GEOGRAPHY(crs_result->GetDefinition())

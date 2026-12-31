@@ -5,11 +5,13 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/array.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/catalog/catalog.hpp"
 
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/catalog/catalog_entry/coordinate_system_catalog_entry.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "fast_float/fast_float.h"
 
 #include <limits>
@@ -747,6 +749,25 @@ unique_ptr<CoordinateReferenceSystem> CoordinateReferenceSystem::TryIdentify(Cli
 	}
 
 	return make_uniq<CoordinateReferenceSystem>(std::move(source));
+}
+
+unique_ptr<CoordinateReferenceSystem> CoordinateReferenceSystem::Identify(ClientContext &context,
+                                                                          const string &source_crs,
+                                                                          LogicalTypeId type_id,
+                                                                          QueryLocation error_location) {
+	auto result = TryIdentify(context, source_crs);
+	if (!result && !Settings::Get<IgnoreUnknownCrsSetting>(context)) {
+		throw BinderException(
+		    error_location,
+		    "Encountered unrecognized coordinate system '%s' when trying to create %s type\n"
+		    "The coordinate system definition may be incomplete or invalid. Your options are as follows:\n"
+		    "* Load an extension that can identify this coordinate system\n"
+		    "* Provide a full coordinate system definition in e.g. \"PROJJSON\" or \"WKT2\" format\n"
+		    "* Set the 'ignore_unknown_crs' configuration option to drop the coordinate system from the resulting "
+		    "type and make this error go away",
+		    source_crs, LogicalTypeIdToString(type_id));
+	}
+	return result;
 }
 
 } // namespace duckdb
