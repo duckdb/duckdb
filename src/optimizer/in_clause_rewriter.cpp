@@ -46,12 +46,12 @@ static bool RecurseIntoChild(const Expression &parent, const Expression &child, 
 	return !IsGuarded(parent) || first || (!child.CanThrow() && !child.IsVolatile() && ProbesOnlyColumns(child));
 }
 
-bool InClauseRewriter::HasRewritableInClause(const Expression &expr) {
+bool InClauseRewriter::HasRewritableInClause(const Expression &expr, idx_t min_children) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
 	    (expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	     expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN)) {
 		auto &op = expr.Cast<BoundOperatorExpression>();
-		if (op.GetChildren().size() >= IN_CLAUSE_REWRITE_THRESHOLD) {
+		if (op.GetChildren().size() >= min_children) {
 			bool all_foldable = true;
 			for (idx_t child_idx = 1; child_idx < op.GetChildren().size(); child_idx++) {
 				if (!op.GetChildren()[child_idx]->IsFoldable()) {
@@ -67,7 +67,7 @@ bool InClauseRewriter::HasRewritableInClause(const Expression &expr) {
 	bool result = false;
 	bool first = true;
 	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
-		if (!result && RecurseIntoChild(expr, child, first) && HasRewritableInClause(child)) {
+		if (!result && RecurseIntoChild(expr, child, first) && HasRewritableInClause(child, min_children)) {
 			result = true;
 		}
 		first = false;
@@ -116,7 +116,8 @@ void InClauseRewriter::VisitExpression(unique_ptr<Expression> *expression) {
 	if (IsGuarded(expr)) {
 		bool first = true;
 		ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) {
-			if (RecurseIntoChild(expr, *child, first)) {
+			if (RecurseIntoChild(expr, *child, first) &&
+			    (first || HasRewritableInClause(*child, LONG_IN_CLAUSE_REWRITE_THRESHOLD))) {
 				VisitExpression(&child);
 			}
 			first = false;
@@ -131,6 +132,8 @@ void InClauseRewriter::MoveConditionsBelowJoin(vector<unique_ptr<Expression>> &c
 		return;
 	}
 	auto filter = make_uniq<LogicalFilter>();
+	// Later filter pushdowns keep a filter with a projection map above the joins it guards
+	filter->projection_map = current_op->Cast<LogicalFilter>().projection_map;
 	filter->expressions.reserve(count);
 	for (idx_t i = 0; i < count; i++) {
 		filter->expressions.push_back(std::move(conditions[i]));

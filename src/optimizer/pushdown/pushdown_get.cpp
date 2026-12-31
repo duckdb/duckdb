@@ -60,10 +60,10 @@ static bool IsNotInWithNull(const Expression &expr) {
 	return false;
 }
 
-// True for a filter that InClauseRewriter will turn into a join
+// True for a filter that InClauseRewriter should turn into a join
 static bool IsRewritableInFilter(const Expression &expr) {
 	// Scan statistics can prove a NOT IN with a NULL constant empty, so it stays in the scan
-	return !IsNotInWithNull(expr) && InClauseRewriter::HasRewritableInClause(expr);
+	return !IsNotInWithNull(expr) && InClauseRewriter::HasRewritableInClause(expr, LONG_IN_CLAUSE_REWRITE_THRESHOLD);
 }
 
 void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<Filter>> &barrier_filters) {

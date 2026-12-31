@@ -28,8 +28,8 @@ public:
 	unique_ptr<LogicalOperator> root;
 
 public:
-	//! True if this tree contains a large constant IN that VisitExpression may rewrite.
-	static bool HasRewritableInClause(const Expression &expr);
+	//! True if this tree contains a constant IN with at least min_children that VisitExpression may rewrite.
+	static bool HasRewritableInClause(const Expression &expr, idx_t min_children = IN_CLAUSE_REWRITE_THRESHOLD);
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
 	//! Rewrites large constant INs to mark joins, except where a join could change errors or volatile results
 	void VisitExpression(unique_ptr<Expression> *expression) override;

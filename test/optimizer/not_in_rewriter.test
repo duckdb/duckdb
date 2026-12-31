@@ -16,73 +16,89 @@ INSERT INTO t VALUES (1, 1, '1'), (2, 0, '2'), (10, 1, '3'), (NULL, 0, 'x');
 
 # rewritten to a join
 query II
-EXPLAIN SELECT id FROM t WHERE id NOT IN (1, 2, 3, 4, 5, 6)
+EXPLAIN SELECT id FROM t WHERE id NOT IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT id FROM t WHERE NOT (id IN (1, 2, 3, 4, 5, 6))
+EXPLAIN SELECT id FROM t WHERE NOT (id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22))
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT id FROM t WHERE id NOT IN [1, 2, 3, 4, 5, 6]
+EXPLAIN SELECT id FROM t WHERE id NOT IN [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT id FROM t WHERE NOT (id > 100 OR id IN (1, 2, 3, 4, 5, 6))
+EXPLAIN SELECT id FROM t WHERE NOT (id > 100 OR id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22))
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT id FROM t WHERE NOT (b = 1 OR id IN (1, 2, 3, 4, 5, 6))
+EXPLAIN SELECT id FROM t WHERE NOT (b = 1 OR id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22))
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT id FROM t WHERE id NOT IN (1, 2, 3, 4, 5, 6) AND b = 1
+EXPLAIN SELECT id FROM t WHERE id NOT IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22) AND b = 1
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT id FROM t WHERE id IN (1, 2, 3, 4, 5, 6) OR id > 100
+EXPLAIN SELECT id FROM t WHERE id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22) OR id > 100
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT id FROM t WHERE NOT (NOT (id IN (1, 2, 3, 4, 5, 6)))
+EXPLAIN SELECT id FROM t WHERE NOT (NOT (id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)))
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT id FROM t WHERE (id IN (1, 2, 3, 4, 5, 6)) = false
+EXPLAIN SELECT id FROM t WHERE (id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)) = false
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT id FROM t WHERE (id IN (1, 2, 3, 4, 5, 6)) IS FALSE
+EXPLAIN SELECT id FROM t WHERE (id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)) IS FALSE
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT id FROM t WHERE (id IN (1, 2, 3, 4, 5, 6)) IS NOT TRUE
+EXPLAIN SELECT id FROM t WHERE (id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)) IS NOT TRUE
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT id FROM t WHERE NOT (b = 1 AND id IN (1, 2, 3, 4, 5, 6))
+EXPLAIN SELECT id FROM t WHERE NOT (b = 1 AND id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22))
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT id FROM t WHERE NOT (CASE WHEN b = 1 THEN id IN (1, 2, 3, 4, 5, 6) ELSE false END)
+EXPLAIN SELECT id FROM t WHERE NOT (CASE WHEN b = 1 THEN id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22) ELSE false END)
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 # stay scan filters
 query II
 EXPLAIN SELECT id FROM t WHERE id NOT IN (1, 2, 3)
+----
+logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
+
+# up to 20 constants, also in nested lists
+query II
+EXPLAIN SELECT id FROM t WHERE id NOT IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21)
+----
+logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
+
+query II
+EXPLAIN SELECT id FROM t WHERE id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21) OR id > 100
+----
+logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
+
+query II
+EXPLAIN SELECT id FROM t WHERE b = 1 OR id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21)
 ----
 logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
 
@@ -104,43 +120,43 @@ SET explain_output = 'optimized_only';
 
 # results
 query I
-SELECT id FROM t WHERE id NOT IN (1, 2, 3, 4, 5, 6) ORDER BY ALL
+SELECT id FROM t WHERE id NOT IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22) ORDER BY ALL
 ----
 10
 
 query I
-SELECT id FROM t WHERE NOT (id IN (1, 2, 3, 4, 5, 6)) ORDER BY ALL
+SELECT id FROM t WHERE NOT (id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)) ORDER BY ALL
 ----
 10
 
 query I
-SELECT id FROM t WHERE id NOT IN (1, 2, 3, 4, 5, 6) AND b = 1 ORDER BY ALL
+SELECT id FROM t WHERE id NOT IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22) AND b = 1 ORDER BY ALL
 ----
 10
 
 query I
-SELECT id FROM t WHERE NOT (id > 100 OR id IN (1, 2, 3, 4, 5, 6)) ORDER BY ALL
+SELECT id FROM t WHERE NOT (id > 100 OR id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)) ORDER BY ALL
 ----
 10
 
 query I
-SELECT id FROM t WHERE NOT (b = 1 OR id IN (1, 2, 3, 4, 5, 6)) ORDER BY ALL
+SELECT id FROM t WHERE NOT (b = 1 OR id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)) ORDER BY ALL
 ----
 
 query I
-SELECT id FROM t WHERE NOT (b = 1 AND id IN (1, 2, 3, 4, 5, 6)) ORDER BY ALL
+SELECT id FROM t WHERE NOT (b = 1 AND id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)) ORDER BY ALL
 ----
 2
 10
 NULL
 
 query I
-SELECT id FROM t WHERE (id IN (1, 2, 3, 4, 5, 6)) = false ORDER BY ALL
+SELECT id FROM t WHERE (id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)) = false ORDER BY ALL
 ----
 10
 
 query I
-SELECT id FROM t WHERE (id IN (1, 2, 3, 4, 5, 6)) IS NOT TRUE ORDER BY ALL
+SELECT id FROM t WHERE (id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)) IS NOT TRUE ORDER BY ALL
 ----
 10
 NULL
@@ -160,25 +176,31 @@ statement ok
 CREATE TABLE r AS SELECT range AS i FROM range(20);
 
 query II
-EXPLAIN SELECT i FROM r WHERE i < 10 OR (random() < 0.5) IN (true, false, true, false, true)
+EXPLAIN SELECT i FROM r WHERE i < 10 OR random() IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21)
 ----
 logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT CASE WHEN i < 10 THEN true ELSE (random() < 0.5) NOT IN (true, false, true, false, true) END FROM r
+EXPLAIN SELECT CASE WHEN i < 10 THEN true ELSE random() NOT IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21) END FROM r
 ----
 logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT COALESCE(i > 10, (random() < 0.5) IN (true, false, true, false, true)) FROM r
+EXPLAIN SELECT COALESCE(i > 10, random() IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21)) FROM r
 ----
 logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
 
 # a later arm that is neither volatile nor throwing is still rewritten
 query II
-EXPLAIN SELECT CASE WHEN i < 10 THEN true ELSE i NOT IN (11, 12, 13, 14, 15, 16) END FROM r
+EXPLAIN SELECT CASE WHEN i < 10 THEN true ELSE i NOT IN (11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31) END FROM r
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
+
+# unless its list is short
+query II
+EXPLAIN SELECT CASE WHEN i < 10 THEN true ELSE i NOT IN (11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30) END FROM r
+----
+logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
 
 # held-back filters keep a pruning-only copy in the scan
 statement ok
@@ -188,12 +210,12 @@ statement ok
 SET explain_output = 'physical_only';
 
 query II
-EXPLAIN SELECT count(*) FROM z WHERE id NOT IN (0, 1, 2, 3, 4)
+EXPLAIN SELECT count(*) FROM z WHERE id NOT IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
 ----
-physical_plan	<REGEX>:.*HASH_JOIN.*Filters:.*optional:.*NOT \(id IN \(0, 1, 2, 3, 4\)\).*
+physical_plan	<REGEX>:.*HASH_JOIN.*Filters:.*optional:.*NOT \(id IN \(0, 1, 2, 3.*
 
 query II
-EXPLAIN SELECT count(*) FROM z WHERE id IN (1, 2, 3, 4, 5, 6) OR id IS NULL
+EXPLAIN SELECT count(*) FROM z WHERE id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21) OR id IS NULL
 ----
 physical_plan	<REGEX>:.*HASH_JOIN.*Filters:.*optional:.*id IS NULL.*
 
@@ -207,14 +229,14 @@ statement ok
 SET explain_output = 'optimized_only';
 
 query I
-SELECT count(*) FROM z WHERE id NOT IN (0, 1, 2, 3, 4)
+SELECT count(*) FROM z WHERE id NOT IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
 ----
-499995
+499979
 
 query I
-SELECT count(*) FROM z WHERE id IN (1, 2, 3, 4, 5, 6) OR id IS NULL
+SELECT count(*) FROM z WHERE id IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21) OR id IS NULL
 ----
-6
+21
 
 # the pruning-only copy still skips row groups
 statement ok
@@ -224,17 +246,17 @@ statement ok
 CREATE TABLE prune_db.p AS SELECT CASE WHEN i < 4096 THEN i % 5 ELSE i END AS id FROM range(6144) r(i);
 
 query I
-SELECT count(*) FROM prune_db.p WHERE id NOT IN (0, 1, 2, 3, 4)
+SELECT count(*) FROM prune_db.p WHERE id NOT IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
 ----
 2048
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM prune_db.p WHERE id NOT IN (0, 1, 2, 3, 4)
+EXPLAIN ANALYZE SELECT count(*) FROM prune_db.p WHERE id NOT IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM prune_db.p WHERE id IN (1, 3, 5, 7, 9, 11) OR id IS NULL
+EXPLAIN ANALYZE SELECT count(*) FROM prune_db.p WHERE id IN (1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41) OR id IS NULL
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 2 / 3.*
 
@@ -249,17 +271,17 @@ statement ok
 SET explain_output = 'physical_only';
 
 query II
-EXPLAIN SELECT count(*) FROM z WHERE id NOT IN (0, 1, 2, 3, 4)
+EXPLAIN SELECT count(*) FROM z WHERE id NOT IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
 ----
-physical_plan	<REGEX>:.*SEQ_SCAN.*Filters: NOT \(id IN \(0, 1, 2, 3, 4\)\).*
+physical_plan	<REGEX>:.*SEQ_SCAN.*Filters:[^a-z]*NOT \(id IN \(0, 1, 2, 3.*
 
 statement ok
 SET explain_output = 'optimized_only';
 
 query I
-SELECT count(*) FROM z WHERE id NOT IN (0, 1, 2, 3, 4)
+SELECT count(*) FROM z WHERE id NOT IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
 ----
-499995
+499979
 
 statement ok
 RESET disabled_optimizers;
@@ -272,14 +294,14 @@ statement ok
 INSERT INTO arms VALUES (1, 1, true), (2, 9, false), (3, NULL, NULL), (4, 2, false);
 
 query II
-EXPLAIN SELECT seq, CASE WHEN guard THEN false ELSE id NOT IN (1, 3, 5, 7, NULL) END FROM arms
+EXPLAIN SELECT seq, CASE WHEN guard THEN false ELSE id NOT IN (1, 3, 5, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, NULL) END FROM arms
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query III
 SELECT seq,
-       CASE WHEN guard THEN false ELSE id NOT IN (1, 3, 5, 7, NULL) END,
-       coalesce(guard, id NOT IN (1, 3, 5, 7, NULL))
+       CASE WHEN guard THEN false ELSE id NOT IN (1, 3, 5, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, NULL) END,
+       coalesce(guard, id NOT IN (1, 3, 5, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, NULL))
 FROM arms ORDER BY seq
 ----
 1	false	true
@@ -295,7 +317,7 @@ statement ok
 INSERT INTO guarded VALUES (0, 'bad'), (1, '1'), (2, '9');
 
 query I
-SELECT count(*) FROM guarded WHERE k = 0 OR CAST(s AS INTEGER) IN (1, 3, 5, 7, 9)
+SELECT count(*) FROM guarded WHERE k = 0 OR CAST(s AS INTEGER) IN (1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41)
 ----
 3
 
@@ -306,36 +328,36 @@ CREATE TABLE payloads AS SELECT i AS id, i::VARCHAR AS payload FROM range(100) r
 # an IN nested in the list of a later arm's IN is checked too
 query II
 EXPLAIN SELECT count(*) FROM payloads
-WHERE CASE WHEN id < 99 THEN true ELSE id IN (CASE WHEN md5(payload) IN ('a', 'b', 'c', 'd', 'e') THEN 1 ELSE 2 END, 3) END
+WHERE CASE WHEN id < 99 THEN true ELSE id IN (CASE WHEN md5(payload) IN ('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u') THEN 1 ELSE 2 END, 3) END
 ----
 logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
 
 query I
 SELECT count(*) FROM payloads
-WHERE CASE WHEN id < 99 THEN true ELSE id IN (CASE WHEN md5(payload) IN ('a', 'b', 'c', 'd', 'e') THEN 1 ELSE 2 END, 3) END
+WHERE CASE WHEN id < 99 THEN true ELSE id IN (CASE WHEN md5(payload) IN ('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u') THEN 1 ELSE 2 END, 3) END
 ----
 99
 
 query II
 EXPLAIN SELECT count(*) FROM payloads
-WHERE CASE WHEN id < 99 THEN true ELSE md5(payload) NOT IN ('a', 'b', 'c', 'd', 'e') END
+WHERE CASE WHEN id < 99 THEN true ELSE md5(payload) NOT IN ('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u') END
 ----
 logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
 
 query II
 EXPLAIN SELECT count(*) FROM payloads
-WHERE CASE WHEN id < 99 THEN true ELSE id > 0 AND md5(payload) IN ('a', 'b', 'c', 'd', 'e') END
+WHERE CASE WHEN id < 99 THEN true ELSE id > 0 AND md5(payload) IN ('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u') END
 ----
 logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT count(*) FROM payloads WHERE id < 50 OR id IN (60, 61, 62, 63, 64, 65)
+EXPLAIN SELECT count(*) FROM payloads WHERE id < 50 OR id IN (60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80)
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
 query I
 SELECT count(*) FROM payloads
-WHERE CASE WHEN id < 99 THEN true ELSE md5(payload) NOT IN ('a', 'b', 'c', 'd', 'e') END
+WHERE CASE WHEN id < 99 THEN true ELSE md5(payload) NOT IN ('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u') END
 ----
 100
 
@@ -344,7 +366,7 @@ CREATE TABLE siblings AS SELECT range AS b FROM range(10);
 
 # a sibling that can throw does not stop the rewrite
 query II
-EXPLAIN SELECT count(*) FROM siblings WHERE b NOT IN (0, 1, 2, 3, 4) AND (b * 2)::VARCHAR::INTEGER > 10
+EXPLAIN SELECT count(*) FROM siblings WHERE b NOT IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20) AND (b * 2)::VARCHAR::INTEGER > 10
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*
 
@@ -374,6 +396,6 @@ WHERE md5(payload) IN ('a', 'b', 'c', 'd', 'e') AND CAST(payload AS INTEGER) IN 
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*COMPARISON_JOIN.*
 
 query II
-EXPLAIN SELECT count(*) FROM payloads WHERE CAST(payload AS INTEGER) IN (1, 2, 3, 4, 5, 6) AND id NOT IN (1, 2, 3, 4, 5)
+EXPLAIN SELECT count(*) FROM payloads WHERE CAST(payload AS INTEGER) IN (1, 2, 3, 4, 5, 6) AND id NOT IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21)
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*COMPARISON_JOIN.*
