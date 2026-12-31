@@ -23,14 +23,17 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/profiler/profiling_utils.hpp"
 #include "duckdb/main/query_profiler.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/planner/constraints/list.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder/check_binder.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/storage/checkpoint/pending_publication.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
@@ -225,14 +228,51 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint 
 	parent.version = DataTableVersion::ALTERED;
 }
 
+static bool CanParallelizeAlterType(const Expression &expr) {
+	if (expr.IsVolatile()) {
+		return false;
+	}
+	bool requires_ordered = false;
+	ExpressionIterator::VisitExpression<BoundFunctionExpression>(expr, [&](const BoundFunctionExpression &func) {
+		if (func.RequiresOrderedExecution()) {
+			requires_ordered = true;
+		}
+	});
+	return !requires_ordered;
+}
+
+static idx_t GetAlterTypeExecutorCount(ClientContext &context, const DataTable &parent, LocalStorage &local_storage,
+                                       const Expression &cast_expr) {
+	if (!CanParallelizeAlterType(cast_expr)) {
+		return 1;
+	}
+	const auto num_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
+	if (num_threads <= 1) {
+		return 1;
+	}
+	auto max_row_groups = parent.GetRowGroupCountWithoutLoading();
+	if (max_row_groups < num_threads) {
+		if (auto storage = local_storage.GetStorage(parent)) {
+			auto flush_key = storage->LockShared();
+			max_row_groups = MaxValue(max_row_groups, storage->GetCollection().GetRowGroupCountWithoutLoading());
+		}
+	}
+	return MaxValue<idx_t>(1, MinValue<idx_t>(max_row_groups, num_threads));
+}
+
 DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_idx, const LogicalType &target_type,
                      const vector<StorageIndex> &bound_columns, Expression &cast_expr,
                      optional_ptr<BoundConstraint> constraint_to_verify)
     : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto &local_storage = LocalStorage::Get(transaction);
-	// Function state can acquire transaction locks. Initialize it before taking the append lock.
-	ExpressionExecutor cast_executor(context, cast_expr);
+	const auto executor_count = GetAlterTypeExecutorCount(context, parent, local_storage, cast_expr);
+	// Function state can acquire transaction locks. Initialize all executors before taking the append lock.
+	vector<unique_ptr<ExpressionExecutor>> cast_executors;
+	cast_executors.reserve(executor_count);
+	for (idx_t i = 0; i < executor_count; i++) {
+		cast_executors.push_back(make_uniq<ExpressionExecutor>(context, cast_expr));
+	}
 	// prevent any tuples from being added to the parent
 	lock_guard<mutex> parent_lock(parent.append_lock);
 	for (auto &column_def : parent.column_definitions) {
@@ -263,11 +303,11 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
 		auto &transaction_manager = DuckTransactionManager::Get(db);
 		TransactionData rewrite_visibility(transaction.GetTransactionId(),
 		                                   VisibilityBound::Through(transaction_manager.GetLastCommit()));
-		row_groups = parent.row_groups->AlterType(context, changed_idx, target_type, bound_columns, cast_executor,
+		row_groups = parent.row_groups->AlterType(context, changed_idx, target_type, bound_columns, cast_executors,
 		                                          rewrite_visibility);
 
 		// scan the original table, and fill the new column with the transformed value
-		local_storage.ChangeType(context, parent, *this, changed_idx, target_type, bound_columns, cast_executor);
+		local_storage.ChangeType(context, parent, *this, changed_idx, target_type, bound_columns, cast_executors);
 
 		// re-verify any column constraint that the rewrite could have violated (e.g. NOT NULL)
 		if (constraint_to_verify) {

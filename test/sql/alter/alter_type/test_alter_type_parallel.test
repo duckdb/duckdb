@@ -1,0 +1,279 @@
+# name: test/sql/alter/alter_type/test_alter_type_parallel.test
+# description: Test parallel ALTER TABLE ALTER COLUMN TYPE across multiple row groups
+# group: [alter_type]
+
+statement ok
+SET threads = 4;
+
+statement ok
+ATTACH '{TEST_DIR}/alter_type_parallel.db' AS db (ROW_GROUP_SIZE 4096);
+
+# 8 full row groups with NULLs and mixed types
+statement ok
+CREATE TABLE db.t AS
+SELECT i AS id,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE i::INTEGER END AS v,
+       CASE WHEN i % 13 = 0 THEN NULL ELSE 'val_' || i::VARCHAR END AS s,
+       (i % 2 = 0) AS b
+FROM range(32768) r(i);
+
+query I
+SELECT count(DISTINCT row_group_id) > 1 FROM pragma_storage_info('db.t');
+----
+true
+
+# Pure cast across multiple row groups preserves order, NULLs, and min/max stats
+statement ok
+ALTER TABLE db.t ALTER COLUMN v TYPE BIGINT;
+
+query T
+SELECT typeof(v) FROM db.t LIMIT 1;
+----
+BIGINT
+
+query IIIII
+SELECT count(*), count(v), min(v), max(v),
+       count(*) FILTER (WHERE v IS DISTINCT FROM CASE WHEN id % 11 = 0 THEN NULL ELSE id END)
+FROM db.t;
+----
+32768	29789	1	32767	0
+
+query II
+SELECT count(*) FILTER (WHERE v = 32767), count(*) FILTER (WHERE v < 0) FROM db.t;
+----
+1	0
+
+# Multi-column USING expression with strings
+statement ok
+ALTER TABLE db.t ALTER COLUMN s TYPE VARCHAR
+USING CASE WHEN s IS NULL THEN NULL ELSE s || '_' || coalesce(v::VARCHAR, 'null') END;
+
+query III
+SELECT count(*), count(s),
+       count(*) FILTER (WHERE s IS DISTINCT FROM
+           CASE WHEN id % 13 = 0 THEN NULL ELSE 'val_' || id::VARCHAR || '_' || coalesce(v::VARCHAR, 'null') END)
+FROM db.t;
+----
+32768	30247	0
+
+# Nested type USING expression
+statement ok
+ALTER TABLE db.t ALTER COLUMN v TYPE STRUCT(a BIGINT, b BOOLEAN) USING {'a': v, 'b': b};
+
+query II
+SELECT count(*),
+       count(*) FILTER (WHERE v.a IS DISTINCT FROM (CASE WHEN id % 11 = 0 THEN NULL ELSE id END)
+                           OR v.b IS DISTINCT FROM (id % 2 = 0))
+FROM db.t;
+----
+32768	0
+
+statement ok
+ALTER TABLE db.t ALTER COLUMN v TYPE BIGINT USING v.a;
+
+# Constant USING expression (no bound columns; scans rowid)
+statement ok
+ALTER TABLE db.t ALTER COLUMN b TYPE INTEGER USING 42;
+
+query III
+SELECT count(b), min(b), max(b) FROM db.t;
+----
+32768	42	42
+
+# Lazy-loaded persistent row groups after checkpoint + reopen
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/alter_type_parallel.db' AS db (ROW_GROUP_SIZE 4096);
+
+statement ok
+ALTER TABLE db.t ALTER COLUMN v TYPE DOUBLE USING v::DOUBLE + 0.5::DOUBLE;
+
+query IIRRI
+SELECT count(*), count(v), min(v), max(v),
+       count(*) FILTER (WHERE v IS DISTINCT FROM CASE WHEN id % 11 = 0 THEN NULL ELSE id::DOUBLE + 0.5::DOUBLE END)
+FROM db.t;
+----
+32768	29789	1.5	32767.5	0
+
+# Deletes (including a full middle row group) and updates before parallel ALTER TYPE
+statement ok
+DELETE FROM db.t WHERE id BETWEEN 4096 AND 8191;
+
+statement ok
+DELETE FROM db.t WHERE id % 5 = 0;
+
+statement ok
+UPDATE db.t SET v = v + 10.0::DOUBLE WHERE id % 7 = 0;
+
+statement ok
+ALTER TABLE db.t ALTER COLUMN v TYPE BIGINT USING (v - 0.5::DOUBLE)::BIGINT;
+
+query II
+SELECT count(*),
+       count(*) FILTER (WHERE v IS DISTINCT FROM
+           CASE WHEN id % 11 = 0 THEN NULL WHEN id % 7 = 0 THEN id + 10 ELSE id END)
+FROM db.t;
+----
+22937	0
+
+# Volatile expression must fall back to serial execution and preserve strict row order
+statement ok
+CREATE SEQUENCE db.seq;
+
+statement ok
+CREATE TABLE db.seq_t AS SELECT i AS id, 0 AS val FROM range(16384) r(i);
+
+query I
+SELECT count(DISTINCT row_group_id) > 1 FROM pragma_storage_info('db.seq_t');
+----
+true
+
+statement ok
+ALTER TABLE db.seq_t ALTER COLUMN val TYPE BIGINT USING nextval('db.seq');
+
+query IIII
+SELECT count(*), min(val), max(val), count(*) FILTER (WHERE val <> rowid + 1) FROM db.seq_t;
+----
+16384	1	16384	0
+
+query I
+SELECT currval('db.seq');
+----
+16384
+
+# Volatile/ordered expression nested inside an outer function and CAST must also stay serial
+statement ok
+ALTER TABLE db.seq_t ALTER COLUMN val TYPE VARCHAR USING 's_' || nextval('db.seq')::VARCHAR;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE val <> 's_' || (rowid + 16385)::VARCHAR) FROM db.seq_t;
+----
+16384	0
+
+query I
+SELECT currval('db.seq');
+----
+32768
+
+# Cast error in a middle row group must cancel cleanly and leave the table usable
+statement ok
+CREATE TABLE db.err_t AS
+SELECT i AS id, CASE WHEN i = 10000 THEN 'not_an_int' ELSE i::VARCHAR END AS s
+FROM range(16384) r(i);
+
+query I
+SELECT count(DISTINCT row_group_id) > 1 FROM pragma_storage_info('db.err_t');
+----
+true
+
+statement error
+ALTER TABLE db.err_t ALTER COLUMN s TYPE INTEGER;
+----
+Conversion Error
+
+statement ok
+INSERT INTO db.err_t VALUES (16384, '16384');
+
+query II
+SELECT count(*), count(*) FILTER (WHERE s = 'not_an_int') FROM db.err_t;
+----
+16385	1
+
+# NOT NULL constraint re-verification after parallel ALTER COLUMN TYPE
+statement ok
+CREATE TABLE db.nn_t (id BIGINT, v INTEGER NOT NULL);
+
+statement ok
+INSERT INTO db.nn_t SELECT i, i::INTEGER FROM range(16384) r(i);
+
+query I
+SELECT count(DISTINCT row_group_id) > 1 FROM pragma_storage_info('db.nn_t');
+----
+true
+
+statement error
+ALTER TABLE db.nn_t ALTER COLUMN v TYPE BIGINT USING CASE WHEN id = 10000 THEN NULL ELSE v::BIGINT END;
+----
+NOT NULL constraint failed
+
+statement ok
+ALTER TABLE db.nn_t ALTER COLUMN v TYPE BIGINT USING v::BIGINT + 1;
+
+query III
+SELECT count(*), min(v), max(v) FROM db.nn_t;
+----
+16384	1	16384
+
+# Multi-row-group committed + transaction-local storage (reuses cast_executors across both)
+statement ok
+CREATE TABLE db.local_t (id BIGINT, v INTEGER);
+
+statement ok
+INSERT INTO db.local_t SELECT i, i::INTEGER FROM range(8192) r(i);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO db.local_t SELECT i + 8192, (i + 8192)::INTEGER FROM range(8192) r(i);
+
+statement ok
+ALTER TABLE db.local_t ALTER COLUMN v TYPE VARCHAR USING 'r' || v::VARCHAR;
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(DISTINCT row_group_id) > 1 FROM pragma_storage_info('db.local_t');
+----
+true
+
+query II
+SELECT count(*), count(*) FILTER (WHERE v <> 'r' || id::VARCHAR) FROM db.local_t;
+----
+16384	0
+
+# Empty committed table + multi-row-group transaction-local storage
+statement ok
+CREATE TABLE db.local_only_t (id BIGINT, v INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO db.local_only_t SELECT i, i::INTEGER FROM range(16384) r(i);
+
+statement ok
+ALTER TABLE db.local_only_t ALTER COLUMN v TYPE BIGINT USING v::BIGINT * 2;
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(DISTINCT row_group_id) > 1 FROM pragma_storage_info('db.local_only_t');
+----
+true
+
+query IIII
+SELECT count(*), min(v), max(v), count(*) FILTER (WHERE v <> id * 2) FROM db.local_only_t;
+----
+16384	0	32766	0
+
+# Cooperative partial scheduling yields after each row group
+statement ok
+SET scheduler_process_partial = true;
+
+statement ok
+ALTER TABLE db.local_t ALTER COLUMN id TYPE DOUBLE USING id::DOUBLE + 0.5::DOUBLE;
+
+query IRRI
+SELECT count(*), min(id), max(id),
+       count(*) FILTER (WHERE v <> 'r' || (id - 0.5::DOUBLE)::BIGINT::VARCHAR)
+FROM db.local_t;
+----
+16384	0.5	16383.5	0

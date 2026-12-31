@@ -220,8 +220,10 @@ public:
 	shared_ptr<RowGroupCollection> AddColumn(ClientContext &context, ColumnDefinition &new_column,
 	                                         ExpressionExecutor &default_executor);
 	shared_ptr<RowGroupCollection> RemoveColumn(idx_t col_idx);
+	//! Alters a column type using executors pre-initialized outside append_lock; size() > 1 parallelizes across RGs.
 	shared_ptr<RowGroupCollection> AlterType(ClientContext &context, idx_t changed_idx, const LogicalType &target_type,
-	                                         vector<StorageIndex> bound_columns, ExpressionExecutor &cast_executor,
+	                                         vector<StorageIndex> bound_columns,
+	                                         vector<unique_ptr<ExpressionExecutor>> &cast_executors,
 	                                         TransactionData transaction);
 	void VerifyNewConstraint(Context &context, DuckTransaction &transaction, DataTable &parent,
 	                         const BoundConstraint &constraint);

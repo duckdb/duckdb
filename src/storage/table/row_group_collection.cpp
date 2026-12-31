@@ -2535,12 +2535,120 @@ shared_ptr<RowGroupCollection> RowGroupCollection::RemoveColumn(idx_t col_idx) {
 	return result;
 }
 
+namespace {
+
+struct AlterTypeLocalState {
+	AlterTypeLocalState(ClientContext &context, RowGroupCollection &source, const vector<StorageIndex> &bound_columns,
+	                    const vector<LogicalType> &scan_types, const LogicalType &target_type, idx_t max_row)
+	    : hashes(LogicalType::HASH), stats(BaseStatistics::CreateEmpty(target_type)) {
+		auto &allocator = source.GetAllocator();
+		scan_chunk.Initialize(allocator, scan_types);
+		append_chunk.Initialize(allocator, {target_type});
+		scan_state.Initialize(bound_columns);
+		scan_state.table_state.Initialize(context, source.GetTypes());
+		scan_state.table_state.max_row = max_row;
+	}
+
+	unique_ptr<RowGroup> AlterRowGroup(RowGroupCollection &result, const LogicalType &target_type, idx_t changed_idx,
+	                                   ExpressionExecutor &cast_executor, SegmentNode<RowGroup> &node,
+	                                   TransactionData transaction) {
+		auto new_row_group =
+		    node.GetNode().AlterType(result, target_type, changed_idx, cast_executor, scan_state.table_state, node,
+		                             scan_chunk, append_chunk, hashes, transaction, stats);
+		new_row_group->MergeIntoStatistics(changed_idx, stats.Statistics());
+		return new_row_group;
+	}
+
+	TableScanState scan_state;
+	DataChunk scan_chunk;
+	DataChunk append_chunk;
+	Vector hashes;
+	ColumnStatistics stats;
+};
+
+struct RowGroupAlterTypeState {
+	RowGroupAlterTypeState(ClientContext &context_p, RowGroupCollection &source_p, RowGroupCollection &result_p,
+	                       idx_t changed_idx_p, const LogicalType &target_type_p,
+	                       const vector<StorageIndex> &bound_columns_p, const vector<LogicalType> &scan_types_p,
+	                       vector<unique_ptr<ExpressionExecutor>> &cast_executors_p, TransactionData transaction_p,
+	                       idx_t max_row_p, vector<reference<SegmentNode<RowGroup>>> nodes_p, idx_t worker_count)
+	    : context(context_p), source(source_p), result(result_p), changed_idx(changed_idx_p),
+	      target_type(target_type_p), bound_columns(bound_columns_p), scan_types(scan_types_p),
+	      cast_executors(cast_executors_p), transaction(transaction_p), max_row(max_row_p), nodes(std::move(nodes_p)),
+	      new_row_groups(nodes.size()), worker_states(worker_count) {
+	}
+
+	void AlterRowGroup(idx_t rg_idx, idx_t worker_idx) {
+		auto &local_state = worker_states[worker_idx];
+		if (!local_state) {
+			local_state =
+			    make_uniq<AlterTypeLocalState>(context, source, bound_columns, scan_types, target_type, max_row);
+		}
+		new_row_groups[rg_idx] = local_state->AlterRowGroup(
+		    result, target_type, changed_idx, *cast_executors[worker_idx], nodes[rg_idx].get(), transaction);
+	}
+
+	ClientContext &context;
+	RowGroupCollection &source;
+	RowGroupCollection &result;
+	idx_t changed_idx;
+	const LogicalType &target_type;
+	const vector<StorageIndex> &bound_columns;
+	const vector<LogicalType> &scan_types;
+	vector<unique_ptr<ExpressionExecutor>> &cast_executors;
+	TransactionData transaction;
+	idx_t max_row;
+	vector<reference<SegmentNode<RowGroup>>> nodes;
+	vector<unique_ptr<RowGroup>> new_row_groups;
+	//! Per-worker reusable scan/append buffers and local stats (destroyed before AlterType returns)
+	vector<unique_ptr<AlterTypeLocalState>> worker_states;
+	atomic<idx_t> next_idx {0};
+};
+
+//! Each worker task owns cast_executors[worker_idx] and worker_states[worker_idx] and claims row groups via next_idx.
+class AlterTypeTask : public BaseExecutorTask {
+public:
+	AlterTypeTask(TaskExecutor &executor_p, RowGroupAlterTypeState &state_p, idx_t worker_idx_p)
+	    : BaseExecutorTask(executor_p), state(state_p), worker_idx(worker_idx_p) {
+	}
+
+	TaskExecutionResult ExecuteTaskStep() override {
+		state.context.InterruptCheck();
+		if (executor.HasError() || executor.IsCancelled()) {
+			return TaskExecutionResult::TASK_FINISHED;
+		}
+		const auto rg_idx = state.next_idx.fetch_add(1, std::memory_order_relaxed);
+		if (rg_idx >= state.nodes.size()) {
+			return TaskExecutionResult::TASK_FINISHED;
+		}
+		state.AlterRowGroup(rg_idx, worker_idx);
+		if (executor.HasError() || executor.IsCancelled() ||
+		    state.next_idx.load(std::memory_order_relaxed) >= state.nodes.size()) {
+			return TaskExecutionResult::TASK_FINISHED;
+		}
+		return TaskExecutionResult::TASK_NOT_FINISHED;
+	}
+
+	string TaskType() const override {
+		return "AlterTypeTask";
+	}
+
+private:
+	RowGroupAlterTypeState &state;
+	idx_t worker_idx;
+};
+
+} // namespace
+
 shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &context, idx_t changed_idx,
                                                              const LogicalType &target_type,
                                                              vector<StorageIndex> bound_columns,
-                                                             ExpressionExecutor &cast_executor,
+                                                             vector<unique_ptr<ExpressionExecutor>> &cast_executors,
                                                              TransactionData transaction) {
 	D_ASSERT(changed_idx < types.size());
+	D_ASSERT(!cast_executors.empty());
+	D_ASSERT(cast_executors.size() == 1 ||
+	         (!cast_executors[0]->expressions.empty() && !cast_executors[0]->expressions[0]->IsVolatile()));
 	auto new_types = types;
 	auto row_groups = GetRowGroups();
 	new_types[changed_idx] = target_type;
@@ -2550,7 +2658,13 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 	result->next_row_id = next_row_id.load();
 	result->stats.InitializeAlterType(stats, changed_idx, target_type);
 
+	const auto segment_count = row_groups->GetRowGroupCountWithoutLoading();
+	if (segment_count == 0) {
+		return result;
+	}
+
 	vector<LogicalType> scan_types;
+	scan_types.reserve(bound_columns.size());
 	for (idx_t i = 0; i < bound_columns.size(); i++) {
 		if (bound_columns[i].IsRowIdColumn()) {
 			scan_types.emplace_back(LogicalType::ROW_TYPE);
@@ -2558,26 +2672,54 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 			scan_types.push_back(types[bound_columns[i].GetPrimaryIndex()]);
 		}
 	}
-	DataChunk scan_chunk;
-	scan_chunk.Initialize(GetAllocator(), scan_types);
-
-	TableScanState scan_state;
-	scan_state.Initialize(bound_columns);
-	scan_state.table_state.Initialize(context, GetTypes());
-	scan_state.table_state.max_row = row_groups->GetBaseRowId() + next_row_id.load();
-
-	// now alter the type of the column within all of the row_groups individually
-	auto lock = result->stats.GetLock();
-	auto &changed_stats = result->stats.GetStats(*lock, changed_idx);
+	const auto max_row = row_groups->GetBaseRowId() + next_row_id.load();
 	auto result_row_groups = result->GetRowGroups();
 
+	// alter the type of the column within all of the row_groups individually
+	if (segment_count == 1 || cast_executors.size() <= 1) {
+		AlterTypeLocalState local_state(context, *this, bound_columns, scan_types, target_type, max_row);
+		auto &cast_executor = *cast_executors[0];
+
+		for (auto &node : row_groups->SegmentNodes()) {
+			context.InterruptCheck();
+			auto new_row_group =
+			    local_state.AlterRowGroup(*result, target_type, changed_idx, cast_executor, node, transaction);
+			result_row_groups->AppendSegment(std::move(new_row_group), node.GetRowStart());
+		}
+		auto lock = result->stats.GetLock();
+		result->stats.GetStats(*lock, changed_idx).Merge(local_state.stats);
+		return result;
+	}
+
+	vector<reference<SegmentNode<RowGroup>>> nodes;
+	nodes.reserve(segment_count);
 	for (auto &node : row_groups->SegmentNodes()) {
-		auto &current_row_group = node.GetNode();
-		auto new_row_group =
-		    current_row_group.AlterType(*result, target_type, changed_idx, cast_executor, scan_state.table_state, node,
-		                                scan_chunk, transaction, changed_stats);
-		new_row_group->MergeIntoStatistics(changed_idx, changed_stats.Statistics());
-		result_row_groups->AppendSegment(std::move(new_row_group), node.GetRowStart());
+		nodes.push_back(node);
+	}
+	const auto worker_count = MinValue<idx_t>(nodes.size(), cast_executors.size());
+	RowGroupAlterTypeState state(context, *this, *result, changed_idx, target_type, bound_columns, scan_types,
+	                             cast_executors, transaction, max_row, std::move(nodes), worker_count);
+	{
+		TaskExecutor executor(context);
+		vector<unique_ptr<BaseExecutorTask>> tasks;
+		tasks.reserve(worker_count);
+		for (idx_t worker_idx = 0; worker_idx < worker_count; worker_idx++) {
+			tasks.push_back(make_uniq<AlterTypeTask>(executor, state, worker_idx));
+		}
+		executor.ScheduleTasks(std::move(tasks));
+		executor.WorkOnTasks();
+	}
+
+	for (idx_t i = 0; i < state.nodes.size(); i++) {
+		D_ASSERT(state.new_row_groups[i]);
+		result_row_groups->AppendSegment(std::move(state.new_row_groups[i]), state.nodes[i].get().GetRowStart());
+	}
+	auto lock = result->stats.GetLock();
+	auto &changed_stats = result->stats.GetStats(*lock, changed_idx);
+	for (auto &local_state : state.worker_states) {
+		if (local_state) {
+			changed_stats.Merge(local_state->stats);
+		}
 	}
 	return result;
 }
