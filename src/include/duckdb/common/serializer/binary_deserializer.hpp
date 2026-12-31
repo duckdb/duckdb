@@ -9,7 +9,6 @@
 #pragma once
 
 #include "duckdb/common/serializer/deserializer.hpp"
-#include "duckdb/common/serializer/encoding_util.hpp"
 #include "duckdb/common/serializer/read_stream.hpp"
 
 namespace duckdb {
@@ -90,7 +89,7 @@ private:
 
 	void ReadData(data_ptr_t buffer, idx_t read_size) {
 		D_ASSERT(!has_buffered_field);
-		stream.ReadData(buffer, read_size);
+		stream.ReadBytes(buffer, read_size);
 	}
 
 	template <class T>
@@ -102,21 +101,43 @@ private:
 
 	template <class T>
 	T VarIntDecode() {
-		// FIXME: maybe we should pass a source to EncodingUtil instead
-		uint8_t buffer[16] = {};
-		idx_t varint_size;
-		for (varint_size = 0; varint_size < 16; varint_size++) {
-			ReadData(buffer + varint_size, 1);
-			if (!(buffer[varint_size] & 0x80)) {
-				varint_size++;
+		static_assert(std::is_integral<T>::value, "Must be integral");
+		static_assert(sizeof(T) <= sizeof(uint64_t), "Must be 64-bit or smaller");
+		D_ASSERT(!has_buffered_field);
+
+		using unsigned_type = typename std::make_unsigned<T>::type;
+		constexpr idx_t max_shift = sizeof(T) * 8;
+
+		uint8_t byte = stream.ReadByte();
+		if (DUCKDB_LIKELY(!(byte & 0x80))) {
+			if constexpr (std::is_signed<T>::value) {
+				if (byte & 0x40) {
+					return static_cast<T>(static_cast<int32_t>(byte) - 128);
+				}
+			}
+			return static_cast<T>(byte);
+		}
+
+		unsigned_type result = static_cast<unsigned_type>(byte & 0x7F);
+		idx_t shift = 7;
+		while (true) {
+			if (shift >= max_shift) {
+				throw IOException("Failed to decode LEB128 integer: data may be corrupt");
+			}
+			byte = stream.ReadByte();
+			result |= static_cast<unsigned_type>(static_cast<uint64_t>(byte & 0x7F) << shift);
+			shift += 7;
+			if (!(byte & 0x80)) {
 				break;
 			}
 		}
-		T value;
-		auto read_size = EncodingUtil::DecodeLEB128<T>(buffer, value);
-		D_ASSERT(read_size == varint_size);
-		(void)read_size;
-		return value;
+
+		if constexpr (std::is_signed<T>::value) {
+			if (shift < max_shift && (byte & 0x40)) {
+				result |= static_cast<unsigned_type>(~((uint64_t(1) << shift) - 1));
+			}
+		}
+		return static_cast<T>(result);
 	}
 
 	//===--------------------------------------------------------------------===//

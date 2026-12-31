@@ -21,8 +21,6 @@ public:
 
 	FileSystem &fs;
 	unsafe_unique_array<data_t> data;
-	idx_t offset;
-	idx_t read_data;
 	unique_ptr<FileHandle> handle;
 
 public:
