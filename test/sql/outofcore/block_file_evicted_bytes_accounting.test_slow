@@ -21,17 +21,11 @@
 # Why this triggers in the harness reliably:
 #   .block path is taken when buffer.AllocSize() != GetBlockAllocSize() (default 262144).
 #   Strings wider than (BLOCK_SIZE - 4) bytes are allocated as their own OVERFLOW_STRINGS
-#   block of (string_len + 4) bytes. We use ~576 KB hex(md5) strings (incompressible) so
+#   block of (string_len + 4) bytes. We use ~576 KB strings so
 #   every overflow string forces a .block file on eviction. The buffer manager continually
 #   evicts AND re-reads intermediate strings during inserts; with the bug, those intra-INSERT
 #   read-backs already wrap the counter to 0 before any explicit scan is needed.
 #
-# Notes:
-#   - duckdb_temporary_files() does NOT enumerate .block files (its ListFiles callback
-#     receives basenames but passes them to OpenFile expecting full paths), so we use
-#     glob() to verify on-disk presence.
-#
-
 statement ok
 SET threads = 1;
 
@@ -41,21 +35,27 @@ SET temp_directory = '{TEST_DIR}/tmp_acct';
 statement ok
 SET memory_limit = '50MB';
 
+# Keep the overflow strings in transient storage regardless of checkpoint timing.
 statement ok
-ATTACH '{TEST_DIR}/acct.db' AS acct;
+ATTACH ':memory:' AS acct;
 
-statement ok
-CREATE TABLE acct.t (id INTEGER, val VARCHAR);
-
-# Write ~57 MB of incompressible OVERFLOW_STRINGS data in 20-row batches.
+# Write ~57 MB of OVERFLOW_STRINGS data across five tables.
 # Each row → one OVERFLOW_STRINGS block of ~576 KB → one .block file on eviction.
 # 50 MB budget vs ~57 MB workload guarantees eviction during inserts.
 loop b 0 5
 
-statement maybe
-INSERT INTO acct.t SELECT range + {b}*20, hex(repeat(md5(range::VARCHAR)::BLOB, 9000)) FROM range(20);
+statement ok
+CREATE TABLE acct.t{b} AS SELECT hex(repeat(md5(range::VARCHAR)::BLOB, 9000)) AS val FROM range(20);
+
+endloop
+
+# Scan each table separately to keep the pinned strings within the memory limit.
+loop b 0 5
+
+query I
+SELECT sum(length(val)) FROM acct.t{b};
 ----
-<REGEX>:.*invalidated.*
+11520000
 
 endloop
 

@@ -86,9 +86,9 @@ SELECT * FROM timetzs ORDER BY {comparison_type}ttz)
 NULL
 
 query IIIIIIII
-SELECT 
-	lhs.ttz, 
-	rhs.ttz, 
+SELECT
+	lhs.ttz,
+	rhs.ttz,
 	{comparison_type}lhs.ttz) < {comparison_type}rhs.ttz),
 	{comparison_type}lhs.ttz) <= {comparison_type}rhs.ttz),
 	{comparison_type}lhs.ttz) = {comparison_type}rhs.ttz),

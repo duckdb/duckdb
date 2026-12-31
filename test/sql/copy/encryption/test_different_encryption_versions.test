@@ -7,8 +7,6 @@ require skip_reload
 # while this test pins the ordinary default's storage version rendering
 require no_alternative_verify
 
-require tpch
-
 # We need httpfs to do encrypted writes
 require httpfs
 
@@ -57,7 +55,9 @@ statement ok
 USE unencrypted;
 
 statement ok
-CALL dbgen(sf=0.01);
+CREATE TABLE copied_data AS
+SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE repeat('payload-' || i::VARCHAR, 10) END AS payload
+FROM range(2049) r(i);
 
 statement ok
 COPY FROM DATABASE unencrypted to encrypted_storage_version;
@@ -98,30 +98,16 @@ statement ok
 ATTACH '{TEST_DIR}/encrypted_v0_0.duckdb' AS encrypted_v0 (ENCRYPTION_KEY 'asdf', debug_encryption_version 'v0');
 
 
-query I
-SELECT l_suppkey FROM encrypted_v0.lineitem limit 10;
+query III
+SELECT count(*), sum(i), count(*) FILTER (
+    WHERE payload IS DISTINCT FROM CASE WHEN i % 7 = 0 THEN NULL ELSE repeat('payload-' || i::VARCHAR, 10) END
+) FROM encrypted_v0.copied_data;
 ----
-93
-75
-38
-48
-23
-10
-33
-19
-70
-60
+2049	2098176	0
 
-query I
-SELECT l_suppkey FROM encrypted_v1.lineitem limit 10;
+query III
+SELECT count(*), sum(i), count(*) FILTER (
+    WHERE payload IS DISTINCT FROM CASE WHEN i % 7 = 0 THEN NULL ELSE repeat('payload-' || i::VARCHAR, 10) END
+) FROM encrypted_v1.copied_data;
 ----
-93
-75
-38
-48
-23
-10
-33
-19
-70
-60
+2049	2098176	0

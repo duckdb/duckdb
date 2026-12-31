@@ -5,6 +5,7 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/execution/executor.hpp"
+#include "duckdb/common/enums/set_scope.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/settings/execution.hpp"
 #include "duckdb/storage/storage_info.hpp"

@@ -226,27 +226,80 @@
     },
     {
         "name": "overlay",
-        "parameters": "string,replacement,start,count",
-        "description": "Replaces a substring of `string` starting at character `start` with `replacement`. If `count` is not specified, it defaults to the length of `replacement`. Note that a `start` value of `1` refers to the first character of the `string`.",
-        "examples": ["overlay('hello' placing 'xyz' from 2 for 3)", "overlay('hello' placing 'xyz' from 2)"],
-        "categories": ["string"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "replacement"},
+                    {"name": "start"}
+                ],
+                "description": "Replaces characters of `string`, starting at character `start`, with `replacement`; as many characters are replaced as `replacement` has. Note that a `start` value of `1` refers to the first character of the `string`.",
+                "example": "overlay('hello' placing 'xyz' from 2)",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "replacement"},
+                    {"name": "start"},
+                    {"name": "count"}
+                ],
+                "description": "Replaces `count` characters of `string`, starting at character `start`, with `replacement`. Note that a `start` value of `1` refers to the first character of the `string`.",
+                "example": "overlay('hello' placing 'xyz' from 2 for 1)",
+                "categories": ["string"]
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
         "name": "substring",
-        "parameters": "string,start,length",
-        "description": "Extracts substring starting from character `start` up to the end of the string. If optional argument `length` is set, extracts a substring of `length` characters instead. Note that a `start` value of `1` refers to the first character of the `string`.",
-        "examples": ["substring('Hello', 2)", "substring('Hello', 2, 2)"],
-        "categories": ["string"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "start"}
+                ],
+                "description": "Extracts the substring starting from character `start` up to the end of the string. Note that a `start` value of `1` refers to the first character of the `string`.",
+                "example": "substring('Hello', 2)",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "start"},
+                    {"name": "length"}
+                ],
+                "description": "Extracts the substring of `length` characters starting from character `start`. Note that a `start` value of `1` refers to the first character of the `string`.",
+                "example": "substring('Hello', 2, 2)",
+                "categories": ["string"]
+            }
+        ],
         "type": "scalar_function_set",
         "aliases": ["substr"]
     },
     {
         "name": "substring_grapheme",
-        "parameters": "string,start,length",
-        "description": "Extracts substring starting from grapheme clusters `start` up to the end of the string. If optional argument `length` is set, extracts a substring of `length` grapheme clusters instead. Note that a `start` value of `1` refers to the `first` character of the `string`.",
-        "examples": ["substring_grapheme('🦆🤦🏼‍♂️🤦🏽‍♀️🦆', 3)", "substring_grapheme('🦆🤦🏼‍♂️🤦🏽‍♀️🦆', 3, 2)"],
-        "categories": ["string"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "start"}
+                ],
+                "description": "Extracts the substring starting from grapheme cluster `start` up to the end of the string. Note that a `start` value of `1` refers to the first grapheme cluster of the `string`.",
+                "example": "substring_grapheme('🦆🤦🏼‍♂️🤦🏽‍♀️🦆', 3)",
+                "categories": ["string"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "start"},
+                    {"name": "length"}
+                ],
+                "description": "Extracts the substring of `length` grapheme clusters starting from grapheme cluster `start`. Note that a `start` value of `1` refers to the first grapheme cluster of the `string`.",
+                "example": "substring_grapheme('🦆🤦🏼‍♂️🤦🏽‍♀️🦆', 3, 1)",
+                "categories": ["string"]
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
@@ -260,36 +313,106 @@
     },
     {
         "name": "string_split_regex",
-        "parameters": "string,regex,options",
-        "description": "Splits the `string` along the `regex`. A set of optional regex `options` can be set.",
-        "example": "string_split_regex('hello world; 42', ';? ')",
-        "categories": ["regex"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"}
+                ],
+                "description": "Splits the `string` along the `regex`.",
+                "example": "string_split_regex('hello world; 42', ';? ')",
+                "categories": ["regex"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"},
+                    {"name": "options"}
+                ],
+                "description": "Splits the `string` along the `regex`. A set of regex `options` can be set.",
+                "example": "string_split_regex('helloXworldxfoo', 'x', 'i')",
+                "categories": ["regex"]
+            }
+        ],
         "type": "scalar_function_set",
         "aliases": ["str_split_regex", "regexp_split_to_array"]
     },
     {
         "name": "regexp_full_match",
-        "parameters": "string,regex,options",
-        "description": "Returns `true` if the entire `string` matches the `regex`. A set of optional regex `options` can be set.",
-        "example": "regexp_full_match('anabanana', '(an)*')",
-        "categories": ["regex"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"}
+                ],
+                "description": "Returns `true` if the entire `string` matches the `regex`.",
+                "example": "regexp_full_match('anabanana', '(an)*')",
+                "categories": ["regex"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"},
+                    {"name": "options"}
+                ],
+                "description": "Returns `true` if the entire `string` matches the `regex`. A set of regex `options` can be set.",
+                "example": "regexp_full_match('ANABAN', '(an|ab)*', 'i')",
+                "categories": ["regex"]
+            }
+        ],
         "type": "scalar_function_set",
         "struct": "RegexpFun"
     },
     {
         "name": "regexp_matches",
-        "parameters": "string,regex,options",
-        "description": "Returns `true` if `string` contains the `regex`, `false` otherwise. A set of optional regex `options` can be set.",
-        "example": "regexp_matches('anabanana', '(an)*')",
-        "categories": ["regex"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"}
+                ],
+                "description": "Returns `true` if `string` contains the `regex`, `false` otherwise.",
+                "example": "regexp_matches('anabanana', '(an)*')",
+                "categories": ["regex"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"},
+                    {"name": "options"}
+                ],
+                "description": "Returns `true` if `string` contains the `regex`, `false` otherwise. A set of regex `options` can be set.",
+                "example": "regexp_matches('DuckDB', 'duck', 'i')",
+                "categories": ["regex"]
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
         "name": "regexp_replace",
-        "parameters": "string,regex,replacement,options",
-        "description": "If `string` contains the `regex`, replaces the matching part with `replacement`. A set of optional regex `options` can be set.",
-        "example": "regexp_replace('hello', '[lo]', '-')",
-        "categories": ["regex"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"},
+                    {"name": "replacement"}
+                ],
+                "description": "If `string` contains the `regex`, replaces the first matching part with `replacement`.",
+                "example": "regexp_replace('hello', '[lo]', '-')",
+                "categories": ["regex"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"},
+                    {"name": "replacement"},
+                    {"name": "options"}
+                ],
+                "description": "If `string` contains the `regex`, replaces the matching part with `replacement`. A set of regex `options` can be set. With the option `g`, all matching parts are replaced.",
+                "example": "regexp_replace('hello', '[lo]', '-', 'g')",
+                "categories": ["regex"]
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
@@ -300,7 +423,7 @@
                     {"name": "string", "type": "VARCHAR"},
                     {"name": "regex", "type": "VARCHAR"}
                 ],
-                "description": "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.",
+                "description": "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.",
                 "example": "regexp_extract('abcde', '[a-z]{3}')",
                 "categories": ["regex"]
             },
@@ -310,7 +433,7 @@
                     {"name": "regex", "type": "VARCHAR"},
                     {"name": "group", "type": "INTEGER"}
                 ],
-                "description": "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.",
+                "description": "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.",
                 "example": "regexp_extract('abc', '([a-z])(b)', 1)",
                 "categories": ["regex"]
             },
@@ -320,7 +443,7 @@
                     {"name": "regex", "type": "VARCHAR"},
                     {"name": "options", "type": "VARCHAR"}
                 ],
-                "description": "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.",
+                "description": "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.",
                 "example": "regexp_extract('aaaBBBCC', '[A-Z][A-Z]', 'i')",
                 "categories": ["regex"]
             },
@@ -331,7 +454,7 @@
                     {"name": "group", "type": "INTEGER"},
                     {"name": "options", "type": "VARCHAR"}
                 ],
-                "description": "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.",
+                "description": "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.",
                 "example": "regexp_extract('ABC', '([a-z])(b)', 1, 'i')",
                 "categories": ["regex"]
             },
@@ -341,7 +464,7 @@
                     {"name": "regex", "type": "VARCHAR"},
                     {"name": "name_list", "type": "VARCHAR[]"}
                 ],
-                "description": "If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values. A set of optional regex `options` can be set.",
+                "description": "If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values, or `string` as every value with option `k`. A set of optional regex `options` can be set.",
                 "example": "regexp_extract('2023-04-15', '(\\d+)-(\\d+)-(\\d+)', ['y', 'm', 'd'])",
                 "categories": ["regex"]
             },
@@ -352,7 +475,7 @@
                     {"name": "name_list", "type": "VARCHAR[]"},
                     {"name": "options", "type": "VARCHAR"}
                 ],
-                "description": "If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values. A set of optional regex `options` can be set.",
+                "description": "If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values, or `string` as every value with option `k`. A set of optional regex `options` can be set.",
                 "example": "regexp_extract('John Doe', '([a-z]+) ([a-z]+)', ['first_name', 'last_name'], 'i')",
                 "categories": ["regex"]
             }
@@ -361,10 +484,59 @@
     },
     {
         "name": "regexp_extract_all",
-        "parameters": "string,regex,group,options",
-        "description": "Finds non-overlapping occurrences of the `regex` in the `string` and returns the corresponding values of the capturing `group`. A set of optional regex `options` can be set.",
-        "example": "regexp_extract_all('Peter: 33, Paul:14', '(\\w+):\\s*(\\d+)', 2)",
-        "categories": ["regex"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"}
+                ],
+                "description": "Finds non-overlapping occurrences of the `regex` in the `string` and returns the matched parts.",
+                "example": "regexp_extract_all('Peter: 33, Paul:14', '\\d+')",
+                "categories": ["regex"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"},
+                    {"name": "group", "type": "INTEGER"}
+                ],
+                "description": "Finds non-overlapping occurrences of the `regex` in the `string` and returns the corresponding values of the capturing `group`.",
+                "example": "regexp_extract_all('Peter: 33, Paul:14', '(\\w+):\\s*(\\d+)', 2)",
+                "categories": ["regex"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"},
+                    {"name": "name_list", "type": "VARCHAR[]"}
+                ],
+                "description": "Finds non-overlapping occurrences of the `regex` in the `string` and returns, for each, a struct with the values of the capturing groups, named by `name_list`.",
+                "example": "regexp_extract_all('Peter: 33, Paul:14', '(\\w+):\\s*(\\d+)', ['name', 'age'])",
+                "categories": ["regex"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"},
+                    {"name": "group", "type": "INTEGER"},
+                    {"name": "options"}
+                ],
+                "description": "Finds non-overlapping occurrences of the `regex` in the `string` and returns the corresponding values of the capturing `group`. A set of regex `options` can be set.",
+                "example": "regexp_extract_all('Peter: 33, paul:14', '([a-z]+):\\s*(\\d+)', 1, 'i')",
+                "categories": ["regex"]
+            },
+            {
+                "parameters": [
+                    {"name": "string"},
+                    {"name": "regex"},
+                    {"name": "name_list", "type": "VARCHAR[]"},
+                    {"name": "options"}
+                ],
+                "description": "Finds non-overlapping occurrences of the `regex` in the `string` and returns, for each, a struct with the values of the capturing groups, named by `name_list`. A set of regex `options` can be set.",
+                "example": "regexp_extract_all('Peter: 33, paul:14', '([a-z]+):\\s*(\\d+)', ['name', 'age'], 'i')",
+                "categories": ["regex"]
+            }
+        ],
         "type": "scalar_function_set"
     },
     {

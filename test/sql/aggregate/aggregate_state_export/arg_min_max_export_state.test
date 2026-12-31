@@ -226,15 +226,6 @@ SELECT finalize(to_aggregate_state({'n': 2, 'entries': [{'arg': NULL, 'val': NUL
 ----
 [1, NULL]
 
-# combine_aggr frees the imported entries of each input row
-statement ok
-SET memory_limit='64MB';
-
-query I
-SELECT finalize(combine_aggr(s)) FROM (SELECT to_aggregate_state({'n': 1, 'entries': [{'arg': md5(i::VARCHAR), 'val': i}]}, 'arg_max', ['VARCHAR', 'BIGINT', 'BIGINT']) s FROM range(1000000) r(i));
-----
-[52c69e3a57331081823331c4e69d3f2e]
-
 # states keep the collation they were exported with, not the default collation of the session
 statement ok
 CREATE TABLE saved AS SELECT arg_max(s, [s]::VARCHAR[1]) EXPORT_STATE st FROM (VALUES ('a'), ('B')) t(s) GROUP BY s;

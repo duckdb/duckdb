@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_comparison_join.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"

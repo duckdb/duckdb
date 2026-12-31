@@ -41,6 +41,19 @@ struct DebugAsofIejoinSetting {
 	static constexpr idx_t SettingIndex = 30;
 };
 
+struct DebugAsyncScanErrorsSetting {
+	using RETURN_TYPE = bool;
+	static constexpr const char *Name = "debug_async_scan_errors";
+	static constexpr const char *Description =
+	    "Inject test errors into native and Parquet scans in builds that force asynchronous execution.";
+	static constexpr const char *InputType = "BOOLEAN";
+	static constexpr bool IsDebug = true;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "false";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
+	static constexpr idx_t SettingIndex = 183;
+};
+
 struct DebugCheckpointAbortSetting {
 	using RETURN_TYPE = CheckpointAbort;
 	static constexpr const char *Name = "debug_checkpoint_abort";

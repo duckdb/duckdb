@@ -204,6 +204,26 @@ SELECT count(*), min(k), max(k), sum(w) FROM h;
 ----
 100	1000	1099	4950
 
+# duplicate row-ids in the first chunk, rows that were not updated yet in the next one
+statement ok
+CREATE TABLE src_mixed AS SELECT CASE WHEN i < 2048 THEN i % 10 ELSE i END AS k FROM range(4096) r(i);
+
+statement ok
+CREATE TABLE h_mixed(k INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO h_mixed SELECT i, i FROM range(4096) r(i);
+
+query I
+UPDATE h_mixed SET k = h_mixed.k + 10000 FROM src_mixed WHERE h_mixed.k = src_mixed.k;
+----
+4096
+
+query II
+SELECT count(*) FILTER (k = v + 10000), count(*) FILTER (k = v) FROM h_mixed;
+----
+2058	2038
+
 # the old keys are fetched for the deduplicated row-ids, not the first rows of the input
 statement ok
 CREATE TABLE target_pk (id INTEGER PRIMARY KEY, value INTEGER);

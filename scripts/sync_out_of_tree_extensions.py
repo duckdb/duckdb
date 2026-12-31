@@ -29,6 +29,11 @@ import sys
 import subprocess
 from pathlib import Path
 
+if __package__:
+    from .extension_patch_command import extension_patch_command
+else:
+    from extension_patch_command import extension_patch_command
+
 
 def run_cmd(cmd, cwd=None, check=True):
     result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
@@ -233,14 +238,9 @@ def apply_patches_as_commits(ext_dir, patch_dir, patches, submodules):
     """
     for patch_name in patches:
         patch_file = patch_dir / patch_name
-        # Apply exactly as scripts/apply_extension_patches.py does for the FetchContent build, so a
-        # patch that builds there builds here too: `patch -p1 --forward` tolerates the context drift
-        # (fuzz) an extension bump can introduce, where `git apply` rejects a single changed context
-        # line.  It writes to the working tree, not the index, so a patch may touch files inside a
-        # checked-out submodule (e.g. database-connector/...); everything is staged explicitly below.
-        # --no-backup-if-mismatch: a fuzzy apply otherwise leaves <file>.orig behind, which the
-        # `git add -A` below would commit into the extension.
-        run_cmd([patch_executable(), '-p1', '--forward', '--no-backup-if-mismatch', '-i', str(patch_file)], cwd=ext_dir)
+        # --no-backup-if-mismatch prevents fuzzy patches from leaving .orig files to stage.
+        command = extension_patch_command(patch_file, patch_executable(), ("--no-backup-if-mismatch",))
+        run_cmd(command, cwd=ext_dir)
         # A superproject cannot stage file changes made inside a submodule. Commit those first so
         # the parent patch commit can record the resulting gitlink and remain clean on later syncs.
         for submodule in submodules:

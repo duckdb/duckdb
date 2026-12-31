@@ -2,7 +2,8 @@
 # description: Parallel scans of tables whose rows are (mostly) transaction-local
 # group: [intraquery]
 
-load {TEST_DIR}/transaction_local_parallelism.db
+statement ok
+ATTACH '{TEST_DIR}/transaction_local_parallelism.db' AS txn_db (ROW_GROUP_SIZE 4096);
 
 statement ok
 SET threads=8
@@ -13,87 +14,87 @@ statement ok
 PRAGMA {parallelism_pragma}
 
 statement ok
-CREATE TABLE committed AS SELECT range AS i FROM range(1000)
+CREATE TABLE txn_db.committed AS SELECT range AS i FROM range(1000)
 
 statement ok
 BEGIN
 
 statement ok
-CREATE TABLE t AS SELECT range AS i FROM range(1000000)
+CREATE TABLE txn_db.t AS SELECT range AS i FROM range(65536)
 
 query III
-SELECT count(*), sum(i), max(i) FROM t
+SELECT count(*), sum(i), max(i) FROM txn_db.t
 ----
-1000000	499999500000	999999
+65536	2147450880	65535
 
 # insertion order is preserved when copying a transaction-local table
 statement ok
-CREATE TABLE t2 AS SELECT * FROM t
+CREATE TABLE txn_db.t2 AS SELECT * FROM txn_db.t
 
 query I
-SELECT i FROM t2 LIMIT 3 OFFSET 777777
+SELECT i FROM txn_db.t2 LIMIT 3 OFFSET 49153
 ----
-777777
-777778
-777779
+49153
+49154
+49155
 
 query I
-SELECT count(*) FROM (SELECT i, rowid - min(rowid) OVER () AS pos FROM t2) WHERE i <> pos
+SELECT count(*) FROM (SELECT i, rowid - min(rowid) OVER () AS pos FROM txn_db.t2) WHERE i <> pos
 ----
 0
 
 # the scan of t runs while the insert appends to t
 statement ok
-INSERT INTO t SELECT * FROM t
+INSERT INTO txn_db.t SELECT * FROM txn_db.t
 
 query II
-SELECT count(*), sum(i) FROM t
+SELECT count(*), sum(i) FROM txn_db.t
 ----
-2000000	999999000000
+131072	4294901760
 
 statement ok
-UPDATE t SET i = i + 1 WHERE i % 3 = 0
+UPDATE txn_db.t SET i = i + 1 WHERE i % 3 = 0
 
 query II
-SELECT count(*), sum(i) FROM t
+SELECT count(*), sum(i) FROM txn_db.t
 ----
-2000000	999999666668
+131072	4294945452
 
 # mostly transaction-local rows on top of a small committed table
 statement ok
-INSERT INTO committed SELECT range FROM range(1000, 1000000)
+INSERT INTO txn_db.committed SELECT range FROM range(1000, 65536)
 
 query II
-SELECT count(*), sum(i) FROM committed
+SELECT count(*), sum(i) FROM txn_db.committed
 ----
-1000000	499999500000
+65536	2147450880
 
 query I
-SELECT count(*) FROM range(1000000) r(i) WHERE i IN (SELECT i FROM t2)
+SELECT count(*) FROM range(65536) r(i) WHERE i IN (SELECT i FROM txn_db.t2)
 ----
-1000000
+65536
 
 statement ok
 COMMIT
 
 query II
-SELECT count(*), sum(i) FROM t
+SELECT count(*), sum(i) FROM txn_db.t
 ----
-2000000	999999666668
+131072	4294945452
 
 query II
-SELECT count(*), sum(i) FROM committed
+SELECT count(*), sum(i) FROM txn_db.committed
 ----
-1000000	499999500000
+65536	2147450880
 
 statement ok
-DROP TABLE t
+DROP TABLE txn_db.t
 
 statement ok
-DROP TABLE t2
+DROP TABLE txn_db.t2
 
 statement ok
-DROP TABLE committed
+DROP TABLE txn_db.committed
 
 endloop
 
@@ -113,23 +114,23 @@ statement ok
 BEGIN
 
 statement ok
-CREATE TABLE t AS SELECT range AS i FROM range(1000000)
+CREATE TABLE txn_db.t AS SELECT range AS i FROM range(65536)
 
 statement ok
-INSERT INTO t SELECT * FROM t
+INSERT INTO txn_db.t SELECT * FROM txn_db.t
 
 statement ok
-INSERT INTO t SELECT * FROM t LIMIT 300000
+INSERT INTO txn_db.t SELECT * FROM txn_db.t LIMIT 16384
 
 query I
-SELECT count(*) FROM t
+SELECT count(*) FROM txn_db.t
 ----
-2300000
+147456
 
 statement ok
 COMMIT
 
 query I
-SELECT count(*) FROM t
+SELECT count(*) FROM txn_db.t
 ----
-2300000
+147456

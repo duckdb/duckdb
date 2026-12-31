@@ -38,6 +38,11 @@ set(COMMON_DIAGNOSTICS
     windows_util.cpp)
 set_source_files_properties(${COMMON_DIAGNOSTICS} PROPERTIES UNITY_GROUP
                                                              diagnostics)
+if(WIN32)
+  # Keep the using directive in symbols.cpp out of Windows SDK headers.
+  set_source_files_properties(symbols.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION
+                                                     ON)
+endif()
 
 set(COMMON_RENDERING
     box_renderer.cpp

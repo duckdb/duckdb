@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/to_string.hpp"
@@ -116,30 +117,33 @@ TEST_CASE("DICT_FSST size estimate follows the way the writer encodes a segment"
 		idx_t rows;
 		idx_t block_alloc_size;
 	};
-	const string hex_text = "string_agg(md5((hash(i) % 80)::VARCHAR || '-' || x::VARCHAR), '')";
+	const string hex_text = "string_agg(md5((i % 80)::VARCHAR || '-' || x::VARCHAR), '')";
 	vector<Scenario> scenarios = {
 	    // the dictionary is FSST encoded and fits a single block, which is what the estimate has to predict
-	    {"encoded dictionary", "(SELECT " + hex_text + " FROM range(180) x)", 2000, 262144},
+	    {"encoded dictionary", "(SELECT " + hex_text + " FROM range(180) x)", 512, 262144},
 	    // FSST_ONLY for every segment but the first, which has to store the repeated value in a dictionary
 	    {"unique values with a duplicate", "CASE WHEN i = 1 THEN '0' ELSE i::VARCHAR END || repeat('abcdefgh', 500)",
-	     20000, 262144},
+	     2048, 262144},
 	    // NULLs rule out FSST_ONLY, so the selection buffer is paid for in every segment
 	    {"unique values with NULLs", "CASE WHEN i % 10 = 0 THEN NULL ELSE i::VARCHAR || repeat('abcdefgh', 500) END",
-	     20000, 262144},
-	    {"small blocks", "i::VARCHAR || repeat('abcdefgh', 120)", 20000, 16384},
+	     1536, 262144},
+	    {"small blocks", "i::VARCHAR || repeat('abcdefgh', 120)", 1024, 16384},
 	    // a dictionary that does not compress is left as it is
 	    {"incompressible values",
-	     "(SELECT string_agg(chr(33 + (hash(i * 3000 + x) % 90)::INT), '') FROM range(2000) x)", 4000, 262144},
+	     "(SELECT string_agg(chr(33 + (hash(i * 3000 + x) % 90)::INT), '') FROM range(2000) x)", 512, 262144},
 	};
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(1));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto path = TestCreatePath("dict_fsst_size_estimate_writer.db");
 	for (auto &scenario : scenarios) {
-		DuckDB db(nullptr);
-		Connection con(db);
-		auto path = TestCreatePath("dict_fsst_size_estimate_writer.db");
 		DeleteDatabase(path);
 		REQUIRE_NO_FAIL(con.Query(
 		    StringUtil::Format("ATTACH '%s' AS written_db (BLOCK_SIZE %d)", path, scenario.block_alloc_size)));
-		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("CREATE TABLE source AS SELECT %s AS v FROM range(%d) t(i)",
-		                                             scenario.values, scenario.rows)));
+		REQUIRE_NO_FAIL(
+		    con.Query(StringUtil::Format("CREATE OR REPLACE TEMP TABLE source AS SELECT %s AS v FROM range(%d) t(i)",
+		                                 scenario.values, scenario.rows)));
 
 		con.BeginTransaction();
 		auto &block_manager = StorageManager::Get(Catalog::GetCatalog(*con.context, "written_db")).GetBlockManager();
@@ -151,5 +155,7 @@ TEST_CASE("DICT_FSST size estimate follows the way the writer encodes a segment"
 		// the estimate does not train a symbol table per segment, so it is not exact
 		CHECK(estimate * 100 >= written * 85);
 		CHECK(estimate * 100 <= written * 115);
+		REQUIRE_NO_FAIL(con.Query("DETACH written_db"));
+		REQUIRE_NO_FAIL(con.Query("RESET force_compression"));
 	}
 }

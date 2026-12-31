@@ -1,4 +1,5 @@
 #include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/function/aggregate_function_helpers.hpp"
 #include "duckdb/function/aggregate_state_layout.hpp"
 #include "core_functions/aggregate/distributive_functions.hpp"
@@ -870,20 +871,24 @@ void SpecializeArgMinMaxNFunction(PhysicalType arg_type, BoundAggregateFunction 
 template <class COMPARATOR>
 void SpecializeArgMinMaxNFunction(PhysicalType val_type, PhysicalType arg_type, BoundAggregateFunction &function) {
 	switch (val_type) {
+	// Store floating-point payloads directly to preserve the sign of zero.
+	case PhysicalType::FLOAT:
+#if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
+	case PhysicalType::INT32:
+	case PhysicalType::UINT32:
+#endif
+		SpecializeArgMinMaxNFunction<MinMaxFixedPayload<uint32_t>, COMPARATOR>(arg_type, function);
+		break;
+	case PhysicalType::DOUBLE:
+#if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
+	case PhysicalType::INT64:
+	case PhysicalType::UINT64:
+#endif
+		SpecializeArgMinMaxNFunction<MinMaxFixedPayload<uint64_t>, COMPARATOR>(arg_type, function);
+		break;
 #if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
 	case PhysicalType::VARCHAR:
 		SpecializeArgMinMaxNFunction<MinMaxStringValue, COMPARATOR>(arg_type, function);
-		break;
-	// Width-erase fixed-size payloads (4/8/16B) to avoid 2D template bloat
-	case PhysicalType::INT32:
-	case PhysicalType::UINT32:
-	case PhysicalType::FLOAT:
-		SpecializeArgMinMaxNFunction<MinMaxFixedPayload<uint32_t>, COMPARATOR>(arg_type, function);
-		break;
-	case PhysicalType::INT64:
-	case PhysicalType::UINT64:
-	case PhysicalType::DOUBLE:
-		SpecializeArgMinMaxNFunction<MinMaxFixedPayload<uint64_t>, COMPARATOR>(arg_type, function);
 		break;
 	case PhysicalType::INT128:
 	case PhysicalType::UINT128:
@@ -954,23 +959,23 @@ void SpecializeArgMinMaxNullNFunction(PhysicalType arg_type, BoundAggregateFunct
 template <bool NULLS_LAST, class COMPARATOR>
 void SpecializeArgMinMaxNullNFunction(PhysicalType val_type, PhysicalType arg_type, BoundAggregateFunction &function) {
 	switch (val_type) {
+	case PhysicalType::FLOAT:
 #if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
-	case PhysicalType::VARCHAR:
-		SpecializeArgMinMaxNullNFunction<MinMaxFallbackValue, NULLS_LAST, COMPARATOR>(arg_type, function);
-		break;
-	// Width-erase fixed-size payloads (4/8/16B) to avoid 2D template bloat
 	case PhysicalType::INT32:
 	case PhysicalType::UINT32:
-	case PhysicalType::FLOAT:
+#endif
 		SpecializeArgMinMaxNullNFunction<MinMaxFixedPayloadOrNull<uint32_t>, NULLS_LAST, COMPARATOR>(arg_type,
 		                                                                                             function);
 		break;
+	case PhysicalType::DOUBLE:
+#if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
 	case PhysicalType::INT64:
 	case PhysicalType::UINT64:
-	case PhysicalType::DOUBLE:
+#endif
 		SpecializeArgMinMaxNullNFunction<MinMaxFixedPayloadOrNull<uint64_t>, NULLS_LAST, COMPARATOR>(arg_type,
 		                                                                                             function);
 		break;
+#if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
 	case PhysicalType::INT128:
 	case PhysicalType::UINT128:
 	case PhysicalType::INTERVAL:

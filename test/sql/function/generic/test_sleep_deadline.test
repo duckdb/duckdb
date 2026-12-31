@@ -1,0 +1,24 @@
+# name: test/sql/function/generic/test_sleep_deadline.test
+# description: A sleep observes the query execution deadline
+# group: [generic]
+
+# The timeout interrupts a sleep that would otherwise run for several seconds.
+statement ok
+SET max_execution_time=25;
+
+statement error
+SELECT sleep_ms(10000)
+----
+Query exceeded maximum execution time
+
+# A short sleep still succeeds after the timeout.
+statement ok
+SET max_execution_time=5000;
+
+query T
+SELECT sleep_ms(1)
+----
+NULL
+
+statement ok
+RESET max_execution_time;

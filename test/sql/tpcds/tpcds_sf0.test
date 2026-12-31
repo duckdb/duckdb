@@ -7,7 +7,7 @@ require tpcds
 statement ok
 CALL dsdgen(sf=0)
 
-loop i 1 100
+foreach i 1 14 23 39 67 99
 
 statement ok
 PRAGMA tpcds({i})

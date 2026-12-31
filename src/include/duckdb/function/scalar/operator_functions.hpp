@@ -128,10 +128,10 @@ struct CastFun {
 
 struct DecimalDivisionFun {
 	static constexpr const char *Name = "decimal_division";
-	static constexpr const char *Parameters = "x,y,scale";
-	static constexpr const char *Description = "Divides two DECIMAL values using exact integer arithmetic and round-half-to-even, returning a DECIMAL result with scale determined by SQL Server semantics (result_scale = max(6, s1 + p2 + 1)).";
-	static constexpr const char *Example = "decimal_division(10.00::DECIMAL(10,2), 3.00::DECIMAL(10,2))";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "x,y\001x,y,scale";
+	static constexpr const char *Description = "Divides two DECIMAL values using exact integer arithmetic and round-half-to-even, returning a DECIMAL result with scale determined by SQL Server semantics (result_scale = max(6, s1 + p2 + 1)).\001Divides two DECIMAL values using exact integer arithmetic and round-half-to-even, returning a DECIMAL result with the given `scale`.";
+	static constexpr const char *Example = "decimal_division(10.50::DECIMAL(5,2), 3.125::DECIMAL(4,3))\001decimal_division(10.50::DECIMAL(5,2), 3.125::DECIMAL(4,3), 3)";
+	static constexpr const char *Categories = "\001";
 
 	static ScalarFunctionSet GetFunctions();
 };

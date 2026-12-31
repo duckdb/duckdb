@@ -37,12 +37,18 @@ TransactionData::TransactionData(transaction_t transaction_id_p, VisibilityBound
     : transaction(nullptr), view(transaction_id_p, visibility_bound_p) {
 }
 
-DuckTransaction::DuckTransaction(DuckTransactionManager &manager, Context &context, transaction_t start_time,
-                                 SnapshotView view_p, idx_t catalog_version_p)
-    : Transaction(manager, context), start_time(start_time), view(view_p), commit_id(0),
-      catalog_version(catalog_version_p), awaiting_cleanup(false), undo_buffer(*this, context.GetDatabase()),
-      storage(make_uniq<LocalStorage>(*this)) {
-	D_ASSERT(IsCommitted(start_time) && !IsCommitted(view.transaction_id));
+DuckTransaction::DuckTransaction(DuckTransactionManager &manager, Context &context)
+    : Transaction(manager, context), start_time(0), view(0, VisibilityBound()), commit_id(0), catalog_version(0),
+      awaiting_cleanup(false), undo_buffer(*this, context.GetDatabase()), storage(make_uniq<LocalStorage>(*this)) {
+}
+
+void DuckTransaction::InitializeSnapshot(transaction_t start_time_p, SnapshotView view_p,
+                                         idx_t catalog_version_p) noexcept {
+	D_ASSERT(start_time == 0 && view.transaction_id == 0);
+	D_ASSERT(IsCommitted(start_time_p) && !IsCommitted(view_p.transaction_id));
+	start_time = start_time_p;
+	view = view_p;
+	catalog_version.store(catalog_version_p, std::memory_order_relaxed);
 }
 
 SnapshotView DuckTransaction::GetSnapshotView() const {

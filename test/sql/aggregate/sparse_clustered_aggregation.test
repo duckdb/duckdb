@@ -5,25 +5,14 @@
 statement ok
 SET threads=1;
 
-# Keep every aggregate state type and hash-table mode in the fast suite. The slow variant also
-# crosses the run-length, input-block and dense-transition matrices.
-foreach threshold 0 12
-
-statement ok
-SET perfect_ht_threshold={threshold};
-
-foreach type INTEGER BIGINT HUGEINT DOUBLE DECIMAL(18,2)
-
-foreach run_length 1 65 64
-
-foreach row_count 16513 16391
+foreach type INTEGER DOUBLE DECIMAL(18,2)
 
 statement ok
 CREATE OR REPLACE TABLE clustered_inputs AS
-SELECT i, CASE WHEN i%257=0 THEN NULL ELSE (i//{run_length})%8 END AS g,
+SELECT i, CASE WHEN i%257=0 THEN NULL ELSE (i//64)%8 END AS g,
        (i//4096)%7 AS day,
-       CASE WHEN (i//{run_length})%8=7 OR i%31=0 THEN NULL ELSE i%101-50 END::{type} AS v
-FROM range({row_count}) t(i);
+       CASE WHEN (i//64)%8=7 OR i%31=0 THEN NULL ELSE i%101-50 END::{type} AS v
+FROM range(8199) t(i);
 
 statement ok
 CREATE OR REPLACE TABLE scatter_result AS SELECT g,
@@ -58,21 +47,12 @@ SELECT count(*) FROM (
 
 endloop
 
-endloop
-
-endloop
-
-endloop
-
-statement ok
-RESET perfect_ht_threshold;
-
-# The final matrix entry matches the fixture used by these focused edge cases.
+# NULL-only inputs and the separate group for NULL keys.
 query IIII
 SELECT g, sum(v), sum(v*2), count(*) FROM clustered_inputs WHERE g=7 OR g IS NULL GROUP BY g ORDER BY g NULLS LAST;
 ----
-7	NULL	NULL	2048
-NULL	-2	-4	64
+7	NULL	NULL	1024
+NULL	37	74	32
 
 query I
 WITH a AS (

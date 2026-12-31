@@ -1,4 +1,6 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -52,6 +54,7 @@ struct BucketIndexTypeInfo : public IndexTypeInfo {
 	atomic<bool> hold_insert {false};
 	atomic<bool> insert_waiting {false};
 	atomic<bool> release_insert {false};
+	atomic<bool> supports_index_scan {true};
 
 	bool WasOffered(const string &scan_key) {
 		lock_guard<mutex> guard(lock);
@@ -187,6 +190,9 @@ public:
 	void VerifyAllocations(IndexLock &) override {
 	}
 	void VerifyBuffers(IndexLock &) override {
+	}
+	bool SupportsIndexScan() const override {
+		return !info || info->Cast<BucketIndexTypeInfo>().supports_index_scan;
 	}
 	string ToString(IndexLock &, bool) override {
 		return string();
@@ -978,4 +984,28 @@ TEST_CASE("Index build of an index without deltas replays the commits made durin
 	REQUIRE(CHECK_COLUMN(result, 0, {86}));
 	result = con.Query("SELECT v FROM tbl WHERE k = 42 OR k = 43");
 	REQUIRE(CHECK_COLUMN(result, 0, {}));
+}
+
+TEST_CASE("Index scan skips indexes that do not support scanning", "[index_scan]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto info = RegisterBucketIndexType(db);
+	CreateTable(con);
+
+	info->supports_index_scan = false;
+	info->Reset();
+	auto result = con.Query("SELECT v FROM tbl WHERE k = 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE(info->OfferedCount() == 0);
+	REQUIRE(info->scan_count == 0);
+	REQUIRE(info->declined_count == 0);
+	REQUIRE(!IsIndexScan(con, "SELECT v FROM tbl WHERE k = 42"));
+
+	info->supports_index_scan = true;
+	info->Reset();
+	result = con.Query("SELECT v FROM tbl WHERE k = 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE(info->scan_count == 1);
+	REQUIRE_OFFERED(info, "#0:1(42)");
+	REQUIRE(IsIndexScan(con, "SELECT v FROM tbl WHERE k = 42"));
 }

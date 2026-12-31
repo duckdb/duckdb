@@ -528,8 +528,7 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 	// bind the lambda parameter
 	auto &lambda_expr = args[lambda_expr_idx].GetExpression().Cast<LambdaExpression>();
 
-	// the aliases of list_reduce (e.g. reduce) are separate catalog entries
-	const bool is_list_reduce = func.name == "list_reduce" || func.alias_of == "list_reduce";
+	const bool is_list_reduce = func.IsFunctionOrAlias("list_reduce");
 
 	BindResult bind_lambda_result =
 	    BindExpression(lambda_expr, depth, function_child_types, &bind_lambda_function, nullptr);

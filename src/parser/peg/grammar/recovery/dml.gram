@@ -59,8 +59,9 @@ UpdateOrderByOrLimit <- 'UPDATE' UpdateTarget UpdateSetClauseList FromClause? Wh
 DeleteStar <- 'DELETE' @ '*' => "DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ..."
 
 # fires: DELETE a, b FROM t
+# fires: DELETE a, b
 # valid: DELETE FROM t
-DeleteColumnList <- 'DELETE' @ Identifier ',' => "DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ..."
+DeleteColumnList <- ^ WithClause? 'DELETE' @ Identifier ',' => "DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ..."
 
 # fires: DELETE t FROM t JOIN t2 ON t.a = t2.a
 # valid: DELETE FROM t USING t2 WHERE t.a = t2.a

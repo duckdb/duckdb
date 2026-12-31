@@ -12,15 +12,18 @@ load {TEST_DIR}/rowid_vector_pruning.db
 statement ok
 SET threads = 1
 
-# 300000 rows in three row groups, row id i holds k = (i * 7919) % 300000 and g = 'geom i'
 statement ok
-CREATE TABLE r (k BIGINT PRIMARY KEY, g VARCHAR, risk BIGINT, zone VARCHAR, score DOUBLE);
+ATTACH '{TEST_DIR}/rowid_vector_pruning_small_groups.db' AS pruning (ROW_GROUP_SIZE 8192);
+
+# Three row groups with a partial last vector.
+statement ok
+CREATE TABLE pruning.r (k BIGINT PRIMARY KEY, g VARCHAR, risk BIGINT, zone VARCHAR, score DOUBLE);
 
 statement ok
-INSERT INTO r SELECT (i * 7919) % 300000, 'geom ' || i, i % 7, 'zone ' || (i % 13), i * 0.5 FROM range(300000) t(i);
+INSERT INTO pruning.r SELECT (i * 7919) % 22529, 'geom ' || i, i % 7, 'zone ' || (i % 13), i * 0.5 FROM range(22529) t(i);
 
 statement ok
-CHECKPOINT;
+CHECKPOINT pruning;
 
 statement ok
 SET enable_profiling = 'json'
@@ -33,39 +36,39 @@ SET profiling_output = '{TEST_DIR}/rowid_vector_pruning_in.json'
 
 # row ids at the edges of vectors and row groups
 query II
-SELECT rowid, g FROM r WHERE rowid IN (2047, 2048, 122879, 122880, 299999) ORDER BY rowid
+SELECT rowid, g FROM pruning.r WHERE rowid IN (2047, 2048, 8191, 8192, 22528) ORDER BY rowid
 ----
 2047	geom 2047
 2048	geom 2048
-122879	geom 122879
-122880	geom 122880
-299999	geom 299999
+8191	geom 8191
+8192	geom 8192
+22528	geom 22528
 
 statement ok
 SET profiling_output = '{TEST_DIR}/rowid_vector_pruning_late.json'
 
 # late materialization finds the three row ids with the index, then scans the vectors that hold them
 query IIIII
-SELECT k, risk, zone, score, length(g) AS d FROM r WHERE k BETWEEN 4242 AND 4300 ORDER BY d DESC, k LIMIT 3
+SELECT k, risk, zone, score, length(g) AS d FROM pruning.r WHERE k BETWEEN 4242 AND 4300 ORDER BY d DESC, k LIMIT 3
 ----
-4242	3	zone 11	147159.0	11
-4243	2	zone 6	105998.5	11
-4244	1	zone 1	64838.0	11
+4242	4	zone 2	8132.5	10
+4244	0	zone 3	8848.0	10
+4246	3	zone 4	9563.5	10
 
 statement ok
 PRAGMA disable_profiling
 
-# the IN list reads four full vectors and the 992 rows of the partial last vector of the table
+# the IN list reads four full vectors and the single row of the partial last vector of the table
 # late materialization reads the 59 index hits and the three vectors that hold its row ids
 query II
 SELECT in_list.query.total_rows_scanned, late.query.total_rows_scanned
 FROM '{TEST_DIR}/rowid_vector_pruning_in.json' in_list, '{TEST_DIR}/rowid_vector_pruning_late.json' late
 ----
-9184	6203
+8193	6203
 
 # one row group whose last vector is partial, row id i holds v = i
 statement ok
-CREATE TABLE s AS SELECT i AS v, 'pad ' || i AS pad FROM range(100001) t(i);
+CREATE TABLE s AS SELECT i AS v, 'pad ' || i AS pad FROM range(6145) t(i);
 
 statement ok
 SET enable_profiling = 'json'
@@ -82,16 +85,16 @@ statement ok
 SET profiling_output = '{TEST_DIR}/rowid_vector_pruning_first_last.json'
 
 query I
-SELECT v FROM s WHERE rowid IN (0, 100000) ORDER BY v
+SELECT v FROM s WHERE rowid IN (0, 6144) ORDER BY v
 ----
 0
-100000
+6144
 
 statement ok
 SET profiling_output = '{TEST_DIR}/rowid_vector_pruning_late_first.json'
 
 query II
-SELECT v, pad FROM s ORDER BY abs(v - 50000) DESC, v LIMIT 1
+SELECT v, pad FROM s ORDER BY abs(v - 3072) DESC, v LIMIT 1
 ----
 0	pad 0
 
@@ -99,16 +102,16 @@ statement ok
 SET profiling_output = '{TEST_DIR}/rowid_vector_pruning_late_first_last.json'
 
 query II
-SELECT v, pad FROM s ORDER BY abs(v - 50000) DESC, v LIMIT 2
+SELECT v, pad FROM s ORDER BY abs(v - 3072) DESC, v LIMIT 2
 ----
 0	pad 0
-100000	pad 100000
+6144	pad 6144
 
 statement ok
 PRAGMA disable_profiling
 
-# a row id in the first vector reads that vector and skips the partial last vector of 1697 rows
-# a row id in the last vector reads it, late materialization scans the 100001 rows for its row ids first
+# a row id in the first vector reads that vector and skips the single row at the end
+# a row id in the last vector reads it, late materialization scans the 6145 rows for its row ids first
 query IIII
 SELECT one_id.query.total_rows_scanned, two_ids.query.total_rows_scanned,
        late_one_id.query.total_rows_scanned, late_two_ids.query.total_rows_scanned
@@ -117,7 +120,7 @@ FROM '{TEST_DIR}/rowid_vector_pruning_first.json' one_id,
      '{TEST_DIR}/rowid_vector_pruning_late_first.json' late_one_id,
      '{TEST_DIR}/rowid_vector_pruning_late_first_last.json' late_two_ids
 ----
-2048	3745	102049	103746
+2048	2049	8193	8194
 
 # segment zonemaps also skip a partial last vector, so a table with one scans as much as the table without it
 statement ok

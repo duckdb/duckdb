@@ -26,9 +26,11 @@ class WALWriteState {
 public:
 	explicit WALWriteState(DuckTransaction &transaction, WriteAheadLog &log,
 	                       optional_ptr<StorageCommitState> commit_state);
+	~WALWriteState();
 
 public:
 	void CommitEntry(UndoFlags type, data_ptr_t data);
+	void Flush();
 
 private:
 	void SwitchTable(DuckTableEntry &table_entry, UndoFlags new_op);

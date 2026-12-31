@@ -242,20 +242,20 @@ struct ArrayLengthFun {
 
 struct OverlayFun {
 	static constexpr const char *Name = "overlay";
-	static constexpr const char *Parameters = "string,replacement,start,count";
-	static constexpr const char *Description = "Replaces a substring of `string` starting at character `start` with `replacement`. If `count` is not specified, it defaults to the length of `replacement`. Note that a `start` value of `1` refers to the first character of the `string`.";
-	static constexpr const char *Example = "overlay('hello' placing 'xyz' from 2 for 3)\002overlay('hello' placing 'xyz' from 2)";
-	static constexpr const char *Categories = "string";
+	static constexpr const char *Parameters = "string,replacement,start\001string,replacement,start,count";
+	static constexpr const char *Description = "Replaces characters of `string`, starting at character `start`, with `replacement`; as many characters are replaced as `replacement` has. Note that a `start` value of `1` refers to the first character of the `string`.\001Replaces `count` characters of `string`, starting at character `start`, with `replacement`. Note that a `start` value of `1` refers to the first character of the `string`.";
+	static constexpr const char *Example = "overlay('hello' placing 'xyz' from 2)\001overlay('hello' placing 'xyz' from 2 for 1)";
+	static constexpr const char *Categories = "string\001string";
 
 	static ScalarFunctionSet GetFunctions();
 };
 
 struct SubstringFun {
 	static constexpr const char *Name = "substring";
-	static constexpr const char *Parameters = "string,start,length";
-	static constexpr const char *Description = "Extracts substring starting from character `start` up to the end of the string. If optional argument `length` is set, extracts a substring of `length` characters instead. Note that a `start` value of `1` refers to the first character of the `string`.";
-	static constexpr const char *Example = "substring('Hello', 2)\002substring('Hello', 2, 2)";
-	static constexpr const char *Categories = "string";
+	static constexpr const char *Parameters = "string,start\001string,start,length";
+	static constexpr const char *Description = "Extracts the substring starting from character `start` up to the end of the string. Note that a `start` value of `1` refers to the first character of the `string`.\001Extracts the substring of `length` characters starting from character `start`. Note that a `start` value of `1` refers to the first character of the `string`.";
+	static constexpr const char *Example = "substring('Hello', 2)\001substring('Hello', 2, 2)";
+	static constexpr const char *Categories = "string\001string";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -268,10 +268,10 @@ struct SubstrFun {
 
 struct SubstringGraphemeFun {
 	static constexpr const char *Name = "substring_grapheme";
-	static constexpr const char *Parameters = "string,start,length";
-	static constexpr const char *Description = "Extracts substring starting from grapheme clusters `start` up to the end of the string. If optional argument `length` is set, extracts a substring of `length` grapheme clusters instead. Note that a `start` value of `1` refers to the `first` character of the `string`.";
-	static constexpr const char *Example = "substring_grapheme('🦆🤦🏼‍♂️🤦🏽‍♀️🦆', 3)\002substring_grapheme('🦆🤦🏼‍♂️🤦🏽‍♀️🦆', 3, 2)";
-	static constexpr const char *Categories = "string";
+	static constexpr const char *Parameters = "string,start\001string,start,length";
+	static constexpr const char *Description = "Extracts the substring starting from grapheme cluster `start` up to the end of the string. Note that a `start` value of `1` refers to the first grapheme cluster of the `string`.\001Extracts the substring of `length` grapheme clusters starting from grapheme cluster `start`. Note that a `start` value of `1` refers to the first grapheme cluster of the `string`.";
+	static constexpr const char *Example = "substring_grapheme('🦆🤦🏼‍♂️🤦🏽‍♀️🦆', 3)\001substring_grapheme('🦆🤦🏼‍♂️🤦🏽‍♀️🦆', 3, 1)";
+	static constexpr const char *Categories = "string\001string";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -306,10 +306,10 @@ struct SplitFun {
 
 struct StringSplitRegexFun {
 	static constexpr const char *Name = "string_split_regex";
-	static constexpr const char *Parameters = "string,regex,options";
-	static constexpr const char *Description = "Splits the `string` along the `regex`. A set of optional regex `options` can be set.";
-	static constexpr const char *Example = "string_split_regex('hello world; 42', ';? ')";
-	static constexpr const char *Categories = "regex";
+	static constexpr const char *Parameters = "string,regex\001string,regex,options";
+	static constexpr const char *Description = "Splits the `string` along the `regex`.\001Splits the `string` along the `regex`. A set of regex `options` can be set.";
+	static constexpr const char *Example = "string_split_regex('hello world; 42', ';? ')\001string_split_regex('helloXworldxfoo', 'x', 'i')";
+	static constexpr const char *Categories = "regex\001regex";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -328,30 +328,30 @@ struct RegexpSplitToArrayFun {
 
 struct RegexpFun {
 	static constexpr const char *Name = "regexp_full_match";
-	static constexpr const char *Parameters = "string,regex,options";
-	static constexpr const char *Description = "Returns `true` if the entire `string` matches the `regex`. A set of optional regex `options` can be set.";
-	static constexpr const char *Example = "regexp_full_match('anabanana', '(an)*')";
-	static constexpr const char *Categories = "regex";
+	static constexpr const char *Parameters = "string,regex\001string,regex,options";
+	static constexpr const char *Description = "Returns `true` if the entire `string` matches the `regex`.\001Returns `true` if the entire `string` matches the `regex`. A set of regex `options` can be set.";
+	static constexpr const char *Example = "regexp_full_match('anabanana', '(an)*')\001regexp_full_match('ANABAN', '(an|ab)*', 'i')";
+	static constexpr const char *Categories = "regex\001regex";
 
 	static ScalarFunctionSet GetFunctions();
 };
 
 struct RegexpMatchesFun {
 	static constexpr const char *Name = "regexp_matches";
-	static constexpr const char *Parameters = "string,regex,options";
-	static constexpr const char *Description = "Returns `true` if `string` contains the `regex`, `false` otherwise. A set of optional regex `options` can be set.";
-	static constexpr const char *Example = "regexp_matches('anabanana', '(an)*')";
-	static constexpr const char *Categories = "regex";
+	static constexpr const char *Parameters = "string,regex\001string,regex,options";
+	static constexpr const char *Description = "Returns `true` if `string` contains the `regex`, `false` otherwise.\001Returns `true` if `string` contains the `regex`, `false` otherwise. A set of regex `options` can be set.";
+	static constexpr const char *Example = "regexp_matches('anabanana', '(an)*')\001regexp_matches('DuckDB', 'duck', 'i')";
+	static constexpr const char *Categories = "regex\001regex";
 
 	static ScalarFunctionSet GetFunctions();
 };
 
 struct RegexpReplaceFun {
 	static constexpr const char *Name = "regexp_replace";
-	static constexpr const char *Parameters = "string,regex,replacement,options";
-	static constexpr const char *Description = "If `string` contains the `regex`, replaces the matching part with `replacement`. A set of optional regex `options` can be set.";
-	static constexpr const char *Example = "regexp_replace('hello', '[lo]', '-')";
-	static constexpr const char *Categories = "regex";
+	static constexpr const char *Parameters = "string,regex,replacement\001string,regex,replacement,options";
+	static constexpr const char *Description = "If `string` contains the `regex`, replaces the first matching part with `replacement`.\001If `string` contains the `regex`, replaces the matching part with `replacement`. A set of regex `options` can be set. With the option `g`, all matching parts are replaced.";
+	static constexpr const char *Example = "regexp_replace('hello', '[lo]', '-')\001regexp_replace('hello', '[lo]', '-', 'g')";
+	static constexpr const char *Categories = "regex\001regex";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -359,7 +359,7 @@ struct RegexpReplaceFun {
 struct RegexpExtractFun {
 	static constexpr const char *Name = "regexp_extract";
 	static constexpr const char *Parameters = "string::VARCHAR,regex::VARCHAR\001string::VARCHAR,regex::VARCHAR,group::INTEGER\001string::VARCHAR,regex::VARCHAR,options::VARCHAR\001string::VARCHAR,regex::VARCHAR,group::INTEGER,options::VARCHAR\001string::VARCHAR,regex::VARCHAR,name_list::VARCHAR[]\001string::VARCHAR,regex::VARCHAR,name_list::VARCHAR[],options::VARCHAR";
-	static constexpr const char *Description = "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values. A set of optional regex `options` can be set.";
+	static constexpr const char *Description = "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values, or `string` as every value with option `k`. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values, or `string` as every value with option `k`. A set of optional regex `options` can be set.";
 	static constexpr const char *Example = "regexp_extract('abcde', '[a-z]{3}')\001regexp_extract('abc', '([a-z])(b)', 1)\001regexp_extract('aaaBBBCC', '[A-Z][A-Z]', 'i')\001regexp_extract('ABC', '([a-z])(b)', 1, 'i')\001regexp_extract('2023-04-15', '(\\d+)-(\\d+)-(\\d+)', ['y', 'm', 'd'])\001regexp_extract('John Doe', '([a-z]+) ([a-z]+)', ['first_name', 'last_name'], 'i')";
 	static constexpr const char *Categories = "regex\001regex\001regex\001regex\001regex\001regex";
 
@@ -368,10 +368,10 @@ struct RegexpExtractFun {
 
 struct RegexpExtractAllFun {
 	static constexpr const char *Name = "regexp_extract_all";
-	static constexpr const char *Parameters = "string,regex,group,options";
-	static constexpr const char *Description = "Finds non-overlapping occurrences of the `regex` in the `string` and returns the corresponding values of the capturing `group`. A set of optional regex `options` can be set.";
-	static constexpr const char *Example = "regexp_extract_all('Peter: 33, Paul:14', '(\\w+):\\s*(\\d+)', 2)";
-	static constexpr const char *Categories = "regex";
+	static constexpr const char *Parameters = "string,regex\001string,regex,group::INTEGER\001string,regex,name_list::VARCHAR[]\001string,regex,group::INTEGER,options\001string,regex,name_list::VARCHAR[],options";
+	static constexpr const char *Description = "Finds non-overlapping occurrences of the `regex` in the `string` and returns the matched parts.\001Finds non-overlapping occurrences of the `regex` in the `string` and returns the corresponding values of the capturing `group`.\001Finds non-overlapping occurrences of the `regex` in the `string` and returns, for each, a struct with the values of the capturing groups, named by `name_list`.\001Finds non-overlapping occurrences of the `regex` in the `string` and returns the corresponding values of the capturing `group`. A set of regex `options` can be set.\001Finds non-overlapping occurrences of the `regex` in the `string` and returns, for each, a struct with the values of the capturing groups, named by `name_list`. A set of regex `options` can be set.";
+	static constexpr const char *Example = "regexp_extract_all('Peter: 33, Paul:14', '\\d+')\001regexp_extract_all('Peter: 33, Paul:14', '(\\w+):\\s*(\\d+)', 2)\001regexp_extract_all('Peter: 33, Paul:14', '(\\w+):\\s*(\\d+)', ['name', 'age'])\001regexp_extract_all('Peter: 33, paul:14', '([a-z]+):\\s*(\\d+)', 1, 'i')\001regexp_extract_all('Peter: 33, paul:14', '([a-z]+):\\s*(\\d+)', ['name', 'age'], 'i')";
+	static constexpr const char *Categories = "regex\001regex\001regex\001regex\001regex";
 
 	static ScalarFunctionSet GetFunctions();
 };

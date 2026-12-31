@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/set/physical_recursive_cte_state.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/logging/logger.hpp"

@@ -1,4 +1,5 @@
 #include "duckdb/common/types/row/tuple_data_allocator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/radix_partitioning.hpp"
 #include "duckdb/common/types/row/tuple_data_segment.hpp"
@@ -6,6 +7,7 @@
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 

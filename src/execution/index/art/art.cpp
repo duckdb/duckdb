@@ -358,8 +358,7 @@ static bool HasVariantKey(const vector<LogicalType> &logical_types) {
 }
 
 unique_ptr<ARTScanData> ART::TryInitializeScan(const vector<IndexScanKey> &scan_keys) const {
-	// FIXME: No support for index scans on compound ARTs.
-	if (logical_types.size() != 1 || column_ids.size() != 1) {
+	if (!SupportsIndexScan()) {
 		return nullptr;
 	}
 
@@ -1441,6 +1440,11 @@ idx_t ART::GetInMemorySize(IndexLock &index_lock) const {
 
 bool ART::SupportsDeltaIndexes() const {
 	return true;
+}
+
+bool ART::SupportsIndexScan() const {
+	// FIXME: No support for index scans on compound ARTs.
+	return logical_types.size() == 1 && column_ids.size() == 1;
 }
 
 unique_ptr<BoundIndex> ART::CreateEmptyCopy(const IndexConstraintType constraint_type) const {

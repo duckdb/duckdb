@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_range_join.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/row_operations/row_operations.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 

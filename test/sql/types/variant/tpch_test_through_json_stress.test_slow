@@ -1,0 +1,8 @@
+# name: test/sql/types/variant/tpch_test_through_json_stress.test_slow
+# group: [variant]
+
+set variable lineitem_count 60175
+
+set variable sf 0.01
+
+include test/sql/types/variant/tpch_test_through_json.test_template

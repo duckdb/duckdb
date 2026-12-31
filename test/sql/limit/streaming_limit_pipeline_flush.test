@@ -2,9 +2,11 @@
 # description: Test that pipeline correctly flushes operators after STREAMING_LIMIT finishes
 # group: [limit]
 
-set variable sf 0.01
+statement ok
+CREATE TABLE orders AS SELECT i AS o_orderkey FROM range(4096) t(i);
 
-include test/sql/tpch/tpch_setup.test_template
+statement ok
+CREATE TABLE lineitem AS SELECT i % 4096 AS l_orderkey FROM range(8192) t(i);
 
 # The optimizer pushes down filters which reduces cardinality estimates, causing it to
 # place STREAMING_LIMIT on the right side. We disable it to keep it on the left side, to trigger the pipeline flush bug

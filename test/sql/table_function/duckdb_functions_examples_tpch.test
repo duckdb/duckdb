@@ -29,6 +29,8 @@ WITH examples AS (
       AND function_name != 'index_key'
       -- takes the state of an aggregate exported with EXPORT_STATE, which is out of scope
       AND function_name NOT IN ('combine', 'combine_aggr', 'finalize')
+      -- the alias quantile does not accept the ordered-set form (quantile(0.5 ORDER BY x)) that quantile_disc accepts (#31024)
+      AND NOT (function_name = 'quantile' AND len(parameters) = 1)
 ),
 -- an example that does not parse gives an error object without a COLUMN_REF, and is left out
 column_examples AS (

@@ -16,6 +16,7 @@
 #include "duckdb/storage/buffer/temporary_file_information.hpp"
 
 namespace duckdb {
+class Context;
 class BlockMemory;
 class AsyncTask;
 class BufferPool;

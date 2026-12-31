@@ -280,6 +280,27 @@ DELETE a, b, c FROM s.t WHERE a = 1
 DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ...
 
 statement error
+DELETE a, b
+----
+DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ...
+
+statement error
+WITH c AS (SELECT 1) DELETE a, b FROM t
+----
+DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ...
+
+statement ok
+CREATE TABLE delete_recovery_target (delete INTEGER, a INTEGER, b INTEGER);
+
+statement ok
+SELECT delete a, b FROM delete_recovery_target;
+
+statement error
+UPDATE delete_recovery_target SET a = 1 RETURNING delete a, b FROM range(1)
+----
+FROM must come before RETURNING
+
+statement error
 DELETE FROM t USING u, v WHERE t.a = u.a
 ----
 Table with name t does not exist

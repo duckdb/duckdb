@@ -16,19 +16,19 @@ SET parquet_prefetch_column_gap = 16384;
 statement ok
 SET cache_local_files = true;
 
-# three row groups of 100000 rows, BIGINT pages of 512 rows, a dictionary-encoded payload with ~2500-row pages;
+# three row groups of 16384 rows, BIGINT pages of 512 rows, a dictionary-encoded payload with ~2500-row pages;
 # two copies, so each sequence starts with an empty cache for its file
 statement ok
 CREATE TABLE data AS
-	SELECT range AS id, (range * 7919) % 100000 AS v, 'p' || (range % 5000)::VARCHAR AS payload,
+	SELECT range AS id, (range * 7919) % 100000 AS v, 'p' || (range % 2000)::VARCHAR AS payload,
 	       'str_' || lpad(range::VARCHAR, 6, '0') AS s
-	FROM range(300000);
+	FROM range(49152);
 
 statement ok
-COPY data TO '{TEST_DIR}/page_index_cache_on.parquet' (ROW_GROUP_SIZE 100000, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
+COPY data TO '{TEST_DIR}/page_index_cache_on.parquet' (ROW_GROUP_SIZE 16384, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
 
 statement ok
-COPY data TO '{TEST_DIR}/page_index_cache_off.parquet' (ROW_GROUP_SIZE 100000, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
+COPY data TO '{TEST_DIR}/page_index_cache_off.parquet' (ROW_GROUP_SIZE 16384, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
 
 statement ok
 CREATE MACRO bytes_read(f) AS (SELECT coalesce(sum(bytes), 0) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'READ' AND parse_filename(path) = f);
@@ -41,9 +41,9 @@ statement ok
 CALL enable_logging('FileSystem');
 
 query IIII
-SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_on.parquet' WHERE id = 177777
+SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_on.parquet' WHERE id = 24577
 ----
-177777	16063	p2777	str_177777
+24577	25263	p577	str_024577
 
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_on.parquet' WHERE id = 42
@@ -51,9 +51,9 @@ SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_on.parquet' WHERE id 
 42	32598	p42	str_000042
 
 query IIII
-SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_on.parquet' WHERE id = 299999
+SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_on.parquet' WHERE id = 49151
 ----
-299999	92081	p4999	str_299999
+49151	26769	p1151	str_049151
 
 statement ok
 CALL disable_logging();
@@ -70,7 +70,7 @@ CALL enable_logging('FileSystem');
 query IIII
 SELECT count(*), sum(v) = (SELECT sum(v) FROM data), max(payload), max(s) FROM '{TEST_DIR}/page_index_cache_on.parquet'
 ----
-300000	true	p999	str_299999
+49152	true	p999	str_049151
 
 statement ok
 CALL disable_logging();
@@ -89,9 +89,9 @@ statement ok
 CALL enable_logging('FileSystem');
 
 query IIII
-SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_off.parquet' WHERE id = 177777
+SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_off.parquet' WHERE id = 24577
 ----
-177777	16063	p2777	str_177777
+24577	25263	p577	str_024577
 
 query IIII
 SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_off.parquet' WHERE id = 42
@@ -99,9 +99,9 @@ SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_off.parquet' WHERE id
 42	32598	p42	str_000042
 
 query IIII
-SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_off.parquet' WHERE id = 299999
+SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_off.parquet' WHERE id = 49151
 ----
-299999	92081	p4999	str_299999
+49151	26769	p1151	str_049151
 
 statement ok
 CALL disable_logging();
@@ -118,7 +118,7 @@ CALL enable_logging('FileSystem');
 query IIII
 SELECT count(*), sum(v) = (SELECT sum(v) FROM data), max(payload), max(s) FROM '{TEST_DIR}/page_index_cache_off.parquet'
 ----
-300000	true	p999	str_299999
+49152	true	p999	str_049151
 
 statement ok
 CALL disable_logging();
@@ -147,40 +147,40 @@ true	true	true	true
 # repeated lookups into one row group: once the cache holds several small page blocks of a column chunk, the chunk
 # is read whole, so the following lookups and the scan are served from the cache for that row group
 statement ok
-COPY data TO '{TEST_DIR}/page_index_cache_promo.parquet' (ROW_GROUP_SIZE 100000, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
+COPY data TO '{TEST_DIR}/page_index_cache_promo.parquet' (ROW_GROUP_SIZE 16384, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
 
 statement ok
 CALL enable_logging('FileSystem');
 
 query IIII
-SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 100001
+SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 16385
 ----
-100001	7919	p1	str_100001
+16385	52815	p385	str_016385
 
 query IIII
-SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 120000
+SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 19196
 ----
-120000	80000	p0	str_120000
+19196	13124	p1196	str_019196
 
 query IIII
-SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 140000
+SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 22452
 ----
-140000	60000	p0	str_140000
+22452	97388	p452	str_022452
 
 query IIII
-SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 160000
+SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 25600
 ----
-160000	40000	p0	str_160000
+25600	26400	p1600	str_025600
 
 query IIII
-SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 180000
+SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 28204
 ----
-180000	20000	p0	str_180000
+28204	47476	p204	str_028204
 
 query IIII
-SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 199999
+SELECT id, v, payload, s FROM '{TEST_DIR}/page_index_cache_promo.parquet' WHERE id = 32767
 ----
-199999	92081	p4999	str_199999
+32767	81873	p767	str_032767
 
 statement ok
 CALL disable_logging();
@@ -197,7 +197,7 @@ CALL enable_logging('FileSystem');
 query IIII
 SELECT count(*), sum(v) = (SELECT sum(v) FROM data), max(payload), max(s) FROM '{TEST_DIR}/page_index_cache_promo.parquet'
 ----
-300000	true	p999	str_299999
+49152	true	p999	str_049151
 
 statement ok
 CALL disable_logging();

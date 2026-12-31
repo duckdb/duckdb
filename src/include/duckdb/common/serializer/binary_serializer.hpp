@@ -19,8 +19,7 @@ namespace duckdb {
 class BinarySerializer : public Serializer {
 public:
 	explicit BinarySerializer(WriteStream &stream, SerializationOptions options_p = SerializationOptions())
-	    : stream(stream) {
-		options = std::move(options_p);
+	    : Serializer(std::move(options_p)), stream(stream) {
 		// Override the value set by the passed in SerializationOptions
 		options.serialize_enum_as_string = false;
 	}
@@ -111,9 +110,6 @@ protected:
 private:
 	vector<DebugState> debug_stack;
 	WriteStream &stream;
-
-protected:
-	duckdb::SerializationData data;
 };
 
 } // namespace duckdb

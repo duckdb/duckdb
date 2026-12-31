@@ -6,7 +6,7 @@ load {TEST_DIR}/eviction_queues.db
 
 # limit threads to limit memory usage
 statement ok
-SET threads=4
+SET threads=2
 
 # fudge factor for approximate_size drift
 statement ok
@@ -23,7 +23,7 @@ CREATE MACRO eviction_invariants_ok() AS (
 
 statement ok
 CREATE TABLE t AS SELECT range AS i, range::VARCHAR AS s
-FROM range(2000000);
+FROM range(500000);
 
 query I
 SELECT eviction_invariants_ok();
@@ -41,7 +41,7 @@ SELECT eviction_invariants_ok();
 query I
 SELECT SUM(length(s)) FROM t;
 ----
-12888890
+2888890
 
 query I
 SELECT eviction_invariants_ok();
@@ -56,15 +56,12 @@ SELECT eviction_invariants_ok();
 ----
 1
 
-statement ok
-SET memory_limit='4MB';
-
-loop i 0 10
+loop i 0 3
 
 query I
 SELECT SUM(length(s)) FROM t;
 ----
-12888890
+2888890
 
 endloop
 

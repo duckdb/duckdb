@@ -22,6 +22,7 @@ ExtractWithComma <- 'EXTRACT' '(' Identifier @ ',' => "EXTRACT takes FROM: EXTRA
 
 # fires: SELECT POSITION('a', b) FROM t
 # valid: SELECT POSITION('a' IN b) FROM t
+# overlaps: WITH position ('s', t) AS (SELECT 1, 2) SELECT * FROM position -- a CTE can be named position and use quoted column aliases
 PositionWithComma <- 'POSITION' '(' Expression @ ',' => "POSITION takes IN: POSITION(substring IN string); with commas, use strpos(string, substring)"
 
 # fires: SELECT SUBSTRING(b FROM 1 TO 2) FROM t

@@ -73,6 +73,7 @@
         "test/sql/types/geo/geometry_stats.test",
         "test/sql/types/geo/geometry_vertex_extract.test",
         "test/sql/types/geo/geometry_shred_more.test",
+        "test/sql/types/geo/geometry_shred_more_matrix.test_slow",
         "test/sql/types/geo/geometry_from_wkb_stats.test",
         "test/sql/types/geo/geography.test",
         "test/sql/types/geo/geography_blob_cast.test",
@@ -103,9 +104,11 @@
         "test/sql/aggregate/aggregate_state_export/test_corr_state_export.test",
         "test/sql/aggregate/aggregate_state_export/test_state_export_struct.test",
         "test/sql/aggregate/aggregate_state_export/arg_min_max_export_state.test",
+        "test/sql/aggregate/aggregate_state_export/arg_min_max_export_state_matrix.test_slow",
         "test/sql/aggregate/aggregate_state_export/first_last_export_state.test",
         "test/sql/aggregate/aggregate_state_export/list_export_state.test",
         "test/sql/aggregate/aggregate_state_export/approx_top_k_export_state.test",
+        "test/sql/aggregate/aggregate_state_export/approx_top_k_export_state_combine_memory.test_slow",
         "test/sql/aggregate/aggregate_state_export/approx_quantile_export_state.test",
         "test/sql/aggregate/aggregate_state_export/ordered_aggregate_export_state.test"
       ]

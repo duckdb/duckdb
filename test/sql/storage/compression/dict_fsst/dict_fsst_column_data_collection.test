@@ -14,7 +14,7 @@ SELECT i,
        'dictionary_value_' || (i % 100) AS d,
        CASE WHEN i % 11 = 0 THEN NULL ELSE 'n' || (i % 7) END AS n,
        CASE i % 3 WHEN 0 THEN 'AIR' WHEN 1 THEN 'MAIL' ELSE 'SHIP' END AS mode
-FROM range(300000) t(i)
+FROM range(16384) t(i)
 
 statement ok
 CHECKPOINT
@@ -25,7 +25,7 @@ WITH m AS MATERIALIZED (SELECT i, d, n, mode FROM t)
 SELECT count(*), count(DISTINCT d), min(d), max(d), count(n), count(DISTINCT n), count(DISTINCT mode)
 FROM m JOIN (SELECT max(i) AS mi FROM m) x ON m.i <= x.mi
 ----
-300000	100	dictionary_value_0	dictionary_value_99	272727	7	3
+16384	100	dictionary_value_0	dictionary_value_99	14894	7	3
 
 # the dictionary form survives a hop through a second collection
 query IIII
@@ -34,35 +34,35 @@ WITH m1 AS MATERIALIZED (SELECT i, d, n FROM t),
 SELECT count(*), count(DISTINCT d), count(n), count(DISTINCT n)
 FROM m2 JOIN (SELECT max(i) AS mi FROM m2) x ON m2.i <= x.mi
 ----
-300000	100	272727	7
+16384	100	14894	7
 
 # every row keeps its own value: spot check an exact row through the materialization
 query III
 WITH m AS MATERIALIZED (SELECT i, d, mode FROM t)
 SELECT i, d, mode FROM m JOIN (SELECT max(i) AS mi FROM m) x ON m.i <= x.mi
-WHERE i IN (0, 123457) ORDER BY i
+WHERE i IN (0, 3457) ORDER BY i
 ----
 0	dictionary_value_0	AIR
-123457	dictionary_value_57	MAIL
+3457	dictionary_value_57	MAIL
 
 # window functions materialize their input payloads
 query IIII
 SELECT count(ld), count(DISTINCT ld), min(ld), max(ld)
 FROM (SELECT lag(d) OVER (ORDER BY i) AS ld FROM t)
 ----
-299999	100	dictionary_value_0	dictionary_value_99
+16383	100	dictionary_value_0	dictionary_value_99
 
 query II
 SELECT count(ln), count(DISTINCT ln) FROM (SELECT lag(n) OVER (ORDER BY i) AS ln FROM t)
 ----
-272726	7
+14893	7
 
 # cross product rescanning a materialized dictionary-compressed side
 query III
 SELECT count(*), count(t.d), count(DISTINCT t.d)
-FROM range(3) l(x), (SELECT d FROM t LIMIT 50000) t
+FROM range(3) l(x), (SELECT d FROM t LIMIT 4097) t
 ----
-150000	150000	100
+12291	12291	100
 
 # dictionary columns mixed with flat chunks in the same collection
 query IIII
@@ -98,7 +98,7 @@ SELECT count(*), count(DISTINCT d), min(d), max(d) FROM r
 
 # updates return their rows through collection-based sinks
 query I
-UPDATE t SET d = d || '_u' WHERE i % 50000 = 0
+UPDATE t SET d = d || '_u' WHERE i % 3000 = 0
 ----
 6
 
@@ -113,7 +113,7 @@ statement ok
 CREATE TABLE t2 AS SELECT i,
 	CASE WHEN i % 3 = 0 THEN 'minor_' || (i % 97) ELSE 'majority_payload_value' END AS x,
 	CASE WHEN i % 11 = 0 THEN NULL WHEN i % 3 = 0 THEN 'minor_' || (i % 97) ELSE 'majority_payload_value' END AS xn
-FROM range(100000) t(i)
+FROM range(13200) t(i)
 
 statement ok
 CHECKPOINT
@@ -125,46 +125,46 @@ query II
 SELECT count(*), count(*) FILTER (WHERE m = 'majority_payload_value')
 FROM (SELECT mode(x) OVER (ROWS BETWEEN 100 PRECEDING AND CURRENT ROW) AS m FROM t2)
 ----
-100000	99998
+13200	13198
 
 query II
 SELECT count(*), count(*) FILTER (WHERE m = 'majority_payload_value')
 FROM (SELECT median(x) OVER (ROWS BETWEEN 100 PRECEDING AND CURRENT ROW) AS m FROM t2)
 ----
-100000	99999
+13200	13199
 
 # NULL dictionary entries exercise the cursor validity checks (wide frames keep the skip list)
 query II
 SELECT count(m), count(*) FILTER (WHERE m = 'majority_payload_value')
 FROM (SELECT median(xn) OVER (ROWS BETWEEN 100 PRECEDING AND CURRENT ROW) AS m FROM t2)
 ----
-99999	99999
+13199	13199
 
 query II
 SELECT count(m), count(*) FILTER (WHERE m = 'majority_payload_value')
 FROM (SELECT mode(xn) OVER (ROWS BETWEEN 100 PRECEDING AND CURRENT ROW) AS m FROM t2)
 ----
-99999	99999
+13199	13199
 
 # a narrow frame selects the quantile sort tree, the NULL entries run its nullable build
 query II
 SELECT count(m), count(*) FILTER (WHERE m = 'majority_payload_value')
 FROM (SELECT median(xn) OVER (ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS m FROM t2)
 ----
-99999	93939
+13199	12399
 
 # a FILTER clause runs the filtered sort tree build over the dictionary pages
 query III
 SELECT count(m), count(DISTINCT m), count(*) FILTER (WHERE m LIKE 'minor%')
 FROM (SELECT median(x) FILTER (WHERE i % 3 = 0) OVER (ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS m FROM t2)
 ----
-100000	97	100000
+13200	97	13200
 
 # a two-entry dictionary (one value plus NULL) stays within the compact limit at every vector size
 statement ok
 CREATE TABLE t3 AS SELECT i,
 	CASE WHEN i % 11 = 0 THEN NULL ELSE 'only_dictionary_payload_value' END AS xs
-FROM range(50000) t(i)
+FROM range(8192) t(i)
 
 statement ok
 CHECKPOINT
@@ -173,20 +173,20 @@ query II
 SELECT count(m), count(*) FILTER (WHERE m = 'only_dictionary_payload_value')
 FROM (SELECT mode(xs) OVER (ROWS BETWEEN 100 PRECEDING AND CURRENT ROW) AS m FROM t3)
 ----
-49999	49999
+8191	8191
 
 # the skip list (wide frame) and the sort tree (narrow frame) both page the two-entry dictionary
 query II
 SELECT count(m), count(*) FILTER (WHERE m = 'only_dictionary_payload_value')
 FROM (SELECT median(xs) OVER (ROWS BETWEEN 100 PRECEDING AND CURRENT ROW) AS m FROM t3)
 ----
-49999	49999
+8191	8191
 
 query II
 SELECT count(m), count(*) FILTER (WHERE m = 'only_dictionary_payload_value')
 FROM (SELECT median(xs) OVER (ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS m FROM t3)
 ----
-49999	49999
+8191	8191
 
 statement ok
 RESET threads

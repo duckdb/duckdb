@@ -2,16 +2,19 @@
 # description: Check correctness for fetch rows in batches.
 # group: [storage]
 
-# Force the planner to use the ART index path, and group fetch candicate rows with index.
+# Force the planner to use the ART index path for candidate rows.
 statement ok
 SET index_scan_percentage = 1.0;
 
 statement ok
 SET index_scan_max_count = 0;
 
-# Setup: 500k rows / default row_group_size=122880 -> ~5 row groups; row_id == k.
+# Five small row groups, with row_id == k.
 statement ok
-CREATE TABLE big (
+ATTACH '{TEST_DIR}/row_group_fetch_bulk.db' AS bulk (ROW_GROUP_SIZE 4096);
+
+statement ok
+CREATE TABLE bulk.big (
     k INTEGER PRIMARY KEY,
     v BIGINT,
     s VARCHAR,
@@ -19,18 +22,18 @@ CREATE TABLE big (
 );
 
 statement ok
-INSERT INTO big SELECT
+INSERT INTO bulk.big SELECT
     range::INTEGER,
     (range * 10)::BIGINT,
     'val_' || range::VARCHAR,
     CASE WHEN range % 7 = 0 THEN NULL ELSE range::INTEGER END
-FROM range(500000);
+FROM range(20480);
 
 # ====================================================================
 # Case 1: Co-located run. 10 keys all inside row group 0.
 # ====================================================================
 query II
-SELECT k, v FROM big WHERE k IN (10, 11, 12, 13, 14, 15, 16, 17, 18, 19) ORDER BY k;
+SELECT k, v FROM bulk.big WHERE k IN (10, 11, 12, 13, 14, 15, 16, 17, 18, 19) ORDER BY k;
 ----
 10	100
 11	110
@@ -44,34 +47,34 @@ SELECT k, v FROM big WHERE k IN (10, 11, 12, 13, 14, 15, 16, 17, 18, 19) ORDER B
 19	190
 
 # ====================================================================
-# Case 2: Cross row group, sorted. One key per row group (default row_group_size=122880).
+# Case 2: Cross row group, sorted. One key per row group.
 # ====================================================================
 query II
-SELECT k, v FROM big WHERE k IN (10, 150000, 280000, 410000) ORDER BY k;
+SELECT k, v FROM bulk.big WHERE k IN (10, 5000, 9000, 13000) ORDER BY k;
 ----
 10	100
-150000	1500000
-280000	2800000
-410000	4100000
+5000	50000
+9000	90000
+13000	130000
 
 # ====================================================================
 # Case 3: Interleaved keys. Alternates between two row groups so every row forms a length-1 run.
 # ====================================================================
 query II
-SELECT k, v FROM big WHERE k IN (10, 200000, 11, 200001, 12, 200002) ORDER BY k;
+SELECT k, v FROM bulk.big WHERE k IN (10, 6000, 11, 6001, 12, 6002) ORDER BY k;
 ----
 10	100
 11	110
 12	120
-200000	2000000
-200001	2000010
-200002	2000020
+6000	60000
+6001	60010
+6002	60020
 
 # ====================================================================
 # Case 4: Unsorted but co-located.
 # ====================================================================
 query II nosort
-SELECT k, v FROM big WHERE k IN (42, 7, 99, 13);
+SELECT k, v FROM bulk.big WHERE k IN (42, 7, 99, 13);
 ----
 7	70
 13	130
@@ -82,7 +85,7 @@ SELECT k, v FROM big WHERE k IN (42, 7, 99, 13);
 # Case 5: Multi-column fetch with mixed types (INT, BIGINT, VARCHAR, INT).
 # ====================================================================
 query IIII
-SELECT k, v, s, n FROM big WHERE k IN (3, 4, 5, 6, 7) ORDER BY k;
+SELECT k, v, s, n FROM bulk.big WHERE k IN (3, 4, 5, 6, 7) ORDER BY k;
 ----
 3	30	val_3	3
 4	40	val_4	4
@@ -94,7 +97,7 @@ SELECT k, v, s, n FROM big WHERE k IN (3, 4, 5, 6, 7) ORDER BY k;
 # Case 6: NULL values returned alongside non-NULL rows.
 # ====================================================================
 query II
-SELECT k, n FROM big WHERE k IN (0, 1, 7, 14, 21, 28) ORDER BY k;
+SELECT k, n FROM bulk.big WHERE k IN (0, 1, 7, 14, 21, 28) ORDER BY k;
 ----
 0	NULL
 1	1
@@ -111,10 +114,10 @@ statement ok
 BEGIN;
 
 statement ok
-DELETE FROM big WHERE k IN (501, 503, 505);
+DELETE FROM bulk.big WHERE k IN (501, 503, 505);
 
 query II
-SELECT k, v FROM big WHERE k IN (500, 501, 502, 503, 504, 505, 506) ORDER BY k;
+SELECT k, v FROM bulk.big WHERE k IN (500, 501, 502, 503, 504, 505, 506) ORDER BY k;
 ----
 500	5000
 502	5020
@@ -122,20 +125,20 @@ SELECT k, v FROM big WHERE k IN (500, 501, 502, 503, 504, 505, 506) ORDER BY k;
 506	5060
 
 statement ok
-DELETE FROM big WHERE k IN (200000, 200002);
+DELETE FROM bulk.big WHERE k IN (6000, 6002);
 
 query II
-SELECT k, v FROM big WHERE k IN (200000, 200001, 200002, 200003) ORDER BY k;
+SELECT k, v FROM bulk.big WHERE k IN (6000, 6001, 6002, 6003) ORDER BY k;
 ----
-200001	2000010
-200003	2000030
+6001	60010
+6003	60030
 
 statement ok
 ROLLBACK;
 
 # Post-rollback: all rows visible; sum(v) for k=500..506 = 10*(500+..+506) = 35210.
 query II
-SELECT count(*), sum(v) FROM big WHERE k IN (500, 501, 502, 503, 504, 505, 506);
+SELECT count(*), sum(v) FROM bulk.big WHERE k IN (500, 501, 502, 503, 504, 505, 506);
 ----
 7	35210
 
@@ -143,10 +146,13 @@ SELECT count(*), sum(v) FROM big WHERE k IN (500, 501, 502, 503, 504, 505, 506);
 # Case 8: Committed UPDATE inside a co-located run. UpdateSegment overlay must apply.
 # ====================================================================
 statement ok
-UPDATE big SET v = v + 1 WHERE k IN (12, 14, 16);
+SET debug_skip_checkpoint_on_commit = true;
+
+statement ok
+UPDATE bulk.big SET v = v + 1 WHERE k IN (12, 14, 16);
 
 query II
-SELECT k, v FROM big WHERE k IN (10, 11, 12, 13, 14, 15, 16, 17, 18, 19) ORDER BY k;
+SELECT k, v FROM bulk.big WHERE k IN (10, 11, 12, 13, 14, 15, 16, 17, 18, 19) ORDER BY k;
 ----
 10	100
 11	110
@@ -167,10 +173,10 @@ statement ok
 BEGIN;
 
 statement ok
-UPDATE big SET v = -1, s = 'updated', n = 999 WHERE k IN (101, 103, 105);
+UPDATE bulk.big SET v = -1, s = 'updated', n = 999 WHERE k IN (101, 103, 105);
 
 query IIII
-SELECT k, v, s, n FROM big WHERE k IN (100, 101, 102, 103, 104, 105, 106) ORDER BY k;
+SELECT k, v, s, n FROM bulk.big WHERE k IN (100, 101, 102, 103, 104, 105, 106) ORDER BY k;
 ----
 100	1000	val_100	100
 101	-1	updated	999
@@ -184,50 +190,50 @@ statement ok
 ROLLBACK;
 
 query IIII
-SELECT k, v, s, n FROM big WHERE k IN (101, 103, 105) ORDER BY k;
+SELECT k, v, s, n FROM bulk.big WHERE k IN (101, 103, 105) ORDER BY k;
 ----
 101	1010	val_101	101
 103	1030	val_103	103
 105	1050	val_105	NULL
 
 # ====================================================================
-# Case 10: UPDATE crossing a row-group boundary (122879 in RG0; 122880-122881 in RG1).
+# Case 10: UPDATE crossing a row-group boundary (4095 in RG0; 4096-4097 in RG1).
 # Each row group has its own UpdateSegment.
 # ====================================================================
 statement ok
-UPDATE big SET s = 'boundary', n = -7 WHERE k IN (122879, 122880, 122881);
+UPDATE bulk.big SET s = 'boundary', n = -7 WHERE k IN (4095, 4096, 4097);
 
 query IIII
-SELECT k, v, s, n FROM big WHERE k IN (122878, 122879, 122880, 122881, 122882) ORDER BY k;
+SELECT k, v, s, n FROM bulk.big WHERE k IN (4094, 4095, 4096, 4097, 4098) ORDER BY k;
 ----
-122878	1228780	val_122878	NULL
-122879	1228790	boundary	-7
-122880	1228800	boundary	-7
-122881	1228810	boundary	-7
-122882	1228820	val_122882	122882
+4094	40940	val_4094	4094
+4095	40950	boundary	-7
+4096	40960	boundary	-7
+4097	40970	boundary	-7
+4098	40980	val_4098	4098
 
 # ====================================================================
 # Case 11: Bulk indexed DELETE crossing a row group boundary, FORCE_FETCH path.
 # ====================================================================
 statement ok
-CREATE TABLE del (k INTEGER PRIMARY KEY, v BIGINT);
+CREATE TABLE bulk.del (k INTEGER PRIMARY KEY, v BIGINT);
 
 statement ok
-INSERT INTO del SELECT range::INTEGER, (range * 10)::BIGINT FROM range(300000);
+INSERT INTO bulk.del SELECT range::INTEGER, (range * 10)::BIGINT FROM range(12288);
 
 statement ok
-DELETE FROM del WHERE k BETWEEN 100 AND 200099;
+DELETE FROM bulk.del WHERE k BETWEEN 100 AND 8291;
 
 query I
-SELECT count(*) FROM del;
+SELECT count(*) FROM bulk.del;
 ----
-100000
+4096
 
 # Spot-check survivors immediately on either side of the deleted range.
 query II
-SELECT k, v FROM del WHERE k IN (50, 99, 100, 200099, 200100, 200101) ORDER BY k;
+SELECT k, v FROM bulk.del WHERE k IN (50, 99, 100, 8291, 8292, 8293) ORDER BY k;
 ----
 50	500
 99	990
-200100	2001000
-200101	2001010
+8292	82920
+8293	82930

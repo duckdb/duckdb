@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/filter/table_filter_function_helpers.hpp"
@@ -40,6 +41,8 @@
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
+
+#include <algorithm>
 
 namespace duckdb {
 
@@ -93,7 +96,7 @@ public:
 		initialized = true;
 	}
 
-	void Initialize(ClientContext &context, U min_p, U span_p, idx_t max_bits) {
+	void Initialize(U min_p, U span_p, idx_t max_bits, idx_t number_of_rows) {
 		min = min_p;
 		span = span_p;
 		shift = 0;
@@ -105,6 +108,13 @@ public:
 		// The join uses this bound to decide whether a bitmap hit proves membership.
 		D_ASSERT((shift == 0) == (span < max_bits));
 		word_count = (UnsafeNumericCast<idx_t>(span >> shift) >> WORD_SHIFT) + 1;
+		// Only index sparse bitmaps when the summary fits without reducing precision.
+		const auto block_count = (word_count + BLOCK_WORDS - 1) / BLOCK_WORDS;
+		const auto summary_words = (block_count + WORD_MASK) >> WORD_SHIFT;
+		const auto fits = word_count + summary_words <= (max_bits >> WORD_SHIFT);
+		const auto sparse = number_of_rows < 4 * block_count;
+		// A range needs at least three blocks to span a complete interior block.
+		summary_word_count = block_count >= 3 && sparse && fits ? summary_words : 0;
 
 		buf_.Reset();
 		owned_bitmap = nullptr;
@@ -118,7 +128,7 @@ public:
 	unique_ptr<PrefixRangeBitmapBuildState> InitializeBuildState(ClientContext &context) const {
 		D_ASSERT(word_count > 0);
 		uint64_t *state_bitmap;
-		auto state_data = AllocateBitmap(context, word_count, state_bitmap);
+		auto state_data = AllocateBitmap(context, word_count + summary_word_count, state_bitmap);
 		return make_uniq<PrefixRangeBitmapBuildState>(std::move(state_data), state_bitmap);
 	}
 
@@ -137,11 +147,18 @@ public:
 
 	template <typename T, typename CONVERTER, bool PARALLEL>
 	void InsertKeys(Vector &keys, uint64_t *state_bitmap) const {
-		for (const auto &entry : keys.template ValidValues<T>()) {
+		const auto summary = summary_word_count ? state_bitmap + word_count : nullptr;
+		for (auto entry : keys.template Values<T>()) {
+			if (!entry.IsValid()) {
+				continue;
+			}
 			const U y = CONVERTER::Convert(entry.GetValue()) - min;
 			// All keys are in-range by construction, so the range check can be omitted here.
-			const U idx = y >> shift;
-			SetBit<PARALLEL>(state_bitmap, UnsafeNumericCast<idx_t>(idx));
+			const auto bit_idx = UnsafeNumericCast<idx_t>(y >> shift);
+			SetBit<PARALLEL>(state_bitmap, bit_idx);
+			if (summary) {
+				SetBit<PARALLEL>(summary, (bit_idx >> WORD_SHIFT) / BLOCK_WORDS);
+			}
 		}
 	}
 
@@ -161,12 +178,15 @@ public:
 				const auto mask = i + 1 == word_count ? last_mask : ~uint64_t(0);
 				dense &= owned_bitmap[i] == mask;
 			}
+			for (idx_t i = word_count; i < word_count + summary_word_count; i++) {
+				owned_bitmap[i] |= state.bitmap[i];
+			}
 		}
 		initialized = true;
 	}
 
 	idx_t GetBuildStateSize() const {
-		return BitmapAllocationSize(word_count);
+		return BitmapAllocationSize(word_count + summary_word_count);
 	}
 
 	template <typename T, typename CONVERTER>
@@ -368,43 +388,12 @@ public:
 
 	FilterPropagateResult LookupRange(U lower_bound, U upper_bound) const {
 		const U lb_y = lower_bound - min;
-		const U lb_bit_idx = lb_y >> shift;
-		const auto lb_word_idx = lb_bit_idx >> WORD_SHIFT;
-
 		const U ub_y = upper_bound - min;
-		const U ub_bit_idx = ub_y >> shift;
-		const auto ub_word_idx = ub_bit_idx >> WORD_SHIFT;
-
-		const idx_t lb_bit_off = UnsafeNumericCast<idx_t>(lb_bit_idx & UnsafeNumericCast<U>(WORD_MASK));
-		const idx_t ub_bit_off = UnsafeNumericCast<idx_t>(ub_bit_idx & UnsafeNumericCast<U>(WORD_MASK));
-
-		// TODO: Count the amount of 1's in the range, compare to a threshold, and make a decision if we want to use the
-		// per-row filter for this row group.
-		if (lb_word_idx == ub_word_idx) {
-			const auto range_mask = ((~0ULL << lb_bit_off) & (~0ULL >> (WORD_MASK - ub_bit_off)));
-			if (bitmap[lb_word_idx] & range_mask) {
-				return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-			}
-			return FilterPropagateResult::FILTER_ALWAYS_FALSE;
-		}
-
-		const auto lb_word_mask = (~0ULL << lb_bit_off);
-		if (bitmap[lb_word_idx] & lb_word_mask) {
-			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-		}
-
-		for (idx_t i = UnsafeNumericCast<idx_t>(lb_word_idx) + 1; i < UnsafeNumericCast<idx_t>(ub_word_idx); i++) {
-			if (bitmap[i]) {
-				return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-			}
-		}
-
-		const auto ub_word_mask = ~0ULL >> (WORD_MASK - ub_bit_off);
-		if (bitmap[ub_word_idx] & ub_word_mask) {
-			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-		}
-
-		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
+		const auto lb_bit_idx = UnsafeNumericCast<idx_t>(lb_y >> shift);
+		const auto ub_bit_idx = UnsafeNumericCast<idx_t>(ub_y >> shift);
+		// TODO: Use the number of set bits in the range to decide whether to filter individual rows.
+		return AnyKeyInRange(lb_bit_idx, ub_bit_idx) ? FilterPropagateResult::NO_PRUNING_POSSIBLE
+		                                             : FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	}
 
 	bool IsInitialized() const {
@@ -424,6 +413,46 @@ public:
 	}
 
 private:
+	//! Whether any bit in the inclusive range is set.
+	static bool AnyBitSet(unsafe_array_ptr<const uint64_t> words, idx_t lb_bit_idx, idx_t ub_bit_idx) {
+		D_ASSERT(lb_bit_idx <= ub_bit_idx);
+		const auto lb_word = lb_bit_idx >> WORD_SHIFT;
+		const auto ub_word = ub_bit_idx >> WORD_SHIFT;
+		const auto lb_mask = ~0ULL << (lb_bit_idx & WORD_MASK);
+		const auto ub_mask = ~0ULL >> (WORD_MASK - (ub_bit_idx & WORD_MASK));
+		if (lb_word == ub_word) {
+			return (words[lb_word] & lb_mask & ub_mask) != 0;
+		}
+		// Check both endpoints before scanning a potentially large gap.
+		return (words[lb_word] & lb_mask) || (words[ub_word] & ub_mask) ||
+		       std::any_of(words.data() + lb_word + 1, words.data() + ub_word, [](uint64_t word) { return word != 0; });
+	}
+
+	bool AnyKeyInRange(idx_t first_bit, idx_t last_bit) const {
+		const unsafe_array_ptr<const uint64_t> words(bitmap, word_count);
+		if (!summary_word_count) {
+			return AnyBitSet(words, first_bit, last_bit);
+		}
+		const unsafe_array_ptr<const uint64_t> summary(bitmap + word_count, summary_word_count);
+		const auto first_block = first_bit / BLOCK_BITS;
+		const auto last_block = last_bit / BLOCK_BITS;
+		const auto first_block_set = AnyBitSet(summary, first_block, first_block);
+		if (first_block == last_block) {
+			return first_block_set && AnyBitSet(words, first_bit, last_bit);
+		}
+		// Check the upper word before walking the first block.
+		const auto last_word_start = last_bit & ~WORD_MASK;
+		if (AnyBitSet(words, last_word_start, last_bit)) {
+			return true;
+		}
+		// Only a fully covered block can prove a hit from its summary bit alone.
+		const auto last_block_start = last_block * BLOCK_BITS;
+		return (first_block_set && AnyBitSet(words, first_bit, (first_block + 1) * BLOCK_BITS - 1)) ||
+		       (last_word_start > last_block_start && AnyBitSet(summary, last_block, last_block) &&
+		        AnyBitSet(words, last_block_start, last_word_start - 1)) ||
+		       (first_block + 1 < last_block && AnyBitSet(summary, first_block + 1, last_block - 1));
+	}
+
 	uint64_t LastWordMask() const {
 		return ~uint64_t(0) >> (WORD_MASK - UnsafeNumericCast<idx_t>((span >> shift) & WORD_MASK));
 	}
@@ -438,6 +467,8 @@ private:
 	static constexpr idx_t DENSE_BATCH_SIZE = 64;
 	static constexpr idx_t WORD_SHIFT = 6;
 	static constexpr idx_t WORD_MASK = 63;
+	static constexpr idx_t BLOCK_WORDS = 64;
+	static constexpr idx_t BLOCK_BITS = BLOCK_WORDS << WORD_SHIFT;
 
 	bool initialized = false;
 	//! All buckets within span are set, excluding padding bits in the final word.
@@ -446,6 +477,8 @@ private:
 	U span;
 	idx_t shift;
 	idx_t word_count;
+	//! One bit per block of 64 words, stored after the primary bitmap in each build lane.
+	idx_t summary_word_count = 0;
 	HugeAllocation buf_;
 	uint64_t *owned_bitmap = nullptr;
 	const uint64_t *bitmap = nullptr;
@@ -507,7 +540,7 @@ public:
 		D_ASSERT(number_of_rows > 0);
 		const auto min = NumericConverter<T>::Convert(min_val.GetValueUnsafe<T>());
 		const auto max = NumericConverter<T>::Convert(max_val.GetValueUnsafe<T>());
-		bitmap.Initialize(context, min, max - min, max_bits);
+		bitmap.Initialize(min, max - min, max_bits, number_of_rows);
 	}
 
 	unique_ptr<BuildState> InitializeBuildState(ClientContext &context) const override {
@@ -587,7 +620,7 @@ public:
 		const auto min = StringPrefixConverter::Convert(min_val.GetValueUnsafe<string_t>());
 		const auto max = StringPrefixConverter::Convert(max_val.GetValueUnsafe<string_t>());
 		D_ASSERT(min <= max);
-		bitmap.Initialize(context, min, max - min, max_bits);
+		bitmap.Initialize(min, max - min, max_bits, number_of_rows);
 	}
 
 	unique_ptr<BuildState> InitializeBuildState(ClientContext &context) const override {

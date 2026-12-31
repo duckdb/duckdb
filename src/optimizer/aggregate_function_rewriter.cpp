@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/aggregate_function_rewriter.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/types/decimal.hpp"
 
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"

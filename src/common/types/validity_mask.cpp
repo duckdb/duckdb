@@ -1,4 +1,5 @@
 #include "duckdb/common/types/validity_mask.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/autovec.hpp"
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/exception.hpp"
