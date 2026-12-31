@@ -26,8 +26,8 @@ class SortedRunMerger {
 	friend class SortedRunMergerGlobalState;
 
 public:
-	SortedRunMerger(const Sort &sort, vector<unique_ptr<SortedRun>> &&sorted_runs, idx_t partition_size, bool external,
-	                bool is_index_sort);
+	SortedRunMerger(ClientContext &context, const Sort &sort, vector<unique_ptr<SortedRun>> &&sorted_runs,
+	                idx_t partition_size, bool external, bool is_index_sort);
 	~SortedRunMerger();
 
 public:
@@ -55,9 +55,9 @@ public:
 
 private:
 	template <SortKeyType SORT_KEY_TYPE>
-	optional_idx TemplatedFindSkewedPartitionSplit() const;
+	optional_idx TemplatedFindSkewedPartitionSplit(ClientContext &context) const;
 	//! Optional output row rank at which to split a partition with disproportionately large payloads.
-	optional_idx FindSkewedPartitionSplit() const;
+	optional_idx FindSkewedPartitionSplit(ClientContext &context) const;
 
 	TaskScheduler &scheduler;
 

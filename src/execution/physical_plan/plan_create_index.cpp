@@ -117,7 +117,8 @@ static PhysicalOperator &AddProjection(PhysicalPlanGenerator &plan, LogicalCreat
 	return select;
 }
 
-static PhysicalOperator &AddSort(PhysicalPlanGenerator &plan, LogicalCreateIndex &op, PhysicalOperator &prev) {
+static PhysicalOperator &AddSort(PhysicalPlanGenerator &plan, ClientContext &context, LogicalCreateIndex &op,
+                                 PhysicalOperator &prev) {
 	auto cardinality = op.estimated_cardinality;
 
 	vector<BoundOrderByNode> orders;
@@ -130,11 +131,8 @@ static PhysicalOperator &AddSort(PhysicalPlanGenerator &plan, LogicalCreateIndex
 	// add row id column to projections
 	projections.emplace_back(prev.types.size() - 1);
 
-	auto &sortby = plan.Make<PhysicalOrder>(prev.types, std::move(orders), std::move(projections), cardinality, true);
-
-	sortby.children.push_back(prev);
-
-	return sortby;
+	return plan.Make<PhysicalOrder>(context, prev.types, prev, std::move(orders), std::move(projections), cardinality,
+	                                true);
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateIndex &op) {
@@ -232,7 +230,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateIndex &op) {
 		plan = &AddFilter(*this, op, *plan);
 	}
 	if (need_sort) {
-		plan = &AddSort(*this, op, *plan);
+		plan = &AddSort(*this, context, op, *plan);
 	}
 	plan = &AddCreateIndex(*this, op, *plan, build_type, std::move(bind_data));
 
