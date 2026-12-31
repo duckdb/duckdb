@@ -1,0 +1,251 @@
+# name: test/optimizer/projection_pullup_right_semi_anti.test
+# description: Issue #30923: Do not pull projections from the LHS of RIGHT_SEMI / RIGHT_ANTI joins
+# group: [optimizer]
+
+statement ok
+CREATE TABLE a(p INT);
+
+statement ok
+CREATE TABLE b(q INT);
+
+statement ok
+CREATE TABLE c(k INT, y INT);
+
+# Empty tables with unused_columns disabled (minimal reproducer from #30923)
+statement ok
+SET disabled_optimizers = 'unused_columns';
+
+query I
+SELECT c.k
+FROM (SELECT 1 AS one, p FROM a) a
+JOIN BY (TYPE RIGHT_SEMI) c ON (a.p = c.y);
+----
+
+query I
+SELECT c.k
+FROM (SELECT 1 AS one, p FROM a) a
+JOIN BY (TYPE RIGHT_ANTI) c ON (a.p = c.y);
+----
+
+statement ok
+RESET disabled_optimizers;
+
+# Populate tables for result verification
+statement ok
+INSERT INTO a VALUES (0), (1), (NULL);
+
+statement ok
+INSERT INTO b VALUES (0), (2);
+
+statement ok
+INSERT INTO c VALUES (10, 0), (20, 1), (30, 2), (40, NULL);
+
+# Plain EXISTS with EXPLAIN_SQL verifier when unused_columns is disabled (#30923)
+statement ok
+SET debug_verify_statement = 'EXPLAIN_SQL';
+
+statement ok
+SET disabled_optimizers = 'unused_columns';
+
+query I
+SELECT k FROM c WHERE EXISTS (SELECT 1 FROM a WHERE a.p = c.y) ORDER BY k;
+----
+10
+20
+
+statement ok
+RESET debug_verify_statement;
+
+statement ok
+RESET disabled_optimizers;
+
+# Verify bindings and results across optimizer combinations (including debug_verify_column_bindings)
+foreach do '' 'unused_columns' 'unused_columns,projection_pullup'
+
+statement ok
+SET disabled_optimizers = {do};
+
+statement ok
+SET debug_verify_column_bindings = true;
+
+# Constant expression before join key on LHS of RIGHT_SEMI
+query I
+SELECT c.k
+FROM (SELECT 1 AS one, p FROM a) sub
+JOIN BY (TYPE RIGHT_SEMI) c ON (sub.p = c.y)
+ORDER BY c.k;
+----
+10
+20
+
+# Constant expression before join key on LHS of RIGHT_ANTI
+query I
+SELECT c.k
+FROM (SELECT 1 AS one, p FROM a) sub
+JOIN BY (TYPE RIGHT_ANTI) c ON (sub.p = c.y)
+ORDER BY c.k;
+----
+30
+40
+
+# Computed expression before join key on LHS of RIGHT_SEMI and RIGHT_ANTI
+query I
+SELECT c.k
+FROM (SELECT p + 100 AS computed, p FROM a) sub
+JOIN BY (TYPE RIGHT_SEMI) c ON (sub.p = c.y)
+ORDER BY c.k;
+----
+10
+20
+
+query I
+SELECT c.k
+FROM (SELECT p + 100 AS computed, p FROM a) sub
+JOIN BY (TYPE RIGHT_ANTI) c ON (sub.p = c.y)
+ORDER BY c.k;
+----
+30
+40
+
+# Nested join with non-colref projection inside LHS of RIGHT_SEMI / RIGHT_ANTI
+query I
+SELECT c.k
+FROM (
+	SELECT sub_a.one, sub_a.p
+	FROM (SELECT 1 AS one, p FROM a) sub_a
+	JOIN b ON (sub_a.p = b.q)
+) lhs
+JOIN BY (TYPE RIGHT_SEMI) c ON (lhs.p = c.y)
+ORDER BY c.k;
+----
+10
+
+query I
+SELECT c.k
+FROM (
+	SELECT sub_a.one, sub_a.p
+	FROM (SELECT 1 AS one, p FROM a) sub_a
+	JOIN b ON (sub_a.p = b.q)
+) lhs
+JOIN BY (TYPE RIGHT_ANTI) c ON (lhs.p = c.y)
+ORDER BY c.k;
+----
+20
+30
+40
+
+# Non-colref projection on RHS of RIGHT_SEMI / RIGHT_ANTI (RHS columns are projected by the join)
+query II
+SELECT sub_c.tag, sub_c.k2
+FROM (SELECT 1 AS one, p FROM a) sub_a
+JOIN BY (TYPE RIGHT_SEMI) (SELECT 'rhs' AS tag, k + 1 AS k2, y FROM c) sub_c ON (sub_a.p = sub_c.y)
+ORDER BY sub_c.k2;
+----
+rhs	11
+rhs	21
+
+query II
+SELECT sub_c.tag, sub_c.k2
+FROM (SELECT 1 AS one, p FROM a) sub_a
+JOIN BY (TYPE RIGHT_ANTI) (SELECT 'rhs' AS tag, k + 1 AS k2, y FROM c) sub_c ON (sub_a.p = sub_c.y)
+ORDER BY sub_c.k2;
+----
+rhs	31
+rhs	41
+
+# RIGHT_SEMI / RIGHT_ANTI nested inside an outer join and filter
+query II
+SELECT b.q, r.k
+FROM b
+JOIN (
+	SELECT c.k, c.y
+	FROM (SELECT 1 AS one, p FROM a) sub
+	JOIN BY (TYPE RIGHT_SEMI) c ON (sub.p = c.y)
+) r ON (b.q = r.y)
+WHERE r.k > 0
+ORDER BY r.k;
+----
+0	10
+
+query II
+SELECT b.q, r.k
+FROM b
+LEFT JOIN (
+	SELECT c.k, c.y
+	FROM (SELECT 1 AS one, p FROM a) sub
+	JOIN BY (TYPE RIGHT_ANTI) c ON (sub.p = c.y)
+) r ON (b.q = r.y)
+ORDER BY b.q;
+----
+0	NULL
+2	30
+
+# Filter over colref projection on LHS of RIGHT_SEMI
+query I
+SELECT c.k
+FROM (
+	SELECT p2
+	FROM (SELECT p AS p2 FROM a) inner_sub
+	WHERE p2 >= 1
+) lhs
+JOIN BY (TYPE RIGHT_SEMI) c ON (lhs.p2 = c.y)
+ORDER BY c.k;
+----
+20
+
+# LEFT JOIN over RIGHT_SEMI with COALESCE on RHS must preserve NULL for unmatched outer rows
+query II
+SELECT b.q, r.c_val
+FROM b
+LEFT JOIN (
+	SELECT sub_c.k, sub_c.c_val, sub_c.y
+	FROM (SELECT 1 AS one, p FROM a) sub_a
+	JOIN BY (TYPE RIGHT_SEMI) (SELECT k, COALESCE(k, 0) AS c_val, y FROM c) sub_c ON (sub_a.p = sub_c.y)
+) r ON (b.q = r.y)
+ORDER BY b.q;
+----
+0	10
+2	NULL
+
+# RIGHT_SEMI with equality plus arbitrary non-comparison predicate
+query I
+SELECT sub_c.k
+FROM (SELECT 1 AS one, p FROM a) sub_a
+JOIN BY (TYPE RIGHT_SEMI) (SELECT 9 AS tag, k, y FROM c) sub_c
+ON (sub_a.p = sub_c.y AND (sub_a.p + sub_c.k > 15 OR sub_c.k = 10))
+ORDER BY sub_c.k;
+----
+10
+20
+
+# SEMI nested inside LHS of RIGHT_SEMI
+query I
+SELECT c.k
+FROM (
+	SELECT sub_a.one, sub_a.p
+	FROM (SELECT 1 AS one, p FROM a) sub_a
+	SEMI JOIN (SELECT 2 AS two, q FROM b) sub_b ON (sub_a.p = sub_b.q)
+) lhs
+JOIN BY (TYPE RIGHT_SEMI) c ON (lhs.p = c.y)
+ORDER BY c.k;
+----
+10
+
+# Non-equi (ANY) LEFT JOIN with non-colref projection on nullable side
+query II
+SELECT b.q, sub_c.c_val
+FROM b
+LEFT JOIN (SELECT k, COALESCE(k, 0) AS c_val, y FROM c) sub_c
+ON (b.q = sub_c.y AND (b.q + sub_c.k = 10 OR b.q = -1))
+ORDER BY b.q;
+----
+0	10
+2	NULL
+
+endloop
+
+statement ok
+RESET debug_verify_column_bindings;
+
+statement ok
+RESET disabled_optimizers;
