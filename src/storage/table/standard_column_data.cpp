@@ -78,27 +78,29 @@ idx_t StandardColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_
 void StandardColumnData::Filter(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
                                 SelectionVector &sel, idx_t &count, const TableFilter &filter,
                                 TableFilterState &filter_state) {
-	// check if we can do a specialized select
+	// check if we can do a specialized filter
 	// the compression functions need to support this
-	auto compression = GetCompressionFunction();
-	bool has_filter = compression && compression->filter;
-	bool filter_includes_validity = compression && compression->validity == CompressionValidity::NO_VALIDITY_REQUIRED;
-	auto validity_compression = validity->GetCompressionFunction();
-	bool validity_has_filter = filter_includes_validity || (validity_compression && validity_compression->filter);
 	auto target_count = GetVectorCount(vector_index);
-	auto scan_type = GetVectorScanType(state, target_count, result);
-	bool scan_entire_vector = scan_type == ScanVectorType::SCAN_ENTIRE_VECTOR;
+	// GetVectorScanType only validates single-segment and no-update bounds for FLAT_VECTOR.
+	if (result.GetVectorType() != VectorType::FLAT_VECTOR ||
+	    GetVectorScanType(state, target_count, result) != ScanVectorType::SCAN_ENTIRE_VECTOR) {
+		ColumnData::Filter(transaction, vector_index, state, result, sel, count, filter, filter_state);
+		return;
+	}
+	auto &compression = state.current->GetNode().GetCompressionFunction();
+	bool has_filter = compression.filter != nullptr;
+	bool filter_includes_validity = compression.validity == CompressionValidity::NO_VALIDITY_REQUIRED;
 	bool verify_fetch_row = state.scan_options && state.scan_options->force_fetch_row;
-	bool use_specialized_filter =
-	    has_filter && validity_has_filter && scan_entire_vector && !verify_fetch_row && filter_state.can_cache;
+	bool use_specialized_filter = has_filter && !verify_fetch_row && filter_state.can_cache &&
+	                              (filter_includes_validity ||
+	                               state.child_states[0].current->GetNode().GetCompressionFunction().filter != nullptr);
 	if (use_specialized_filter && !filter_includes_validity) {
 		lock_guard<mutex> guard(stats_lock);
 		use_specialized_filter = !state.current->GetNode().GetStats().CanHaveNull();
 	}
 	if (!use_specialized_filter) {
 		// Avoid constructing dictionary selections when few rows remain or only validity is tested.
-		if (compression && compression->type == CompressionType::COMPRESSION_RLE && !verify_fetch_row &&
-		    result.GetVectorType() == VectorType::FLAT_VECTOR &&
+		if (compression.type == CompressionType::COMPRESSION_RLE && !verify_fetch_row &&
 		    (count <= target_count / 2 || IsDirectNullCheckFilter(filter))) {
 			const auto scan_count = ScanVector(transaction, vector_index, state, result, target_count,
 			                                   ScanVectorType::SCAN_FLAT_VECTOR, state.update_scan_type);
@@ -114,31 +116,66 @@ void StandardColumnData::Filter(TransactionData transaction, idx_t vector_index,
 	}
 	FilterVector(state, result, target_count, sel, count, filter, filter_state);
 	if (!filter_includes_validity) {
-		validity->ScanVector(state.child_states[0], result, target_count, scan_type);
+		validity->ScanVector(state.child_states[0], result, target_count, ScanVectorType::SCAN_ENTIRE_VECTOR);
 	} else {
 		validity->Skip(state.child_states[0], target_count);
 	}
+}
+
+static bool CanSelectRange(const ColumnSegmentTree &segments, const ColumnScanState &state, idx_t target_count,
+                           bool skip_uncompressed = false) {
+	const idx_t end = state.offset_in_column + target_count;
+	auto segment = state.current;
+	idx_t offset = state.offset_in_column;
+	bool all_uncompressed = skip_uncompressed;
+	while (offset < end) {
+		if (!segment) {
+			return false;
+		}
+		auto &node = segment->GetNode();
+		const idx_t seg_end = segment->GetRowStart() + node.count;
+		if (offset < seg_end) {
+			auto &compression = node.GetCompressionFunction();
+			if (!compression.select) {
+				return false;
+			}
+			if (compression.type != CompressionType::COMPRESSION_UNCOMPRESSED) {
+				all_uncompressed = false;
+			}
+			if (seg_end >= end) {
+				return !all_uncompressed;
+			}
+			offset = seg_end;
+		}
+		segment = segments.GetNextSegment(*segment);
+	}
+	return !all_uncompressed;
 }
 
 void StandardColumnData::Select(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
                                 SelectionVector &sel, idx_t sel_count) {
 	// check if we can do a specialized select
 	// the compression functions need to support this
-	auto compression = GetCompressionFunction();
-	bool has_select = compression && compression->select;
-	auto validity_compression = validity->GetCompressionFunction();
-	bool validity_has_select = validity_compression && validity_compression->select;
-	auto target_count = GetVectorCount(vector_index);
-	auto scan_type = GetVectorScanType(state, target_count, result);
-	if (!has_select || !validity_has_select || HasUpdates() || validity->HasUpdates()) {
-		// the updates need to be merged into the entire vector, so we cannot select
+	// GetVectorScanType only validates single-segment and no-update bounds for FLAT_VECTOR.
+	if (result.GetVectorType() != VectorType::FLAT_VECTOR) {
 		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 		return;
 	}
+	auto target_count = GetVectorCount(vector_index);
 	// a scan references uncompressed data without copying it: slicing beats gathering unless few rows are selected
 	static constexpr idx_t UNCOMPRESSED_SELECT_DENSITY = 5;
-	if (compression->type == CompressionType::COMPRESSION_UNCOMPRESSED &&
-	    sel_count * UNCOMPRESSED_SELECT_DENSITY > target_count) {
+	const bool dense_select = sel_count * UNCOMPRESSED_SELECT_DENSITY > target_count;
+	auto scan_type = GetVectorScanType(state, target_count, result);
+	if (scan_type == ScanVectorType::SCAN_ENTIRE_VECTOR) {
+		auto &compression = state.current->GetNode().GetCompressionFunction();
+		auto &validity_compression = state.child_states[0].current->GetNode().GetCompressionFunction();
+		if (!compression.select || !validity_compression.select ||
+		    (dense_select && compression.type == CompressionType::COMPRESSION_UNCOMPRESSED)) {
+			ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
+			return;
+		}
+	} else if (HasUpdates() || validity->HasUpdates() || !CanSelectRange(data, state, target_count, dense_select) ||
+	           !CanSelectRange(validity->GetSegmentTree(), state.child_states[0], target_count)) {
 		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 		return;
 	}
