@@ -454,8 +454,9 @@ void CommitState::RevertCommit(UndoFlags type, data_ptr_t data) {
 	}
 	case UndoFlags::INSERT_TUPLE: {
 		auto info = reinterpret_cast<AppendInfo *>(data);
-		// revert this append
+		// revert this append and clear count so the subsequent Rollback() pass does not revert it a second time
 		info->table->GetStorage().RevertAppend(info->start_row, info->count);
+		info->count = 0;
 		break;
 	}
 	case UndoFlags::DELETE_TUPLE: {

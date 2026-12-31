@@ -26,6 +26,9 @@ struct CreateInfo;
 struct CreateViewInfo;
 class BlockManager;
 class Catalog;
+class ColumnSegment;
+template <class T>
+struct SegmentNode;
 class CheckpointWriter;
 class DataTable;
 class DatabaseInstance;
@@ -127,6 +130,13 @@ public:
 	virtual shared_ptr<TableIOManager> GetTableIOManager(BoundCreateTableInfo *info) = 0;
 	virtual BlockManager &GetBlockManager() = 0;
 	virtual void Destroy();
+
+	//! Retains column segments detached by RevertAppend until all older transactions have finished.
+	//! Zero-allocation so rollback under OOM cannot fail.
+	void DeferFreeRevertedSegments(unique_ptr<SegmentNode<ColumnSegment>> head, SegmentNode<ColumnSegment> *tail,
+	                               transaction_t stamp) noexcept;
+	//! Frees reverted column segments whose stamp is strictly below lowest_active_start.
+	void ReleaseRevertedSegments(transaction_t lowest_active_start) noexcept;
 
 	void SetStorageVersion(const StorageVersion &version) {
 		storage_version = version;
@@ -252,6 +262,11 @@ protected:
 	StorageOptions storage_options;
 	//! Header prefetched during file-type detection, consumed by LoadDatabase. Empty unless a DuckDB file via ATTACH.
 	PrefetchedFileData prefetched_file;
+	//! Column segments detached by RevertAppend, kept alive until no transaction older than their stamp remains active
+	mutex reverted_segments_lock;
+	atomic<transaction_t> lowest_reverted_segment_stamp {MAX_TRANSACTION_ID};
+	unique_ptr<SegmentNode<ColumnSegment>> reverted_segments_head;
+	SegmentNode<ColumnSegment> *reverted_segments_tail = nullptr;
 
 public:
 	template <class TARGET>
@@ -271,6 +286,7 @@ class SingleFileStorageManager : public StorageManager {
 public:
 	SingleFileStorageManager() = delete;
 	SingleFileStorageManager(AttachedDatabase &db, string path, AttachOptions &options);
+	~SingleFileStorageManager() override;
 
 	//! The BlockManager to read from and write to blocks, both for the metadata and the data itself.
 	unique_ptr<BlockManager> block_manager;

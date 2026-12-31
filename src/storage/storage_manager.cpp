@@ -202,7 +202,86 @@ StorageManager::StorageManager(AttachedDatabase &db, string path_p, AttachOption
 	storage_options.Initialize(services, options.options);
 }
 
+static void DestroyRetiredChain(unique_ptr<SegmentNode<ColumnSegment>> head) noexcept {
+	while (head) {
+		auto next = head->TakeRetiredNext();
+		head.reset();
+		head = std::move(next);
+	}
+}
+
 StorageManager::~StorageManager() {
+	ReleaseRevertedSegments(MAX_TRANSACTION_ID);
+}
+
+void StorageManager::DeferFreeRevertedSegments(unique_ptr<SegmentNode<ColumnSegment>> head,
+                                               SegmentNode<ColumnSegment> *tail, transaction_t stamp) noexcept {
+	if (!head) {
+		return;
+	}
+	for (auto *cur = head.get(); cur; cur = cur->GetRetiredNext()) {
+		cur->SetRetiredStamp(stamp);
+	}
+	lock_guard<mutex> lock(reverted_segments_lock);
+	if (!reverted_segments_head) {
+		reverted_segments_head = std::move(head);
+		reverted_segments_tail = tail;
+	} else {
+		reverted_segments_tail->SetRetiredNext(std::move(head));
+		reverted_segments_tail = tail;
+	}
+	auto prev_lowest = lowest_reverted_segment_stamp.load(std::memory_order_relaxed);
+	if (stamp < prev_lowest) {
+		lowest_reverted_segment_stamp.store(stamp, std::memory_order_release);
+	}
+}
+
+void StorageManager::ReleaseRevertedSegments(transaction_t lowest_active_start) noexcept {
+	if (lowest_reverted_segment_stamp.load(std::memory_order_acquire) >= lowest_active_start) {
+		return;
+	}
+	unique_ptr<SegmentNode<ColumnSegment>> to_free;
+	{
+		lock_guard<mutex> lock(reverted_segments_lock);
+		unique_ptr<SegmentNode<ColumnSegment>> keep_head;
+		SegmentNode<ColumnSegment> *keep_tail = nullptr;
+		SegmentNode<ColumnSegment> *free_tail = nullptr;
+		transaction_t min_remaining = MAX_TRANSACTION_ID;
+
+		auto cur = std::move(reverted_segments_head);
+		reverted_segments_tail = nullptr;
+		while (cur) {
+			auto next = cur->TakeRetiredNext();
+			auto stamp = cur->GetRetiredStamp();
+			if (stamp < lowest_active_start) {
+				auto *raw = cur.get();
+				if (!to_free) {
+					to_free = std::move(cur);
+					free_tail = raw;
+				} else {
+					free_tail->SetRetiredNext(std::move(cur));
+					free_tail = raw;
+				}
+			} else {
+				if (stamp < min_remaining) {
+					min_remaining = stamp;
+				}
+				auto *raw = cur.get();
+				if (!keep_head) {
+					keep_head = std::move(cur);
+					keep_tail = raw;
+				} else {
+					keep_tail->SetRetiredNext(std::move(cur));
+					keep_tail = raw;
+				}
+			}
+			cur = std::move(next);
+		}
+		reverted_segments_head = std::move(keep_head);
+		reverted_segments_tail = keep_tail;
+		lowest_reverted_segment_stamp.store(min_remaining, std::memory_order_release);
+	}
+	DestroyRetiredChain(std::move(to_free));
 }
 
 StorageManager &StorageManager::Get(AttachedDatabase &db) {
@@ -929,6 +1008,7 @@ bool StorageManager::InMemory() const {
 }
 
 void StorageManager::Destroy() {
+	ReleaseRevertedSegments(MAX_TRANSACTION_ID);
 }
 
 inline void ClearUserKey(shared_ptr<string> const &encryption_key) {
@@ -1535,7 +1615,13 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	}
 }
 
+SingleFileStorageManager::~SingleFileStorageManager() {
+	// Release reverted segments before block_manager is destroyed.
+	ReleaseRevertedSegments(MAX_TRANSACTION_ID);
+}
+
 void SingleFileStorageManager::Destroy() {
+	ReleaseRevertedSegments(MAX_TRANSACTION_ID);
 	if (!load_complete) {
 		return;
 	}

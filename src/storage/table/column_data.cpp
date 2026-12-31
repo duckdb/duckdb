@@ -18,6 +18,7 @@
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/storage_manager.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/storage/table/column_data_checkpointer.hpp"
 #include "duckdb/storage/table/list_column_data.hpp"
 #include "duckdb/storage/table/standard_column_data.hpp"
@@ -741,41 +742,57 @@ void ColumnData::AppendData(ColumnAppendState &state, UnifiedVectorFormat &vdata
 
 void ColumnData::RevertAppend(row_t new_count_p) {
 	idx_t new_count = NumericCast<idx_t>(new_count_p);
-	auto l = data.Lock();
-	// check if this row is in the segment tree at all
-	auto last_segment_node = data.GetLastSegment(l);
-	if (!last_segment_node) {
-		return;
-	}
-	auto &last_segment = last_segment_node->GetNode();
-	if (new_count >= last_segment_node->GetRowStart() + last_segment.count) {
-		// the start row is equal to the final portion of the column data: nothing was ever appended here
-		D_ASSERT(new_count == last_segment_node->GetRowStart() + last_segment.count);
-		return;
-	}
-	// find the segment index that the current row belongs to
-	idx_t segment_index = data.GetSegmentIndex(l, new_count);
-	auto segment = data.GetSegmentByIndex(l, UnsafeNumericCast<int64_t>(segment_index));
-	if (segment->GetRowStart() == new_count) {
-		// we are truncating exactly this segment - erase it entirely
-		data.EraseSegments(l, segment_index);
-		if (segment_index > 0) {
-			// if we have a previous segment, we need to update the next pointer
-			auto previous_segment = data.GetSegmentByIndex(l, UnsafeNumericCast<int64_t>(segment_index - 1));
-			previous_segment->SetNext(nullptr);
+	unique_ptr<SegmentNode<ColumnSegment>> retired_head;
+	SegmentNode<ColumnSegment> *retired_tail = nullptr;
+	bool retain_removed =
+	    (data_type == ColumnDataType::MAIN_TABLE) && TransactionManager::Get(info.GetDB()).IsDuckTransactionManager();
+	{
+		auto l = data.Lock();
+		// check if this row is in the segment tree at all
+		auto last_segment_node = data.GetLastSegment(l);
+		if (!last_segment_node) {
+			return;
 		}
-	} else {
-		// we need to truncate within the segment
-		// remove any segments AFTER this segment: they should be deleted entirely
-		data.EraseSegments(l, segment_index + 1);
+		auto &last_segment = last_segment_node->GetNode();
+		if (new_count >= last_segment_node->GetRowStart() + last_segment.count) {
+			// the start row is equal to the final portion of the column data: nothing was ever appended here
+			D_ASSERT(new_count == last_segment_node->GetRowStart() + last_segment.count);
+			return;
+		}
+		// find the segment index that the current row belongs to
+		idx_t segment_index = data.GetSegmentIndex(l, new_count);
+		auto segment = data.GetSegmentByIndex(l, UnsafeNumericCast<int64_t>(segment_index));
+		if (segment->GetRowStart() == new_count) {
+			// we are truncating exactly this segment: clear previous_segment->next before detaching
+			if (segment_index > 0) {
+				auto previous_segment = data.GetSegmentByIndex(l, UnsafeNumericCast<int64_t>(segment_index - 1));
+				previous_segment->SetNext(nullptr);
+			}
+			if (retain_removed) {
+				data.DetachSegments(l, segment_index, retired_head, retired_tail);
+			} else {
+				data.EraseSegments(l, segment_index);
+			}
+		} else {
+			// we need to truncate within the segment: unlink and detach any segments AFTER this segment
+			auto &transient = segment->GetNode();
+			D_ASSERT(transient.GetSegmentType() == ColumnSegmentType::TRANSIENT);
+			segment->SetNext(nullptr);
+			if (retain_removed) {
+				data.DetachSegments(l, segment_index + 1, retired_head, retired_tail);
+			} else {
+				data.EraseSegments(l, segment_index + 1);
+			}
+			transient.RevertAppend(new_count - segment->GetRowStart());
+		}
 
-		auto &transient = segment->GetNode();
-		D_ASSERT(transient.GetSegmentType() == ColumnSegmentType::TRANSIENT);
-		segment->SetNext(nullptr);
-		transient.RevertAppend(new_count - segment->GetRowStart());
+		this->count = new_count;
 	}
-
-	this->count = new_count;
+	if (retired_head) {
+		auto &db = info.GetDB();
+		auto stamp = DuckTransactionManager::Get(db).GetNextStartTimestamp();
+		db.GetStorageManager().DeferFreeRevertedSegments(std::move(retired_head), retired_tail, stamp);
+	}
 }
 
 void ColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,

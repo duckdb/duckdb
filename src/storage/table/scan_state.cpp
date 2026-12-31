@@ -523,8 +523,9 @@ bool CollectionScanState::PrepareScanIO(DuckTransaction &transaction, vector<uni
 	auto &current_row_group = *pinned_row_group;
 	ScanOptions options {TransactionData(transaction)};
 	if (!current_row_group.PrepareScan(options, *this)) {
-		// the assignment is exhausted
-		D_ASSERT(max_row <= row_group->GetRowStart() + current_row_group.count);
+		// the assignment is exhausted (a concurrent RevertAppend may have shrunk current_row_group.count)
+		D_ASSERT(max_row <= row_group->GetRowStart() + current_row_group.count ||
+		         current_row_group.HasRevertedAppends());
 		SetRowGroup(nullptr);
 		return false;
 	}

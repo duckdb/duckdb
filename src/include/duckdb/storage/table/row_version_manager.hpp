@@ -35,7 +35,7 @@ public:
 
 	void AppendVersionInfo(TransactionData transaction, idx_t count, idx_t row_group_start, idx_t row_group_end);
 	void CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count);
-	void RevertAppend(idx_t new_count);
+	void RevertAppend(idx_t new_count, transaction_t stamp);
 	void CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t row_group_start, idx_t count);
 
 	//! Writes a delete or an update into the rows of the vector (see ChunkVectorInfo::WriteRows)
@@ -73,6 +73,8 @@ private:
 	//! pass finds no ids that could still compress. For deserialized version info this is derived from the
 	//! deserialized content (with the current storage format checkpointed ids are always settled).
 	bool needs_compression_check = false;
+	//! Highest transaction start timestamp at which an append was reverted in this row group
+	transaction_t reverted_append_stamp = 0;
 
 private:
 	FixedSizeAllocator &GetAllocator() {

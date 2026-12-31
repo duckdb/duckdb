@@ -71,6 +71,22 @@ public:
 		node = std::move(new_node);
 	}
 
+	void SetRetiredNext(unique_ptr<SegmentNode<T>> next_p) noexcept {
+		retired_next = std::move(next_p);
+	}
+	SegmentNode<T> *GetRetiredNext() const noexcept {
+		return retired_next.get();
+	}
+	unique_ptr<SegmentNode<T>> TakeRetiredNext() noexcept {
+		return std::move(retired_next);
+	}
+	void SetRetiredStamp(transaction_t stamp_p) noexcept {
+		retired_stamp = stamp_p;
+	}
+	transaction_t GetRetiredStamp() const noexcept {
+		return retired_stamp;
+	}
+
 private:
 	idx_t row_start;
 	shared_ptr<T> node;
@@ -82,6 +98,9 @@ private:
 #endif
 	//! The index within the segment tree
 	idx_t index;
+	//! Intrusive deferred-free chain used when RevertAppend detaches segments while scans may still read them
+	unique_ptr<SegmentNode<T>> retired_next;
+	transaction_t retired_stamp = 0;
 };
 
 template <class T>
@@ -250,6 +269,27 @@ public:
 		LoadAllSegments(l);
 		if (segment_start >= nodes.size()) {
 			return;
+		}
+		nodes.erase(nodes.begin() + UnsafeNumericCast<int64_t>(segment_start), nodes.end());
+	}
+
+	//! Detach all segments from segment_start onward into an intrusive singly-linked list without allocating
+	void DetachSegments(SegmentLock &l, idx_t segment_start, unique_ptr<SegmentNode<T>> &out_head,
+	                    SegmentNode<T> *&out_tail) {
+		LoadAllSegments(l);
+		if (segment_start >= nodes.size()) {
+			return;
+		}
+		for (idx_t i = segment_start; i < nodes.size(); i++) {
+			auto detached = std::move(nodes[i]);
+			auto *raw = detached.get();
+			if (!out_head) {
+				out_head = std::move(detached);
+				out_tail = raw;
+			} else {
+				out_tail->SetRetiredNext(std::move(detached));
+				out_tail = raw;
+			}
 		}
 		nodes.erase(nodes.begin() + UnsafeNumericCast<int64_t>(segment_start), nodes.end());
 	}

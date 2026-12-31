@@ -55,7 +55,7 @@ DuckTransactionManager::DuckTransactionManager(AttachedDatabase &db) : Transacti
 	// the first timestamp a real transaction can draw: one past the bootstrap stamp, which is also
 	// the bound the system transaction reads at
 	current_start_timestamp = SYSTEM_TRANSACTION_TIMESTAMP + 1;
-	lowest_remaining_start = current_start_timestamp;
+	lowest_remaining_start = current_start_timestamp.load();
 	last_commit = SYSTEM_TRANSACTION_TIMESTAMP;
 	// transaction ID starts very high:
 	// it should be much higher than the current start timestamp
@@ -176,9 +176,11 @@ void DuckTransactionManager::ReuseFreedBlocks(transaction_t lowest_start) noexce
 	if (!db.HasStorageManager()) {
 		return;
 	}
+	auto &storage_manager = db.GetStorageManager();
+	storage_manager.ReleaseRevertedSegments(lowest_start);
 	try {
 		// transactions that started since then started later: the true lowest start is not below this
-		db.GetStorageManager().GetBlockManager().ReuseFreedBlocks(lowest_start);
+		storage_manager.GetBlockManager().ReuseFreedBlocks(lowest_start);
 	} catch (std::exception &ex) {
 		// e.g. the file could not be trimmed: a rollback, which destructors run, must not throw
 		DUCKDB_LOG_WARNING(db.GetDatabase(), "Failed to release freed blocks of database %s for reuse: %s",

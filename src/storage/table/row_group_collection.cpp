@@ -961,43 +961,49 @@ void RowGroupCollection::CommitAppend(transaction_t commit_id, idx_t row_start, 
 void RowGroupCollection::RevertAppendInternal(idx_t new_end_idx) {
 	auto row_groups = GetRowGroups();
 
-	auto l = row_groups->Lock();
-	idx_t segment_count = row_groups->GetSegmentCount(l);
-	if (segment_count == 0) {
-		// we have no segments to revert
-		return;
-	}
-	auto last_segment = row_groups->GetLastSegment(l);
-	if (last_segment->GetRowEnd() <= new_end_idx && last_segment->GetRowStart() < new_end_idx) {
-		// nothing to revert, unless a row group starts at the row (a failed append can leave it empty)
-		return;
-	}
-	D_ASSERT(new_end_idx >= row_groups->GetBaseRowId());
-	auto reverted_row_groups = make_shared_ptr<RowGroupSegmentTree>(*this, row_groups->GetBaseRowId());
-	auto rlock = reverted_row_groups->Lock();
 	idx_t new_total_rows = 0;
-	for (auto &entry : row_groups->SegmentNodes(l)) {
-		idx_t row_start = entry.GetRowStart();
-		idx_t row_end = row_start + entry.GetCount();
-		if (row_start >= new_end_idx) {
-			// this row group does not belong to the new row group set
-			break;
+	idx_t new_next_row_id = 0;
+	shared_ptr<RowGroupSegmentTree> reverted_row_groups;
+	{
+		auto l = row_groups->Lock();
+		idx_t segment_count = row_groups->GetSegmentCount(l);
+		if (segment_count == 0) {
+			// we have no segments to revert
+			return;
 		}
-		// this row group - at least partially - belongs to the new set
-		if (row_end > new_end_idx) {
-			// this is the last row group - have to revert WITHIN it
-			entry.GetNode().RevertAppend(new_end_idx - row_start);
+		auto last_segment = row_groups->GetLastSegment(l);
+		if (last_segment->GetRowEnd() <= new_end_idx && last_segment->GetRowStart() < new_end_idx) {
+			// nothing to revert, unless a row group starts at the row (a failed append can leave it empty)
+			return;
 		}
-		new_total_rows += entry.GetNode().count;
-		reverted_row_groups->AppendSegment(rlock, entry.ReferenceNode(), row_start);
+		D_ASSERT(new_end_idx >= row_groups->GetBaseRowId());
+		reverted_row_groups = make_shared_ptr<RowGroupSegmentTree>(*this, row_groups->GetBaseRowId());
+		auto rlock = reverted_row_groups->Lock();
+		for (auto &entry : row_groups->SegmentNodes(l)) {
+			idx_t row_start = entry.GetRowStart();
+			idx_t row_end = row_start + entry.GetCount();
+			if (row_start >= new_end_idx) {
+				// this row group does not belong to the new row group set
+				break;
+			}
+			// this row group - at least partially - belongs to the new set
+			if (row_end > new_end_idx) {
+				// this is the last row group - have to revert WITHIN it
+				entry.GetNode().RevertAppend(new_end_idx - row_start);
+			}
+			new_total_rows += entry.GetNode().count;
+			reverted_row_groups->AppendSegment(rlock, entry.ReferenceNode(), row_start);
+		}
+		if (reverted_row_groups->GetSegmentCount(rlock) < segment_count) {
+			// the reverted append created a row group, so the row group that is last again might not take appends
+			SetRowGroupAppendMode(RowGroupAppendMode::SUGGEST_NEW);
+		}
+		new_next_row_id = new_end_idx - row_groups->GetBaseRowId();
 	}
-	if (reverted_row_groups->GetSegmentCount(rlock) < segment_count) {
-		// the reverted append created a row group, so the row group that is last again might not take appends
-		SetRowGroupAppendMode(RowGroupAppendMode::SUGGEST_NEW);
-	}
-	SetRowGroups(std::move(reverted_row_groups));
+	// Release tree locks before taking row_group_pointer_lock in SetRowGroups, and shrink counts first.
 	total_rows = new_total_rows;
-	next_row_id = new_end_idx - row_groups->GetBaseRowId();
+	next_row_id = new_next_row_id;
+	SetRowGroups(std::move(reverted_row_groups));
 	D_ASSERT(next_row_id.load() >= total_rows.load());
 }
 
