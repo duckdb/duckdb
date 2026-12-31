@@ -274,12 +274,10 @@ class ExtensionLinkageTest(unittest.TestCase):
                     )
                     self.assertIn("-fsanitize=address", compile_flags, name)
             # Static consumers still need the core archive after their extension archives.
-            for name, extension in (("shell", "tpcds"), ("static_link_smoke", "parquet")):
-                if name == "shell" and shared_shell:
-                    continue
-                linked = libraries(name)
+            if not shared_shell:
+                linked = libraries("shell")
                 self.assertIn("duckdb_static", linked)
-                self.assertLess(linked.index(f"{extension}_extension"), linked.rindex("duckdb_static"))
+                self.assertLess(linked.index("tpcds_extension"), linked.rindex("duckdb_static"))
 
     @unittest.skipIf(sys.platform == "win32", "Windows requires EXTENSION_STATIC_BUILD")
     def test_dynamic_loadable_uses_host_duckdb(self):

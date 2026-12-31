@@ -1053,15 +1053,16 @@ if(NOT MSVC)
     endif()
   endif()
 
+  set(REDUCED_DEBUG_FLAGS "")
   if("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION
                                                    VERSION_GREATER 8.0)
     if(REDUCE_SYMBOLS)
-      set(CXX_EXTRA "${CXX_EXTRA} -g1 -gsplit-dwarf")
+      set(REDUCED_DEBUG_FLAGS "-g1 -gsplit-dwarf")
     endif()
   elseif("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang$"
          AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER 9.0)
     if(REDUCE_SYMBOLS)
-      set(CXX_EXTRA "${CXX_EXTRA} -gline-tables-only")
+      set(REDUCED_DEBUG_FLAGS "-gline-tables-only")
     endif()
   else()
     message(WARNING "Please use a recent compiler for debug builds")
@@ -1098,6 +1099,11 @@ if(NOT MSVC)
 
   set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} ${CXX_EXTRA_DEBUG}")
   set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELEASE} -g")
+  if(REDUCED_DEBUG_FLAGS)
+    string(APPEND CMAKE_CXX_FLAGS_DEBUG " ${REDUCED_DEBUG_FLAGS}")
+    string(APPEND CMAKE_CXX_FLAGS_RELEASE " ${REDUCED_DEBUG_FLAGS}")
+    string(APPEND CMAKE_CXX_FLAGS_RELWITHDEBINFO " ${REDUCED_DEBUG_FLAGS}")
+  endif()
 else()
   set(CMAKE_CXX_WINDOWS_FLAGS
       "/wd4244 /wd4267 /wd4200 /wd26451 /wd26495 /D_CRT_SECURE_NO_WARNINGS /utf-8"

@@ -2,12 +2,14 @@
 #include "duckdb.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/peg/ast/limit_percent_result.hpp"
+#include "duckdb/parser/peg/dialect_extension.hpp"
 #include "duckdb/parser/peg/parsed_grammar.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -372,11 +374,34 @@ public:
 	}
 };
 
+static arena_ptr<TransformResultValue> TransformDialectDemoExpression(PEGTransformer &transformer,
+                                                                      ParseResult &parse_result) {
+	auto result = ConstantExpression::String("Hello from the dialect extension demo");
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
+}
+
+static arena_ptr<TransformProcess> TransformDialectDemoProcess(PEGTransformer &transformer, ParseResult &parse_result) {
+	return transformer.MakeProcess<FinalizeTransformProcess>(transformer, parse_result, TransformDialectDemoExpression);
+}
+
+class LoadableDialectExtensionDemo final : public DialectExtension {
+public:
+	LoadableDialectExtensionDemo() : DialectExtension("loadable_dialect_extension_demo") {
+	}
+
+	void ApplyGrammarChanges(GrammarChangesInput &input) override {
+		input.parsed_grammar.AddRule("DialectDemoExpression <- 'DIALECT_DEMO'", TransformDialectDemoProcess);
+		input.parsed_grammar.PrependChoice("SingleExpression", "DialectDemoExpression");
+	}
+};
+
 extern "C" {
 
 DUCKDB_CPP_EXTENSION_ENTRY(loadable_grammar_extension_demo, loader) {
-	GrammarExtension::Register(loader.GetDatabaseInstance(), make_shared_ptr<PipeSQLGrammarChange>());
-	GrammarExtension::Register(loader.GetDatabaseInstance(), make_shared_ptr<WrappedTransformNodesChange>());
-	GrammarExtension::Register(loader.GetDatabaseInstance(), make_shared_ptr<BlockSQLGrammarChange>());
+	auto &db = loader.GetDatabaseInstance();
+	GrammarExtension::Register(db, make_shared_ptr<PipeSQLGrammarChange>());
+	GrammarExtension::Register(db, make_shared_ptr<WrappedTransformNodesChange>());
+	GrammarExtension::Register(db, make_shared_ptr<BlockSQLGrammarChange>());
+	DialectExtension::Register(DBConfig::GetConfig(db), make_uniq<LoadableDialectExtensionDemo>());
 }
 }
