@@ -14,6 +14,7 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
+#include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -208,6 +209,18 @@ static bool ExpressionIsMarkerRef(Expression &expr, TableIndex mark_index) {
 	}
 	auto &colref = expr.Cast<BoundColumnRefExpression>();
 	return colref.Depth() == 0 && colref.Binding().table_index == mark_index;
+}
+
+static bool FilterSelectsDelimJoinMarker(LogicalFilter &filter, LogicalComparisonJoin &delim_join) {
+	if (filter.HasProjectionMap()) {
+		return false;
+	}
+	for (auto &expr : filter.expressions) {
+		if (FilterPushdown::IsMarkFilter(delim_join, *expr)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool FilterNegatesDelimJoinMarker(LogicalFilter &filter, LogicalComparisonJoin &delim_join) {
@@ -787,6 +800,19 @@ static bool IsTautologicalNotDistinctComparison(const Expression &expr) {
 	return lhs_colref.Depth() == rhs_colref.Depth() && lhs_colref.Binding() == rhs_colref.Binding();
 }
 
+static idx_t CountBindingReferences(const vector<unique_ptr<Expression>> &expressions, ColumnBinding binding) {
+	idx_t count = 0;
+	for (auto &expr : expressions) {
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+		    *expr, [&](const BoundColumnRefExpression &colref) {
+			    if (colref.Depth() == 0 && colref.Binding() == binding) {
+				    count++;
+			    }
+		    });
+	}
+	return count;
+}
+
 static bool FindAndReplaceBindings(vector<ColumnBinding> &traced_bindings,
                                    const vector<unique_ptr<Expression>> &expressions,
                                    const vector<ColumnBinding> &current_bindings) {
@@ -1079,6 +1105,17 @@ static bool CanSubstituteFloatingKeys(const GeneratedDomainRef &domain, const ve
 	return keys.empty();
 }
 
+static bool ContainsBarrier(const LogicalOperator &op) {
+	bool contains = false;
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](optional_ptr<const unique_ptr<Expression>> expression) {
+		contains |= ExpressionBarrier::Contains(**expression);
+	});
+	for (auto &child : op.children) {
+		contains = contains || ContainsBarrier(*child);
+	}
+	return contains;
+}
+
 static bool CanEvaluateUnmatchedRows(const LogicalOperator &op, bool allow_aggregate = false) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_PROJECTION:
@@ -1287,7 +1324,8 @@ struct GeneratedDomainReplacement {
 	}
 };
 
-enum class EvidenceDomainPreservation { NONE, PRESERVE, SIMPLE_NEGATED_FILTER };
+//! SELECTED_MARKER_FILTER: no preservation, and the filter above drops NULL and FALSE markers alike.
+enum class EvidenceDomainPreservation { NONE, PRESERVE, SIMPLE_NEGATED_FILTER, SELECTED_MARKER_FILTER };
 
 class GeneratedDedupRefEliminator {
 public:
@@ -1496,6 +1534,7 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 		}
 	}
 	NotNullExpressionAnalyzer nullability(binder.context, rewrite_root);
+	auto selected_marker = evidence_preservation == EvidenceDomainPreservation::SELECTED_MARKER_FILTER;
 
 	vector<ColumnBinding> traced_bindings;
 	for (const auto &cond : delim_conditions) {
@@ -1506,6 +1545,8 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 		traced_bindings.emplace_back(colref.Binding());
 	}
 
+	// Each operator above the target, with the traced bindings that it reads.
+	vector<pair<reference<LogicalOperator>, vector<ColumnBinding>>> path;
 	reference<LogicalOperator> current_op = *delim_join.children[1];
 	while (&current_op.get() != &target_op) {
 		if (current_op.get().children.size() != 1) {
@@ -1524,6 +1565,7 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 		default:
 			return false;
 		}
+		path.emplace_back(current_op, traced_bindings);
 		current_op = *current_op.get().children[0];
 	}
 
@@ -1552,10 +1594,20 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 			}
 			auto &colref = dedup_side.Cast<BoundColumnRefExpression>();
 			if (colref.Binding() == traced_binding) {
+				// The domain column becomes the base column, so other reads of it must not exist.
+				if (!IsEqualityJoinCondition(join_condition)) {
+					for (auto &entry : path) {
+						auto &op = entry.first.get();
+						idx_t passthrough = op.type == LogicalOperatorType::LOGICAL_PROJECTION ? 1 : 0;
+						if (CountBindingReferences(op.expressions, entry.second[cond_idx]) != passthrough) {
+							return false;
+						}
+					}
+				}
 				auto join_comparison = join_condition.GetComparisonType();
 				auto original_join_comparison = join_condition.GetComparisonType();
 				// DISTINCT FROM changes regular inequality semantics when the MARK probe key can be NULL.
-				if (delim_join.join_type == JoinType::MARK &&
+				if (delim_join.join_type == JoinType::MARK && !selected_marker &&
 				    original_join_comparison == ExpressionType::COMPARE_NOTEQUAL) {
 					if (!nullability.IsNotNull(*delim_join.children[0], delim_condition.GetLHS())) {
 						return false;
@@ -1578,7 +1630,7 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 
 				rewritten_conditions[cond_idx] = JoinCondition(std::move(left_copy), std::move(right_copy),
 				                                               FlipComparisonExpression(join_comparison));
-				if (delim_join.join_type != JoinType::MARK &&
+				if ((delim_join.join_type != JoinType::MARK || selected_marker) &&
 				    original_join_comparison != ExpressionType::COMPARE_DISTINCT_FROM &&
 				    original_join_comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
 					auto final_comparison = rewritten_conditions[cond_idx].GetComparisonType();
@@ -1720,6 +1772,10 @@ bool GeneratedDedupRefEliminator::RewriteJoin(unique_ptr<LogicalOperator> &op, B
 		// key coverage, NULL handling and representation safety.
 		action = GeneratedDomainAction::REMOVE;
 	}
+	// Removal exposes the subquery to base rows that the domain join filtered out.
+	if (action == GeneratedDomainAction::REMOVE && ContainsBarrier(*delim_join.children[1])) {
+		return false;
+	}
 	GeneratedDomainReplacement replacement;
 	const auto floating_keys_unobserved =
 	    CanSubstituteFloatingKeys(*domain, conditions, *op, consumer_path) &&
@@ -1768,7 +1824,8 @@ idx_t GeneratedDedupRefEliminator::Remove(BindingReplacementGraph &exported_repl
 	auto preserve_selected_domain = HasDelimiterDomainSelection(*delim_join.children[0], marker_indexes, false,
 	                                                            delim_join.duplicate_eliminated_columns);
 	auto selected_evidence_side = preserve_selected_domain &&
-	                              evidence_preservation != EvidenceDomainPreservation::NONE &&
+	                              (evidence_preservation == EvidenceDomainPreservation::PRESERVE ||
+	                               evidence_preservation == EvidenceDomainPreservation::SIMPLE_NEGATED_FILTER) &&
 	                              HasEvidenceSide(delim_join.join_type) &&
 	                              (!ContainsSubqueryJoin(*delim_join.children[0]) ||
 	                               (preserve_nested_evidence_side && HasSingleEqualityJoinCondition(delim_join)));
@@ -1818,6 +1875,7 @@ private:
 	const vector<TableIndex> &generated_dedup_cte_indexes;
 	const set<TableIndex> &preserve_marker_indexes;
 	vector<reference<LogicalCTE>> ctes;
+	bool plan_has_barrier = false;
 };
 
 GeneratedDomainJoinEliminator::GeneratedDomainJoinEliminator(Binder &binder, unique_ptr<LogicalOperator> &rewrite_root,
@@ -1936,7 +1994,9 @@ bool GeneratedDomainJoinEliminator::RemoveGeneratedDedupJoin(unique_ptr<LogicalO
                                                              BindingReplacementGraph &replacements,
                                                              bool under_aggregate, bool under_evidence_side) {
 	auto &comparison_join = join->Cast<LogicalComparisonJoin>();
-	if (comparison_join.join_type != JoinType::INNER && comparison_join.join_type != JoinType::SEMI) {
+	// Removal exposes the expressions above the join to base rows that the domain filtered out.
+	if (plan_has_barrier ||
+	    (comparison_join.join_type != JoinType::INNER && comparison_join.join_type != JoinType::SEMI)) {
 		return false;
 	}
 
@@ -2061,6 +2121,7 @@ bool GeneratedDomainJoinEliminator::Rewrite() {
 	if (generated_dedup_cte_indexes.empty()) {
 		return false;
 	}
+	plan_has_barrier = ContainsBarrier(*rewrite_root);
 
 	bool changed = false;
 	while (true) {
@@ -2223,7 +2284,7 @@ struct DelimJoinCTERewriter::RewriteResult {
 
 DelimJoinCTERewriter::RewriteResult
 DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_ptr<LogicalOperator> &plan, LogicalOperator &rewrite_root,
-                                                bool null_rejecting_filter_above, bool preserve_evidence_side,
+                                                bool null_rejecting_filter_above, MarkerFilterAbove marker_filter,
                                                 bool preserve_nested_evidence_side,
                                                 optional_ptr<LogicalMaterializedCTE> input_domain) {
 	RewriteResult result;
@@ -2241,14 +2302,19 @@ DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_ptr<LogicalOperator> &pla
 	if (cte_deliminator_enabled) {
 		auto cte_deliminator_timer =
 		    QueryProfiler::Get(binder.context).StartTimerInternal(CTE_DELIMINATOR_PROFILER_KEY);
-		auto preservation =
-		    preserve_evidence_side ? EvidenceDomainPreservation::PRESERVE : EvidenceDomainPreservation::NONE;
 		auto &delim_join = plan->Cast<LogicalComparisonJoin>();
-		// Keep multi-key cases outside this exception; projected and nested marker uses stay protected.
-		if (preserve_evidence_side && delim_join.join_type == JoinType::MARK &&
-		    HasSingleEqualityJoinCondition(delim_join) && !preserve_nested_evidence_side &&
-		    preserve_marker_indexes.find(delim_join.mark_index) == preserve_marker_indexes.end()) {
-			preservation = EvidenceDomainPreservation::SIMPLE_NEGATED_FILTER;
+		auto preservation = EvidenceDomainPreservation::NONE;
+		if (delim_join.join_type == JoinType::MARK &&
+		    preserve_marker_indexes.find(delim_join.mark_index) != preserve_marker_indexes.end()) {
+			preservation = EvidenceDomainPreservation::PRESERVE;
+		} else if (marker_filter == MarkerFilterAbove::NEGATES) {
+			// Keep multi-key cases outside this exception; nested marker uses stay protected.
+			preservation = delim_join.join_type == JoinType::MARK && HasSingleEqualityJoinCondition(delim_join) &&
+			                       !preserve_nested_evidence_side
+			                   ? EvidenceDomainPreservation::SIMPLE_NEGATED_FILTER
+			                   : EvidenceDomainPreservation::PRESERVE;
+		} else if (marker_filter == MarkerFilterAbove::SELECTS) {
+			preservation = EvidenceDomainPreservation::SELECTED_MARKER_FILTER;
 		}
 		GeneratedDedupRefEliminator eliminator(binder, plan, dedup_cte_index, dedup_ref_count, rewrite_root,
 		                                       preservation, preserve_nested_evidence_side);
@@ -2431,7 +2497,7 @@ static bool CanShareMarkDomain(const LogicalComparisonJoin &upper, const set<Tab
 DelimJoinCTERewriter::RewriteResult DelimJoinCTERewriter::RewriteDelimJoinsToCTEs(unique_ptr<LogicalOperator> &plan,
                                                                                   LogicalOperator &rewrite_root,
                                                                                   bool null_rejecting_filter_above,
-                                                                                  bool preserve_evidence_side) {
+                                                                                  MarkerFilterAbove marker_filter) {
 	RewriteResult result;
 	bool preserve_nested_evidence_side = false;
 	bool has_non_subquery_selection = false;
@@ -2449,16 +2515,20 @@ DelimJoinCTERewriter::RewriteResult DelimJoinCTERewriter::RewriteDelimJoinsToCTE
 		auto &child = plan->children[child_idx];
 		auto old_child_bindings = child->GetColumnBindings();
 		bool child_null_rejecting_filter_above = false;
-		bool child_preserve_evidence_side = false;
+		auto child_marker_filter = MarkerFilterAbove::NONE;
 		if (plan->type == LogicalOperatorType::LOGICAL_FILTER &&
 		    child->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
 			auto &filter = plan->Cast<LogicalFilter>();
 			auto &delim_join = child->Cast<LogicalComparisonJoin>();
 			child_null_rejecting_filter_above = FilterNullRejectsDelimJoinRHS(filter, delim_join);
-			child_preserve_evidence_side = FilterNegatesDelimJoinMarker(filter, delim_join);
+			if (FilterNegatesDelimJoinMarker(filter, delim_join)) {
+				child_marker_filter = MarkerFilterAbove::NEGATES;
+			} else if (FilterSelectsDelimJoinMarker(filter, delim_join)) {
+				child_marker_filter = MarkerFilterAbove::SELECTS;
+			}
 		}
-		auto child_result = RewriteDelimJoinsToCTEs(child, rewrite_root, child_null_rejecting_filter_above,
-		                                            child_preserve_evidence_side);
+		auto child_result =
+		    RewriteDelimJoinsToCTEs(child, rewrite_root, child_null_rejecting_filter_above, child_marker_filter);
 		if (child_idx == 0 && share_mark_domain) {
 			input_domain = child_result.mark_domain;
 		}
@@ -2471,14 +2541,12 @@ DelimJoinCTERewriter::RewriteResult DelimJoinCTERewriter::RewriteDelimJoinsToCTE
 		auto &join = plan->Cast<LogicalComparisonJoin>();
 		if (join.join_type == JoinType::MARK &&
 		    preserve_marker_indexes.find(join.mark_index) != preserve_marker_indexes.end()) {
-			preserve_evidence_side = true;
 			preserve_nested_evidence_side =
 			    preserve_nested_evidence_side || has_non_subquery_selection ||
 			    preserve_nested_marker_indexes.find(join.mark_index) != preserve_nested_marker_indexes.end();
 		}
-		auto materialized =
-		    MaterializeDelimJoinAsCTE(plan, rewrite_root, null_rejecting_filter_above, preserve_evidence_side,
-		                              preserve_nested_evidence_side, input_domain);
+		auto materialized = MaterializeDelimJoinAsCTE(plan, rewrite_root, null_rejecting_filter_above, marker_filter,
+		                                              preserve_nested_evidence_side, input_domain);
 		result.mark_domain = materialized.mark_domain;
 		for (auto &replacement : materialized.replacements.ScopedToBoundary(plan->GetColumnBindings())) {
 			// a dedup-ref elimination edge can race an edge recorded by an enclosed materialization for the same

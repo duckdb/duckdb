@@ -23,14 +23,16 @@ public:
 
 private:
 	struct RewriteResult;
+	//! How the filter directly above a MARK delim join uses its marker
+	enum class MarkerFilterAbove { NONE, SELECTS, NEGATES };
 	explicit DelimJoinCTERewriter(Binder &binder);
 
 	void Rewrite(unique_ptr<LogicalOperator> &plan);
 	RewriteResult RewriteDelimJoinsToCTEs(unique_ptr<LogicalOperator> &plan, LogicalOperator &rewrite_root,
 	                                      bool null_rejecting_filter_above = false,
-	                                      bool preserve_evidence_side = false);
+	                                      MarkerFilterAbove marker_filter = MarkerFilterAbove::NONE);
 	RewriteResult MaterializeDelimJoinAsCTE(unique_ptr<LogicalOperator> &plan, LogicalOperator &rewrite_root,
-	                                        bool null_rejecting_filter_above, bool preserve_evidence_side,
+	                                        bool null_rejecting_filter_above, MarkerFilterAbove marker_filter,
 	                                        bool preserve_nested_evidence_side,
 	                                        optional_ptr<LogicalMaterializedCTE> input_domain);
 

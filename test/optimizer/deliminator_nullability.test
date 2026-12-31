@@ -24,6 +24,30 @@ statement ok
 INSERT INTO ev VALUES (1, 6), (2, 7), (3, 9);
 
 statement ok
+CREATE TABLE ev_nullable(id INTEGER, wh INTEGER);
+
+statement ok
+INSERT INTO ev_nullable VALUES (1, 6), (2, 7), (3, 9), (3, 10), (NULL, 4), (NULL, 5), (1, NULL);
+
+statement ok
+CREATE TABLE reread_outer(k INTEGER, wh INTEGER, wh_nn INTEGER NOT NULL);
+
+statement ok
+INSERT INTO reread_outer VALUES (1, 5, 5), (2, NULL, 9);
+
+statement ok
+CREATE TABLE reread_inner(k INTEGER, wh INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO reread_inner VALUES (1, 6, '1'), (1, 5, 'bad'), (3, 7, 'bad');
+
+statement ok
+CREATE TABLE barrier_inner(k INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO barrier_inner VALUES (1, '1'), (3, 'bad');
+
+statement ok
 CREATE TABLE nested_outer(s STRUCT(x INTEGER, y INTEGER));
 
 statement ok
@@ -194,6 +218,136 @@ JOIN nn ON ids.id = nn.k;
 ----
 logical_opt	<REGEX>:.*Join Type: MARK.*wh IS DISTINCT FROM wh.*
 
+# A bare EXISTS filter drops rows with a NULL or a FALSE marker alike.
+query II
+SELECT ids.id, nn.wh
+FROM ids
+LEFT JOIN nn ON ids.id = nn.k
+WHERE EXISTS (
+    SELECT 1
+    FROM ev
+    WHERE ev.id = ids.id
+      AND nn.wh <> ev.wh
+)
+ORDER BY ids.id;
+----
+1	5
+
+query II
+SELECT ids.id, nn.wh
+FROM ids
+LEFT JOIN nn ON ids.id = nn.k
+WHERE nn.wh IS NULL
+  AND EXISTS (
+    SELECT 1
+    FROM ev
+    WHERE ev.id = ids.id
+      AND nn.wh <> ev.wh
+)
+ORDER BY ids.id;
+----
+
+# NULL keys on both sides: = and <> must not match NULL.
+query II
+SELECT o.id, o.wh
+FROM ev_nullable o
+WHERE EXISTS (
+    SELECT 1
+    FROM ev_nullable i
+    WHERE i.id = o.id
+      AND i.wh <> o.wh
+)
+ORDER BY o.id, o.wh;
+----
+3	9
+3	10
+
+# The subquery reads the outer column compared by <>, so it must keep the outer value.
+query I
+SELECT count(*)
+FROM reread_outer o
+WHERE EXISTS (
+    SELECT 1
+    FROM (
+        SELECT o.wh AS original_wh
+        FROM reread_inner i
+        WHERE i.k = o.k
+          AND i.wh <> o.wh
+    ) AS derived
+    WHERE derived.original_wh = 5
+);
+----
+1
+
+query I
+SELECT count(*)
+FROM reread_outer o
+WHERE EXISTS (
+    SELECT 1
+    FROM (
+        SELECT o.wh_nn AS original_wh
+        FROM reread_inner i
+        WHERE i.k = o.k
+          AND i.wh <> o.wh_nn
+    ) AS derived
+    WHERE derived.original_wh = 5
+);
+----
+1
+
+# A barred expression must not see rows that the correlation removes.
+query I
+SELECT count(*)
+FROM reread_outer o
+WHERE EXISTS (
+    SELECT 1
+    FROM reread_inner i
+    WHERE i.k = o.k
+      AND i.wh <> o.wh
+      AND __internal_barrier(CAST(i.s AS INTEGER) > 0)
+);
+----
+1
+
+query I
+SELECT count(*)
+FROM reread_outer o
+WHERE EXISTS (
+    SELECT 1
+    FROM reread_inner i
+    WHERE i.k = o.k
+      AND i.wh <> o.wh_nn
+      AND __internal_barrier(CAST(i.s AS INTEGER) > 0)
+);
+----
+1
+
+query I
+SELECT count(*)
+FROM ids
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM barrier_inner i
+    WHERE i.k = ids.id
+      AND __internal_barrier(CAST(i.s AS INTEGER) > 0)
+);
+----
+1
+
+# The same holds when an outer filter keeps the domain join for a later cleanup pass.
+query I
+SELECT ids.id
+FROM ids
+WHERE ids.id = 2
+  AND NOT EXISTS (
+    SELECT 1
+    FROM barrier_inner i
+    WHERE i.k = ids.id
+      AND __internal_barrier(CAST(i.s AS INTEGER) > 0)
+);
+----
+2
+
 # Nested equality follows PostgreSQL composite semantics: NULL children compare equal.
 # Delimiter join elimination must preserve those semantics.
 query I
@@ -266,3 +420,21 @@ SELECT k, b FROM lateral_nested, LATERAL (SELECT lateral_nested.a) t2(b) WHERE b
 4	{'x': 5, 'y': 5}
 
 endloop
+
+# Under a bare EXISTS filter, the CTE deliminator removes the domain join even with a nullable <>.
+statement ok
+SET delim_join_as_cte=true;
+
+query II
+EXPLAIN
+SELECT ids.id, nn.wh
+FROM ids
+LEFT JOIN nn ON ids.id = nn.k
+WHERE EXISTS (
+    SELECT 1
+    FROM ev
+    WHERE ev.id = ids.id
+      AND nn.wh <> ev.wh
+);
+----
+logical_opt	<!REGEX>:(.*DELIM_JOIN.*)|(.*CTE Name:.*__duckdb_delim.*)
