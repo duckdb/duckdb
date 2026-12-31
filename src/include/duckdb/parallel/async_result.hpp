@@ -93,7 +93,7 @@ public:
 
 #ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE
 	//! Randomly generate a BLOCKED test result, returns false if no test tasks were generated
-	static bool TryGenerateTestResult(AsyncResult &result);
+	static bool TryGenerateTestResult(ClientContext &context, AsyncResult &result);
 #endif
 
 	static AsyncResultsExecutionMode

@@ -343,6 +343,7 @@
       "reason": "Checks the plans of the top-key filter, and the groups that a LIMIT without ORDER BY returns through it.",
       "paths": [
         "test/optimizer/group_by_top_key.test",
+        "test/optimizer/group_by_top_key_cardinality_plan.test",
         "test/optimizer/group_by_top_key_matrix.test_slow",
         "test/optimizer/group_by_top_key_guards.test",
         "test/optimizer/group_by_top_key_limit.test",

@@ -63,6 +63,7 @@
         "test/optimizer/remove_redundant_order_keys.test",
         "test/sql/sql_export/top_key_filter.test",
         "test/optimizer/group_by_top_key.test",
+        "test/optimizer/group_by_top_key_cardinality_plan.test",
         "test/optimizer/group_by_top_key_matrix.test_slow",
         "test/optimizer/group_by_top_key_guards.test",
         "test/optimizer/group_by_top_key_key_types.test",

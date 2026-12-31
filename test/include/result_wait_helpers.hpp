@@ -48,7 +48,7 @@ public:
 	explicit DrainWatchdog(Connection &con)
 	    : watcher([this, &con]() {
 		      Deadline deadline;
-		      std::unique_lock<std::mutex> lock(mutex);
+		      std::unique_lock<std::mutex> lock {watch_mutex};
 		      if (!wake_up.wait_until(lock, deadline.expiry, [this]() { return done; })) {
 			      lock.unlock();
 			      con.Interrupt();
@@ -57,7 +57,7 @@ public:
 	}
 	~DrainWatchdog() {
 		{
-			std::lock_guard<std::mutex> lock(mutex);
+			std::lock_guard<std::mutex> lock {watch_mutex};
 			done = true;
 		}
 		wake_up.notify_one();
@@ -67,7 +67,7 @@ public:
 	DrainWatchdog &operator=(const DrainWatchdog &) = delete;
 
 private:
-	std::mutex mutex;
+	std::mutex watch_mutex;
 	std::condition_variable wake_up;
 	bool done = false;
 	std::thread watcher;

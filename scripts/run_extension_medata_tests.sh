@@ -66,14 +66,14 @@ EOL
   DUCKDB_PLATFORM=`cat $DUCKDB_BUILD_DIR/duckdb_platform_out`
 
   # Install the extension from the initial config
-  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "set extension_directory='$LOCAL_EXTENSION_DIR'; set custom_extension_repository='$LOCAL_EXTENSION_REPO_UPDATED'; install tpch; install json; INSTALL icu;"
+  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "SET extension_directories = ['$LOCAL_EXTENSION_DIR']; set custom_extension_repository='$LOCAL_EXTENSION_REPO_UPDATED'; install tpch; install json; INSTALL icu;"
 
   # Delete the info file from the icu extension
   rm $LOCAL_EXTENSION_DIR/$DUCKDB_VERSION/$DUCKDB_PLATFORM/icu.duckdb_extension.info
 
   # Install tpcds directly
   cp $DUCKDB_BUILD_DIR/extension/tpcds/tpcds.duckdb_extension $DIRECT_INSTALL_DIR/tpcds.duckdb_extension
-  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "set extension_directory='$LOCAL_EXTENSION_DIR'; install '$DIRECT_INSTALL_DIR/tpcds.duckdb_extension';"
+  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "SET extension_directories = ['$LOCAL_EXTENSION_DIR']; install '$DIRECT_INSTALL_DIR/tpcds.duckdb_extension';"
 
   # Set updated extension config where we update the tpch extension but not the json extension
   cat > $TEST_DIR/extension_config_after.cmake <<EOL
@@ -142,16 +142,16 @@ EOL
   STATICALLY_LINK_EXTENSIONS='core_functions;parquet' DUCKDB_PREBUILT_LIBRARY=$DUCKDB_PREBUILT_LIBRARY make debug
 
   # Use duckdb to install the extensions into the repositories (note that we are doing a trick here by setting the extension_directory to the local repo dir)
-  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "set allow_extensions_metadata_mismatch=true; set extension_directory='$LOCAL_EXTENSION_REPO_INCORRECT_PLATFORM'; install '$DIRECT_INSTALL_DIR/json_incorrect_platform.duckdb_extension'"
-  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "set allow_extensions_metadata_mismatch=true; set extension_directory='$LOCAL_EXTENSION_REPO_INCORRECT_DUCKDB_VERSION'; install '$DIRECT_INSTALL_DIR/json_incorrect_version.duckdb_extension'"
-  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "set allow_extensions_metadata_mismatch=true; set extension_directory='$LOCAL_EXTENSION_REPO_VERSION_AND_PLATFORM_INCORRECT'; install '$DIRECT_INSTALL_DIR/json_incorrect_version_and_platform.duckdb_extension'"
+  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "set allow_extensions_metadata_mismatch=true; SET extension_directories = ['$LOCAL_EXTENSION_REPO_INCORRECT_PLATFORM']; install '$DIRECT_INSTALL_DIR/json_incorrect_platform.duckdb_extension'"
+  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "set allow_extensions_metadata_mismatch=true; SET extension_directories = ['$LOCAL_EXTENSION_REPO_INCORRECT_DUCKDB_VERSION']; install '$DIRECT_INSTALL_DIR/json_incorrect_version.duckdb_extension'"
+  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "set allow_extensions_metadata_mismatch=true; SET extension_directories = ['$LOCAL_EXTENSION_REPO_VERSION_AND_PLATFORM_INCORRECT']; install '$DIRECT_INSTALL_DIR/json_incorrect_version_and_platform.duckdb_extension'"
 
   # Create dir with malformed info file
-  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "set extension_directory='$LOCAL_EXTENSION_DIR_MALFORMED_INFO'; install '$DIRECT_INSTALL_DIR/tpcds.duckdb_extension';"
+  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "SET extension_directories = ['$LOCAL_EXTENSION_DIR_MALFORMED_INFO']; install '$DIRECT_INSTALL_DIR/tpcds.duckdb_extension';"
   echo blablablab > $LOCAL_EXTENSION_DIR_MALFORMED_INFO/$DUCKDB_VERSION/$DUCKDB_PLATFORM/tpcds.duckdb_extension.info
 
   # Create dir with malformed info file: we install a new version from LOCAL_EXTENSION_REPO_UPDATED but preserve the old info file
-  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "set extension_directory='$LOCAL_EXTENSION_DIR_INFO_INCORRECT_VERSION'; install 'tpch' from '$LOCAL_EXTENSION_REPO_UPDATED'"
+  $DUCKDB_BUILD_DIR/duckdb -unsigned -c "SET extension_directories = ['$LOCAL_EXTENSION_DIR_INFO_INCORRECT_VERSION']; install 'tpch' from '$LOCAL_EXTENSION_REPO_UPDATED'"
   cp $LOCAL_EXTENSION_DIR/$DUCKDB_VERSION/$DUCKDB_PLATFORM/tpch.duckdb_extension.info $LOCAL_EXTENSION_DIR_INFO_INCORRECT_VERSION/$DUCKDB_VERSION/$DUCKDB_PLATFORM/tpch.duckdb_extension.info
 
   ###################################################################
@@ -176,4 +176,5 @@ export REMOTE_EXTENSION_REPO_DIRECT_PATH=http://duckdb-minio.com:9000/test-bucke
 ################
 ### Run test
 ################
-RUN_EXTENSION_UPDATE_TEST=1 "$DUCKDB_BUILD_DIR/test/run" test/extension/update_extensions_ci.test
+# The test modifies the installation directories. Each invocation needs fresh fixtures.
+RUN_EXTENSION_UPDATE_TEST=1 "$DUCKDB_BUILD_DIR/test/run" --max-retries 0 test/extension/update_extensions_ci.test

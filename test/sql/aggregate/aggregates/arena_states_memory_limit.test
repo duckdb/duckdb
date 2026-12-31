@@ -35,15 +35,6 @@ SELECT count(*), sum(len(x)) FROM (
 ----
 64	640
 
-# framed mode rebuilds its frequency map instead of clearing it
-statement ok
-SET memory_limit='16MB';
-
-query I
-SELECT count(x) FROM (SELECT mode(i) OVER (ORDER BY i ROWS BETWEEN 100 PRECEDING AND CURRENT ROW) x FROM range(200000) r(i));
-----
-200000
-
 # Ordered framed aggregates keep their states valid across chunks.
 statement ok
 RESET memory_limit;

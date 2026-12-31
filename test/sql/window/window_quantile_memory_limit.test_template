@@ -1,6 +1,9 @@
 statement ok
 SET memory_limit='{memory_limit}'
 
+statement ok
+SET debug_window_mode = 'SEPARATE'
+
 # Each expression's quantile states must be freed after finalization.
 query II
 SELECT max(a)::BIGINT = {rows} // 2 - 1, max(b)::BIGINT = {rows} // 4 - 1
