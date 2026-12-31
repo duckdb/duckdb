@@ -84,3 +84,12 @@ EXPLAIN ANALYZE SELECT raw_date FROM raw_events WHERE {cast}(raw_date AS DATE) >
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 2 / 3.*
 
 endloop
+
+# TRY_CAST of a NULL is NULL, so a row group with a NULL must be read even if all its values fit.
+statement ok
+CREATE TABLE try_integers AS SELECT CASE WHEN i = 3000 THEN NULL ELSE i END::BIGINT AS i FROM range(6144) t(i);
+
+query I
+SELECT count(*) FROM try_integers WHERE TRY_CAST(i AS INTEGER) IS NULL;
+----
+1
