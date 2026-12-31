@@ -21,7 +21,10 @@ struct RecursiveCTEDistinctPartition {
 // Sink
 //===--------------------------------------------------------------------===//
 RecursiveCTEUnionState::RecursiveCTEUnionState(ClientContext &context, const PhysicalRecursiveCTE &op)
-    : RecursiveCTEState(context, op), intermediate_table(context, op.GetTypes()) {
+    : RecursiveCTEState(context, op), intermediate_table(context, op.GetTypes()),
+      temporary_memory_state(TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext())) {
+	// The anchor runs before the first declaration, so hold no reservation until then
+	temporary_memory_state->SetZero();
 	// like the working table, so the iterations alternating between them never copy shared large list children
 	intermediate_table.EnableSharedListChildren();
 	if (!op.UnionAll()) {
@@ -356,10 +359,27 @@ void RecursiveCTEUnionState::RebindRecursiveScans() {
 	}
 }
 
+void RecursiveCTEUnionState::DeclareTables() {
+	// The dedup table holds every distinct row, so it is most of a UNION recursion's memory
+	idx_t table_bytes = CurrentInputTable().SizeInBytes() + CurrentOutputTable().SizeInBytes();
+	if (op.recurring_table) {
+		table_bytes += op.recurring_table->SizeInBytes();
+	}
+	if (ht) {
+		table_bytes += ht->GetSizeInBytes();
+	}
+	for (auto &partition : distinct_partitions) {
+		table_bytes += partition->ht.GetSizeInBytes();
+	}
+	temporary_memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), MaxValue<idx_t>(table_bytes, 1));
+}
+
 SourceResultType RecursiveCTEUnionState::GetData(ExecutionContext &context, DataChunk &chunk,
                                                  RecursiveCTEGlobalSourceState &source,
                                                  const InterruptState &interrupt_state) {
 	if (source_phase == RecursiveCTESourcePhase::INITIAL) {
+		// The consumer of the anchor rows can need memory before the first recursion declares the tables
+		DeclareTables();
 		CurrentOutputTable().InitializeScan(scan_state);
 		source.StartIteration(CurrentOutputTable().Count());
 		source_phase = RecursiveCTESourcePhase::SCANNING_UNION;
@@ -420,6 +440,7 @@ SourceResultType RecursiveCTEUnionState::GetData(ExecutionContext &context, Data
 					}
 				}
 			}
+			DeclareTables();
 
 			source_phase = RecursiveCTESourcePhase::EXECUTING_RECURSION;
 		}
@@ -439,6 +460,8 @@ SourceResultType RecursiveCTEUnionState::GetData(ExecutionContext &context, Data
 		}
 		// set up the scan again
 		source_phase = RecursiveCTESourcePhase::SCANNING_UNION;
+		// The step grew the output and the dedup tables, and the consumer of these rows runs next
+		DeclareTables();
 		CurrentOutputTable().InitializeScan(scan_state);
 		source.StartIteration(CurrentOutputTable().Count());
 	}

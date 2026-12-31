@@ -51,6 +51,7 @@ public:
 	shared_ptr<BlockHandle> RegisterSmallMemory(MemoryTag tag, const idx_t size) final;
 
 	idx_t GetUsedMemory() const final;
+	idx_t GetUsedMemory(MemoryTag tag) const final;
 	idx_t GetMaxMemory() const final;
 	idx_t GetUsedSwap() const final;
 	optional_idx GetMaxSwap() const final;

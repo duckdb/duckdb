@@ -76,10 +76,12 @@ public:
 
 	//! Thread-limit divisor for state export and exported partition sizing
 	static constexpr idx_t AGGREGATE_STATE_SPILL_DIVISOR = 8;
-	//! Arena share of the thread limit once the thread spills
+	//! Arena share of the sink's budget once the thread spills
 	static constexpr idx_t AGGREGATE_STATE_PRESSURE_DIVISOR = 2;
 	//! Estimated memory amplification when importing exported states
-	static constexpr idx_t EXPORTED_STATE_MEMORY_MULTIPLIER = 2;
+	static constexpr idx_t EXPORTED_STATE_MEMORY_MULTIPLIER = 3;
+	//! Multiple of the average exported partition beyond which a partition counts as skewed
+	static constexpr idx_t EXPORTED_PARTITION_SKEW_FACTOR = 2;
 
 	//! Minimum amount of data to combine and scan per thread in the Source phase
 	static constexpr idx_t MINIMUM_SOURCE_BYTES_PER_THREAD = 262144;

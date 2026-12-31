@@ -76,6 +76,8 @@ public:
 
 	//! Returns the currently allocated memory.
 	virtual idx_t GetUsedMemory() const = 0;
+	//! Returns the currently allocated memory of a tag.
+	virtual idx_t GetUsedMemory(MemoryTag tag) const;
 	//! Returns the maximum available memory.
 	virtual idx_t GetMaxMemory() const = 0;
 	//! Returns the currently used swap space.

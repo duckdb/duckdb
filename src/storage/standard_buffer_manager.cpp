@@ -107,6 +107,9 @@ TemporaryMemoryManager &StandardBufferManager::GetTemporaryMemoryManager() {
 idx_t StandardBufferManager::GetUsedMemory() const {
 	return buffer_pool.GetUsedMemory();
 }
+idx_t StandardBufferManager::GetUsedMemory(MemoryTag tag) const {
+	return buffer_pool.memory_usage.GetUsedMemory(tag, BufferPool::MemoryUsageCaches::FLUSH);
+}
 idx_t StandardBufferManager::GetMaxMemory() const {
 	return buffer_pool.GetMaxMemory();
 }

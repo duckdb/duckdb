@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/execution/operator/set/physical_recursive_cte_state.hpp"
+#include "duckdb/storage/temporary_memory_manager.hpp"
 
 namespace duckdb {
 
@@ -58,6 +59,8 @@ private:
 	void AdvanceIterationBuffers();
 	void ResetCurrentOutputTableForReuse();
 	void RebindRecursiveScans();
+	//! Declares the memory of the input, output and dedup tables
+	void DeclareTables();
 
 private:
 	mutex intermediate_table_lock;
@@ -71,6 +74,8 @@ private:
 	//! Serial dedup table of UNION recursion before promotion to partitions
 	unique_ptr<GroupedAggregateHashTable> ht;
 	vector<unique_ptr<RecursiveCTEDistinctPartition>> distinct_partitions;
+	//! Reservation covering the working, intermediate and recurring tables between iterations
+	unique_ptr<TemporaryMemoryState> temporary_memory_state;
 };
 
 } // namespace duckdb

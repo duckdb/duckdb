@@ -155,14 +155,19 @@ public:
 	unique_ptr<ColumnDataCollection> exported;
 };
 
+//! Blocks a repartition task charges for the append buffers of each child
+static constexpr idx_t CHILD_APPEND_BLOCKS = 2;
+
 static vector<unique_ptr<ColumnDataCollection>> SplitExportedData(ClientContext &context, ColumnDataCollection &source,
                                                                   idx_t hash_column, idx_t old_bits,
                                                                   idx_t partition_index, idx_t new_bits) {
 	const auto fanout = RadixPartitioning::NumberOfPartitions(new_bits - old_bits);
 	vector<unique_ptr<ColumnDataCollection>> result(fanout);
+	// A child keeps its tail pinned while it fits the blocks the task budget charges, so appends do not reload it
+	vector<unique_ptr<ColumnDataAppendState>> append_states(fanout);
+	const auto child_pin_limit = CHILD_APPEND_BLOCKS * BufferManager::GetBufferManager(context).GetBlockAllocSize();
 	DataChunk chunk;
 	source.InitializeScanChunk(chunk);
-	ColumnDataAppendState append_state;
 	ColumnDataScanState state;
 	source.InitializeScan(state, ColumnDataScanProperties::DISALLOW_ZERO_COPY);
 	AggregatePartitionSelection selection(old_bits, new_bits);
@@ -177,11 +182,22 @@ static vector<unique_ptr<ColumnDataCollection>> SplitExportedData(ClientContext 
 			if (!result[child]) {
 				result[child] =
 				    make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(context), source.Types());
+				result[child]->SetChunkCapacity(source.GetChunkCapacity());
+				append_states[child] = make_uniq<ColumnDataAppendState>();
+			}
+			auto &append_state = *append_states[child];
+			if (append_state.current_chunk_state.handles.empty()) {
+				result[child]->InitializeAppend(append_state);
 			}
 			auto selected_rows = selection.GetSelection(child);
-			result[child]->InitializeAppend(append_state);
 			result[child]->Append(append_state, chunk, selected_rows, count);
-			append_state.current_chunk_state.handles.clear();
+			idx_t pinned = 0;
+			for (auto &entry : append_state.current_chunk_state.handles) {
+				pinned += entry.second.GetFileBuffer().AllocSize();
+			}
+			if (pinned > child_pin_limit) {
+				append_state.current_chunk_state.handles.clear();
+			}
 		}
 	}
 	return result;
@@ -308,7 +324,8 @@ void RadixHTGlobalSinkState::Repartition(idx_t target_bits) {
 		const auto task_bytes = [&](idx_t bits) {
 			// Source pins and copied vectors, child row/heap buffers, and private append/selection buffers.
 			const auto fanout = RadixPartitioning::NumberOfPartitions(bits);
-			return 2 * maximum_chunk + (2 + 2 * fanout) * block_alloc_size + (1 + fanout) * vector_state_size;
+			return 2 * maximum_chunk + (2 + CHILD_APPEND_BLOCKS * fanout) * block_alloc_size +
+			       (1 + fanout) * vector_state_size;
 		};
 		const auto desired_workers =
 		    rows < idx_t(8) * STANDARD_VECTOR_SIZE ? 1 : MinValue<idx_t>(work.size(), number_of_threads);

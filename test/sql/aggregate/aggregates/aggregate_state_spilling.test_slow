@@ -222,3 +222,107 @@ query II
 SELECT count(*), sum(hash(t)) FROM (SELECT max(repeat(md5(i::VARCHAR), 4), 4) t FROM range(2000000) r(i) GROUP BY ROLLUP(i % 100000, i % 200000));
 ----
 300001	2769537880518079450520417
+
+# a query that runs out of memory before the arena budget
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='100MB';
+
+query II
+SELECT count(*), sum(length(a)) FROM (SELECT (i % 1000000) * 1000003 AS g, string_agg('str_' || v, ',') AS a FROM (SELECT i, i // 1000000 + i AS v FROM range(20000000) t(i)) GROUP BY g);
+----
+1000000	247888899
+
+# a state that outgrows one export batch counts its copy, so the list exports while both arenas and the copy fit
+statement ok
+SET threads=2;
+
+statement ok
+SET memory_limit='100MB';
+
+query I
+SELECT len(list(md5(i::VARCHAR))) FROM (FROM range(500000) t(i) UNION ALL FROM range(500000) t(i)) GROUP BY i < 0;
+----
+1000000
+
+# the finalize split keeps a child's pins only while they fit the bytes its task budget charges
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='80MB';
+
+query II
+SELECT count(*), sum(length(s)) FROM (SELECT i // 125000 g, string_agg(md5(i::VARCHAR), ',') s FROM range(32000000) t(i) GROUP BY g);
+----
+256	1055999744
+
+# a keyed recursion declares its key table before the aggregate above drains it
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='150MB';
+
+query II
+WITH RECURSIVE t(k, p, d) USING KEY (k) AS (SELECT -1::BIGINT, repeat('x', 128), 0 UNION SELECT i, repeat('x', 128) || i::VARCHAR, 1 FROM t CROSS JOIN range(200000) s(i) WHERE d = 0) SELECT count(*), sum(length(x)) FROM (SELECT k % 20000 g, string_agg(p, ',') x FROM t GROUP BY g);
+----
+20001	26869018
+
+# a UNION recursion declares its tables before the aggregate above reads the anchor rows,
+# and the aggregate does not count them as its exports
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='400MB';
+
+query II
+WITH RECURSIVE t(k, p) AS (SELECT i, repeat('x', 128) || i::VARCHAR FROM range(900000) s(i) UNION SELECT k, p FROM t WHERE k < 0) SELECT count(*), sum(length(x)) FROM (SELECT k % 20000 g, string_agg(p, ',') x FROM t GROUP BY g);
+----
+20000	121368890
+
+# and again before the aggregate reads the rows of each recursive step
+statement ok
+SET memory_limit='100MB';
+
+query II
+WITH RECURSIVE t(k, p, d) AS (SELECT -1::BIGINT, repeat('x', 128), 0 UNION SELECT i, repeat('x', 128) || i::VARCHAR, 1 FROM t CROSS JOIN range(215000) s(i) WHERE d = 0) SELECT count(*), sum(length(x)) FROM (SELECT k % 20000 g, string_agg(p, ',') x FROM t GROUP BY g);
+----
+20001	28894018
+
+# with smaller vectors the nested aggregate below needs more than its limit
+require vector_size 2048
+
+# every import of exported states declares one more arena block, so the aggregate above keeps out of it
+statement ok
+SET memory_limit='2GB';
+
+statement ok
+ATTACH '{TEST_DIR}/aggregate_state_spilling_nested.db' AS nested_src;
+
+statement ok
+CREATE TABLE nested_src.t AS SELECT i, md5(i::VARCHAR) s FROM range(10000000) r(i);
+
+statement ok
+DETACH nested_src;
+
+statement ok
+ATTACH '{TEST_DIR}/aggregate_state_spilling_nested.db' AS nested_src (READ_ONLY);
+
+# with one-vector scan tasks the aggregate above runs out of memory while exporting its states
+statement ok
+PRAGMA disable_verify_parallelism;
+
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='600MB';
+
+query II
+SELECT count(*), sum(length(y)) FROM (SELECT g % 500 h, string_agg(x, '|') y FROM (SELECT i % 20000 g, string_agg(s, ',') x FROM nested_src.t GROUP BY g) GROUP BY h);
+----
+500	329999500

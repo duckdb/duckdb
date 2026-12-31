@@ -106,6 +106,9 @@ public:
 	idx_t GetUsedMemory() const override {
 		return Inner().GetUsedMemory();
 	}
+	idx_t GetUsedMemory(MemoryTag tag) const override {
+		return Inner().GetUsedMemory(tag);
+	}
 	idx_t GetMaxMemory() const override {
 		return Inner().GetMaxMemory();
 	}
