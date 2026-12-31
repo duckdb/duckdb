@@ -140,11 +140,12 @@ public:
 		auto handle_ptr = handle.GetDataMutable() + segment.GetBlockOffset();
 		auto source_data = UnifiedVectorFormat::GetData<string_t>(data);
 		auto result_data = reinterpret_cast<int32_t *>(handle_ptr + DICTIONARY_HEADER_SIZE);
-		auto dictionary_size = reinterpret_cast<uint32_t *>(handle_ptr);
-		auto dictionary_end = reinterpret_cast<uint32_t *>(handle_ptr + sizeof(uint32_t));
+		auto dictionary = GetDictionary(segment, handle);
 
 		idx_t remaining_space = RemainingSpace(segment, handle);
 		auto base_count = segment.count.load();
+		// the length of the next string is its distance to the last row
+		D_ASSERT(dictionary.size == (base_count == 0 ? 0 : AbsValue<int64_t>(result_data[base_count - 1])));
 		StatsWriter<string_t> stats_writer(stats.GetType());
 		for (idx_t i = 0; i < count; i++) {
 			auto source_idx = data.sel->get_index(offset + i);
@@ -167,10 +168,10 @@ public:
 				}
 				continue;
 			}
-			auto end = handle_ptr + *dictionary_end;
+			auto end = handle_ptr + dictionary.end;
 
 #ifdef DEBUG
-			GetDictionary(segment, handle).Verify(segment.GetBlockSize());
+			dictionary.Verify(segment.GetBlockSize());
 #endif
 			// Unknown string, continue
 			// non-null value, check if we can fit it within the block
@@ -199,9 +200,9 @@ public:
 				int32_t current_offset;
 				// write the string into the current string block
 				WriteString(segment, source_data[source_idx], block, current_offset);
-				*dictionary_size += BIG_STRING_MARKER_SIZE;
+				dictionary.size += BIG_STRING_MARKER_SIZE;
 				remaining_space -= BIG_STRING_MARKER_SIZE;
-				auto dict_pos = end - *dictionary_size;
+				auto dict_pos = end - dictionary.size;
 
 				// write a big string marker into the dictionary
 				WriteStringMarker(dict_pos, block, current_offset);
@@ -209,29 +210,30 @@ public:
 				// place the dictionary offset into the set of vectors
 				// note: for overflow strings we write negative value
 
-				// dictionary_size is an uint32_t value, so we can cast up.
-				D_ASSERT(NumericCast<idx_t>(*dictionary_size) <= segment.GetBlockSize());
-				result_data[target_idx] = -NumericCast<int32_t>((*dictionary_size));
+				// dictionary.size is an uint32_t value, so we can cast up.
+				D_ASSERT(NumericCast<idx_t>(dictionary.size) <= segment.GetBlockSize());
+				result_data[target_idx] = -NumericCast<int32_t>(dictionary.size);
 			} else {
 				// string fits in block, append to dictionary and increment dictionary position
 				D_ASSERT(string_length < NumericLimits<uint16_t>::Maximum());
-				*dictionary_size += required_space;
+				dictionary.size += required_space;
 				remaining_space -= required_space;
-				auto dict_pos = end - *dictionary_size;
+				auto dict_pos = end - dictionary.size;
 				// now write the actual string data into the dictionary
 				memcpy(dict_pos, source_data[source_idx].GetData(), string_length);
 
-				// dictionary_size is an uint32_t value, so we can cast up.
-				D_ASSERT(NumericCast<idx_t>(*dictionary_size) <= segment.GetBlockSize());
+				// dictionary.size is an uint32_t value, so we can cast up.
+				D_ASSERT(NumericCast<idx_t>(dictionary.size) <= segment.GetBlockSize());
 				// Place the dictionary offset into the set of vectors.
-				result_data[target_idx] = NumericCast<int32_t>(*dictionary_size);
+				result_data[target_idx] = NumericCast<int32_t>(dictionary.size);
 			}
-			D_ASSERT(RemainingSpace(segment, handle) <= segment.GetBlockSize());
+			D_ASSERT(remaining_space <= segment.GetBlockSize());
 #ifdef DEBUG
-			GetDictionary(segment, handle).Verify(segment.GetBlockSize());
+			dictionary.Verify(segment.GetBlockSize());
 #endif
 		}
 		stats_writer.Merge(stats);
+		Store<uint32_t>(dictionary.size, handle_ptr);
 		segment.count += count;
 		return count;
 	}

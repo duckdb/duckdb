@@ -1,0 +1,56 @@
+# name: test/sql/storage/commit_out_of_memory_new_segment.test
+# description: The next append continues in the empty string segment that a failed append leaves behind the segments of a checkpoint
+# group: [storage]
+
+# before v2.0.0 a table with an index appends to its last row group, also directly after a checkpoint
+foreach version v1.0.0 v1.5.0 v2.0.0
+
+# the string that is copied before the failure is short, or long as well
+foreach before repeat('r',100) repeat('r',5000)
+
+statement ok
+ATTACH '{TEST_DIR}/commit_out_of_memory_new_segment_{version}.db' AS db (STORAGE_VERSION '{version}')
+
+statement ok
+CREATE OR REPLACE TABLE db.t (i INTEGER PRIMARY KEY, s VARCHAR)
+
+statement ok
+INSERT INTO db.t VALUES (0, 'first')
+
+statement ok
+CHECKPOINT db
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO db.t VALUES (1, {before}), (2, repeat('x', 20000000))
+
+# the long string is pinned while the commit copies it: it fits into the memory once, but not twice
+statement ok
+SET memory_limit = '30MB'
+
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit: could not allocate block.*
+
+statement ok
+RESET memory_limit
+
+statement ok
+INSERT INTO db.t VALUES (3, 'after'), (4, repeat('y', 5000))
+
+query III
+SELECT i, strlen(s), left(s, 5) FROM db.t ORDER BY i
+----
+0	5	first
+3	5	after
+4	5000	yyyyy
+
+statement ok
+DETACH db
+
+endloop
+
+endloop
