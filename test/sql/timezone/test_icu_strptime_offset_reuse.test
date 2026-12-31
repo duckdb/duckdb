@@ -1,0 +1,176 @@
+# name: test/sql/timezone/test_icu_strptime_offset_reuse.test
+# description: An explicit UTC offset in one strptime row does not leak into following rows or combine with stale DST
+# group: [timezone]
+
+require icu
+
+statement ok
+SET Calendar = 'gregorian';
+
+statement ok
+SET TimeZone = 'America/New_York';
+
+# Issue #30324: explicit %z offset must not leak into subsequent naive rows (winter and summer DST)
+foreach func strptime try_strptime
+
+query I
+SELECT {func}(s, ['%Y-%m-%d %H:%M:%S%z', '%Y-%m-%d %H:%M:%S']) AS ts
+FROM (VALUES
+	(1, '2024-01-01 12:00:00+0500'),
+	(2, '2024-01-01 12:00:00'),
+	(3, '2024-07-01 12:00:00'),
+	(4, '2024-07-01 12:00:00-0700'),
+	(5, '2024-07-01 12:00:00')
+) t(i, s)
+ORDER BY i;
+----
+2024-01-01 02:00:00-05
+2024-01-01 12:00:00-05
+2024-07-01 12:00:00-04
+2024-07-01 15:00:00-04
+2024-07-01 12:00:00-04
+
+# Nanosecond variant (TIMESTAMPTZ_NS)
+query I
+SELECT {func}(s, ['%Y-%m-%d %H:%M:%S.%n%z', '%Y-%m-%d %H:%M:%S.%n']) AS ts
+FROM (VALUES
+	(1, '2024-01-01 12:00:00.123456789+0500'),
+	(2, '2024-01-01 12:00:00.123456789'),
+	(3, '2024-07-01 12:00:00.987654321-0700'),
+	(4, '2024-07-01 12:00:00.987654321')
+) t(i, s)
+ORDER BY i;
+----
+2024-01-01 02:00:00.123456789-05
+2024-01-01 12:00:00.123456789-05
+2024-07-01 15:00:00.987654321-04
+2024-07-01 12:00:00.987654321-04
+
+# Cached %Z calendar must also clear explicit %z offset between rows
+query I
+SELECT {func}(s, ['%Y-%m-%d %H:%M:%S%z %Z', '%Y-%m-%d %H:%M:%S %Z']) AS ts
+FROM (VALUES
+	(1, '2024-01-01 12:00:00+0500 America/New_York'),
+	(2, '2024-01-01 12:00:00 America/New_York'),
+	(3, '2024-07-01 12:00:00+0500 Australia/Lord_Howe'),
+	(4, '2024-07-01 12:00:00 Australia/Lord_Howe')
+) t(i, s)
+ORDER BY i;
+----
+2024-01-01 02:00:00-05
+2024-01-01 12:00:00-05
+2024-07-01 03:00:00-04
+2024-06-30 21:30:00-04
+
+endloop
+
+# Out-of-range %z row in try_strptime (nanosecond overflow) must not leak offset into subsequent valid rows
+query I
+SELECT try_strptime(s, ['%Y-%m-%d %H:%M:%S.%n%z', '%Y-%m-%d %H:%M:%S.%n']) AS ts
+FROM (VALUES
+	(1, '2300-01-01 12:00:00.000000001+0500'),
+	(2, '2024-01-01 12:00:00.000000002')
+) t(i, s)
+ORDER BY i;
+----
+NULL
+2024-01-01 12:00:00.000000002-05
+
+# Invalid Gregorian date with %z matches single-format strictness, and invalid %Z with %z is still rejected
+query I
+SELECT try_strptime(s, ['%Y-%m-%d %H:%M:%S%z', '%Y-%m-%d %H:%M:%S']) AS ts
+FROM (VALUES
+	(1, '2023-02-30 12:00:00+0000'),
+	(2, '2024-01-01 12:00:00')
+) t(i, s)
+ORDER BY i;
+----
+NULL
+2024-01-01 12:00:00-05
+
+statement error
+SELECT strptime('2023-02-30 12:00:00+0000', ['%Y-%m-%d %H:%M:%S%z', '%Y-%m-%d %H:%M:%S']);
+----
+Date out of range
+
+query I
+SELECT try_strptime('2024-01-01 12:00:00+0500 Not/AZone', ['%Y-%m-%d %H:%M:%S%z %Z', '%Y-%m-%d %H:%M:%S %Z']);
+----
+NULL
+
+statement error
+SELECT strptime('2024-01-01 12:00:00+0500 Not/AZone', ['%Y-%m-%d %H:%M:%S%z %Z', '%Y-%m-%d %H:%M:%S %Z']);
+----
+Not/AZone
+
+# DST zone (Australia/Lord_Howe, +10:30 / +11:00): explicit %z must ignore session DST offset
+statement ok
+SET TimeZone = 'Australia/Lord_Howe';
+
+query I
+SELECT try_strptime(s, ['%Y-%m-%d %H:%M:%S%z', '%Y-%m-%d %H:%M:%S']) AS ts
+FROM (VALUES
+	(1, '2024-01-01 12:00:00+0500'),
+	(2, '2024-07-01 12:00:00-0700'),
+	(3, '2024-01-01 12:00:00'),
+	(4, '2024-07-01 12:00:00'),
+	(5, 'not-a-timestamp')
+) t(i, s)
+ORDER BY i;
+----
+2024-01-01 18:00:00+11
+2024-07-02 05:30:00+10:30
+2024-01-01 12:00:00+11
+2024-07-01 12:00:00+10:30
+NULL
+
+query I
+SELECT strptime(s, ['%Y-%m-%d %H:%M:%S.%n%z', '%Y-%m-%d %H:%M:%S.%n']) AS ts
+FROM (VALUES
+	(1, '2024-01-01 12:00:00.000000001+0500'),
+	(2, '2024-07-01 12:00:00.000000002-0700'),
+	(3, '2024-01-01 12:00:00.000000003'),
+	(4, '2024-07-01 12:00:00.000000004')
+) t(i, s)
+ORDER BY i;
+----
+2024-01-01 18:00:00.000000001+11
+2024-07-02 05:30:00.000000002+10:30
+2024-01-01 12:00:00.000000003+11
+2024-07-01 12:00:00.000000004+10:30
+
+# Nanosecond range ends: local dates 2262-04-12 and 1677-09-20 whose UTC instant is in range
+statement ok
+SET TimeZone = 'UTC';
+
+foreach func strptime try_strptime
+
+query II
+SELECT {func}(s, ['%Y-%m-%d %H:%M:%S.%n%z', '%Y-%m-%d %H:%M:%S.%n']) AS ts,
+       {func}(s, '%Y-%m-%d %H:%M:%S.%n%z') AS single_format
+FROM (VALUES
+	(1, '2262-04-12 00:00:00.000000001+0100'),
+	(2, '1677-09-20 23:12:43.145224194-0100')
+) t(i, s)
+ORDER BY i;
+----
+2262-04-11 23:00:00.000000001+00	2262-04-11 23:00:00.000000001+00
+1677-09-21 00:12:43.145224194+00	1677-09-21 00:12:43.145224194+00
+
+endloop
+
+# try_strptime falls through to the next format when a %z match has a nonexistent date
+query I
+SELECT try_strptime('30-02-23 12:00:00+0000', ['%d-%m-%y %H:%M:%S%z', '%y-%m-%d %H:%M:%S%z']);
+----
+2030-02-23 12:00:00+00
+
+# List rows with %z use Gregorian dates regardless of session Calendar, matching single-format %z
+statement ok
+SET Calendar = 'islamic-civil';
+
+query I
+SELECT strptime('2024-01-01 12:00:00+0000', ['%Y-%m-%d %H:%M:%S%z', '%Y-%m-%d %H:%M:%S'])
+       = TIMESTAMPTZ '2024-01-01 12:00:00+0000';
+----
+true
