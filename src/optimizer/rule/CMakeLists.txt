@@ -9,6 +9,7 @@ add_library_unity(
   date_part_simplification.cpp
   date_part_to_func.cpp
   date_trunc_simplification.cpp
+  strftime_simplification.cpp
   distinct_aggregate_optimizer.cpp
   distributivity.cpp
   empty_needle_removal.cpp
