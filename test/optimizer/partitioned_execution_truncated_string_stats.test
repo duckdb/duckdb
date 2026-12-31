@@ -1,0 +1,101 @@
+# name: test/optimizer/partitioned_execution_truncated_string_stats.test
+# description: PartitionedExecution must not treat truncated string stats with equal prefixes as constant columns
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output = 'optimized_only';
+
+# The optimizer's split size depends on the number of active threads.
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE t AS
+SELECT
+	i::INTEGER AS b,
+	CASE
+		WHEN i = 0 THEN 'aaaaaaaaaaaa9999999999'
+		WHEN i = 4999999 THEN 'aaaaaaaaaaaa0000000001'
+		ELSE 'aaaaaaaaaaaa5555555555'
+	END AS shared_prefix,
+	CASE
+		WHEN i = 4999999 THEN 'aaaaaaaaaaaa12345'
+		ELSE 'aaaaaaaaaaaa'
+	END AS mixed_exact_min,
+	'aaaaaaaa'::VARCHAR AS exact_const,
+	CASE
+		WHEN i < 3932160 THEN '100000000000zzzzzzzz'
+		ELSE '200000000000zzzzzzzz'
+	END AS distinct_long
+FROM range(5_000_000) r(i);
+
+# Truncated string stats sharing a 12-byte prefix must not be dropped from ORDER BY
+query II
+EXPLAIN SELECT shared_prefix, b FROM t ORDER BY shared_prefix, b;
+----
+logical_opt	<!REGEX>:.*UNION.*
+
+# Mixed EXACT_STATS min ('aaaaaaaaaaaa') and TRUNCATED_STATS max ('aaaaaaaaaaaa12345') is also not constant
+query II
+EXPLAIN SELECT mixed_exact_min, b FROM t ORDER BY mixed_exact_min DESC, b ASC;
+----
+logical_opt	<!REGEX>:.*UNION.*
+
+# Exact <= 8-byte constant VARCHAR column can still be skipped to partition on the next ORDER BY key;
+# disable compressed_materialization so the column stays a direct column reference for partitioned_execution.
+statement ok
+SET disabled_optimizers = 'compressed_materialization';
+
+query II
+EXPLAIN SELECT exact_const, b FROM t ORDER BY exact_const, b;
+----
+logical_opt	<REGEX>:.*UNION.*
+
+statement ok
+RESET disabled_optimizers;
+
+# Long VARCHAR column with distinct 12-byte truncated prefixes can still be partitioned directly
+query II
+EXPLAIN SELECT distinct_long, b FROM t ORDER BY distinct_long, b;
+----
+logical_opt	<REGEX>:.*UNION.*
+
+# Window partitioning on (shared_prefix, b) can still partition on b without treating shared_prefix as constant
+query II
+EXPLAIN SELECT row_number() OVER (PARTITION BY shared_prefix, b) FROM t;
+----
+logical_opt	<REGEX>:.*UNION.*
+
+# Disable top_n so ORDER BY ... LIMIT routes through partitioned_execution
+statement ok
+SET disabled_optimizers = 'top_n';
+
+query II
+SELECT shared_prefix, b FROM t ORDER BY shared_prefix, b LIMIT 3;
+----
+aaaaaaaaaaaa0000000001	4999999
+aaaaaaaaaaaa5555555555	1
+aaaaaaaaaaaa5555555555	2
+
+query II
+SELECT shared_prefix, b FROM t ORDER BY shared_prefix DESC, b DESC LIMIT 3;
+----
+aaaaaaaaaaaa9999999999	0
+aaaaaaaaaaaa5555555555	4999998
+aaaaaaaaaaaa5555555555	4999997
+
+query II
+SELECT mixed_exact_min, b FROM t ORDER BY mixed_exact_min DESC, b ASC LIMIT 3;
+----
+aaaaaaaaaaaa12345	4999999
+aaaaaaaaaaaa	0
+aaaaaaaaaaaa	1
+
+query II
+SELECT distinct_long, b FROM t ORDER BY distinct_long, b LIMIT 2;
+----
+100000000000zzzzzzzz	0
+100000000000zzzzzzzz	1

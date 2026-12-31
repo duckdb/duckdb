@@ -198,6 +198,10 @@ static bool PartitionedExecutionMinMaxEqual(const BaseStatistics &stats) {
 		max = BignumStats::Max(stats);
 		break;
 	case StatisticsType::STRING_STATS:
+		if (StringStats::GetMinType(stats) != StringStatsType::EXACT_STATS ||
+		    StringStats::GetMaxType(stats) != StringStatsType::EXACT_STATS) {
+			return false;
+		}
 		min = Value::BLOB_RAW(StringStats::Min(stats));
 		max = Value::BLOB_RAW(StringStats::Max(stats));
 		break;
