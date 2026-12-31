@@ -111,3 +111,10 @@ physical_plan	<REGEX>:.*HASH_GROUP_BY.*
 
 statement ok
 RESET disabled_optimizers;
+
+# A kept CAST allows the rewrite under null-safe equality too.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT EXISTS(SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER) IS NOT DISTINCT FROM w.v) FROM probes p;
+----
+physical_plan	<!REGEX>:.*HASH_GROUP_BY.*
