@@ -4386,9 +4386,8 @@ duckdb_v2_file_metadata_view_get_last_modified(duckdb_v2_file_metadata_view_hand
  * Reads the tag that identifies this version of the file's contents, and whether one is known at all. The tag is
  * borrowed: valid as long as the view is, and until the version tag of the viewed metadata is next set.
  *
- * A known tag can be empty: an empty tag set with `duckdb_v2_file_metadata_set_version_tag()` for an open says that
- * there is no version to check. `duckdb_v2_file_stat()` and `duckdb_v2_file_system_stat()` report an empty tag as not
- * known.
+ * A known tag can be empty: it means that there is no version to check. The metadata from `duckdb_v2_file_stat()` and
+ * `duckdb_v2_file_system_stat()` reports an empty tag as not known, with `is_known` false.
  *
  * history:
  * - unstable: v2.1.0
@@ -4558,9 +4557,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_last_modified(duckdb_v2
  * Optional. A tag that changes whenever the contents do is the most reliable way for the engine to validate what it
  * cached from the file. The tag is borrowed and copied.
  *
- * An empty tag is known, and says that there is no version to check, for example for files that never change. Leave a
- * tag that is not known unset. `duckdb_v2_file_stat()` and `duckdb_v2_file_system_stat()` report an empty tag as not
- * known.
+ * An empty tag means that there is no version to check, for example for files that are known to never change. Omit the
+ * tag to have the file system look up the current version. The metadata from `duckdb_v2_file_stat()` and
+ * `duckdb_v2_file_system_stat()` reports an empty tag as not known.
  *
  * history:
  * - unstable: v2.1.0

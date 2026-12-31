@@ -1153,8 +1153,8 @@ functions:
       Reads the tag that identifies this version of the file's contents, and whether one is known at all. The tag is
       borrowed: valid as long as the view is, and until the version tag of the viewed metadata is next set.
 
-      A known tag can be empty: an empty tag set with `[[file_metadata_set_version_tag]]` for an open says that there is
-      no version to check. `[[file_stat]]` and `[[file_system_stat]]` report an empty tag as not known.
+      A known tag can be empty: it means that there is no version to check. The metadata from `[[file_stat]]` and
+      `[[file_system_stat]]` reports an empty tag as not known, with `is_known` false.
     parameters:
       metadata:
         type: file_metadata_view
@@ -1356,8 +1356,9 @@ functions:
       Optional. A tag that changes whenever the contents do is the most reliable way for the engine to validate what it
       cached from the file. The tag is borrowed and copied.
 
-      An empty tag is known, and says that there is no version to check, for example for files that never change. Leave
-      a tag that is not known unset. `[[file_stat]]` and `[[file_system_stat]]` report an empty tag as not known.
+      An empty tag means that there is no version to check, for example for files that are known to never change. Omit
+      the tag to have the file system look up the current version. The metadata from `[[file_stat]]` and
+      `[[file_system_stat]]` reports an empty tag as not known.
     parameters:
       metadata:
         type: file_metadata
