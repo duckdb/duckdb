@@ -1,0 +1,37 @@
+diff --git a/src/lance_storage.cpp b/src/lance_storage.cpp
+index 07cf238..9405689 100644
+--- a/src/lance_storage.cpp
++++ b/src/lance_storage.cpp
+@@ -345,7 +345,10 @@ static LanceTableSchema ReadDirectoryInventorySchema(ClientContext &context,
+     return LanceTableSchema::FromDataset(context, dataset);
+   } catch (const LancePanicIOException &) {
+     throw;
+-  } catch (const Exception &ex) {
++  } catch (const std::exception &ex) {
++    // Match on the serialized category: schema import can throw DuckDB
++    // exceptions from the core binary, whose C++ type a typed catch in this
++    // shared library cannot recognize across the DSO boundary.
+     switch (ErrorData(ex).Type()) {
+     case ExceptionType::NOT_IMPLEMENTED:
+     case ExceptionType::INVALID_INPUT:
+@@ -478,7 +481,7 @@ public:
+     return unique_ptr_cast<LanceTableEntry, CatalogEntry>(std::move(entry));
+   }
+ 
+-  vector<Identifier> GetDefaultEntries(ClientContext &) override {
++  vector<Identifier> GetDefaultEntries(ClientContext &context) override {
+     if (!ns) {
+       return {};
+     }
+@@ -510,6 +513,11 @@ public:
+         LanceTakeCheckedError("Failed to inspect Lance directory table");
+         continue;
+       }
++      try {
++        (void)ReadDirectoryInventorySchema(context, ds.get());
++      } catch (const UnreadableDirectorySchema &) {
++        continue;
++      }
+       valid.emplace_back(std::move(name));
+     }
+     return valid;

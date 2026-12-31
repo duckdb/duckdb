@@ -1,8 +1,8 @@
 diff --git a/src/lance_dataset_cache.cpp b/src/lance_dataset_cache.cpp
-index 651044f..8188ef0 100644
+index 45835dd..8467ab1 100644
 --- a/src/lance_dataset_cache.cpp
 +++ b/src/lance_dataset_cache.cpp
-@@ -129,7 +129,7 @@ LanceDatasetCacheEntry::~LanceDatasetCacheEntry() {
+@@ -192,7 +192,7 @@ void LanceDatasetCloser::operator()(void *dataset) const {
  
  static shared_ptr<LanceDatasetCacheState>
  GetOrCreateLanceDatasetCacheState(ClientContext &context) {
@@ -11,7 +11,16 @@ index 651044f..8188ef0 100644
        LANCE_DATASET_CACHE_STATE_KEY);
  }
  
-@@ -561,7 +561,7 @@ string LanceBuildDatasetCacheKeyForTable(ClientContext &context,
+@@ -213,7 +213,7 @@ LanceGetDatasetPinnedForWrite(ClientContext &context,
+ }
+ 
+ bool LanceHasDatasetPinnedForWrite(ClientContext &context) {
+-  auto state = context.registered_state->Get<LanceDatasetCacheState>(
++  auto state = context.GetContext().GetRegisteredState().Get<LanceDatasetCacheState>(
+       LANCE_DATASET_CACHE_STATE_KEY);
+   return state &&
+          state->HasPinnedForWrite(context.transaction.GetActiveQuery());
+@@ -924,7 +924,7 @@ void LanceThrowPublicationError(ClientContext &context, const string &message) {
  
  void LanceInvalidateDatasetCache(ClientContext &context,
                                   const string &cache_key) {
@@ -20,11 +29,24 @@ index 651044f..8188ef0 100644
        LANCE_DATASET_CACHE_STATE_KEY);
    if (state) {
      state->Invalidate(cache_key);
+diff --git a/src/lance_maintenance.cpp b/src/lance_maintenance.cpp
+index 956d6da..a4a3cc5 100644
+--- a/src/lance_maintenance.cpp
++++ b/src/lance_maintenance.cpp
+@@ -120,7 +120,7 @@ LanceMaintenanceWriteInit(ClientContext &context,
+   }
+   // Independent recursive pipelines can schedule on separate workers.
+   // Serialize transaction promotion on this connection, never the file I/O.
+-  auto state = context.registered_state->GetOrCreate<LanceMaintenanceState>(
++  auto state = context.GetContext().GetRegisteredState().GetOrCreate<LanceMaintenanceState>(
+       "lance_maintenance_state");
+   lock_guard<mutex> guard(state->registration_lock);
+   context.ActiveTransaction().ModifyDatabase(
 diff --git a/src/lance_session_state.cpp b/src/lance_session_state.cpp
-index 94c758e..d61111b 100644
+index 07f0e95..e7883ea 100644
 --- a/src/lance_session_state.cpp
 +++ b/src/lance_session_state.cpp
-@@ -85,7 +85,7 @@ void LanceSessionState::WriteProfilingInformation(std::ostream &ss) {
+@@ -90,7 +90,7 @@ void LanceSessionState::WriteProfilingInformation(std::ostream &ss) {
  
  shared_ptr<LanceSessionState>
  GetOrCreateLanceSessionState(ClientContext &context) {
@@ -34,10 +56,19 @@ index 94c758e..d61111b 100644
  }
  
 diff --git a/src/lance_storage.cpp b/src/lance_storage.cpp
-index 9dfb11b..4652077 100644
+index 86bf8eb..e735add 100644
 --- a/src/lance_storage.cpp
 +++ b/src/lance_storage.cpp
-@@ -631,8 +631,9 @@ private:
+@@ -977,7 +977,7 @@ string LanceStatementSnapshotPath(ClientContext &context, const string &path) {
+   if (!fs.IsPathAbsolute(locator)) {
+     return locator;
+   }
+-  auto state = context.registered_state->GetOrCreate<LanceCatalogQueryState>(
++  auto state = context.GetContext().GetRegisteredState().GetOrCreate<LanceCatalogQueryState>(
+       "lance_catalog_entries");
+   // Share the parent with a directory attachment even if a symlink changes
+   // between binding the path search and the attached scan.
+@@ -993,8 +993,9 @@ string LanceStatementSnapshotPath(ClientContext &context, const string &path) {
  static optional_ptr<CatalogEntry>
  PinLanceCatalogEntry(ClientContext &context,
                       const shared_ptr<CatalogEntry> &entry) {
@@ -49,11 +80,34 @@ index 9dfb11b..4652077 100644
        ->Pin(entry);
    return entry.get();
  }
+@@ -1590,7 +1591,7 @@ private:
+   LookupDirectoryVersion(ClientContext &context, const Identifier &name,
+                          const BoundAtClause &at,
+                          optional_ptr<CatalogEntry> cached) {
+-    auto state = context.registered_state->GetOrCreate<LanceCatalogQueryState>(
++    auto state = context.GetContext().GetRegisteredState().GetOrCreate<LanceCatalogQueryState>(
+         "lance_catalog_entries");
+     auto ns = *directory_ns;
+     ns.root = state->SnapshotPath(context, ns.snapshot_root);
+@@ -1713,9 +1714,10 @@ private:
+         if (version.IsValid() ||
+             (reference && StringUtil::StartsWith(*reference, "tag:"))) {
+           auto &context = *transaction.context;
+-          auto state =
+-              context.registered_state->GetOrCreate<LanceCatalogQueryState>(
+-                  "lance_catalog_entries");
++          auto state = context.GetContext()
++                             .GetRegisteredState()
++                             .GetOrCreate<LanceCatalogQueryState>(
++                                 "lance_catalog_entries");
+           auto &statement_names = state->RestNames(context, *this);
+           auto bound = statement_names.find(name);
+           if (bound != statement_names.end()) {
 diff --git a/src/lance_write.cpp b/src/lance_write.cpp
-index 9adaa1c..c27c9a2 100644
+index 41a3d4d..eb90c21 100644
 --- a/src/lance_write.cpp
 +++ b/src/lance_write.cpp
-@@ -146,7 +146,7 @@ LanceWriteInitGlobal(ClientContext &context,
+@@ -160,7 +160,7 @@ LanceWriteInitGlobal(ClientContext &context,
    // Check at execution so a prepared COPY observes later policy restrictions.
    if (!DBConfig::GetConfig(context).CanAccessFile(
            open_path, FileType::FILE_TYPE_DIR,

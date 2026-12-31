@@ -1,7 +1,8 @@
 diff --git a/src/lance_common.cpp b/src/lance_common.cpp
+index b68e36d..2326608 100644
 --- a/src/lance_common.cpp
 +++ b/src/lance_common.cpp
-@@ -688,11 +688,11 @@
+@@ -833,11 +833,11 @@ void ApplyDuckDBFilters(ClientContext &context, TableFilterSet &filters,
      auto expr = ExpressionIterator::PreorderReplace<BoundReferenceExpression>(
          expression_filter.expr->Copy(),
          [&](const BoundReferenceExpression &ref) {
@@ -16,9 +17,10 @@ diff --git a/src/lance_common.cpp b/src/lance_common.cpp
              throw InternalException(
                  "Lance multi-column filter refers to a missing scan column");
 diff --git a/src/lance_filter_ir.cpp b/src/lance_filter_ir.cpp
+index f96080f..ce2e4b6 100644
 --- a/src/lance_filter_ir.cpp
 +++ b/src/lance_filter_ir.cpp
-@@ -522,7 +522,7 @@
+@@ -809,7 +809,7 @@ LanceFilterIRBuildResult BuildLanceTableFilterIRParts(
      vector<string> column_refs;
      bool supported = true;
      bool computed = false;
@@ -27,15 +29,3 @@ diff --git a/src/lance_filter_ir.cpp b/src/lance_filter_ir.cpp
        if (projection >= input.column_ids.size()) {
          supported = false;
          break;
-diff --git a/src/lance_scan.cpp b/src/lance_scan.cpp
---- a/src/lance_scan.cpp
-+++ b/src/lance_scan.cpp
-@@ -664,7 +664,7 @@
-                                            vector<uint64_t> &out_row_ids) {
-   const auto &expression_filter =
-       ExpressionFilter::GetExpressionFilter(filter, "Lance rowid lookup");
--  return expression_filter.column_indexes.size() <= 1 &&
-+  return expression_filter.GetColumnIndexes().size() <= 1 &&
-          TryExtractTakeRowIdsFromExpression(*expression_filter.expr,
-                                             out_row_ids);
- }

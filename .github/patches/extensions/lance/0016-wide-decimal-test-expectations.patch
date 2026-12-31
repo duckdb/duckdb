@@ -1,0 +1,54 @@
+diff --git a/test/sql/namespace_bad_table_resilience.test b/test/sql/namespace_bad_table_resilience.test
+index 2e3a28b..f9364e3 100644
+--- a/test/sql/namespace_bad_table_resilience.test
++++ b/test/sql/namespace_bad_table_resilience.test
+@@ -62,31 +62,32 @@ TO '{TEST_DIR}/nsroot_badtable/Prices.lance/_versions/2.manifest' (FORMAT BLOB);
+ query T
+ SHOW TABLES FROM ns.main;
+ ----
++Prices
+ good_table
+ 
+-statement error
++query T
+ SELECT price FROM ns.main.prices;
+ ----
+-Unsupported Internal Arrow Type for Decimal d:20,2,256
++11.25
+ 
+-# A fresh attachment must report the same cause as direct and historical SQL.
++# A fresh attachment reads the same value as direct and historical SQL.
+ statement ok
+ ATTACH '{TEST_DIR}/nsroot_badtable' AS fresh (TYPE LANCE);
+ 
+-statement error
++query T
+ SELECT price FROM '{TEST_DIR}/nsroot_badtable/Prices.lance';
+ ----
+-Unsupported Internal Arrow Type for Decimal d:20,2,256
++11.25
+ 
+-statement error
++query T
+ SELECT price FROM fresh.main.prices;
+ ----
+-Unsupported Internal Arrow Type for Decimal d:20,2,256
++11.25
+ 
+-statement error
++query T
+ SELECT price FROM ns.main."Prices" AT (VERSION => 2);
+ ----
+-Unsupported Internal Arrow Type for Decimal d:20,2,256
++11.25
+ 
+ statement error
+ SELECT * FROM ns.main.absent;
+@@ -99,6 +100,7 @@ DROP TABLE IF EXISTS ns.main.absent;
+ query T
+ SHOW TABLES FROM ns.main;
+ ----
++Prices
+ good_table
+ 
+ # Querying the good table must still work.

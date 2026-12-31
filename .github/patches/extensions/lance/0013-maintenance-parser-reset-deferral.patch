@@ -1,0 +1,17 @@
+diff --git a/src/lance_maintenance.cpp b/src/lance_maintenance.cpp
+index d1010d5..14bb06a 100644
+--- a/src/lance_maintenance.cpp
++++ b/src/lance_maintenance.cpp
+@@ -1283,6 +1283,12 @@ static ParserExtensionParseResult LanceMaintenanceParse(ParserExtensionInfo *,
+       return ParserExtensionParseResult(std::move(out));
+     }
+ 
++    if (ConsumeKeyword(rest, "reset")) {
++      // Table-option RESET belongs to the core parser (and its error for
++      // RESET with a value); defer to it instead of claiming the statement.
++      return ParserExtensionParseResult();
++    }
++
+     return ParserExtensionParseResult(
+         "ALTER TABLE maintenance syntax must be SET/UNSET AUTO_CLEANUP or "
+         "OPTIMIZE INDEXES");
