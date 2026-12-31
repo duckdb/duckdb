@@ -30,8 +30,13 @@ void ArrowArrayScanState::AddDictionary(unique_ptr<Vector> dictionary_p, ArrowAr
 	D_ASSERT(owned_data);
 	D_ASSERT(arrow_dict);
 	arrow_dictionary = arrow_dict;
-	// Make sure the data referenced by the dictionary stays alive
-	dictionary->GetBuffer()->SetAuxiliaryData(make_uniq<ArrowAuxiliaryData>(owned_data));
+	// Make sure the data referenced by the dictionary stays alive.
+	// STRUCT and ARRAY have no data buffer, only an auxiliary buffer that holds their child vectors.
+	auto keep_alive = dictionary->GetBuffer();
+	if (!keep_alive) {
+		keep_alive = dictionary->GetAuxiliary();
+	}
+	keep_alive->SetAuxiliaryData(make_uniq<ArrowAuxiliaryData>(owned_data));
 }
 
 bool ArrowArrayScanState::HasDictionary() const {
