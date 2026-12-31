@@ -108,6 +108,11 @@ standard_interval:
 			// start parsing a positive number
 			negative = false;
 			goto interval_parse_number;
+		} else if (c == '+') {
+			// explicitly positive number
+			negative = false;
+			pos++;
+			goto interval_parse_number;
 		} else if (c == '-') {
 			// negative number
 			negative = true;
