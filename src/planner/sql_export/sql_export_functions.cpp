@@ -36,18 +36,17 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportLambda(const
 		    path, "lambda_binding", "The bound lambda does not retain its SQL parameter binding")});
 	}
 
-	vector<unique_ptr<ParsedExpression>> references;
-	for (idx_t index = 0; index < lambda.ParameterCount(); index++) {
-		auto &parameter = lambda.ParameterNames()[lambda.ParameterCount() - index - 1];
-		references.push_back(make_uniq<ColumnRefExpression>(parameter));
+	LambdaReferenceScope references;
+	for (auto &parameter : lambda.ParameterNames()) {
+		references.parameters.push_back(make_uniq<ColumnRefExpression>(parameter));
 	}
-	// the captures follow the parameters in the input chunk of the lambda expression
+	// the captures are evaluated outside of the lambda
 	for (idx_t index = 0; index < lambda.Captures().size(); index++) {
 		auto reference = Export(*lambda.Captures()[index], SQLExportHelpers::ChildPath(path, index + 1));
 		if (reference.HasError()) {
 			return reference;
 		}
-		references.push_back(std::move(reference.GetValue()));
+		references.captures.push_back(std::move(reference.GetValue()));
 	}
 
 	lambda_reference_scopes.push_back(std::move(references));

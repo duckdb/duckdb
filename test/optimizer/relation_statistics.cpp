@@ -19,6 +19,7 @@
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/join_order/cardinality_estimator.hpp"
 #include "duckdb/optimizer/join_order/plan_enumerator.hpp"
@@ -5381,6 +5382,37 @@ TEST_CASE("Moved domain expressions require named local references", "[optimizer
 	auto &lambda = *plan->expressions[0];
 	REQUIRE(lambda.Cast<BoundFunctionExpression>().Function().HasBindLambdaCallback());
 	REQUIRE_FALSE(DomainExpression::IsSafe(lambda));
+	connection.Rollback();
+}
+
+TEST_CASE("Lambda body statistics need one entry per parameter", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto plan = PlanStatisticsQuery(connection, "SELECT invoke(lambda x: x, 5)");
+	auto &invoke = plan->expressions[0]->Cast<BoundFunctionExpression>();
+	REQUIRE(invoke.GetChildren()[0]->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA);
+	vector<BaseStatistics> child_stats;
+	// derives the statistics of the body outside of the statistics propagator, as the cardinality estimation does
+	auto body_statistics = [&](idx_t lambda_arg_idx, idx_t arg_count) {
+		vector<unique_ptr<BaseStatistics>> arg_stats;
+		for (idx_t i = 0; i < arg_count; i++) {
+			arg_stats.push_back(BaseStatistics::FromConstant(Value::INTEGER(5)).ToUnique());
+		}
+		FunctionStatisticsInput input(invoke, invoke.BindInfoMutable(), child_stats, nullptr);
+		return input.TryPropagateLambdaStats(*connection.context, lambda_arg_idx, std::move(arg_stats), {});
+	};
+	// the body is the parameter of the lambda
+	auto parameter_stats = body_statistics(0, 1);
+	REQUIRE(parameter_stats);
+	REQUIRE(NumericStats::Min(*parameter_stats) == Value::INTEGER(5));
+	REQUIRE(NumericStats::Max(*parameter_stats) == Value::INTEGER(5));
+	// the body finds its parameters by their number: other statistics do not describe its input
+	REQUIRE_FALSE(body_statistics(0, 0));
+	REQUIRE_FALSE(body_statistics(0, 2));
+	// an argument that is not a lambda, and one that the function does not have
+	REQUIRE_FALSE(body_statistics(1, 1));
+	REQUIRE_FALSE(body_statistics(2, 1));
 	connection.Rollback();
 }
 

@@ -6,7 +6,6 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_lambdaref_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -72,13 +71,15 @@ BindResult ExpressionBinder::BindExpression(const LambdaExpression &expr, idx_t 
 	}
 
 	// create a lambda binding and push it to the lambda bindings vector
-	vector<DummyBinding> local_bindings;
+	vector<LambdaBinding> local_bindings;
 	if (!lambda_bindings) {
 		lambda_bindings = &local_bindings;
 	}
 	lambda_bindings->emplace_back(std::move(column_types), column_names, std::move(table_alias));
 
 	auto result = BindExpression(expr.Right(), depth, false);
+	// the body refers to the parameters of the enclosing lambdas as captures of this lambda
+	auto captures = std::move(lambda_bindings->back().captures);
 	lambda_bindings->pop_back();
 
 	// successfully bound a subtree of nested lambdas, set this to nullptr in case other parts of the
@@ -94,46 +95,25 @@ BindResult ExpressionBinder::BindExpression(const LambdaExpression &expr, idx_t 
 	auto bound_lambda = make_uniq<BoundLambdaExpression>(ExpressionType::LAMBDA, LogicalType::LAMBDA,
 	                                                     std::move(result.expression), column_names.size());
 	bound_lambda->SetParameterNames(std::move(column_names));
+	bound_lambda->CapturesMutable() = std::move(captures);
 	return BindResult(std::move(bound_lambda));
 }
 
-void ExpressionBinder::TransformCapturedLambdaColumn(unique_ptr<Expression> &original,
-                                                     unique_ptr<Expression> &replacement,
-                                                     BoundLambdaExpression &bound_lambda_expr,
-                                                     const optional_ptr<bind_lambda_function_t> bind_lambda_function,
-                                                     const optional_ptr<BindLambdaContext> bind_lambda_context,
-                                                     const vector<LogicalType> &function_child_types) {
-	if (original->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA_REF) {
-		auto &bound_lambda_ref = original->Cast<BoundLambdaRefExpression>();
-		// the parameters of the enclosing lambdas are still in the lambda bindings, those of this lambda are not
-		const bool is_own_parameter = !lambda_bindings || bound_lambda_ref.LambdaIndex() == lambda_bindings->size();
-		if (is_own_parameter) {
-			auto logical_type = (*bind_lambda_function)(context, function_child_types,
-			                                            bound_lambda_ref.Binding().column_index, bind_lambda_context);
-			auto index = bound_lambda_expr.ParameterCount() - bound_lambda_ref.Binding().column_index - 1;
-			replacement =
-			    make_uniq<BoundReferenceExpression>(bound_lambda_ref.GetAlias(), std::move(logical_type), index);
-			return;
-		}
-		// the parameter of an enclosing lambda is captured like a column, that lambda resolves it in turn
-	}
-
-	// the captures follow the parameters in the input chunk of the lambda expression
-	auto &captures = bound_lambda_expr.CapturesMutable();
-	idx_t capture_idx = 0;
-	for (; capture_idx < captures.size(); capture_idx++) {
-		if (Expression::Equals(*captures[capture_idx], *original)) {
-			break;
-		}
-	}
-	replacement = make_uniq<BoundReferenceExpression>(original->GetAlias(), original->GetReturnType(),
-	                                                  bound_lambda_expr.ParameterCount() + capture_idx);
-	if (capture_idx == captures.size()) {
-		captures.push_back(std::move(original));
-	}
+void ExpressionBinder::CaptureLambdaColumns(BoundLambdaExpression &bound_lambda_expr,
+                                            const optional_ptr<bind_lambda_function_t> bind_lambda_function,
+                                            const optional_ptr<BindLambdaContext> bind_lambda_context,
+                                            const vector<LogicalType> &function_child_types) {
+	// the parameters of the enclosing lambdas were captured while the body was bound. Collect them again together
+	// with the columns, so that the captures are in the order in which the body first refers to them
+	auto enclosing_captures = std::move(bound_lambda_expr.CapturesMutable());
+	bound_lambda_expr.CapturesMutable().clear();
+	CaptureLambdaColumns(bound_lambda_expr, enclosing_captures, bound_lambda_expr.LambdaExprMutable(),
+	                     bind_lambda_function, bind_lambda_context, function_child_types);
 }
 
-void ExpressionBinder::CaptureLambdaColumns(BoundLambdaExpression &bound_lambda_expr, unique_ptr<Expression> &expr,
+void ExpressionBinder::CaptureLambdaColumns(BoundLambdaExpression &bound_lambda_expr,
+                                            const vector<unique_ptr<Expression>> &enclosing_captures,
+                                            unique_ptr<Expression> &expr,
                                             const optional_ptr<bind_lambda_function_t> bind_lambda_function,
                                             const optional_ptr<BindLambdaContext> bind_lambda_context,
                                             const vector<LogicalType> &function_child_types) {
@@ -145,8 +125,8 @@ void ExpressionBinder::CaptureLambdaColumns(BoundLambdaExpression &bound_lambda_
 	// time we get here - its body refers to its own input chunk, but its captures are evaluated in ours
 	if (expr->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
 		for (auto &capture : expr->Cast<BoundLambdaExpression>().CapturesMutable()) {
-			CaptureLambdaColumns(bound_lambda_expr, capture, bind_lambda_function, bind_lambda_context,
-			                     function_child_types);
+			CaptureLambdaColumns(bound_lambda_expr, enclosing_captures, capture, bind_lambda_function,
+			                     bind_lambda_context, function_child_types);
 		}
 		return;
 	}
@@ -157,31 +137,42 @@ void ExpressionBinder::CaptureLambdaColumns(BoundLambdaExpression &bound_lambda_
 		return;
 	}
 
-	// these expression classes do not have children, transform them
-	if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
-	    expr->GetExpressionClass() == ExpressionClass::BOUND_PARAMETER ||
-	    expr->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA_REF) {
+	auto &captures = bound_lambda_expr.CapturesMutable();
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA_REF) {
+		auto &lambda_ref = expr->Cast<BoundLambdaRefExpression>();
+		if (lambda_ref.IsParameter()) {
+			// a parameter of this lambda: the type that it was bound with can have been refined since
+			auto logical_type =
+			    (*bind_lambda_function)(context, function_child_types, lambda_ref.Index(), bind_lambda_context);
+			expr = make_uniq<BoundLambdaRefExpression>(lambda_ref.GetAlias(), std::move(logical_type),
+			                                           LambdaRefKind::PARAMETER, lambda_ref.Index());
+		} else {
+			// the parameter of an enclosing lambda, that lambda resolves the capture in turn
+			auto capture = enclosing_captures[lambda_ref.Index()]->Copy();
+			// keep the alias of the first reference: it is part of the plans for older versions
+			capture->SetAlias(lambda_ref.GetAlias());
+			auto capture_idx = BoundLambdaExpression::AddCapture(captures, std::move(capture));
+			expr = make_uniq<BoundLambdaRefExpression>(lambda_ref.GetAlias(), lambda_ref.GetReturnType(),
+			                                           LambdaRefKind::CAPTURE, capture_idx);
+		}
+	} else if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
+	           expr->GetExpressionClass() == ExpressionClass::BOUND_PARAMETER) {
 		if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 			// Search for UNNEST.
 			auto &column_binding = expr->Cast<BoundColumnRefExpression>().Binding();
 			ThrowIfUnnestInLambda(column_binding);
 		}
-
-		// move the expr because we are going to replace it
-		auto original = std::move(expr);
-		unique_ptr<Expression> replacement;
-
-		TransformCapturedLambdaColumn(original, replacement, bound_lambda_expr, bind_lambda_function,
-		                              bind_lambda_context, function_child_types);
-
-		// replace the expression
-		expr = std::move(replacement);
-
+		// columns and parameters are evaluated outside of the lambda, the body refers to them as captures
+		auto alias = expr->GetAlias();
+		auto return_type = expr->GetReturnType();
+		auto capture_idx = BoundLambdaExpression::AddCapture(captures, std::move(expr));
+		expr = make_uniq<BoundLambdaRefExpression>(std::move(alias), std::move(return_type), LambdaRefKind::CAPTURE,
+		                                           capture_idx);
 	} else {
 		// recursively enumerate the children of the expression
 		ExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<Expression> &child) {
-			CaptureLambdaColumns(bound_lambda_expr, child, bind_lambda_function, bind_lambda_context,
-			                     function_child_types);
+			CaptureLambdaColumns(bound_lambda_expr, enclosing_captures, child, bind_lambda_function,
+			                     bind_lambda_context, function_child_types);
 		});
 	}
 

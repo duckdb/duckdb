@@ -8,6 +8,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/table_binding.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/settings/sql.hpp"
@@ -138,9 +139,39 @@ BindResult ExpressionBinder::BindExpression(const ParsedExpression &expr, idx_t 
 	}
 }
 
+void ExpressionBinder::CaptureLambdaParametersOfScope(idx_t scope, unique_ptr<Expression> &expr) {
+	if (expr->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA_REF) {
+		// of a lambda only the captures are enumerated: its body refers to the lambda itself
+		ExpressionIterator::EnumerateChildren(
+		    *expr, [&](unique_ptr<Expression> &child) { CaptureLambdaParametersOfScope(scope, child); });
+		return;
+	}
+	// the reference is relative to the innermost lambda of the scope that bound it. Pass it through the lambdas of
+	// the scopes inside of that scope, as LambdaBinding::BindReference does through the lambdas of one scope. A
+	// stack is passed only once: the binder of the typed arguments of a macro shares the stack of its caller
+	vector<optional_ptr<vector<LambdaBinding>>> passed_stacks {ScopeAt(scope).lambda_bindings};
+	for (idx_t inner_scope = scope; inner_scope > 0; inner_scope--) {
+		auto &inner_binder = ScopeAt(inner_scope - 1);
+		auto stack = inner_binder.lambda_bindings;
+		bool passed = !stack;
+		for (auto &passed_stack : passed_stacks) {
+			passed = passed || passed_stack == stack;
+		}
+		if (passed) {
+			continue;
+		}
+		passed_stacks.push_back(stack);
+		// an aggregate or a window function in the body of a lambda is evaluated outside of that lambda, which
+		// then does not capture what it refers to
+		expr = LambdaBinding::CaptureReference(*stack, inner_binder.inaccessible_lambda_binding_count, std::move(expr));
+	}
+}
+
 BindResult ExpressionBinder::DispatchToScope(idx_t scope, const ParsedExpression &expr, idx_t base_depth) {
 	auto result = ScopeAt(scope).BindExpression(expr, base_depth + scope, false);
 	if (!result.HasError()) {
+		// a lambda parameter of that scope is captured by the lambdas of the scopes inside of it
+		CaptureLambdaParametersOfScope(scope, result.expression);
 		// the reference reaches out of this scope: record it as a correlated column of this binder
 		ExtractCorrelatedExpressions(binder, *result.expression);
 	}

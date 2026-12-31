@@ -20,8 +20,9 @@ void ExpressionState::AddChild(const Expression &child_expr) {
 	child_states.push_back(std::move(child_state));
 
 	auto expr_class = child_expr.GetExpressionClass();
-	auto initialize_child = expr_class != ExpressionClass::BOUND_REF && expr_class != ExpressionClass::BOUND_CONSTANT &&
-	                        expr_class != ExpressionClass::BOUND_PARAMETER;
+	auto initialize_child =
+	    expr_class != ExpressionClass::BOUND_REF && expr_class != ExpressionClass::BOUND_LAMBDA_REF &&
+	    expr_class != ExpressionClass::BOUND_CONSTANT && expr_class != ExpressionClass::BOUND_PARAMETER;
 	initialize.push_back(initialize_child);
 }
 

@@ -31,6 +31,13 @@ ExpressionExecutor::ExpressionExecutor(Context &context, const Expression &expre
 	AddExpression(expression);
 }
 
+ExpressionExecutor::ExpressionExecutor(Context &context, const BoundLambdaExpression &lambda)
+    : ExpressionExecutor(context) {
+	// the references in the body need the parameter count to find their vector in the input chunk
+	lambda_parameter_count = lambda.ParameterCount();
+	AddExpression(*lambda.LambdaExpr());
+}
+
 ExpressionExecutor::ExpressionExecutor(Context &context, const vector<unique_ptr<Expression>> &exprs)
     : ExpressionExecutor(context) {
 	D_ASSERT(exprs.size() > 0);
@@ -67,6 +74,14 @@ ExpressionExecutor::ExpressionExecutor(DatabaseInstance &db, const vector<unique
 	for (auto &expr : exprs) {
 		AddExpression(*expr);
 	}
+}
+
+ExpressionExecutor::ExpressionExecutor(ClientContext &context, const BoundLambdaExpression &lambda)
+    : ExpressionExecutor(context.GetContext(), lambda) {
+}
+
+ExpressionExecutor::ExpressionExecutor(DatabaseInstance &db, const BoundLambdaExpression &lambda)
+    : ExpressionExecutor(db.GetContext(), lambda) {
 }
 
 Context &ExpressionExecutor::GetContext() {
@@ -283,6 +298,8 @@ unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const Expression
 		return make_uniq<ExpressionState>(expr, state);
 	case ExpressionClass::BOUND_REF:
 		return InitializeState(expr.Cast<BoundReferenceExpression>(), state);
+	case ExpressionClass::BOUND_LAMBDA_REF:
+		return InitializeState(expr.Cast<BoundLambdaRefExpression>(), state);
 	case ExpressionClass::BOUND_CASE:
 		return InitializeState(expr.Cast<BoundCaseExpression>(), state);
 	case ExpressionClass::BOUND_CONJUNCTION:
@@ -310,6 +327,7 @@ void ExpressionExecutor::Execute(const Expression &expr, ExpressionState *state,
 	if (result.GetVectorType() == VectorType::FLAT_VECTOR) {
 		// We do not initialize vector caches for these expressions.
 		if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF &&
+		    expr.GetExpressionClass() != ExpressionClass::BOUND_LAMBDA_REF &&
 		    expr.GetExpressionClass() != ExpressionClass::BOUND_CASE_OPERAND &&
 		    expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT &&
 		    expr.GetExpressionClass() != ExpressionClass::BOUND_PARAMETER) {
@@ -340,6 +358,10 @@ void ExpressionExecutor::Execute(const Expression &expr, ExpressionState *state,
 		return;
 	case ExpressionClass::BOUND_REF:
 		Execute(expr.Cast<BoundReferenceExpression>(), state, sel, count, result);
+		Verify(expr, result, count);
+		return;
+	case ExpressionClass::BOUND_LAMBDA_REF:
+		Execute(expr.Cast<BoundLambdaRefExpression>(), state, sel, count, result);
 		Verify(expr, result, count);
 		return;
 	case ExpressionClass::BOUND_CASE:

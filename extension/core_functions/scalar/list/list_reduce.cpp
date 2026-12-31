@@ -63,7 +63,7 @@ struct ReduceExecuteInfo {
 		}
 
 		accumulator_cast = make_uniq<Vector>(info.lambda_expr->GetReturnType(), info.row_count);
-		expr_executor = make_uniq<ExpressionExecutor>(context, *info.lambda_expr);
+		expr_executor = make_uniq<ExpressionExecutor>(context, *info.lambda);
 	};
 
 	ValidityMask active_rows;
@@ -275,8 +275,7 @@ unique_ptr<FunctionData> ListReduceBind(BindScalarFunctionInput &input) {
 	if (bound_lambda_expr.LambdaExpr()->IsVolatile()) {
 		bound_function.SetVolatile();
 	}
-	return make_uniq<ListLambdaBindData>(bound_function.GetReturnType(), bound_lambda_expr.LambdaExpr()->Copy(),
-	                                     has_index, has_initial);
+	return make_uniq<ListLambdaBindData>(bound_function.GetReturnType(), has_index, has_initial);
 }
 
 LogicalType BindReduceChildren(ClientContext &context, const vector<LogicalType> &function_child_types,
@@ -349,7 +348,7 @@ ScalarFunctionSet ListReduceFun::GetFunctions() {
 
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	fun.SetSerializeCallback(ListLambdaBindData::Serialize);
-	fun.SetDeserializeCallback(ListLambdaBindData::Deserialize);
+	fun.SetDeserializeCallback(ListLambdaBindData::DeserializeReduce);
 	fun.SetBindLambdaCallback(ListReduceBindLambda);
 	fun.SetFallible();
 

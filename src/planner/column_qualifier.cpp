@@ -13,7 +13,7 @@
 
 namespace duckdb {
 
-ColumnQualifier::ColumnQualifier(Binder &binder_p, optional_ptr<vector<DummyBinding>> lambda_bindings_p,
+ColumnQualifier::ColumnQualifier(Binder &binder_p, optional_ptr<vector<LambdaBinding>> lambda_bindings_p,
                                  optional_ptr<ColumnAliasBinder> alias_binder_p,
                                  optional_ptr<HavingBinder> having_binder_p)
     : binder(binder_p), lambda_bindings(lambda_bindings_p), alias_binder(alias_binder_p),

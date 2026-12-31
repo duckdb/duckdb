@@ -23,8 +23,8 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_lambdaref_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -161,8 +161,8 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportInternal(con
 		return ExportConstant(expression.Cast<BoundConstantExpression>(), path);
 	case ExpressionClass::BOUND_COLUMN_REF:
 		return ExportColumnRef(expression.Cast<BoundColumnRefExpression>(), path);
-	case ExpressionClass::BOUND_REF:
-		return ExportReference(expression.Cast<BoundReferenceExpression>(), path);
+	case ExpressionClass::BOUND_LAMBDA_REF:
+		return ExportLambdaReference(expression.Cast<BoundLambdaRefExpression>(), path);
 	case ExpressionClass::BOUND_FUNCTION:
 		return ExportFunction(expression.Cast<BoundFunctionExpression>(), path);
 	case ExpressionClass::BOUND_CONJUNCTION:
@@ -175,12 +175,12 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportInternal(con
 		return ExportAggregate(expression.Cast<BoundAggregateExpression>(), path);
 	case ExpressionClass::BOUND_DEFAULT:
 	case ExpressionClass::BOUND_PARAMETER:
+	case ExpressionClass::BOUND_REF:
 	case ExpressionClass::BOUND_SUBQUERY:
 	case ExpressionClass::BOUND_WINDOW:
 	case ExpressionClass::BOUND_UNNEST:
 	case ExpressionClass::BOUND_LAMBDA:
 	case ExpressionClass::BOUND_CASE_OPERAND:
-	case ExpressionClass::BOUND_LAMBDA_REF:
 	case ExpressionClass::LEGACY_BOUND_CAST:
 	case ExpressionClass::LEGACY_BOUND_COMPARISON:
 	case ExpressionClass::LEGACY_BOUND_BETWEEN:
@@ -232,13 +232,18 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportUnnest(const
 }
 
 BoundExpressionSQLExportResult
-BoundExpressionSQLExportState::ExportReference(const BoundReferenceExpression &expression,
-                                               const LogicalPlanVerificationPath &path) {
-	if (expression.GetExpressionType() != ExpressionType::BOUND_REF || lambda_reference_scopes.empty() ||
-	    expression.Index() >= lambda_reference_scopes.back().size()) {
+BoundExpressionSQLExportState::ExportLambdaReference(const BoundLambdaRefExpression &expression,
+                                                     const LogicalPlanVerificationPath &path) {
+	if (expression.GetExpressionType() != ExpressionType::BOUND_LAMBDA_REF || lambda_reference_scopes.empty()) {
 		return BoundExpressionSQLExportResult::Failure({UnsupportedExpression(path, expression.GetExpressionClass())});
 	}
-	return BoundExpressionSQLExportResult::Success(lambda_reference_scopes.back()[expression.Index()]->Copy());
+	// the references of a lambda body are relative to the innermost lambda
+	auto &scope = lambda_reference_scopes.back();
+	auto &references = expression.IsParameter() ? scope.parameters : scope.captures;
+	if (expression.Index() >= references.size()) {
+		return BoundExpressionSQLExportResult::Failure({UnsupportedExpression(path, expression.GetExpressionClass())});
+	}
+	return BoundExpressionSQLExportResult::Success(references[expression.Index()]->Copy());
 }
 
 BoundExpressionSQLExportResult

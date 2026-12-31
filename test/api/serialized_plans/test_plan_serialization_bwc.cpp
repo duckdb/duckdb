@@ -240,24 +240,29 @@ TEST_CASE("Test specific serialized plans", "[.][serialization]") {
 			FAIL_CHECK("Deserialized result does not match for " + bin_file);
 		}
 
-		// the plan must also survive a round trip through the *current* serialization format - the values are not
-		// compared again, the comparison above consumed both result sets
-		MemoryStream stream(Allocator::DefaultAllocator());
-		BinarySerializer serializer(stream);
-		serializer.Begin();
-		expected_plan->Serialize(serializer);
-		serializer.End();
-		stream.Rewind();
+		// the plan must also survive a round trip through the *current* serialization format, both for the default
+		// target and for the newest one - the values are not compared again, the comparison above consumed both
+		// result sets
+		for (auto &storage_compatibility : {StorageCompatibility::Default(), StorageCompatibility::Latest()}) {
+			SerializationOptions options;
+			options.storage_compatibility = storage_compatibility;
+			MemoryStream stream(Allocator::DefaultAllocator());
+			BinarySerializer serializer(stream, options);
+			serializer.Begin();
+			expected_plan->Serialize(serializer);
+			serializer.End();
+			stream.Rewind();
 
-		BinaryDeserializer roundtrip_deserializer(stream);
-		roundtrip_deserializer.Set<ClientContext &>(*con.context);
-		roundtrip_deserializer.Begin();
-		auto roundtrip_plan = LogicalOperator::Deserialize(roundtrip_deserializer);
-		roundtrip_deserializer.End();
+			BinaryDeserializer roundtrip_deserializer(stream);
+			roundtrip_deserializer.Set<ClientContext &>(*con.context);
+			roundtrip_deserializer.Begin();
+			auto roundtrip_plan = LogicalOperator::Deserialize(roundtrip_deserializer);
+			roundtrip_deserializer.End();
 
-		roundtrip_plan->ResolveOperatorTypes();
-		auto roundtrip_results = con.Query(make_uniq<LogicalPlanStatement>(std::move(roundtrip_plan)));
-		REQUIRE_NO_FAIL(*roundtrip_results);
+			roundtrip_plan->ResolveOperatorTypes();
+			auto roundtrip_results = con.Query(make_uniq<LogicalPlanStatement>(std::move(roundtrip_plan)));
+			REQUIRE_NO_FAIL(*roundtrip_results);
+		}
 
 		con.Rollback();
 	}

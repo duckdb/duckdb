@@ -17,6 +17,7 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_lambdaref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -390,11 +391,23 @@ public:
 	explicit FilterStatisticsView(const vector<optional_ptr<const BaseStatistics>> &stats)
 	    : contiguous(nullptr), references(stats.data()), count(stats.size()) {
 	}
+	//! The statistics of the input chunk of the body of a lambda with that many parameters
+	FilterStatisticsView(const vector<optional_ptr<const BaseStatistics>> &stats, idx_t lambda_parameter_count_p)
+	    : FilterStatisticsView(stats) {
+		lambda_parameter_count = lambda_parameter_count_p;
+	}
 	optional_ptr<const BaseStatistics> Get(idx_t index) const {
 		if (index >= count) {
 			return nullptr;
 		}
 		return contiguous ? optional_ptr<const BaseStatistics>(&contiguous[index]) : references[index];
+	}
+	//! The statistics of a parameter or capture, which are only known for the body of a lambda
+	optional_ptr<const BaseStatistics> Get(const BoundLambdaRefExpression &lambda_ref) const {
+		if (!lambda_parameter_count.IsValid()) {
+			return nullptr;
+		}
+		return Get(lambda_ref.InputIndex(lambda_parameter_count.GetIndex()));
 	}
 
 private:
@@ -402,6 +415,7 @@ private:
 	//! An empty argument vector may have null data; individual null entries mean unknown statistics.
 	const optional_ptr<const BaseStatistics> *references;
 	idx_t count;
+	optional_idx lambda_parameter_count;
 };
 } // namespace
 
@@ -418,6 +432,8 @@ static optional_ptr<const BaseStatistics> TryGetExpressionStats(optional_ptr<Cli
 		auto index = expr.Cast<BoundReferenceExpression>().Index();
 		return input_stats.Get(index);
 	}
+	case ExpressionClass::BOUND_LAMBDA_REF:
+		return input_stats.Get(expr.Cast<BoundLambdaRefExpression>());
 	case ExpressionClass::BOUND_CONSTANT: {
 		auto &constant = expr.Cast<BoundConstantExpression>().GetValue();
 		owned_stats.push_back(BaseStatistics::FromConstant(constant).ToUnique());
@@ -693,6 +709,15 @@ ExpressionFilter::TryGetExpressionStatistics(ClientContext &context, const Expre
                                              const vector<optional_ptr<const BaseStatistics>> &input_stats) {
 	vector<unique_ptr<BaseStatistics>> owned_stats;
 	auto result = TryGetExpressionStats(&context, expr, FilterStatisticsView(input_stats), owned_stats);
+	return result ? result->ToUnique() : nullptr;
+}
+
+unique_ptr<BaseStatistics>
+ExpressionFilter::TryGetLambdaStatistics(ClientContext &context, const BoundLambdaExpression &lambda,
+                                         const vector<optional_ptr<const BaseStatistics>> &input_stats) {
+	vector<unique_ptr<BaseStatistics>> owned_stats;
+	FilterStatisticsView body_input_stats(input_stats, lambda.ParameterCount());
+	auto result = TryGetExpressionStats(&context, *lambda.LambdaExpr(), body_input_stats, owned_stats);
 	return result ? result->ToUnique() : nullptr;
 }
 

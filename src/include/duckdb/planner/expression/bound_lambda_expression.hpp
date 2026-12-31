@@ -48,6 +48,8 @@ public:
 
 	//! The type of the vector that holds the captures in the argument slot of the lambda: a TUPLE of the captures
 	LogicalType GetCaptureType() const;
+	//! Returns the index of a capture in the captures of a lambda, which get it unless they hold an equal one
+	static idx_t AddCapture(vector<unique_ptr<Expression>> &captures, unique_ptr<Expression> capture);
 
 	string ToString() const override;
 	bool Equals(const BaseExpression &other) const override;

@@ -240,6 +240,7 @@
 #include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
+#include "duckdb/planner/expression/bound_lambdaref_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 #include "duckdb/planner/logical_plan_verification_result.hpp"
@@ -3983,6 +3984,24 @@ struct EnumStringInfo<KeywordCategory> {
 
 template const char *EnumUtil::ToChars<KeywordCategory>(KeywordCategory value);
 template KeywordCategory EnumUtil::FromString<KeywordCategory>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<LambdaRefKind> {
+	static constexpr const char *NAME = "LambdaRefKind";
+	static constexpr uint32_t COUNT = 2;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(LambdaRefKind::PARAMETER), "PARAMETER" },
+		{ static_cast<uint32_t>(LambdaRefKind::CAPTURE), "CAPTURE" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<LambdaRefKind>(LambdaRefKind value);
+template LambdaRefKind EnumUtil::FromString<LambdaRefKind>(const char *value);
 
 namespace {
 template <>

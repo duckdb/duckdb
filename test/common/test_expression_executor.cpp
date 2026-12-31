@@ -11,6 +11,8 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_lambda_expression.hpp"
+#include "duckdb/planner/expression/bound_lambdaref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
@@ -464,6 +466,81 @@ TEST_CASE("TRY restores the outer CASE operand and selected input", "[expression
 	for (idx_t i = 1; i < count; i++) {
 		REQUIRE(result.GetValue(i) == Value::INTEGER(10 + sel.get_index(i)));
 	}
+}
+
+TEST_CASE("An executor that is created from a lambda executes its body", "[expression_executor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// the input chunk of the body of a lambda with two parameters and one capture: the parameters in reverse order,
+	// followed by the capture
+	DataChunk input;
+	input.Initialize(Allocator::DefaultAllocator(), {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
+	for (idx_t i = 0; i < input.ColumnCount(); i++) {
+		auto writer = FlatVector::Writer<int32_t>(input.data[i], 1);
+		writer.WriteValue(10 * NumericCast<int32_t>(i + 1));
+	}
+	input.CheckCardinality(1);
+
+	auto create_lambda = [](LambdaRefKind kind, idx_t index) {
+		auto lambda =
+		    make_uniq<BoundLambdaExpression>(ExpressionType::LAMBDA, LogicalType::LAMBDA,
+		                                     make_uniq<BoundLambdaRefExpression>(LogicalType::INTEGER, kind, index), 2);
+		lambda->CapturesMutable().push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		return lambda;
+	};
+	auto execute = [&](ExpressionExecutor &executor) {
+		Vector result(LogicalType::INTEGER);
+		executor.ExecuteExpression(input, result);
+		return result.GetValue(0);
+	};
+
+	SECTION("The body reads the parameters and the captures of the lambda, with every kind of context") {
+		// the first parameter, the second parameter and the capture
+		vector<pair<LambdaRefKind, idx_t>> references {
+		    {LambdaRefKind::PARAMETER, 0}, {LambdaRefKind::PARAMETER, 1}, {LambdaRefKind::CAPTURE, 0}};
+		vector<int32_t> expected {20, 10, 30};
+		for (idx_t i = 0; i < references.size(); i++) {
+			auto lambda = create_lambda(references[i].first, references[i].second);
+			ExpressionExecutor context_executor(con.context->GetContext(), *lambda);
+			ExpressionExecutor client_executor(*con.context, *lambda);
+			ExpressionExecutor database_executor(*db.instance, *lambda);
+			for (auto executor : {&context_executor, &client_executor, &database_executor}) {
+				REQUIRE(executor->expressions == vector<const Expression *> {lambda->LambdaExpr().get()});
+			}
+			REQUIRE(execute(context_executor) == Value::INTEGER(expected[i]));
+			REQUIRE(execute(client_executor) == Value::INTEGER(expected[i]));
+			REQUIRE(execute(database_executor) == Value::INTEGER(expected[i]));
+		}
+	}
+	SECTION("A lambda that is passed as an expression is executed like any other expression") {
+		// the lambda itself, which the function that it is an argument of evaluates to its captures
+		auto lambda = create_lambda(LambdaRefKind::PARAMETER, 0);
+		const Expression &expression = *lambda;
+		ExpressionExecutor executor(*con.context, expression);
+		REQUIRE(executor.expressions == vector<const Expression *> {lambda.get()});
+		ExpressionExecutor added_executor(*con.context);
+		added_executor.AddExpression(*lambda);
+		REQUIRE(added_executor.expressions == vector<const Expression *> {lambda.get()});
+	}
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	SECTION("A reference outside of the body of a lambda is not executed") {
+		for (auto kind : {LambdaRefKind::PARAMETER, LambdaRefKind::CAPTURE}) {
+			BoundLambdaRefExpression reference(LogicalType::INTEGER, kind, 0);
+			ExpressionExecutor executor(*con.context, reference);
+			REQUIRE_THROWS_WITH(execute(executor), Catch::Contains("outside of the body of a lambda"));
+		}
+	}
+	SECTION("A reference to a parameter that the lambda does not have is not executed") {
+		BoundLambdaRefExpression reference(LogicalType::INTEGER, LambdaRefKind::PARAMETER, 2);
+		REQUIRE(reference.InputIndex(3) == 0);
+		REQUIRE_THROWS_WITH(reference.InputIndex(2),
+		                    Catch::Contains("Reference to parameter 2 of a lambda with 2 parameters"));
+		auto lambda = create_lambda(LambdaRefKind::PARAMETER, 2);
+		ExpressionExecutor executor(*con.context, *lambda);
+		REQUIRE_THROWS_WITH(execute(executor),
+		                    Catch::Contains("Reference to parameter 2 of a lambda with 2 parameters"));
+	}
+#endif
 }
 
 TEST_CASE("Struct regexp_extract owns the strings decompressed from an FSST input", "[expression_executor]") {

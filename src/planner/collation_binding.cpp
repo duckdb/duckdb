@@ -7,7 +7,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_lambdaref_expression.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/settings/sql.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -199,7 +199,8 @@ static unique_ptr<Expression> ApplyCollationFunction(ClientContext &context, con
 static bool PushStructCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
                                 CollationType type, const CollationBinding &binding) {
 	const Identifier lambda_parameter("x");
-	auto lambda_parameter_expr = make_uniq<BoundReferenceExpression>(lambda_parameter, sql_type, idx_t(0));
+	auto lambda_parameter_expr =
+	    make_uniq<BoundLambdaRefExpression>(lambda_parameter, sql_type, LambdaRefKind::PARAMETER, idx_t(0));
 	const bool is_tuple = sql_type.id() == LogicalTypeId::TUPLE;
 	vector<unique_ptr<Expression>> fields;
 	FunctionBinder function_binder(context);
@@ -209,7 +210,8 @@ static bool PushStructCollation(ClientContext &context, unique_ptr<Expression> &
 	// fields per field
 	bool any_field_requires_collation = false;
 	for (auto &child_type : child_types) {
-		unique_ptr<Expression> field_ref = make_uniq<BoundReferenceExpression>(child_type.second, idx_t(0));
+		unique_ptr<Expression> field_ref =
+		    make_uniq<BoundLambdaRefExpression>(child_type.second, LambdaRefKind::PARAMETER, idx_t(0));
 		if (binding.PushCollation(context, field_ref, child_type.second, type)) {
 			any_field_requires_collation = true;
 			break;
@@ -267,7 +269,8 @@ static bool PushNestedCollation(ClientContext &context, unique_ptr<Expression> &
                                 CollationType type, const CollationBinding &binding) {
 	// build a lambda body that applies the collation to the lambda parameter (a reference to the child element)
 	const Identifier lambda_parameter("x");
-	unique_ptr<Expression> lambda_body = make_uniq<BoundReferenceExpression>(lambda_parameter, child_type, idx_t(0));
+	unique_ptr<Expression> lambda_body =
+	    make_uniq<BoundLambdaRefExpression>(lambda_parameter, child_type, LambdaRefKind::PARAMETER, idx_t(0));
 	if (!binding.PushCollation(context, lambda_body, child_type, type)) {
 		// the child type does not require collation - nothing to push
 		return false;

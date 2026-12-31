@@ -8,16 +8,16 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/function/lambda_functions.hpp"
+#include "duckdb/planner/expression/bound_lambdaref_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
+//! The body of the lambda that the function executes, which is not one of its children
 static optional_ptr<const Expression> GetLambdaExpression(const BoundFunctionExpression &expr) {
-	if (!expr.Function().HasBindLambdaCallback()) {
-		return nullptr;
-	}
-	D_ASSERT(expr.BindInfo());
-	return expr.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+	auto lambda = LambdaFunctions::GetLambda(expr);
+	return lambda ? lambda->LambdaExpr().get() : nullptr;
 }
 
 BoundFunctionExpression::BoundFunctionExpression(BoundScalarFunction bound_function,
@@ -204,31 +204,32 @@ void BoundFunctionExpression::Serialize(Serializer &serializer) const {
 	} else {
 		serializer.WriteProperty(201, "children", children);
 	}
+	// versions before v2.1.0 read the lambda from the bind data, so the serialize callback writes it there for them
+	LegacyLambda legacy_lambda(serializer.GetSerializationData(), LambdaFunctions::GetLambda(*this));
 	FunctionSerializer::Serialize(serializer, function, bind_info.get());
 	serializer.WriteProperty(202, "is_operator", is_operator);
 }
 
 namespace {
 
-//! Plans serialized before the lambda expression was kept in the children do not contain it. Recover it from
-//! the bind data, so that the children line up with the function's arguments either way.
-void RestoreErasedLambdaChild(const BoundScalarFunction &function, optional_ptr<const FunctionData> bind_info,
-                              vector<unique_ptr<Expression>> &children) {
-	if (!function.HasBindLambdaCallback() || !bind_info) {
+//! Plans serialized for a version before v2.1.0 hold the lambda in the bind data. Before v2.0.0 that is the only
+//! place, so it becomes the child that lines up with the arguments of the function. Later the children hold it as
+//! well, but the body that those versions execute is the one in the bind data
+void RestoreLegacyLambda(const BoundScalarFunction &function, unique_ptr<Expression> legacy_lambda,
+                         vector<unique_ptr<Expression>> &children) {
+	if (!legacy_lambda) {
 		return;
 	}
 	auto &arguments = function.GetArguments();
-	for (idx_t i = 0; i < arguments.size(); i++) {
+	for (idx_t i = 0; i < arguments.size() && i <= children.size(); i++) {
 		if (arguments[i].id() != LogicalTypeId::LAMBDA) {
 			continue;
 		}
-		if (i < children.size() && children[i]->GetReturnType().id() == LogicalTypeId::LAMBDA) {
-			// the lambda is already where it belongs
-			return;
-		}
-		auto lambda_child = bind_info->Cast<LambdaFunctionData>().RecoverLambdaChild();
-		if (lambda_child && i <= children.size()) {
-			children.insert(children.begin() + NumericCast<int64_t>(i), std::move(lambda_child));
+		if (i < children.size() && children[i]->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
+			auto &body = legacy_lambda->Cast<BoundLambdaExpression>().LambdaExprMutable();
+			children[i]->Cast<BoundLambdaExpression>().LambdaExprMutable() = std::move(body);
+		} else {
+			children.insert(children.begin() + NumericCast<int64_t>(i), std::move(legacy_lambda));
 		}
 		return;
 	}
@@ -254,19 +255,49 @@ void RestoreTrailingCaptures(const BoundScalarFunction &function, vector<unique_
 	}
 }
 
+//! Plans serialized for a version before v2.1.0 refer to the parameters and captures of a lambda by their position in
+//! the input chunk of its body. That includes the captures of the lambdas in that body, which the body evaluates
+void RestoreLambdaReferences(unique_ptr<Expression> &expr, const idx_t parameter_count) {
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+		auto &reference = expr->Cast<BoundReferenceExpression>();
+		expr = BoundLambdaRefExpression::FromInputIndex(reference.GetAlias(), reference.GetReturnType(),
+		                                                reference.Index(), parameter_count);
+		return;
+	}
+	// this does not enumerate the bodies of the lambdas in the body, whose own functions have restored them
+	ExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<Expression> &child) { RestoreLambdaReferences(child, parameter_count); });
+}
+
+void RestoreLambdaReferences(const BoundScalarFunction &function, vector<unique_ptr<Expression>> &children) {
+	if (!function.HasBindLambdaCallback()) {
+		return;
+	}
+	for (auto &child : children) {
+		if (child->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
+			continue;
+		}
+		auto &lambda = child->Cast<BoundLambdaExpression>();
+		RestoreLambdaReferences(lambda.LambdaExprMutable(), lambda.ParameterCount());
+	}
+}
+
 } // namespace
 
 unique_ptr<Expression> BoundFunctionExpression::Deserialize(Deserializer &deserializer) {
 	auto return_type = deserializer.ReadProperty<LogicalType>(200, "return_type");
 	auto children = deserializer.ReadProperty<vector<unique_ptr<Expression>>>(201, "children");
 
+	// the deserialize callback of a function leaves a lambda that it reads from the bind data here
+	LegacyLambda legacy_lambda(deserializer.GetSerializationData());
 	auto entry = FunctionSerializer::Deserialize<BoundScalarFunction, ScalarFunctionCatalogEntry>(
 	    deserializer, CatalogType::SCALAR_FUNCTION_ENTRY, children, return_type);
 
 	auto is_operator = deserializer.ReadProperty<bool>(202, "is_operator");
 
-	RestoreErasedLambdaChild(entry.first, entry.second.get(), children);
+	RestoreLegacyLambda(entry.first, std::move(legacy_lambda.deserialized), children);
 	RestoreTrailingCaptures(entry.first, children);
+	RestoreLambdaReferences(entry.first, children);
 
 	if (entry.first.HasBindExpressionCallback()) {
 		// bind the function expression

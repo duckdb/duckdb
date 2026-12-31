@@ -16,12 +16,6 @@ HavingBinder::HavingBinder(Binder &binder, ClientContext &context, BoundSelectNo
 	target_type = LogicalType(LogicalTypeId::BOOLEAN);
 }
 
-BindResult HavingBinder::BindLambdaReference(const LambdaRefExpression &expr, idx_t depth) {
-	D_ASSERT(lambda_bindings && expr.LambdaIndex() < lambda_bindings->size());
-	auto &lambda_ref = expr.Cast<LambdaRefExpression>();
-	return (*lambda_bindings)[expr.LambdaIndex()].Bind(lambda_ref, depth);
-}
-
 BindResult HavingBinder::BindColumnRef(const ParsedExpression &expr_p, idx_t depth, bool root_expression) {
 	// Keep the original column name to return a meaningful error message.
 	auto &col_ref = expr_p.Cast<ColumnRefExpression>();
@@ -31,7 +25,7 @@ BindResult HavingBinder::BindColumnRef(const ParsedExpression &expr_p, idx_t dep
 		// Try binding as a lambda parameter.
 		auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
 		if (lambda_ref) {
-			return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>(), depth);
+			return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>());
 		}
 		// column was not found - check if it is a SQL value function
 		auto value_function = GetSQLValueFunction(col_ref.GetColumnName());

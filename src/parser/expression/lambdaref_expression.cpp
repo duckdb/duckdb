@@ -24,10 +24,10 @@ string LambdaRefExpression::ToString() const {
 }
 
 unique_ptr<ParsedExpression>
-LambdaRefExpression::FindMatchingBinding(optional_ptr<vector<DummyBinding>> &lambda_bindings,
+LambdaRefExpression::FindMatchingBinding(optional_ptr<vector<LambdaBinding>> &lambda_bindings,
                                          const Identifier &column_name) {
-	// if this is a lambda parameter, then we temporarily add a BoundLambdaRef,
-	// which we capture and remove later
+	// if this is a lambda parameter, then the binder turns the reference into a BoundLambdaRef, which stays in
+	// the body of the lambda: it refers to a parameter of that lambda, or to a capture of it
 
 	// inner lambda parameters have precedence over outer lambda parameters, and
 	// lambda parameters have precedence over macros and columns

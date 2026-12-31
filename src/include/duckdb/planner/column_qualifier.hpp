@@ -16,7 +16,7 @@ class HavingBinder;
 
 class ColumnQualifier {
 public:
-	explicit ColumnQualifier(Binder &binder, optional_ptr<vector<DummyBinding>> lambda_bindings = nullptr,
+	explicit ColumnQualifier(Binder &binder, optional_ptr<vector<LambdaBinding>> lambda_bindings = nullptr,
 	                         optional_ptr<ColumnAliasBinder> alias_binder = nullptr,
 	                         optional_ptr<HavingBinder> having_binder = nullptr);
 	virtual ~ColumnQualifier() = default;
@@ -60,7 +60,7 @@ public:
 
 private:
 	Binder &binder;
-	optional_ptr<vector<DummyBinding>> lambda_bindings;
+	optional_ptr<vector<LambdaBinding>> lambda_bindings;
 	optional_ptr<ColumnAliasBinder> alias_binder;
 	optional_ptr<HavingBinder> having_binder;
 	//! The parameters of enclosing keyword-syntax lambdas, pushed while qualifying their bodies

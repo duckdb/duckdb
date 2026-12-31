@@ -24,61 +24,32 @@ static void PropagateLambdaProperties(BoundScalarFunction &function, const Expre
 	}
 }
 
-struct LambdaInvokeData final : public LambdaFunctionData {
-	cow_ptr<Expression> lambda_expr;
-
-	explicit LambdaInvokeData(unique_ptr<Expression> lambda_expr_p) : lambda_expr(std::move(lambda_expr_p)) {
+//! Versions before v2.1.0 read the lambda from the bind data, later versions only from the children of the function
+void LambdaInvokeSerialize(Serializer &serializer, const optional_ptr<const FunctionData>,
+                           const BoundScalarFunction &) {
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		return;
 	}
+	optional_ptr<const Expression> lambda = LegacyLambda::Get(serializer.GetSerializationData()).serialized.get();
+	serializer.WritePropertyWithDefault<optional_ptr<const Expression>>(101, "lambda_expr", lambda);
+}
 
-	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<LambdaInvokeData>(*this);
+unique_ptr<FunctionData> LambdaInvokeDeserialize(Deserializer &deserializer, BoundScalarFunction &function) {
+	auto legacy_lambda = deserializer.ReadPropertyWithExplicitDefault<unique_ptr<Expression>>(101, "lambda_expr",
+	                                                                                          unique_ptr<Expression>());
+	optional_ptr<const BoundLambdaExpression> lambda;
+	if (legacy_lambda) {
+		// written for a version before v2.1.0: this holds the body to execute, which belongs to the lambda child
+		lambda = legacy_lambda->Cast<BoundLambdaExpression>();
+		LegacyLambda::Get(deserializer.GetSerializationData()).deserialized = std::move(legacy_lambda);
+	} else {
+		lambda = LambdaFunctions::GetLambda(deserializer.Get<const const_expression_list_t &>());
 	}
-
-	bool Equals(const FunctionData &other_p) const override {
-		auto &other = other_p.Cast<LambdaInvokeData>();
-		return lambda_expr.shares_with(other.lambda_expr) ||
-		       (lambda_expr && other.lambda_expr && lambda_expr->Equals(*other.lambda_expr));
+	if (lambda) {
+		PropagateLambdaProperties(function, *lambda->LambdaExpr());
 	}
-
-	//! Serializes a lambda function's bind data
-	static void Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
-	                      const BoundScalarFunction &function) {
-		auto &bind_data = bind_data_p->Cast<LambdaInvokeData>();
-		serializer.WritePropertyWithDefault<optional_ptr<const Expression>>(101, "lambda_expr", bind_data.lambda_expr);
-	}
-
-	//! Deserializes a lambda function's bind data
-	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundScalarFunction &function) {
-		auto lambda_expr = deserializer.ReadPropertyWithExplicitDefault<unique_ptr<Expression>>(
-		    101, "lambda_expr", unique_ptr<Expression>());
-		if (lambda_expr) {
-			auto &bound_lambda_expr = lambda_expr->Cast<BoundLambdaExpression>();
-			PropagateLambdaProperties(function, *bound_lambda_expr.LambdaExpr());
-		}
-		return make_uniq<LambdaInvokeData>(std::move(lambda_expr));
-	}
-
-	unique_ptr<Expression> RecoverLambdaChild() const override {
-		if (!lambda_expr) {
-			return nullptr;
-		}
-		auto result = lambda_expr->Copy();
-		result->Cast<BoundLambdaExpression>().CapturesMutable().clear();
-		return result;
-	}
-
-	optional_ptr<const Expression> GetLambdaExpression() const override {
-		if (!lambda_expr) {
-			return nullptr;
-		}
-		auto &bound_lambda_expr = lambda_expr->Cast<BoundLambdaExpression>();
-		return bound_lambda_expr.LambdaExpr().get();
-	}
-
-	void SetLambdaExpression(unique_ptr<Expression> lambda_expr_p) override {
-		lambda_expr.write().Cast<BoundLambdaExpression>().LambdaExprMutable() = std::move(lambda_expr_p);
-	}
-};
+	return nullptr;
+}
 
 struct LambdaInvokeState final : public FunctionLocalState {
 	unique_ptr<ExpressionExecutor> executor;
@@ -93,11 +64,11 @@ struct LambdaInvokeState final : public FunctionLocalState {
 
 	static unique_ptr<FunctionLocalState> Init(ExpressionState &state, const BoundFunctionExpression &expr,
 	                                           optional_ptr<const FunctionData> bind_data) {
-		auto &bdata = bind_data->Cast<LambdaInvokeData>();
-		if (!bdata.lambda_expr) {
+		auto lambda = LambdaFunctions::GetLambda(expr);
+		if (!lambda) {
 			throw InternalException("Invoke function is missing its bound lambda expression");
 		}
-		auto &bound_lambda_expr = bdata.lambda_expr->Cast<BoundLambdaExpression>();
+		auto &bound_lambda_expr = *lambda;
 		const auto parameter_count = bound_lambda_expr.ParameterCount();
 		D_ASSERT(expr.GetChildren().size() == parameter_count + 1);
 
@@ -107,11 +78,11 @@ struct LambdaInvokeState final : public FunctionLocalState {
 		for (idx_t i = 0; i < parameter_count; i++) {
 			input_types.push_back(expr.GetChildren()[parameter_count - i]->GetReturnType());
 		}
-		for (auto &capture : expr.GetChildren()[0]->Cast<BoundLambdaExpression>().Captures()) {
+		for (auto &capture : bound_lambda_expr.Captures()) {
 			input_types.push_back(capture->GetReturnType());
 		}
 
-		auto executor = make_uniq<ExpressionExecutor>(state.GetContext(), *bound_lambda_expr.LambdaExpr());
+		auto executor = make_uniq<ExpressionExecutor>(state.GetContext(), bound_lambda_expr);
 		return make_uniq<LambdaInvokeState>(std::move(executor), input_types, parameter_count);
 	}
 };
@@ -146,11 +117,8 @@ unique_ptr<FunctionData> LambdaInvokeBind(BindScalarFunctionInput &input) {
 
 	bound_function.SetReturnType(bound_lambda_expr.LambdaExpr()->GetReturnType());
 	PropagateLambdaProperties(bound_function, *bound_lambda_expr.LambdaExpr());
-
-	// the captures stay with the lambda in the children, the bind data only holds the body
-	auto lambda_copy = bound_lambda_expr.Copy();
-	lambda_copy->Cast<BoundLambdaExpression>().CapturesMutable().clear();
-	return make_uniq<LambdaInvokeData>(std::move(lambda_copy));
+	// the lambda stays a child of the function, which executes its body
+	return nullptr;
 }
 
 //! The statistics of an invoke are those of the body of its lambda
@@ -193,8 +161,8 @@ ScalarFunction InvokeFun::GetFunction() {
 	fun.SetBindLambdaCallback(LambdaInvokeBindParameters);
 	fun.SetStatisticsCallback(LambdaInvokeStats);
 	fun.SetInitStateCallback(LambdaInvokeState::Init);
-	fun.SetSerializeCallback(LambdaInvokeData::Serialize);
-	fun.SetDeserializeCallback(LambdaInvokeData::Deserialize);
+	fun.SetSerializeCallback(LambdaInvokeSerialize);
+	fun.SetDeserializeCallback(LambdaInvokeDeserialize);
 	// the lambda expression that is executed for every row can throw
 	fun.SetFallible();
 	return fun;

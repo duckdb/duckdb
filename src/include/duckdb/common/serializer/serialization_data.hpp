@@ -94,6 +94,15 @@ struct SerializationData {
 		auto &stack = iter->second;
 		stack.push(data);
 	}
+
+	template <typename T>
+	typename std::enable_if<std::is_base_of<CustomData, T>::value, void>::type UnsetCustom() {
+		auto iter = customs.find(T::GetType());
+		if (iter == customs.end() || iter->second.empty()) {
+			throw duckdb::InternalException("SerializationData - unexpected empty stack for %s", T::GetType());
+		}
+		iter->second.pop();
+	}
 };
 
 template <>

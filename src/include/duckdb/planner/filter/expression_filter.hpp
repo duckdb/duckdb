@@ -21,6 +21,7 @@ class LogicalGet;
 struct DynamicFilterData;
 
 class BoundFunctionExpression;
+class BoundLambdaExpression;
 class ClientContext;
 enum class SelectivityOptionalFilterType : uint8_t;
 
@@ -105,6 +106,11 @@ public:
 	static unique_ptr<BaseStatistics>
 	TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
 	                           const vector<optional_ptr<const BaseStatistics>> &input_stats);
+	//! Derive statistics for the body of a lambda from those of its input chunk: the parameters in reverse order,
+	//! followed by the captures. Null entries denote unknown statistics.
+	static unique_ptr<BaseStatistics>
+	TryGetLambdaStatistics(ClientContext &context, const BoundLambdaExpression &lambda,
+	                       const vector<optional_ptr<const BaseStatistics>> &input_stats);
 	//! Check if an expression tree contains an internal function with the given name
 	static bool ContainsInternalFunction(const Expression &expr, const string &func_name);
 	//! Check the full expression tree, including optional bind data, for any internal table-filter function

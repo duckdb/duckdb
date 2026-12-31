@@ -10,6 +10,9 @@
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_lambda_expression.hpp"
+#include "duckdb/planner/planner.hpp"
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -329,6 +332,77 @@ TEST_CASE("Test the empty member name STRUCT marker is only written for v2.1.0 r
 		deserializer.End();
 		auto expected = version >= StorageVersion::V2_1_0 ? LogicalTypeId::STRUCT : LogicalTypeId::TUPLE;
 		REQUIRE(copy.id() == expected);
+	}
+}
+
+static idx_t CountLambdaBodies(const LogicalOperator &plan, StorageVersion version) {
+	MemoryStream stream(Allocator::DefaultAllocator());
+	SerializationOptions options;
+	options.storage_compatibility.storage_version = version;
+	BinarySerializer::Serialize(plan, stream, options);
+	string data(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
+	idx_t count = 0;
+	for (auto pos = data.find("lambda_body"); pos != string::npos; pos = data.find("lambda_body", pos + 1)) {
+		count++;
+	}
+	return count;
+}
+
+TEST_CASE("Test the lambda body is written into the bind data for readers before v2.1.0", "[serialization]") {
+	DuckDB db;
+	Connection con(db);
+	con.BeginTransaction();
+	for (string query : {"SELECT list_transform([1], lambda x: x || 'lambda_body')",
+	                     "SELECT list_filter([1], lambda x: x || 'lambda_body' = '')",
+	                     "SELECT list_reduce(['a'], lambda x, y: x || y || 'lambda_body')",
+	                     "SELECT invoke(lambda x: x || 'lambda_body', 1)"}) {
+		INFO(query);
+		Parser parser(*con.context);
+		parser.ParseQuery(query);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		// those readers execute the body in the bind data, later ones the body of the lambda argument
+		REQUIRE(CountLambdaBodies(*planner.plan, StorageVersion::V2_0_0) == 2);
+		REQUIRE(CountLambdaBodies(*planner.plan, StorageVersion::V2_1_0) == 1);
+	}
+}
+
+TEST_CASE("Test the captures of a lambda are always written for v2.1.0 readers", "[serialization]") {
+	// readers before v2.1.0 need the body in the bind data, the field they do not know makes them reject the lambda
+	BoundLambdaExpression lambda(ExpressionType::LAMBDA, LogicalType::LAMBDA,
+	                             make_uniq<BoundConstantExpression>(Value::INTEGER(42)), 1);
+	REQUIRE(lambda.Captures().empty());
+	for (auto version : {StorageVersion::V2_0_0, StorageVersion::V2_1_0}) {
+		INFO(GetStorageVersionName(version, false));
+		MemoryStream stream(Allocator::DefaultAllocator());
+		SerializationOptions options;
+		options.storage_compatibility.storage_version = version;
+		BinarySerializer::Serialize(lambda, stream, options);
+
+		// the fields of a lambda that a reader before v2.1.0 knows
+		stream.Rewind();
+		BinaryDeserializer legacy_reader(stream);
+		legacy_reader.Begin();
+		legacy_reader.ReadProperty<ExpressionClass>(100, "expression_class");
+		legacy_reader.ReadProperty<ExpressionType>(101, "type");
+		legacy_reader.ReadPropertyWithDefault<Identifier>(102, "alias");
+		legacy_reader.ReadPropertyWithExplicitDefault<optional_idx>(103, "query_location", optional_idx());
+		legacy_reader.ReadPropertyWithExplicitDefault<uint32_t>(104, "query_location_length", 0);
+		legacy_reader.ReadProperty<LogicalType>(200, "return_type");
+		legacy_reader.ReadPropertyWithDefault<unique_ptr<Expression>>(201, "lambda_expr");
+		legacy_reader.ReadPropertyWithDefault<vector<unique_ptr<Expression>>>(202, "captures");
+		legacy_reader.ReadPropertyWithDefault<idx_t>(203, "parameter_count");
+		legacy_reader.ReadPropertyWithDefault<vector<Identifier>>(204, "parameter_names");
+		if (version >= StorageVersion::V2_1_0) {
+			REQUIRE_THROWS_WITH(legacy_reader.End(), Catch::Contains("found field id: 205"));
+		} else {
+			REQUIRE_NOTHROW(legacy_reader.End());
+		}
+
+		// the current reader also reads a lambda without the field
+		stream.Rewind();
+		auto copy = BinaryDeserializer::Deserialize<Expression>(stream);
+		REQUIRE(copy->Cast<BoundLambdaExpression>().Captures().empty());
 	}
 }
 

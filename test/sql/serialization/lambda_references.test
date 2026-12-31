@@ -1,0 +1,118 @@
+# name: test/sql/serialization/lambda_references.test
+# description: The references of a lambda body to its parameters and captures round-trip through every plan layout that is still written
+# group: [serialization]
+
+statement ok
+SET debug_verify_serializer=true;
+
+statement ok
+CREATE TABLE t (i INT, j INT, l INT[]);
+
+statement ok
+INSERT INTO t VALUES (1, 10, [1, 2, 3]), (2, 20, [4, 5]), (3, 30, []), (4, 40, NULL);
+
+statement ok
+CREATE TABLE collated (k INT, c VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO collated VALUES (1, 'a'), (2, 'A'), (3, 'b');
+
+# versions before v2.1.0 read the references as positions in the input chunk of the lambda body
+foreach version v1.0.0 v2.0.0 latest
+
+statement ok
+SET storage_compatibility_version='{version}';
+
+# parameters, in the order and in the reverse order of the input chunk
+query III
+SELECT i, list_transform(l, lambda x, idx: x * 10 + idx), list_reduce(l, lambda acc, x, idx: acc * 10 + x * 2 - idx, 7) FROM t ORDER BY i;
+----
+1	[11, 22, 33]	7123
+2	[41, 52]	778
+3	[]	7
+4	NULL	NULL
+
+query II
+SELECT i, invoke(lambda x, y, z: x * 100 + y * 10 + z, i, 2, 3) FROM t ORDER BY i;
+----
+1	123
+2	223
+3	323
+4	423
+
+# captures: the parameter of an enclosing lambda and columns, referenced more than once
+query II
+SELECT i, list_transform(l, lambda a: list_transform([a, j], lambda b: a + b + i + a)) FROM t ORDER BY i;
+----
+1	[[4, 13], [7, 15], [10, 17]]
+2	[[14, 30], [17, 32]]
+3	[]
+4	NULL
+
+query II
+SELECT i, list_transform(l, lambda a: list_transform([i], lambda b: i + b + a + j + a + i)) FROM t ORDER BY i;
+----
+1	[[15], [17], [19]]
+2	[[34], [36]]
+3	[]
+4	NULL
+
+# three levels, with index parameters
+query II
+SELECT i, list_transform(l, lambda a, ai: list_transform([a], lambda b, bi: list_transform([b + j], lambda c: c + a + ai + bi + i + a))) FROM t ORDER BY i;
+----
+1	[[[16]], [[20]], [[24]]]
+2	[[[36]], [[40]]]
+3	[]
+4	NULL
+
+# the captures of a lambda in the body of another lambda belong to that body
+query II
+SELECT i, list_transform(l, lambda a: list_transform(list_filter([a, i, j], lambda q: q >= a), lambda b: b - a + i)) FROM t ORDER BY i;
+----
+1	[[1, 1, 10], [1, 9], [1, 8]]
+2	[[2, 18], [2, 17]]
+3	[]
+4	NULL
+
+# list_reduce: a nested lambda captures the accumulator
+query II
+SELECT i, list_reduce(l, lambda acc, x: acc + list_sum(list_transform([x, i], lambda y: y + acc))) FROM t WHERE len(l) > 0 ORDER BY i;
+----
+1	22
+2	19
+
+query II
+SELECT i, list_reduce(l, lambda acc, x, idx: acc + list_sum(list_transform([x, idx], lambda y: y * acc + j)), i) FROM t ORDER BY i;
+----
+1	965
+2	456
+3	3
+4	NULL
+
+query II
+SELECT i, invoke(lambda x, y: list_transform(l, lambda e: invoke(lambda z: z + x + e + y, j)), i, i * 2) FROM t ORDER BY i;
+----
+1	[14, 15, 16]
+2	[30, 31]
+3	[]
+4	NULL
+
+# the optimizer builds the lambdas of a list comprehension, also of one in the body of another
+query II
+SELECT i, [[y + x + i FOR y IN [x, j] IF y > i] FOR x IN l IF x % 2 = 1] FROM t ORDER BY i;
+----
+1	[[12], [7, 14]]
+2	[[12, 27]]
+3	[]
+4	NULL
+
+# the binder builds the lambdas that apply a collation to the elements of a list and to the fields of a struct
+query IIII
+SELECT k, [c] = ['A'], {'v': c, 'l': [c]} = {'v': 'B', 'l': ['b']}, list_transform([c, 'x'], lambda x: [x] = [c]) FROM collated ORDER BY k;
+----
+1	true	false	[true, false]
+2	true	false	[true, false]
+3	false	true	[true, false]
+
+endloop
