@@ -78,7 +78,7 @@ void CSVSniffer::SetResultOptions() const {
 	options.dialect_options.rows_until_header = best_candidate->GetStateMachine().dialect_options.rows_until_header;
 }
 
-bool CSVSniffer::DialectFitsSetColumns() const {
+bool CSVSniffer::DialectFitsSetColumns() {
 	const bool ignore_errors = options.ignore_errors.GetValue();
 	const bool null_padding = options.null_padding.GetValue();
 	auto machine_options = options.dialect_options.state_machine_options;
@@ -135,6 +135,12 @@ bool CSVSniffer::DialectFitsSetColumns() const {
 		if (expect_header) {
 			// The scan skips the header without a check, but an empty line or a single value is none
 			if (!ignore_errors && (row_line > found_lines || (row.number_of_columns == 1 && !single_column))) {
+				return false;
+			}
+			names_behind_header =
+			    !ignore_errors && !has_columns &&
+			    CompareWithSetColumns(*state_machine, skip_rows.GetValue() + 1) == SetColumnsRow::NAMES;
+			if (names_behind_header) {
 				return false;
 			}
 			expect_header = false;
@@ -209,7 +215,7 @@ bool CSVSniffer::FirstCommentTakesRows() {
 	const auto start =
 	    BaseScanner::SkipCSVRows(buffer_manager, plain_machine, skip_rows.IsSetByUser() ? skip_rows.GetValue() : 0);
 	const ColumnCountScanner scanner(buffer_manager, comment_machine, detection_error_handler, 1, start);
-	return GuessedCommentTakesRows(scanner, start);
+	return GuessedCommentTakesRows(scanner, start, options.dialect_options.header.GetValue());
 }
 
 AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
@@ -294,6 +300,10 @@ bool CSVSniffer::SniffLaterFile() {
 	try {
 		SniffCSV();
 	} catch (const InvalidInputException &) {
+		if (names_behind_header) {
+			// The scan would read the names as a row
+			throw;
+		}
 		// No dialect fits, the scan reports the rows that do not have the given columns
 		found_dialect = false;
 		auto &new_line = options.dialect_options.state_machine_options.new_line;

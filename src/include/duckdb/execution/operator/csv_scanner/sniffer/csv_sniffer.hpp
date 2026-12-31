@@ -64,6 +64,13 @@ struct DialectCandidates {
 	vector<QuoteEscapeCombination> quote_escape_candidates;
 };
 
+//! What a row holds, compared with the given columns
+enum class SetColumnsRow : uint8_t {
+	NAMES,  //! The given names
+	VALUES, //! Values of the given types, which are not all text
+	UNKNOWN //! Neither, or this cannot be told
+};
+
 //! Struct used to know if we have a date or timestamp type already identified in this CSV File
 struct HasType {
 	bool date = false;
@@ -136,7 +143,9 @@ private:
 	//! Sets the result options
 	void SetResultOptions() const;
 	//! If the first rows of this file have the given columns with the dialect of the first file
-	bool DialectFitsSetColumns() const;
+	bool DialectFitsSetColumns();
+	//! If the given names stand behind the line that the scan would skip as the header of this file
+	bool names_behind_header = false;
 	//! Takes the quotes of the first file, or double quotes, if they leave no fewer rows with the given columns
 	void SetQuotesOfLaterFile(const CSVStateMachineOptions &first_file);
 	//! If the comment that was guessed for the first file takes rows or text of this file
@@ -167,7 +176,11 @@ private:
 	bool GuessedCommentTakesText(const ColumnCountResult &result, const bool first_chunk) const;
 
 	//! If a guessed comment takes a line of the sample that has the given columns without it, or text of another line
-	bool GuessedCommentTakesRows(const ColumnCountScanner &candidate, const CSVIterator &start) const;
+	bool GuessedCommentTakesRows(const ColumnCountScanner &candidate, const CSVIterator &start,
+	                             const bool skips_header) const;
+
+	//! Compares the row behind the given number of lines with the given columns
+	SetColumnsRow CompareWithSetColumns(const CSVStateMachine &state_machine, const idx_t lines_in_front) const;
 
 	//! ------------------------------------------------------//
 	//! ------------------- Type Detection ------------------ //

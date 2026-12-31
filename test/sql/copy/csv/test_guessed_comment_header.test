@@ -1,0 +1,160 @@
+# name: test/sql/copy/csv/test_guessed_comment_header.test
+# description: Next to comment lines, no row of the given columns is skipped as the header, and no header is read as a row
+# group: [csv]
+
+statement ok
+CREATE TABLE orders(id INTEGER, name VARCHAR);
+
+# the line with the comment stands in the place of the header
+statement ok
+COPY (SELECT unnest(['#id name', '1,pen', '2,ink', '3,cup'])) TO '{TEST_DIR}/comment_header.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+COPY orders FROM '{TEST_DIR}/comment_header.csv' (HEADER);
+----
+Error when sniffing file
+
+statement ok
+COPY orders FROM '{TEST_DIR}/comment_header.csv' (HEADER false);
+
+query II
+FROM orders;
+----
+1	pen
+2	ink
+3	cup
+
+# a given comment is one, so the scan skips the row behind it
+query II
+FROM read_csv('{TEST_DIR}/comment_header.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true, comment = '#');
+----
+2	ink
+3	cup
+
+# the same for a row with quotes, NULL values, a delimiter at its end or no line end
+foreach lines '1,"pen"' '1,' '1,pen,','2,ink,' '1,pen'
+
+statement ok
+COPY (SELECT array_to_string(['# note', '# note', {lines}], '\x0A')::BLOB) TO '{TEST_DIR}/comment_header_row.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_header_row.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true);
+----
+Error when sniffing file
+
+endloop
+
+# a row with the given names, or one that does not have the given types, is the header
+foreach header id,name ID,Name nr,product id, "id","name"
+
+statement ok
+COPY (SELECT unnest(['# note', '{header}', '1,pen'])) TO '{TEST_DIR}/comment_header_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_header_names.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true);
+----
+1	pen
+
+endloop
+
+# names can be numbers
+statement ok
+COPY (SELECT unnest(['# note', '2023,2024', '1,2'])) TO '{TEST_DIR}/comment_header_numbers.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_header_numbers.csv', columns = {'2023': 'INTEGER', '2024': 'INTEGER'}, header = true);
+----
+1	2
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_header_numbers.csv', columns = {'a': 'INTEGER', 'b': 'INTEGER'}, header = true);
+----
+Error when sniffing file
+
+# with text alone a header looks like a row
+query II
+FROM read_csv('{TEST_DIR}/comment_header_numbers.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, header = true);
+----
+1	2
+
+# an empty line between the comment and the row, a line to skip and a row in front of the comment
+statement ok
+COPY (SELECT unnest(['# note', '', '1,pen', '2,ink'])) TO '{TEST_DIR}/comment_header_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_header_empty.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true);
+----
+Error when sniffing file
+
+statement ok
+COPY (SELECT unnest(['Report', '# note', '1,pen', '2,ink'])) TO '{TEST_DIR}/comment_header_skip.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_header_skip.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true, skip = 1);
+----
+Error when sniffing file
+
+statement ok
+COPY (SELECT unnest(['1,pen', '# note', '2,ink'])) TO '{TEST_DIR}/comment_header_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_header_first.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true);
+----
+2	ink
+
+# the first line of a later file counts as its header
+statement ok
+COPY (SELECT unnest(['id,name', '1,pen'])) TO '{TEST_DIR}/comment_header_part1.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '1,pen'])) TO '{TEST_DIR}/comment_header_part1_note.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# part 2', '2,ink', '3,cup'])) TO '{TEST_DIR}/comment_header_part2.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach first part1 part1_note
+
+foreach options header=true,maximum_sample_files=1 maximum_sample_files=1 delim=','
+
+query II
+FROM read_csv(['{TEST_DIR}/comment_header_{first}.csv', '{TEST_DIR}/comment_header_part2.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, {options});
+----
+1	pen
+2	ink
+3	cup
+
+endloop
+
+# a file of the sample has to have a header
+statement error
+FROM read_csv(['{TEST_DIR}/comment_header_{first}.csv', '{TEST_DIR}/comment_header_part2.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true);
+----
+Error when sniffing file
+
+endloop
+
+# a comment with more delimiters than the header behind it
+statement ok
+COPY (SELECT unnest(['name,street', 'Ann,Main St'])) TO '{TEST_DIR}/comment_header_part3.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# exported by Ann, today, all rows', 'name,street', 'Bob,Oak St'])) TO '{TEST_DIR}/comment_header_part4.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Report, March, 2024', 'name,street', 'Bob,Oak St'])) TO '{TEST_DIR}/comment_header_part5.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options header=true header=true,maximum_sample_files=1 maximum_sample_files=1
+
+query II
+FROM read_csv(['{TEST_DIR}/comment_header_part3.csv', '{TEST_DIR}/comment_header_part4.csv'], columns = {'name': 'VARCHAR', 'street': 'VARCHAR'}, {options});
+----
+Ann	Main St
+Bob	Oak St
+
+# a line that is no comment
+statement error
+FROM read_csv(['{TEST_DIR}/comment_header_part3.csv', '{TEST_DIR}/comment_header_part5.csv'], columns = {'name': 'VARCHAR', 'street': 'VARCHAR'}, {options});
+----
+Error when sniffing file
+
+endloop
