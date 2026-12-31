@@ -851,7 +851,6 @@ bool RowGroup::CheckZonemapSegments(CollectionScanState &state) {
 	if (target_vector_index_max.IsValid()) {
 		if (state.vector_index == target_vector_index_max.GetIndex()) {
 			// the rejected rows end inside the current vector, which can hold rows of the next segment
-			// FIXME: the next segments could reject the rest of the vector, which would let the scan skip it
 			return true;
 		}
 		while (state.vector_index < target_vector_index_max.GetIndex()) {

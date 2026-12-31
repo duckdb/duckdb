@@ -1,0 +1,201 @@
+# name: test/sql/optimizer/small_segment_pruning.test
+# description: Segment zonemap pruning across consecutive small segments and validity segments
+# group: [optimizer]
+
+require json
+
+require no_force_storage
+
+require exact_vector_size 2048
+
+statement ok
+SET threads = 1
+
+# 1. Persistent 16 KiB block table with wide VARCHAR segments (< 2048 rows per segment)
+statement ok
+ATTACH '{TEST_DIR}/small_segment_pruning.db' AS sb (BLOCK_SIZE 16384);
+
+statement ok
+CREATE TABLE sb.small_blk AS
+SELECT i::BIGINT AS id,
+       printf('%06d_%s', i, md5(i::VARCHAR) || md5((i + 100000)::VARCHAR)) AS s
+FROM range(50000) t(i);
+
+statement ok
+CHECKPOINT sb;
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned']
+
+statement ok
+SET profiling_output = '{TEST_DIR}/small_blk_tail.json'
+
+query I
+SELECT count(*) FROM sb.small_blk WHERE s >= '049500_';
+----
+500
+
+statement ok
+SET profiling_output = '{TEST_DIR}/small_blk_mid.json'
+
+query I
+SELECT count(*) FROM sb.small_blk WHERE s >= '025000_' AND s < '025010_';
+----
+10
+
+statement ok
+PRAGMA disable_profiling
+
+query II
+SELECT tail.query.total_rows_scanned BETWEEN 500 AND 10000,
+       mid.query.total_rows_scanned BETWEEN 10 AND 10000
+FROM '{TEST_DIR}/small_blk_tail.json' tail, '{TEST_DIR}/small_blk_mid.json' mid;
+----
+true	true
+
+# Updates in earlier segments must not be skipped
+statement ok
+UPDATE sb.small_blk SET s = '049999_updated' WHERE id = 10;
+
+query I
+SELECT count(*) FROM sb.small_blk WHERE s >= '049500_';
+----
+501
+
+statement ok
+UPDATE sb.small_blk SET s = '000010_reverted' WHERE id = 10;
+
+query I
+SELECT count(*) FROM sb.small_blk WHERE s >= '049500_';
+----
+500
+
+# 2. Transient segments (< 2048 rows per segment) across multiple row groups and FILTER_FALSE_OR_NULL
+statement ok
+ATTACH ':memory:' AS mem;
+
+statement ok
+SET initial_column_segment_size = 4096;
+
+statement ok
+CREATE TABLE mem.transient_tiny AS
+SELECT CASE WHEN i % 2 = 0 THEN i::BIGINT ELSE NULL END AS nullable_k
+FROM range(5000) t(i);
+
+statement ok
+CREATE TABLE mem.transient_small AS
+SELECT i::BIGINT AS k
+FROM range(150000) t(i);
+
+statement ok
+RESET initial_column_segment_size;
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/transient_small_in.json'
+
+query I
+SELECT count(*) FROM mem.transient_small WHERE k IN (120000, 149000);
+----
+2
+
+statement ok
+SET profiling_output = '{TEST_DIR}/transient_small_false_or_null.json'
+
+query I
+SELECT count(*) FROM mem.transient_tiny WHERE nullable_k >= 4000;
+----
+500
+
+statement ok
+SET profiling_output = '{TEST_DIR}/transient_small_boundary.json'
+
+query I
+SELECT count(*) FROM mem.transient_small WHERE k = 0 OR k = 120000;
+----
+2
+
+statement ok
+PRAGMA disable_profiling
+
+query III
+SELECT in_q.query.total_rows_scanned BETWEEN 2 AND 42000,
+       fon.query.total_rows_scanned BETWEEN 500 AND 4000,
+       bnd.query.total_rows_scanned BETWEEN 2 AND 30000
+FROM '{TEST_DIR}/transient_small_in.json' in_q,
+     '{TEST_DIR}/transient_small_false_or_null.json' fon,
+     '{TEST_DIR}/transient_small_boundary.json' bnd;
+----
+true	true	true
+
+# 3. StandardColumnData IS NULL / IS NOT NULL across multiple validity segments with single RLE data segment
+statement ok
+ATTACH '{TEST_DIR}/small_segment_pruning_null.db' AS sbn (BLOCK_SIZE 16384, ROW_GROUP_SIZE 262144);
+
+statement ok
+SET disabled_compression_methods = 'roaring';
+
+statement ok
+CREATE TABLE sbn.null_seg AS
+SELECT i::BIGINT AS id,
+       CASE WHEN i = 100 THEN NULL ELSE 1 END::INTEGER AS v,
+       CASE WHEN i = 100 THEN 1 ELSE NULL END::INTEGER AS w
+FROM range(262144) t(i);
+
+statement ok
+CHECKPOINT sbn;
+
+statement ok
+RESET disabled_compression_methods;
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET profiling_output = '{TEST_DIR}/null_seg_is_null.json'
+
+query I
+SELECT count(*) FROM sbn.null_seg WHERE v IS NULL;
+----
+1
+
+statement ok
+SET profiling_output = '{TEST_DIR}/null_seg_is_not_null.json'
+
+query I
+SELECT count(*) FROM sbn.null_seg WHERE w IS NOT NULL;
+----
+1
+
+statement ok
+PRAGMA disable_profiling
+
+query II
+SELECT is_null.query.total_rows_scanned BETWEEN 1 AND 200000,
+       is_not_null.query.total_rows_scanned BETWEEN 1 AND 200000
+FROM '{TEST_DIR}/null_seg_is_null.json' is_null,
+     '{TEST_DIR}/null_seg_is_not_null.json' is_not_null;
+----
+true	true
+
+# Validity updates in later segments must not be skipped
+statement ok
+UPDATE sbn.null_seg SET v = NULL WHERE id = 260000;
+
+query I
+SELECT count(*) FROM sbn.null_seg WHERE v IS NULL;
+----
+2
+
+statement ok
+UPDATE sbn.null_seg SET w = 1 WHERE id = 260000;
+
+query I
+SELECT count(*) FROM sbn.null_seg WHERE w IS NOT NULL;
+----
+2
