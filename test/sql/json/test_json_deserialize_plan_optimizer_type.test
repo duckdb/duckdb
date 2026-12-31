@@ -1,0 +1,36 @@
+# name: test/sql/json/test_json_deserialize_plan_optimizer_type.test
+# description: json_deserialize_plan returns the optimizer-chosen type of a field where it differs
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE t AS SELECT (i + 100000)::INTEGER AS id FROM range(100) r(i);
+
+statement ok
+ANALYZE t;
+
+# compressed materialization sorts on a narrower type: the projection below the ORDER BY holds it
+query III
+SELECT len(fields), fields[1].type, fields[1].optimizer_type
+FROM (
+	SELECT json_deserialize_plan(json_object('plans', json_array(node.value))).fields AS fields
+	FROM json_tree(json_serialize_plan('SELECT id FROM t ORDER BY id', optimize := true, resolve_bindings := false)) AS node
+	WHERE json_extract_string(node.value, '$.expressions[0].qname.path[2]') = '__internal_compress_integral_utinyint'
+);
+----
+1	INTEGER	UTINYINT
+
+# the whole plan decompresses again, so its field has no optimizer type
+query III
+SELECT len(fields), fields[1].type, fields[1].optimizer_type
+FROM (SELECT json_deserialize_plan(json_serialize_plan('SELECT id FROM t ORDER BY id', optimize := true, resolve_bindings := false)).fields AS fields);
+----
+1	INTEGER	NULL
+
+# without the optimizer no field has one
+query III
+SELECT len(fields), fields[1].type, fields[1].optimizer_type
+FROM (SELECT json_deserialize_plan(json_serialize_plan('SELECT id FROM t ORDER BY id', resolve_bindings := false)).fields AS fields);
+----
+1	INTEGER	NULL

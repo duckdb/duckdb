@@ -11,6 +11,9 @@ public:
 		stack.emplace_back(val);
 	}
 
+	//! Deserializing recurses once per nesting level of the JSON - keep it within small thread stacks
+	static constexpr idx_t MAX_NESTING_DEPTH = 256;
+
 private:
 	struct StackFrame {
 		yyjson_val *val;
@@ -19,9 +22,6 @@ private:
 			yyjson_arr_iter_init(val, &arr_iter);
 		}
 	};
-
-	//! Deserializing recurses once per nesting level of the JSON - keep it within small thread stacks
-	static constexpr idx_t MAX_NESTING_DEPTH = 256;
 
 	yyjson_doc *doc;
 	const char *current_tag = nullptr;

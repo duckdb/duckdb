@@ -14,6 +14,7 @@
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/common/types/decimal.hpp"
 
 namespace duckdb {
@@ -750,6 +751,10 @@ optional<Value> BindFunctionInput::TryGetConstant(idx_t arg_idx) const {
 		return {};
 	}
 	if (!expr.IsFoldable()) {
+		return {};
+	}
+	// bind data read from a plan document is not checked against the arguments: such a function is not run here
+	if (BoundFunctionExpression::HasDocumentBindData(expr)) {
 		return {};
 	}
 	Value result;

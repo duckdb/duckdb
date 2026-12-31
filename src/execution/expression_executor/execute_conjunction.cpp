@@ -33,6 +33,9 @@ struct ConjunctionState : public ExpressionState {
 
 unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const BoundConjunctionExpression &expr,
                                                                 ExpressionExecutorState &root) {
+	if (expr.GetChildren().empty()) {
+		throw InternalException("Conjunction without children");
+	}
 	auto result = make_uniq<ConjunctionState>(expr, root, BloomFilterScalarFun::CanShareProbeHashes(expr));
 	for (auto &child : expr.GetChildren()) {
 		result->AddChild(*child);

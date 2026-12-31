@@ -43,6 +43,9 @@ static optional<Value> ConstantSQLInput(const Expression &expression, LogicalOpe
 	if (auto wrapped = CMUtils::GetWrappedInput(expression)) {
 		return ConstantSQLInput(*wrapped, input, context);
 	}
+	if (BoundFunctionExpression::HasDocumentBindData(expression)) {
+		return {};
+	}
 	if (expression.IsFoldable()) {
 		// An unfolded constant expression, e.g. a cast of a literal with the expression rewriter disabled.
 		// Fold it like GetConstant does at bind time, so constant-required arguments restore to constants.

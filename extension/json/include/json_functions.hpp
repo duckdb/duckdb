@@ -26,6 +26,7 @@ struct CastParameters;
 struct CastLocalStateParameters;
 struct JSONScanInfo;
 class BuiltinFunctions;
+class DeserializationPolicy;
 
 // Scalar function stuff
 struct JSONReadFunctionData : public FunctionData {
@@ -99,6 +100,12 @@ public:
 	static void RegisterJSONCreateCastFunctions(ExtensionLoader &loader);
 	static void RegisterJSONTransformCastFunctions(ExtensionLoader &loader);
 
+	//! The array with the given name of a document written by json_serialize_sql or json_serialize_plan.
+	//! Throws the error that a failed serialization stored in the document.
+	static yyjson_val *GetSerializedArray(yyjson_doc &doc, const char *name);
+	//! What a document supplied through SQL is allowed to hold
+	static DeserializationPolicy GetSerializedDocumentPolicy();
+
 private:
 	// Scalar functions
 	static ScalarFunctionSet GetExtractFunction();
@@ -131,6 +138,7 @@ private:
 	static ScalarFunctionSet GetSerializeSqlFunction();
 	static ScalarFunctionSet GetDeserializeSqlFunction();
 	static ScalarFunctionSet GetSerializePlanFunction();
+	static ScalarFunctionSet GetDeserializePlanFunction();
 
 	static ScalarFunctionSet GetPrettyPrintFunction();
 	static ScalarFunctionSet GetNormalizeFunction();
