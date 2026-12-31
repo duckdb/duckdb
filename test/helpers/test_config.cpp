@@ -103,6 +103,8 @@ static const TestConfigOption test_config_options[] = {
     {"skip_error_messages", "Skip compiled tests", LogicalType::LIST(LogicalType::VARCHAR), nullptr},
     {"sort_style", "Default sort style if none is configured in the test (none, rowsort, valuesort)",
      LogicalType::VARCHAR, TestConfiguration::CheckSortStyle},
+    {"executor", "Query executor driving sqllogic statements through an engine API path", LogicalType::VARCHAR,
+     nullptr},
     {"statically_loaded_extensions", "Extensions to be loaded (from the statically available one)",
      LogicalType::LIST(LogicalType::VARCHAR), nullptr},
     {"storage_version", "Database storage version to use by default", LogicalType::VARCHAR, nullptr},
@@ -414,6 +416,15 @@ string TestConfiguration::OnConnectionCommand() {
 
 string TestConfiguration::OnCleanupCommand() {
 	return GetOptionOrDefault("on_cleanup", string());
+}
+
+string TestConfiguration::GetQueryExecutorName() {
+#ifdef DUCKDB_ALTERNATIVE_VERIFY
+	const char *default_executor = "cpp_submit_stream";
+#else
+	const char *default_executor = "cpp_blocking";
+#endif
+	return GetOptionOrDefault<string>("executor", default_executor);
 }
 
 SortStyle TestConfiguration::GetDefaultSortStyle() {

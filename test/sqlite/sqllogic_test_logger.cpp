@@ -5,9 +5,6 @@
 #include "sqllogic_test_runner.hpp"
 #include "test_helpers.hpp"
 #include "test_reporter.hpp"
-#include "duckdb/common/box_renderer.hpp"
-#include "duckdb/common/box_renderer_context.hpp"
-
 #include <cstdio>
 
 namespace duckdb {
@@ -17,8 +14,7 @@ namespace duckdb {
 mutex SQLLogicTestLogger::log_mutex;
 
 SQLLogicTestLogger::SQLLogicTestLogger(ExecuteContext &context, const Command &command)
-    : connection(command.CommandConnection(context)), log_lock(log_mutex), file_name(command.file_name),
-      query_line(command.query_line), sql_query(context.sql_query) {
+    : log_lock(log_mutex), file_name(command.file_name), query_line(command.query_line), sql_query(context.sql_query) {
 }
 
 SQLLogicTestLogger::~SQLLogicTestLogger() {
@@ -188,33 +184,60 @@ void SQLLogicTestLogger::PrintResultError(const vector<string> &result_values, c
 	PrintExpectedResult(result_values, expected_column_count, false);
 }
 
-string SQLLogicTestLogger::ResultToString(QueryResult &result) {
-	if (result.RowCount() < 100) {
-		return result.ToString();
+string SQLLogicTestLogger::ResultToString(const ExecutorOutcome &outcome, const ExecutorResultText *result) {
+	if (!outcome.ok) {
+		return outcome.error_message + "\n";
 	}
-	BoxRendererConfig config;
-	config.max_rows = 100;
-	config.max_width = -1;
-	ClientBoxRendererContext render_context(*connection.context);
-	return result.ToBox(render_context, config);
+	if (!result) {
+		return "(result rows are not available on this executor)\n";
+	}
+	// the layout of QueryResult::ToString, so the rendering matches what the runner printed when it
+	// held the engine result itself
+	std::ostringstream oss;
+	for (idx_t c = 0; c < result->column_count; c++) {
+		oss << (c < result->names.size() ? result->names[c] : "?") << "\t";
+	}
+	oss << "\n";
+	for (idx_t c = 0; c < result->column_count; c++) {
+		oss << (c < result->types.size() ? result->types[c].ToString() : "?") << "\t";
+	}
+	oss << "\n";
+	oss << "[ Rows: " << result->row_count << "]\n";
+	static constexpr idx_t MAX_RENDERED_ROWS = 100;
+	auto rows = MinValue<idx_t>(result->row_count, MAX_RENDERED_ROWS);
+	if (result->column_count > 0) {
+		// the values may have been consumed (or never rendered): print what is actually there
+		rows = MinValue<idx_t>(rows, result->values.size() / result->column_count);
+	}
+	for (idx_t r = 0; r < rows; r++) {
+		for (idx_t c = 0; c < result->column_count; c++) {
+			oss << (c == 0 ? "" : "\t") << result->values[r * result->column_count + c];
+		}
+		oss << "\n";
+	}
+	if (rows < result->row_count) {
+		oss << "(" << (result->row_count - rows) << " more rows)\n";
+	}
+	oss << "\n";
+	return oss.str();
 }
 
-void SQLLogicTestLogger::PrintResultString(QueryResult &result) {
-	LogFailure(ResultToString(result));
+void SQLLogicTestLogger::PrintResultString(const ExecutorOutcome &outcome, const ExecutorResultText *result) {
+	LogFailure(ResultToString(outcome, result));
 }
 
-void SQLLogicTestLogger::PrintResultError(QueryResult &result, const vector<string> &values,
-                                          idx_t expected_column_count, bool row_wise) {
+void SQLLogicTestLogger::PrintResultError(const ExecutorOutcome &outcome, const ExecutorResultText *result,
+                                          const vector<string> &values, idx_t expected_column_count, bool row_wise) {
 	PrintHeader("Expected result:");
 	PrintLineSep();
 	PrintExpectedResult(values, expected_column_count, row_wise);
 	PrintLineSep();
 	PrintHeader("Actual result:");
 	PrintLineSep();
-	PrintResultString(result);
+	PrintResultString(outcome, result);
 }
 
-void SQLLogicTestLogger::UnexpectedFailure(QueryResult &result) {
+void SQLLogicTestLogger::UnexpectedFailure(const ExecutorOutcome &outcome) {
 	std::ostringstream oss;
 	PrintErrorHeader("Query unexpectedly failed (" + file_name + ":" + to_string(query_line) + ")\n");
 	LogFailure(oss.str());
@@ -223,32 +246,32 @@ void SQLLogicTestLogger::UnexpectedFailure(QueryResult &result) {
 	PrintLineSep();
 	PrintHeader("Actual result:");
 	PrintLineSep();
-	PrintResultString(result);
+	PrintResultString(outcome, nullptr);
 }
-void SQLLogicTestLogger::OutputResult(QueryResult &result, const vector<string> &result_values_string) {
+void SQLLogicTestLogger::OutputResult(const ExecutorResultText &result) {
 	// names
-	for (idx_t c = 0; c < result.ColumnCount(); c++) {
+	for (idx_t c = 0; c < result.column_count; c++) {
 		if (c != 0) {
 			LogFailure("\t");
 		}
-		LogFailure(result.ColumnName(c).GetIdentifierName());
+		LogFailure(c < result.names.size() ? result.names[c] : "?");
 	}
 	LogFailure("\n");
 	// types
-	for (idx_t c = 0; c < result.ColumnCount(); c++) {
+	for (idx_t c = 0; c < result.column_count; c++) {
 		if (c != 0) {
 			LogFailure("\t");
 		}
-		LogFailure(result.GetTypes()[c].ToString());
+		LogFailure(c < result.types.size() ? result.types[c].ToString() : "?");
 	}
 	LogFailure("\n");
 	PrintLineSep();
-	for (idx_t r = 0; r < result.RowCount(); r++) {
-		for (idx_t c = 0; c < result.ColumnCount(); c++) {
+	for (idx_t r = 0; r < result.row_count; r++) {
+		for (idx_t c = 0; c < result.column_count; c++) {
 			if (c != 0) {
 				LogFailure("\t");
 			}
-			LogFailure(result_values_string[r * result.ColumnCount() + c]);
+			LogFailure(result.values[r * result.column_count + c]);
 		}
 		LogFailure("\n");
 	}
@@ -262,17 +285,18 @@ void SQLLogicTestLogger::OutputHash(const string &hash_value) {
 	PrintLineSep();
 }
 
-void SQLLogicTestLogger::ColumnCountMismatch(QueryResult &result, const vector<string> &result_values_string,
-                                             idx_t expected_column_count, bool row_wise) {
+void SQLLogicTestLogger::ColumnCountMismatch(const ExecutorOutcome &outcome, const ExecutorResultText &result,
+                                             const vector<string> &result_values_string, idx_t expected_column_count,
+                                             bool row_wise) {
 	std::ostringstream oss;
 	PrintErrorHeader("Wrong column count in query!");
 	oss << "Expected " << termcolor::bold << expected_column_count << termcolor::reset << " columns, but got "
-	    << termcolor::bold << result.ColumnCount() << termcolor::reset << " columns" << std::endl;
+	    << termcolor::bold << result.column_count << termcolor::reset << " columns" << std::endl;
 	LogFailure(oss.str());
 	PrintLineSep();
 	PrintSQL();
 	PrintLineSep();
-	PrintResultError(result, result_values_string, expected_column_count, row_wise);
+	PrintResultError(outcome, &result, result_values_string, expected_column_count, row_wise);
 }
 
 void SQLLogicTestLogger::NotCleanlyDivisible(idx_t expected_column_count, idx_t actual_column_count) {
@@ -283,22 +307,22 @@ void SQLLogicTestLogger::NotCleanlyDivisible(idx_t expected_column_count, idx_t 
 	           " values were supplied\nThis is not cleanly divisible (i.e. the last row does not have enough values)");
 }
 
-void SQLLogicTestLogger::WrongRowCount(idx_t expected_rows, QueryResult &result,
-                                       const vector<string> &comparison_values, idx_t expected_column_count,
-                                       bool row_wise) {
+void SQLLogicTestLogger::WrongRowCount(idx_t expected_rows, const ExecutorOutcome &outcome,
+                                       const ExecutorResultText &result, const vector<string> &comparison_values,
+                                       idx_t expected_column_count, bool row_wise) {
 	std::ostringstream oss;
 	PrintErrorHeader("Wrong row count in query!");
 	oss << "Expected " << termcolor::bold << expected_rows << termcolor::reset << " rows, but got " << termcolor::bold
-	    << result.RowCount() << termcolor::reset << " rows" << std::endl;
+	    << result.row_count << termcolor::reset << " rows" << std::endl;
 	LogFailure(oss.str());
 	PrintLineSep();
 	PrintSQL();
 	PrintLineSep();
-	PrintResultError(result, comparison_values, expected_column_count, row_wise);
+	PrintResultError(outcome, &result, comparison_values, expected_column_count, row_wise);
 }
 
 void SQLLogicTestLogger::ColumnCountMismatchCorrectResult(idx_t original_expected_columns, idx_t expected_column_count,
-                                                          QueryResult &result) {
+                                                          idx_t actual_column_count) {
 	std::ostringstream oss;
 	PrintErrorHeader("Wrong column count in query!");
 	oss << "Expected " << termcolor::bold << original_expected_columns << termcolor::reset << " columns, but got "
@@ -315,7 +339,7 @@ void SQLLogicTestLogger::ColumnCountMismatchCorrectResult(idx_t original_expecte
 	oss.str("");
 	oss.clear();
 	oss << termcolor::bold << "Suggested fix: modify header to \"" << termcolor::green << "query "
-	    << string(result.ColumnCount(), 'I') << termcolor::reset << termcolor::bold << "\"" << termcolor::reset
+	    << string(actual_column_count, 'I') << termcolor::reset << termcolor::bold << "\"" << termcolor::reset
 	    << std::endl;
 	LogFailure(oss.str());
 	PrintLineSep();
@@ -335,8 +359,9 @@ void SQLLogicTestLogger::SplitMismatch(idx_t row_number, idx_t expected_column_c
 	PrintLineSep();
 }
 
-void SQLLogicTestLogger::WrongResultHash(const string &expected_result, QueryResult &result,
-                                         const string &expected_hash, const string &actual_hash) {
+void SQLLogicTestLogger::WrongResultHash(const string &expected_result, const ExecutorOutcome &outcome,
+                                         const ExecutorResultText *result, const string &expected_hash,
+                                         const string &actual_hash) {
 	PrintErrorHeader("Wrong result hash!");
 	PrintLineSep();
 	PrintSQL();
@@ -350,34 +375,35 @@ void SQLLogicTestLogger::WrongResultHash(const string &expected_result, QueryRes
 	PrintLineSep();
 	PrintHeader("Actual result:");
 	PrintLineSep();
-	PrintResultString(result);
+	PrintResultString(outcome, result);
 }
 
-void SQLLogicTestLogger::UnexpectedStatement(bool expect_ok, QueryResult &result) {
+void SQLLogicTestLogger::UnexpectedStatement(bool expect_ok, const ExecutorOutcome &outcome,
+                                             const ExecutorResultText *result) {
 	PrintErrorHeader(!expect_ok ? "Query unexpectedly succeeded!" : "Query unexpectedly failed!");
 	PrintLineSep();
 	PrintSQL();
 	PrintLineSep();
-	PrintResultString(result);
+	PrintResultString(outcome, result);
 }
 
-void SQLLogicTestLogger::ExpectedErrorMismatch(const string &expected_error, QueryResult &result) {
+void SQLLogicTestLogger::ExpectedErrorMismatch(const string &expected_error, const ExecutorOutcome &outcome) {
 	PrintErrorHeader("Query failed, but error message did not match expected error message: " + expected_error);
 	PrintLineSep();
 	PrintSQL();
 	PrintLineSep();
 	PrintHeader("Actual result:");
 	PrintLineSep();
-	PrintResultString(result);
+	PrintResultString(outcome, nullptr);
 }
 
-void SQLLogicTestLogger::InternalException(QueryResult &result) {
+void SQLLogicTestLogger::InternalException(const ExecutorOutcome &outcome) {
 	PrintErrorHeader("Query failed with internal exception!");
 	PrintLineSep();
 	PrintSQL();
 	PrintHeader("Actual result:");
 	PrintLineSep();
-	PrintResultString(result);
+	PrintResultString(outcome, nullptr);
 }
 
 void SQLLogicTestLogger::LoadDatabaseFail(const string &file_name, const string &dbpath, const string &message) {

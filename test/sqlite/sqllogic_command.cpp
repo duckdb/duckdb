@@ -1,17 +1,9 @@
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/exception/catalog_exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "sqllogic_command.hpp"
-#include "duckdb/main/database_manager.hpp"
 #include "sqllogic_test_runner.hpp"
 #include "result_helper.hpp"
-#include "duckdb/main/connection_manager.hpp"
-#include "duckdb/parser/statement/create_statement.hpp"
-#include "duckdb/main/client_data.hpp"
-#include "duckdb/main/result_format.hpp"
-#include "duckdb/catalog/catalog_search_path.hpp"
-#include "duckdb/main/attached_database.hpp"
-#include "duckdb/catalog/duck_catalog.hpp"
-#include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "test_helpers.hpp"
 #include "test_config.hpp"
 #include "sqllogic_test_logger.hpp"
@@ -48,7 +40,7 @@ public:
 //! so SET max_execution_time cannot abort a fully parked schedule.
 class QueryWatchdog {
 public:
-	QueryWatchdog(Connection &connection_p, double timeout_seconds) : connection(connection_p), done(false) {
+	QueryWatchdog(ExecutorConnection &connection_p, double timeout_seconds) : connection(connection_p), done(false) {
 		if (timeout_seconds <= 0) {
 			return;
 		}
@@ -76,11 +68,8 @@ public:
 		}
 		cv.notify_all();
 		watchdog.join();
-		if (fired && connection.context->IsInterrupted()) {
-			// The interrupt may have raced with a successful query completion. Clear the flag so it cannot
-			// spuriously abort the next statement. The IsInterrupted check keeps an INTERRUPTS_SUPPRESSED
-			// state intact, and if the query was aborted the engine already cleared the flag.
-			connection.context->ClearInterrupt();
+		if (fired) {
+			connection.ClearInterrupt();
 		}
 		return fired;
 	}
@@ -90,7 +79,7 @@ public:
 	}
 
 private:
-	Connection &connection;
+	ExecutorConnection &connection;
 	std::mutex lock;
 	std::condition_variable cv;
 	bool done;
@@ -98,20 +87,21 @@ private:
 	std::thread watchdog;
 };
 
-static Connection &GetConnection(SQLLogicTestRunner &runner, DuckDB &db,
-                                 unordered_map<string, duckdb::unique_ptr<Connection>> &named_connection_map,
-                                 const string &con_name) {
+static ExecutorConnection &
+GetConnection(SQLLogicTestRunner &runner, ExecutorDatabase &db,
+              unordered_map<string, duckdb::unique_ptr<ExecutorConnection>> &named_connection_map,
+              const string &con_name) {
 	auto entry = named_connection_map.find(con_name);
 	if (entry == named_connection_map.end()) {
 		// not found: create a new connection
-		auto con = make_uniq<Connection>(db);
+		auto con = db.Connect();
 
 		auto &test_config = TestConfiguration::Get();
 		auto init_cmd = test_config.OnConnectionCommand();
 		if (!init_cmd.empty()) {
-			auto res = con->Query(runner.ReplaceKeywords(init_cmd));
-			if (res->HasError()) {
-				TEST_FAIL("Startup queries provided via on_new_connection failed: " + res->GetError());
+			auto res = con->ExecuteStatement(runner.ReplaceKeywords(init_cmd));
+			if (!res.ok) {
+				TEST_FAIL("Startup queries provided via on_new_connection failed: " + res.error_message);
 			}
 		}
 		auto &res = *con;
@@ -119,14 +109,15 @@ static Connection &GetConnection(SQLLogicTestRunner &runner, DuckDB &db,
 		named_connection_map[con_name] = std::move(con);
 		return res;
 	}
-	if (!RefersToSameObject(*entry->second->context->db, *db.instance)) {
+	if (!RefersToSameObject(entry->second->database, db)) {
 		TEST_FAIL("Named connection has been started with different target databases");
 	}
 	return *entry->second;
 }
-static Connection &GetConnection(SQLLogicTestRunner &runner,
-                                 unordered_map<string, duckdb::unique_ptr<Connection>> &named_connection_map,
-                                 const string &con_name) {
+static ExecutorConnection &
+GetConnection(SQLLogicTestRunner &runner,
+              unordered_map<string, duckdb::unique_ptr<ExecutorConnection>> &named_connection_map,
+              const string &con_name) {
 	if (StringUtil::Contains(con_name, ":")) {
 		auto splits = StringUtil::Split(con_name, ":");
 		if (splits.size() != 2) {
@@ -159,7 +150,7 @@ Command::Command(SQLLogicTestRunner &runner) : runner(runner), query_timeout(run
 Command::~Command() {
 }
 
-Connection &Command::CommandConnection(ExecuteContext &context) const {
+ExecutorConnection &Command::CommandConnection(ExecuteContext &context) const {
 	if (connection_name.empty()) {
 		if (context.is_parallel) {
 			D_ASSERT(context.con);
@@ -167,9 +158,9 @@ Connection &Command::CommandConnection(ExecuteContext &context) const {
 			auto &test_config = TestConfiguration::Get();
 			auto init_cmd = test_config.OnConnectionCommand();
 			if (!init_cmd.empty()) {
-				auto res = context.con->Query(runner.ReplaceKeywords(init_cmd));
-				if (res->HasError()) {
-					string error_msg = "Startup queries provided via on_new_connection failed: " + res->GetError();
+				auto res = context.con->ExecuteStatement(runner.ReplaceKeywords(init_cmd));
+				if (!res.ok) {
+					string error_msg = "Startup queries provided via on_new_connection failed: " + res.error_message;
 					if (context.is_parallel) {
 						throw std::runtime_error(error_msg);
 					} else {
@@ -191,172 +182,31 @@ Connection &Command::CommandConnection(ExecuteContext &context) const {
 	}
 }
 
-bool CanRestart(Connection &conn) {
-	auto &connection_manager = conn.context->db->GetConnectionManager();
-	auto &db_manager = DatabaseManager::Get(*conn.context->db);
-	auto &connection_list = connection_manager.GetConnectionListReference();
-
-	// do we have any databases attached (aside from the main database)?
-	auto databases = db_manager.GetDatabases();
-	idx_t database_count = 0;
-	for (auto &db_ref : databases) {
-		auto &db = *db_ref;
-		if (db.IsSystem()) {
-			continue;
-		}
-		database_count++;
-	}
-	if (database_count > 1) {
-		return false;
-	}
-	for (auto &conn_ref : connection_list) {
-		auto &conn = conn_ref.first.get();
-		// do we have any prepared statements?
-		if (!conn.client_data->prepared_statements.Empty()) {
-			return false;
-		}
-		// we are currently inside a transaction?
-		if (conn.transaction.HasActiveTransaction()) {
-			return false;
-		}
-		// do we have any temporary objects?
-		auto &temp = conn.client_data->temporary_objects;
-		auto &temp_catalog = temp->GetCatalog().Cast<DuckCatalog>();
-		vector<reference<DuckSchemaEntry>> schemas;
-		temp_catalog.ScanSchemas(VisibilityBound::AllCommitted(),
-		                         [&](DuckSchemaEntry &schema) { schemas.push_back(schema); });
-		if (schemas.size() != 1) {
-			return false;
-		}
-		auto &temp_schema = schemas[0].get();
-		vector<CatalogType> catalog_types {CatalogType::TABLE_ENTRY,      CatalogType::VIEW_ENTRY,
-		                                   CatalogType::INDEX_ENTRY,      CatalogType::SEQUENCE_ENTRY,
-		                                   CatalogType::TYPE_ENTRY,       CatalogType::MACRO_ENTRY,
-		                                   CatalogType::TABLE_MACRO_ENTRY};
-		bool found_temp_object = false;
-		for (auto &catalog_type : catalog_types) {
-			temp_schema.Scan(catalog_type, VisibilityBound::AllCommitted(), [&](CatalogEntry &entry) {
-				if (entry.internal) {
-					return;
-				}
-				found_temp_object = true;
-			});
-			if (found_temp_object) {
-				return false;
-			}
-		}
-	}
-	return true;
-}
-
-void Command::RestartDatabase(ExecuteContext &context, reference<Connection> &connection,
+void Command::RestartDatabase(ExecuteContext &context, reference<ExecutorConnection> &connection,
                               const string &sql_query) const {
 	if (context.is_parallel) {
 		// cannot restart in parallel
 		return;
 	}
-	bool query_fail = false;
-	try {
-		connection.get().ExtractStatements(sql_query, false);
-	} catch (...) {
-		query_fail = true;
-	}
-	bool can_restart = CanRestart(connection.get());
-	if (!query_fail && can_restart && !runner.skip_reload && !runner.dbpath.empty()) {
-		// We basically restart the database if no transaction is active and if the query is valid
+	// We basically restart the database if no transaction is active and if the query is valid
+	if (connection.get().CanRestartDatabase(sql_query) && !runner.skip_reload && !runner.dbpath.empty()) {
 		auto command = make_uniq<RestartCommand>(runner, true);
 		runner.ExecuteCommand(std::move(command));
 		connection = CommandConnection(context);
 	}
 }
 
-#ifdef DUCKDB_ALTERNATIVE_VERIFY
-//! Drain a submitted query through the non-blocking consumer API, so the alternative-verify job
-//! exercises the stream end to end. A statement that expands into several has no metadata before its result
-//! statement is bound, so the metadata is read only once a row or the end of the stream arrived
-static unique_ptr<QueryResult> DrainStream(unique_ptr<QueryResult> handle) {
-	auto client_properties = handle->client_properties;
-	QueryResultStream<> stream(std::move(handle));
-	unique_ptr<ColumnDataCollection> collection;
-	ColumnDataAppendState append_state;
-	auto start_collection = [&]() {
-		collection = make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator(), stream.GetTypes());
-		collection->InitializeAppend(append_state);
-	};
-	while (true) {
-		unique_ptr<DataChunk> chunk;
-		auto state = stream.TryFetch(chunk);
-		if (state == QueryResultState::READY) {
-			if (!collection) {
-				start_collection();
-			}
-			collection->Append(append_state, *chunk);
-			continue;
-		}
-		if (IsTerminal(state)) {
-			break;
-		}
-		if (stream.ExecuteTask() == QueryResultState::BLOCKED) {
-			stream.WaitForTask();
-		}
-	}
-	if (stream.HasError()) {
-		return make_uniq<QueryResult>(stream.GetErrorObject());
-	}
-	if (!collection) {
-		start_collection();
-	}
-	return make_uniq<QueryResult>(stream.GetStatementType(), stream.GetStatementProperties(), stream.GetNames(),
-	                              std::move(collection), client_properties);
-}
-#endif
-
-unique_ptr<QueryResult> Command::ExecuteQuery(ExecuteContext &context, reference<Connection> connection,
-                                              string file_name, idx_t query_line) const {
+ExecutorOutcome Command::ExecuteQuery(ExecuteContext &context, reference<ExecutorConnection> &connection,
+                                      string file_name, idx_t query_line) const {
 	query_break(query_line);
 
 	if (TestConfiguration::TestForceReload() && TestConfiguration::TestForceStorage()) {
 		RestartDatabase(context, connection, context.sql_query);
 	}
 
-	QueryParameters parameters;
-	parameters.format = ChunkFormat::BufferManaged();
-
 	QueryWatchdog watchdog(connection.get(), query_timeout);
-	duckdb::unique_ptr<QueryResult> result;
-	try {
-#ifdef DUCKDB_ALTERNATIVE_VERIFY
-		auto ccontext = connection.get().context;
-		// A submission takes a single statement, and only the engine's own parse is profiled, so the
-		// text is counted here and submitted as text. A parse failure takes the blocking path, which
-		// reports it with its location and type, and runs text that only parses after a LOAD
-		idx_t statement_count = 0;
-		try {
-			statement_count = connection.get().ExtractStatements(context.sql_query, false).size();
-		} catch (std::exception &) {
-		}
-		if (statement_count != 1) {
-			result = ccontext->Query(context.sql_query, parameters);
-		} else {
-			auto handle = ccontext->Submit(context.sql_query, parameters);
-			if (handle->HasError()) {
-				result = std::move(handle);
-			} else if (handle->MetadataAvailable() &&
-			           handle->GetStatementProperties().return_type != StatementReturnType::QUERY_RESULT) {
-				handle->Complete();
-				result = std::move(handle);
-			} else {
-				result = DrainStream(std::move(handle));
-			}
-		}
-#else
-		result = connection.get().context->Query(context.sql_query, parameters);
-#endif
-	} catch (std::exception &ex) {
-		result = make_uniq<QueryResult>(ErrorData(ex));
-	}
-	if (watchdog.Finish() && result && result->HasError() &&
-	    result->GetErrorObject().Type() == ExceptionType::INTERRUPT) {
+	auto outcome = connection.get().ExecuteStatement(context.sql_query);
+	if (watchdog.Finish() && !outcome.ok && outcome.interrupted) {
 		// A timeout must fail the test instead of surfacing as a SQL error: a statement expecting an error
 		// would otherwise silently accept a hang bounded by the watchdog. Keying on the interrupt type keeps
 		// a genuine error that races a fired watchdog reported as that error: the query terminated on its
@@ -371,7 +221,7 @@ unique_ptr<QueryResult> Command::ExecuteQuery(ExecuteContext &context, reference
 		runner.test_failure_locator = StringUtil::Format("%s:%llu", file_name, query_line);
 		TEST_FAIL_LINE(file_name, query_line, message);
 	}
-	return result;
+	return outcome;
 }
 
 bool CheckLoopCondition(ExecuteContext &context, const vector<Condition> &conditions) {
@@ -503,6 +353,10 @@ void ResetLabel::ExecuteInternal(ExecuteContext &context) const {
 		auto it = map.find(query_label);
 		//! should we allow this to be missing at all?
 		if (it == map.end()) {
+			if (!runner.executor.ResultsAreChecked()) {
+				// an unchecked executor never registers labels: nothing to reset
+				return;
+			}
 			TEST_FAIL_LINE(file_name, query_line, "");
 		}
 		map.erase(it);
@@ -559,10 +413,10 @@ static void ParallelExecuteLoop(ParallelExecuteContext *execute_context) {
 		auto &runner = execute_context->runner;
 
 		// construct a new connection to the database
-		Connection con(*runner.db);
+		auto con = runner.db->Connect();
 		// create a new parallel execute context
 		auto &running_loops = execute_context->active_loops;
-		ExecuteContext context(con, std::move(running_loops));
+		ExecuteContext context(*con, std::move(running_loops));
 		for (auto &command : execute_context->loop_commands) {
 			execute_context->error_file = command->file_name;
 			execute_context->error_line = command->query_line;
@@ -609,7 +463,7 @@ Value SQLLogicTestRunner::GetVariableReplacement(const string &token_name, strin
 	}
 	auto var_section = token_name.substr(var_size, token_name.size() - var_size - 1);
 	auto variable_components = StringUtil::Split(var_section, ":");
-	optional_ptr<Connection> var_con;
+	optional_ptr<ExecutorConnection> var_con;
 	string connection_name;
 	if (variable_components.size() == 1) {
 		// no connection specified
@@ -629,8 +483,12 @@ Value SQLLogicTestRunner::GetVariableReplacement(const string &token_name, strin
 	} else {
 		throw InvalidInputException("Expected either <variable:variable_name> or <variable:connection:variable_name>");
 	}
+	auto engine_con = var_con->TryGetEngineConnection();
+	if (!engine_con) {
+		throw InvalidInputException("Variable replacement is not supported on the '%s' executor", executor.Name());
+	}
 	Value value;
-	if (!ClientConfig::GetConfig(*var_con->context).GetUserVariable(variable_name, value)) {
+	if (!ClientConfig::GetConfig(*engine_con->context).GetUserVariable(variable_name, value)) {
 		throw InvalidInputException("Variable with name \"%s\" was not defined in connection %s", variable_name,
 		                            connection_name);
 	}
@@ -668,7 +526,11 @@ bool LoopCommand::ForEachTokenReplace(const string &parameter, vector<string> &r
 		if (value.IsNull()) {
 			throw InvalidInputException("Variable with name \"%s\" is NULL - cannot iterate over this", variable_name);
 		}
-		auto list_val = value.CastAs(*runner.con->context, LogicalType::LIST(LogicalType::VARCHAR));
+		auto engine_con = runner.TryGetEngineConnection();
+		if (!engine_con) {
+			throw InvalidInputException("Variable replacement is not supported on this executor");
+		}
+		auto list_val = value.CastAs(*engine_con->context, LogicalType::LIST(LogicalType::VARCHAR));
 		for (auto &val : ListValue::GetChildren(list_val)) {
 			result.push_back(StringValue::Get(val));
 		}
@@ -903,7 +765,7 @@ bool LoopCommand::SupportsConcurrent() const {
 }
 
 void Query::ExecuteInternal(ExecuteContext &context) const {
-	reference<Connection> connection = CommandConnection(context);
+	reference<ExecutorConnection> connection = CommandConnection(context);
 
 	{
 		SQLLogicTestLogger logger(context, *this);
@@ -919,10 +781,15 @@ void Query::ExecuteInternal(ExecuteContext &context) const {
 			return;
 		}
 	}
-	auto result = ExecuteQuery(context, connection, file_name, query_line);
+	auto outcome = ExecuteQuery(context, connection, file_name, query_line);
 
+	ExecutorResultText result_text;
+	bool have_result = outcome.ok && connection.get().TryGetResult(result_text);
 	TestResultHelper helper(runner);
-	if (!helper.CheckQueryResult(*this, context, std::move(result))) {
+	bool success = helper.CheckQueryResult(*this, context, outcome, have_result ? &result_text : nullptr);
+	// the result is rendered and checked: release it, so it does not outlive its statement's check
+	connection.get().ReleaseResult();
+	if (!success) {
 		if (context.is_parallel) {
 			runner.finished_processing_file = true;
 			context.error_file = file_name;
@@ -938,28 +805,7 @@ void RestartCommand::ExecuteInternal(ExecuteContext &context) const {
 	if (context.is_parallel) {
 		throw std::runtime_error("Cannot restart database in parallel");
 	}
-	// We save the main connection configurations to pass it to the new connection
-	runner.config->options = runner.con->context->db->config.options;
-	runner.config->user_settings = runner.con->context->db->config.user_settings;
-	auto client_config = ClientConfig::GetConfig(*runner.con->context);
-	auto catalog_search_paths = runner.con->context->client_data->catalog_search_path->GetSetPaths();
-	string low_query_writer_path;
-	if (runner.con->context->client_data->log_query_writer) {
-		low_query_writer_path = runner.con->context->client_data->log_query_writer->path;
-	}
-
-	runner.LoadDatabase(runner.dbpath, load_extensions);
-
-	ClientConfig::GetConfig(*runner.con->context) = client_config;
-
-	runner.con->BeginTransaction();
-	runner.con->context->client_data->catalog_search_path->Set(catalog_search_paths, CatalogSetPathType::SET_SCHEMAS);
-	runner.con->Commit();
-	if (!low_query_writer_path.empty()) {
-		runner.con->context->client_data->log_query_writer =
-		    make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*runner.con->context),
-		                                  runner.con->context->GetContext(), low_query_writer_path, 1 << 1 | 1 << 5);
-	}
+	runner.executor.RestartDatabase(runner, load_extensions);
 }
 
 void ReconnectCommand::ExecuteInternal(ExecuteContext &context) const {
@@ -1018,7 +864,7 @@ SleepUnit SleepCommand::ParseUnit(const string &unit) {
 }
 
 void Statement::ExecuteInternal(ExecuteContext &context) const {
-	auto &connection = CommandConnection(context);
+	reference<ExecutorConnection> connection = CommandConnection(context);
 	{
 		SQLLogicTestLogger logger(context, *this);
 		if (runner.output_result_mode || runner.debug_mode) {
@@ -1035,10 +881,22 @@ void Statement::ExecuteInternal(ExecuteContext &context) const {
 		}
 	}
 
-	auto result = ExecuteQuery(context, connection, file_name, query_line);
+	auto outcome = ExecuteQuery(context, connection, file_name, query_line);
 
+	// fetch the rendered rows only when something will print them: the debug/output modes and the
+	// expected-error report are their only readers, and rendering costs a full pass over the result
+	ExecutorResultText result_text;
+	bool have_result = false;
+	if (outcome.ok &&
+	    (runner.output_result_mode || runner.debug_mode || expected_result == ExpectedResult::RESULT_ERROR)) {
+		// a failed render (render_error) has no rows to print: fall back to the placeholder
+		have_result = connection.get().TryGetResult(result_text) && result_text.render_error.empty();
+	}
 	TestResultHelper helper(runner);
-	if (!helper.CheckStatementResult(*this, context, std::move(result))) {
+	bool success = helper.CheckStatementResult(*this, context, outcome, have_result ? &result_text : nullptr);
+	// the result is rendered and checked: release it, so it does not outlive its statement's check
+	connection.get().ReleaseResult();
+	if (!success) {
 		if (context.is_parallel) {
 			runner.finished_processing_file = true;
 			context.error_file = file_name;
@@ -1097,9 +955,13 @@ void LoadCommand::ExecuteInternal(ExecuteContext &context) const {
 		runner.config->options.access_mode = AccessMode::AUTOMATIC;
 	}
 	if (runner.db) {
+		auto engine_db = runner.db->TryGetEngineDatabase();
 		if (version.empty()) {
 			//! No version was provided, use the default of the main db.
-			runner.config->options.storage_compatibility = runner.db->instance->config.options.storage_compatibility;
+			if (engine_db) {
+				runner.config->options.storage_compatibility =
+				    engine_db->instance->config.options.storage_compatibility;
+			}
 		} else {
 			try {
 				runner.config->options.storage_compatibility = StorageCompatibility::FromString(version);

@@ -10,6 +10,7 @@
 
 #include "duckdb.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "executors/query_executor.hpp"
 #include "test_config.hpp"
 
 namespace duckdb {
@@ -30,11 +31,11 @@ struct LoopDefinition {
 struct ExecuteContext {
 	ExecuteContext() : con(nullptr), is_parallel(false) {
 	}
-	ExecuteContext(Connection &con, vector<LoopDefinition> running_loops_p)
+	ExecuteContext(ExecutorConnection &con, vector<LoopDefinition> running_loops_p)
 	    : con(con), running_loops(std::move(running_loops_p)), is_parallel(true) {
 	}
 
-	optional_ptr<Connection> con;
+	optional_ptr<ExecutorConnection> con;
 	vector<LoopDefinition> running_loops;
 	bool is_parallel = false;
 	string sql_query;
@@ -66,10 +67,11 @@ public:
 	double query_timeout;
 
 public:
-	Connection &CommandConnection(ExecuteContext &context) const;
+	ExecutorConnection &CommandConnection(ExecuteContext &context) const;
 
-	duckdb::unique_ptr<QueryResult> ExecuteQuery(ExecuteContext &context, reference<Connection> connection,
-	                                             string file_name, idx_t query_line) const;
+	//! `connection` is updated in place when a forced reload restarts the database mid-command.
+	ExecutorOutcome ExecuteQuery(ExecuteContext &context, reference<ExecutorConnection> &connection, string file_name,
+	                             idx_t query_line) const;
 
 	virtual void ExecuteInternal(ExecuteContext &context) const = 0;
 	void Execute(ExecuteContext &context) const;
@@ -85,7 +87,8 @@ public:
 	}
 
 private:
-	void RestartDatabase(ExecuteContext &context, reference<Connection> &connection, const string &sql_query) const;
+	void RestartDatabase(ExecuteContext &context, reference<ExecutorConnection> &connection,
+	                     const string &sql_query) const;
 };
 
 class Statement : public Command {

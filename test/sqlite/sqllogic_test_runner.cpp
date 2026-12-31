@@ -28,7 +28,8 @@ namespace duckdb {
 mutex SQLLogicTestRunner::skip_reason_lock;
 map<string, idx_t> SQLLogicTestRunner::skip_reason_counts;
 
-SQLLogicTestRunner::SQLLogicTestRunner(string dbpath) : dbpath(std::move(dbpath)), finished_processing_file(false) {
+SQLLogicTestRunner::SQLLogicTestRunner(string dbpath)
+    : dbpath(std::move(dbpath)), executor(GetSelectedQueryExecutor()), finished_processing_file(false) {
 	config = GetTestConfig();
 	config->SetOptionByName("allow_unredacted_secrets", true);
 	config->options.load_extensions = false;
@@ -82,8 +83,14 @@ SQLLogicTestRunner::SQLLogicTestRunner(string dbpath) : dbpath(std::move(dbpath)
 
 SQLLogicTestRunner::~SQLLogicTestRunner() {
 	config.reset();
+	// connections hold a reference to their database, so they go first, mirroring LoadDatabase.
+	// The main database goes before the named ones: a test may end with the main connection still
+	// attached to a server that lives in a named database, and tearing that server down first
+	// deadlocks the client's final disconnect.
 	con.reset();
 	db.reset();
+	named_connection_map.clear();
+	named_db.clear();
 	// Post-test DB cleanup, gated by --database-destroy (on-success aware). Skipping here on
 	// retain/failure keeps loaded DBs inside a retained temp dir (e.g. test_zero_initialize.py,
 	// which diffs the generated DB files after the process exits).
@@ -256,6 +263,15 @@ void SQLLogicTestRunner::EndLoop() {
 	}
 }
 
+ExtensionLoadResult SQLLogicTestRunner::LoadExtension(ExecutorDatabase &db, const std::string &extension) {
+	auto engine_db = db.TryGetEngineDatabase();
+	if (!engine_db) {
+		// the executor does not expose the engine: linked and local-repository extension loading degrade
+		return ExtensionLoadResult::NOT_LOADED;
+	}
+	return LoadExtension(*engine_db, extension);
+}
+
 ExtensionLoadResult SQLLogicTestRunner::LoadExtension(DuckDB &db, const std::string &extension) {
 	if (db.ExtensionIsLoaded(extension)) {
 		return ExtensionLoadResult::LOADED_EXTENSION;
@@ -323,20 +339,24 @@ NewDatabaseConnection SQLLogicTestRunner::CreateDatabase(const string &db_path, 
 		                                           to_value({TestConfiguration::Get().GetLocalExtensionRepository()}));
 	}
 	try {
-		result.db = make_uniq<DuckDB>(db_path, config.get());
+		result.db = executor.OpenDatabase(*this, db_path);
 		Settings::Set<ExtensionDirectoriesSetting>(*config, SetScope::GLOBAL, saved_extension_directories);
-		Settings::Set<ExtensionDirectoriesSetting>(result.db->instance->config, SetScope::GLOBAL,
-		                                           saved_extension_directories);
-		LoadStaticExtensions(*result.db);
-		ConfigureDefaultInMemoryTemporaryDirectory(*result.db, db_path);
+		auto engine_db = result.db->TryGetEngineDatabase();
+		if (engine_db) {
+			// in-process engine setup; an executor that cannot expose the engine degrades these
+			Settings::Set<ExtensionDirectoriesSetting>(engine_db->instance->config, SetScope::GLOBAL,
+			                                           saved_extension_directories);
+			LoadStaticExtensions(*engine_db);
+			ConfigureDefaultInMemoryTemporaryDirectory(*engine_db, db_path);
+		}
 
 		// always load core functions
 		auto &test_config = TestConfiguration::Get();
 		for (auto ext : test_config.ExtensionToBeLoadedOnLoad()) {
 			SQLLogicTestRunner::LoadExtension(*result.db, ext);
 		}
-		if (test_config.GetWarningsAsErrors()) {
-			EnableWarningsAsErrors(*result.db);
+		if (engine_db && test_config.GetWarningsAsErrors()) {
+			EnableWarningsAsErrors(*engine_db);
 		}
 	} catch (std::exception &ex) {
 		Settings::Set<ExtensionDirectoriesSetting>(*config, SetScope::GLOBAL, saved_extension_directories);
@@ -357,10 +377,11 @@ NewDatabaseConnection SQLLogicTestRunner::CreateDatabase(const string &db_path, 
 void SQLLogicTestRunner::LoadDatabase(string dbpath, bool load_extensions) {
 	loaded_databases.push_back(dbpath);
 
-	// restart the database with the specified db path
-	db.reset();
+	// restart the database with the specified db path; connections hold a reference to their
+	// database, so they go first
 	con.reset();
 	named_connection_map.clear();
+	db.reset();
 	// now re-open the current database
 
 	auto result = CreateDatabase(dbpath, load_extensions);
@@ -368,33 +389,40 @@ void SQLLogicTestRunner::LoadDatabase(string dbpath, bool load_extensions) {
 	con = std::move(result.con);
 }
 
-unique_ptr<Connection> SQLLogicTestRunner::ConnectToDatabase(DuckDB &db_ref) {
-	auto result = make_uniq<Connection>(db_ref);
+unique_ptr<ExecutorConnection> SQLLogicTestRunner::ConnectToDatabase(ExecutorDatabase &db_ref) {
+	auto result = db_ref.Connect();
 	if (original_sqlite_test) {
-		result->Query("SET integer_division=true");
-		result->Query("SET error_on_division_by_zero=false");
+		result->ExecuteStatement("SET integer_division=true");
+		result->ExecuteStatement("SET error_on_division_by_zero=false");
 	}
-	result->Query("SET secret_directory='" + TestCreatePath("test_secret_dir") + "'");
-#ifdef DUCKDB_ALTERNATIVE_VERIFY
-	result->Query("SET pivot_filter_threshold=0");
-#endif
-	Settings::Set<EnableProgressBarSetting>(*result->context, SetScope::SESSION, Value::BOOLEAN(true));
-	Settings::Set<EnableProgressBarPrintSetting>(*result->context, SetScope::SESSION, Value::BOOLEAN(false));
+	result->ExecuteStatement("SET secret_directory='" + TestCreatePath("test_secret_dir") + "'");
+	for (auto &init_statement : executor.SessionInitStatements()) {
+		result->ExecuteStatement(init_statement);
+	}
+	auto engine_con = result->TryGetEngineConnection();
+	if (engine_con) {
+		Settings::Set<EnableProgressBarSetting>(*engine_con->context, SetScope::SESSION, Value::BOOLEAN(true));
+		Settings::Set<EnableProgressBarPrintSetting>(*engine_con->context, SetScope::SESSION, Value::BOOLEAN(false));
+	}
 	// Set the local extension repo for autoinstalling extensions
 	if (!local_extension_repo.empty()) {
-		auto res1 = result->Query("SET autoinstall_extension_repository='" + local_extension_repo + "'");
+		result->ExecuteStatement("SET autoinstall_extension_repository='" + local_extension_repo + "'");
 	}
 
 	auto &test_config = TestConfiguration::Get();
 	auto init_cmd = test_config.OnInitCommand() + ";" + test_config.OnConnectionCommand();
 	if (!init_cmd.empty()) {
 		test_config.ProcessPath(init_cmd, file_name);
-		auto res = result->Query(ReplaceKeywords(init_cmd));
-		if (res->HasError()) {
-			TEST_FAIL("Startup queries provided via on_init failed: " + res->GetError());
+		auto res = result->ExecuteStatement(ReplaceKeywords(init_cmd));
+		if (!res.ok) {
+			TEST_FAIL("Startup queries provided via on_init failed: " + res.error_message);
 		}
 	}
 	return result;
+}
+
+optional_ptr<Connection> SQLLogicTestRunner::TryGetEngineConnection() {
+	return con ? con->TryGetEngineConnection() : nullptr;
 }
 
 void SQLLogicTestRunner::Reconnect() {
@@ -677,6 +705,11 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 #ifdef DUCKDB_ALTERNATIVE_VERIFY
 		return RequireResult::MISSING;
 #else
+		// the require means "this test pins blocking-path behaviour": every other executor,
+		// runtime-selected or compile-time, is an alternative path
+		if (executor.Name() != "cpp_blocking") {
+			return RequireResult::MISSING;
+		}
 		return RequireResult::PRESENT;
 #endif
 	}
@@ -754,9 +787,15 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 			// add the extension to the list of loaded extensions
 			extensions.insert(param);
 			// Loading the extension didn't put the extension schema (if present) on the search path yet
-			ExtensionLoader::RefreshSearchPath(*con->context);
+			auto engine_con = TryGetEngineConnection();
+			if (engine_con) {
+				ExtensionLoader::RefreshSearchPath(*engine_con->context);
+			}
 			for (auto &entry : named_connection_map) {
-				ExtensionLoader::RefreshSearchPath(*entry.second->context);
+				auto named_engine_con = entry.second->TryGetEngineConnection();
+				if (named_engine_con) {
+					ExtensionLoader::RefreshSearchPath(*named_engine_con->context);
+				}
 			}
 		} else if (result == ExtensionLoadResult::EXTENSION_UNKNOWN) {
 			parser.Fail("unknown extension type: %s", params[0]);
@@ -775,14 +814,14 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 		perform_install = true;
 	}
 	if (perform_install) {
-		auto res = con->Query("INSTALL " + param + " FROM '" + local_extension_repo + "';");
-		if (res->HasError()) {
+		auto res = con->ExecuteStatement("INSTALL " + param + " FROM '" + local_extension_repo + "';");
+		if (!res.ok) {
 			return RequireResult::MISSING;
 		}
 	}
 	if (perform_load) {
-		auto res = con->Query("LOAD " + param + ";");
-		if (res->HasError()) {
+		auto res = con->ExecuteStatement("LOAD " + param + ";");
+		if (!res.ok) {
 			return RequireResult::MISSING;
 		}
 		extensions.insert(param);
@@ -1205,9 +1244,9 @@ void SQLLogicTestRunner::ExecuteScript(SQLLogicParser &parser, const string &scr
 				if (!seed) {
 					parser.Fail("set seed requires a floating point parameter");
 				}
-				auto res = con->Query("SELECT SETSEED(" + seed->ToString() + ")");
-				if (res->HasError()) {
-					parser.Fail("Failed to set seed: %s", res->GetError());
+				auto res = con->ExecuteStatement("SELECT SETSEED(" + seed->ToString() + ")");
+				if (!res.ok) {
+					parser.Fail("Failed to set seed: %s", res.error_message);
 				}
 				skip_reload = true;
 			} else if (token.parameters[0] == "variable") {
@@ -1412,7 +1451,7 @@ void SQLLogicTestRunner::ExecuteScript(SQLLogicParser &parser, const string &scr
 				load_db_path = string();
 			}
 			auto initial_db = test_config.GetInitialDBPath();
-			if (!initial_db.empty() && !is_read_only && (!db || db->instance->config.options.database_path.empty())) {
+			if (!initial_db.empty() && !is_read_only && (!db || dbpath.empty())) {
 				load_db_path = initial_db;
 			}
 

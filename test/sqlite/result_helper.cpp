@@ -60,9 +60,8 @@ void TestResultHelper::SortQueryResult(SortStyle sort_style, vector<string> &res
 	}
 }
 
-bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &context,
-                                        duckdb::unique_ptr<QueryResult> owned_result) {
-	auto &result = *owned_result;
+bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &context, const ExecutorOutcome &outcome,
+                                        ExecutorResultText *executor_result) {
 	auto &runner = query.runner;
 	auto expected_column_count = query.expected_column_count;
 	auto &values = query.values;
@@ -71,19 +70,31 @@ bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &cont
 	auto &query_label = query.query_label;
 
 	SQLLogicTestLogger logger(context, query);
-	if (result.HasError()) {
-		if (SkipErrorMessage(result.GetError())) {
+	if (!outcome.ok) {
+		if (SkipErrorMessage(outcome.error_message)) {
 			runner.finished_processing_file = true;
 			return true;
 		}
-		runner.last_error_message = result.GetError();
+		runner.last_error_message = outcome.error_message;
 		if (!FailureSummary::SkipLoggingSameError(context.error_file)) {
-			logger.UnexpectedFailure(result);
+			logger.UnexpectedFailure(outcome);
 		}
 		return false;
 	}
-	idx_t row_count = result.RowCount();
-	idx_t column_count = result.ColumnCount();
+	if (!executor_result) {
+		// the executor does not check results: the query ran and drained successfully, which is all
+		// this path can assert - skip the row comparison
+		TEST_ASSERTION();
+		return true;
+	}
+	auto &result = *executor_result;
+	if (!result.render_error.empty()) {
+		// rendering the rows to text failed: fail the comparison with the message
+		logger.LogFailure(result.render_error);
+		return false;
+	}
+	idx_t row_count = result.row_count;
+	idx_t column_count = result.column_count;
 	idx_t total_value_count = row_count * column_count;
 	bool compare_hash =
 	    query_has_label || (runner.hash_threshold > 0 && total_value_count > idx_t(runner.hash_threshold));
@@ -94,18 +105,17 @@ bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &cont
 		result_is_hash = true;
 	}
 
-	vector<string> result_values_string;
-	try {
-		DuckDBConvertResult(result, runner.original_sqlite_test, result_values_string);
-		if (runner.output_result_mode) {
-			logger.OutputResult(result, result_values_string);
-		}
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		auto &original_error = error.Message();
-		logger.LogFailure(original_error);
-		return false;
+	// the label cache keeps the rows in arrival order; render before the values move out below
+	string label_result_string;
+	if (query_has_label) {
+		label_result_string = logger.ResultToString(outcome, &result);
 	}
+	if (runner.output_result_mode) {
+		logger.OutputResult(result);
+	}
+	// the comparison owns the rendered values from here on; the failure reports that render the rows
+	// hand them back to the struct first
+	vector<string> result_values_string = std::move(result.values);
 
 	SortQueryResult(sort_style, result_values_string, column_count);
 
@@ -115,8 +125,7 @@ bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &cont
 		fname = runner.ReplaceKeywords(fname);
 		fname = runner.LoopReplacement(fname, context.running_loops);
 		string csv_error;
-		comparison_values =
-		    LoadResultFromFile(fname, IdentifiersToStrings(result.GetNames()), expected_column_count, csv_error);
+		comparison_values = LoadResultFromFile(fname, result.names, expected_column_count, csv_error);
 		if (!csv_error.empty()) {
 			string log_message;
 			logger.PrintErrorHeader(csv_error);
@@ -147,10 +156,10 @@ bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &cont
 		// check if the row/column count matches
 		idx_t original_expected_columns = expected_column_count;
 		bool column_count_mismatch = false;
-		if (expected_column_count != result.ColumnCount()) {
+		if (expected_column_count != result.column_count) {
 			// expected column count is different from the count found in the result
 			// we try to keep going with the number of columns in the result
-			expected_column_count = result.ColumnCount();
+			expected_column_count = result.column_count;
 			column_count_mismatch = true;
 		}
 		if (expected_column_count == 0) {
@@ -158,7 +167,7 @@ bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &cont
 		}
 		idx_t expected_rows = comparison_values.size() / expected_column_count;
 		// we first check the counts: if the values are equal to the amount of rows we expect the results to be row-wise
-		bool row_wise = expected_column_count > 1 && comparison_values.size() == result.RowCount();
+		bool row_wise = expected_column_count > 1 && comparison_values.size() == result.row_count;
 		if (!row_wise) {
 			// the counts do not match up for it to be row-wise
 			// however, this can also be because the query returned an incorrect # of rows
@@ -177,18 +186,21 @@ bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &cont
 			expected_rows = comparison_values.size();
 			row_wise = true;
 		} else if (comparison_values.size() % expected_column_count != 0) {
+			result.values = std::move(result_values_string);
 			if (column_count_mismatch) {
-				logger.ColumnCountMismatch(result, query.values, original_expected_columns, row_wise);
+				logger.ColumnCountMismatch(outcome, result, query.values, original_expected_columns, row_wise);
 			} else {
 				logger.NotCleanlyDivisible(expected_column_count, comparison_values.size());
 			}
 			return false;
 		}
-		if (expected_rows != result.RowCount()) {
+		if (expected_rows != result.row_count) {
+			result.values = std::move(result_values_string);
 			if (column_count_mismatch) {
-				logger.ColumnCountMismatch(result, query.values, original_expected_columns, row_wise);
+				logger.ColumnCountMismatch(outcome, result, query.values, original_expected_columns, row_wise);
 			} else {
-				logger.WrongRowCount(expected_rows, result, comparison_values, expected_column_count, row_wise);
+				logger.WrongRowCount(expected_rows, outcome, result, comparison_values, expected_column_count,
+				                     row_wise);
 			}
 			return false;
 		}
@@ -201,7 +213,8 @@ bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &cont
 				auto splits = StringUtil::Split(comparison_values[i], "\t");
 				if (splits.size() != expected_column_count) {
 					if (column_count_mismatch) {
-						logger.ColumnCountMismatch(result, query.values, original_expected_columns, row_wise);
+						result.values = std::move(result_values_string);
+						logger.ColumnCountMismatch(outcome, result, query.values, original_expected_columns, row_wise);
 					}
 					logger.SplitMismatch(i + 1, expected_column_count, splits.size());
 					return false;
@@ -221,7 +234,7 @@ bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &cont
 			idx_t current_row = 0, current_column = 0;
 			bool success = true;
 			for (idx_t i = 0; i < total_value_count && i < comparison_values.size(); i++) {
-				success = CompareValues(logger, result,
+				success = CompareValues(logger, outcome, result,
 				                        result_values_string[current_row * expected_column_count + current_column],
 				                        comparison_values[i], current_row, current_column, comparison_values,
 				                        expected_column_count, row_wise, result_values_string, final_iteration);
@@ -245,7 +258,8 @@ bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &cont
 			}
 		}
 		if (column_count_mismatch) {
-			logger.ColumnCountMismatchCorrectResult(original_expected_columns, expected_column_count, result);
+			logger.ColumnCountMismatchCorrectResult(original_expected_columns, expected_column_count,
+			                                        result.column_count);
 			return false;
 		}
 	} else {
@@ -256,7 +270,7 @@ bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &cont
 				auto entry = map.find(query_label);
 				if (entry == map.end()) {
 					// not computed yet: add it tot he map
-					map.emplace(query_label, CachedLabelData(hash_value, logger.ResultToString(*owned_result)));
+					map.emplace(query_label, CachedLabelData(hash_value, std::move(label_result_string)));
 				} else {
 					hash_compare_error = entry->second.hash != hash_value;
 				}
@@ -269,13 +283,14 @@ bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &cont
 			hash_compare_error = expected_hash != hash_value;
 		}
 		if (hash_compare_error) {
+			result.values = std::move(result_values_string);
 			string expected_result;
 			runner.hash_label_map.WithLock([&](unordered_map<string, CachedLabelData> &map) {
 				auto it = map.find(query_label);
 				if (it != map.end()) {
 					expected_result = it->second.result_str;
 				}
-				logger.WrongResultHash(expected_result, result, expected_hash, hash_value);
+				logger.WrongResultHash(expected_result, outcome, &result, expected_hash, hash_value);
 			});
 			return false;
 		}
@@ -342,21 +357,20 @@ optional<string> TestResultHelper::EvaluateStatementResult(SQLLogicTestLogger &l
 }
 
 bool TestResultHelper::CheckStatementResult(const Statement &statement, ExecuteContext &context,
-                                            duckdb::unique_ptr<QueryResult> owned_result) {
-	auto &result = *owned_result;
+                                            const ExecutorOutcome &outcome, const ExecutorResultText *result) {
 	SQLLogicTestLogger logger(context, statement);
 	if (runner.output_result_mode || runner.debug_mode) {
-		result.Print();
+		Printer::Print(logger.ResultToString(outcome, result));
 	}
 
 	optional<string> error;
-	if (result.HasError()) {
-		error = result.GetError();
+	if (!outcome.ok) {
+		error = outcome.error_message;
 	}
 
 	if (error && TestIsInternalError(runner.always_fail_error_messages, *error)) {
 		//! Encountered an internal exception, regardless of what statement type, this is unexpected
-		logger.InternalException(result);
+		logger.InternalException(outcome);
 		return false;
 	}
 
@@ -378,7 +392,7 @@ bool TestResultHelper::CheckStatementResult(const Statement &statement, ExecuteC
 		}
 		runner.last_error_message = *unexpected_result;
 		if (!FailureSummary::SkipLoggingSameError(statement.file_name)) {
-			logger.UnexpectedStatement(true, result);
+			logger.UnexpectedStatement(true, outcome, result);
 		}
 		return false;
 	}
@@ -398,11 +412,11 @@ bool TestResultHelper::CheckStatementResult(const Statement &statement, ExecuteC
 		if (!FailureSummary::SkipLoggingSameError(statement.file_name)) {
 			if (no_error_result) {
 				//! Expected an error but the statement succeeded!
-				logger.UnexpectedStatement(false, result);
+				logger.UnexpectedStatement(false, outcome, result);
 			} else {
 				//! Received an error but it didn't match
 				const auto &expected = statement.expected_error;
-				logger.ExpectedErrorMismatch(expected, result);
+				logger.ExpectedErrorMismatch(expected, outcome);
 			}
 		}
 		return false;
@@ -447,7 +461,7 @@ vector<string> TestResultHelper::LoadResultFromFile(string fname, vector<string>
 		}
 		for (idx_t r = 0; r < chunk->size(); r++) {
 			for (idx_t c = 0; c < chunk->ColumnCount(); c++) {
-				values.push_back(chunk->GetValue(c, r).CastAs(*runner.con->context, LogicalType::VARCHAR).ToString());
+				values.push_back(chunk->GetValue(c, r).CastAs(*con.context, LogicalType::VARCHAR).ToString());
 			}
 		}
 	}
@@ -462,53 +476,6 @@ bool TestResultHelper::SkipErrorMessage(const string &message) {
 		}
 	}
 	return false;
-}
-
-string TestResultHelper::SQLLogicTestConvertValue(Value value, LogicalType sql_type, bool original_sqlite_test) {
-	if (value.IsNull()) {
-		return "NULL";
-	} else {
-		if (original_sqlite_test) {
-			// sqlite test hashes want us to convert floating point numbers to integers
-			switch (sql_type.id()) {
-			case LogicalTypeId::DECIMAL:
-			case LogicalTypeId::FLOAT:
-			case LogicalTypeId::DOUBLE:
-				return value.CastAs(*runner.con->context, LogicalType::BIGINT).ToString();
-			default:
-				break;
-			}
-		}
-		switch (sql_type.id()) {
-		case LogicalTypeId::BOOLEAN:
-			return BooleanValue::Get(value) ? "1" : "0";
-		default: {
-			string str = value.CastAs(*runner.con->context, LogicalType::VARCHAR).ToString();
-			if (str.empty()) {
-				return "(empty)";
-			} else {
-				return StringUtil::Replace(str, string("\0", 1), "\\0");
-			}
-		}
-		}
-	}
-}
-
-// standard result conversion: one line per value
-void TestResultHelper::DuckDBConvertResult(QueryResult &result, bool original_sqlite_test, vector<string> &out_result) {
-	size_t r, c;
-	idx_t row_count = result.RowCount();
-	idx_t column_count = result.ColumnCount();
-
-	out_result.resize(row_count * column_count);
-	auto rows = result.Collection().GetRows();
-	for (r = 0; r < row_count; r++) {
-		for (c = 0; c < column_count; c++) {
-			auto value = rows.GetValue(c, r);
-			auto converted_value = SQLLogicTestConvertValue(value, result.GetTypes()[c], original_sqlite_test);
-			out_result[r * column_count + c] = converted_value;
-		}
-	}
 }
 
 bool TestResultHelper::ResultIsHash(const string &result) {
@@ -540,8 +507,9 @@ bool TestResultHelper::ResultIsFile(string result) {
 	return StringUtil::StartsWith(result, "<FILE>:");
 }
 
-bool TestResultHelper::CompareValues(SQLLogicTestLogger &logger, QueryResult &result, string lvalue_str,
-                                     string rvalue_str, idx_t current_row, idx_t current_column, vector<string> &values,
+bool TestResultHelper::CompareValues(SQLLogicTestLogger &logger, const ExecutorOutcome &outcome,
+                                     const ExecutorResultText &result, string lvalue_str, string rvalue_str,
+                                     idx_t current_row, idx_t current_column, vector<string> &values,
                                      idx_t expected_column_count, bool row_wise, vector<string> &result_values,
                                      bool print_error) {
 	Value lvalue, rvalue;
@@ -559,15 +527,16 @@ bool TestResultHelper::CompareValues(SQLLogicTestLogger &logger, QueryResult &re
 	}
 	// some times require more checking (specifically floating point numbers because of inaccuracies)
 	// if not equivalent we need to cast to the SQL type to verify
-	auto sql_type = result.GetTypes()[current_column];
-	if (sql_type.IsNumeric()) {
+	auto engine_con = runner.TryGetEngineConnection();
+	auto sql_type = current_column < result.types.size() ? result.types[current_column] : LogicalType::INVALID;
+	if (sql_type.IsNumeric() && engine_con) {
 		bool converted_lvalue = false;
 		bool converted_rvalue = false;
 		if (lvalue_str == "NULL") {
 			lvalue = Value(sql_type);
 			converted_lvalue = true;
 		} else {
-			auto cast_lvalue = Value(lvalue_str).TryCastAs(*runner.con->context, sql_type);
+			auto cast_lvalue = Value(lvalue_str).TryCastAs(*engine_con->context, sql_type);
 			if (cast_lvalue) {
 				lvalue = std::move(*cast_lvalue);
 				converted_lvalue = true;
@@ -579,7 +548,7 @@ bool TestResultHelper::CompareValues(SQLLogicTestLogger &logger, QueryResult &re
 			rvalue = Value(sql_type);
 			converted_rvalue = true;
 		} else {
-			auto cast_rvalue = Value(rvalue_str).TryCastAs(*runner.con->context, sql_type);
+			auto cast_rvalue = Value(rvalue_str).TryCastAs(*engine_con->context, sql_type);
 			if (cast_rvalue) {
 				rvalue = std::move(*cast_rvalue);
 				converted_rvalue = true;
@@ -588,7 +557,7 @@ bool TestResultHelper::CompareValues(SQLLogicTestLogger &logger, QueryResult &re
 			}
 		}
 		if (converted_lvalue && converted_rvalue) {
-			error = !Value::ValuesAreEqual(*runner.con->context, lvalue, rvalue);
+			error = !Value::ValuesAreEqual(*engine_con->context, lvalue, rvalue);
 		} else {
 			error = true;
 		}
@@ -608,7 +577,7 @@ bool TestResultHelper::CompareValues(SQLLogicTestLogger &logger, QueryResult &re
 		} else if (low_r_val == false_str || rvalue_str == "0") {
 			rvalue = Value(0);
 		}
-		error = !Value::ValuesAreEqual(*runner.con->context, lvalue, rvalue);
+		error = !Value::DefaultValuesAreEqual(lvalue, rvalue);
 
 	} else {
 		// for other types we just mark the result as incorrect
@@ -622,7 +591,8 @@ bool TestResultHelper::CompareValues(SQLLogicTestLogger &logger, QueryResult &re
 			logger.PrintSQL();
 			logger.PrintLineSep();
 			oss << termcolor::red << termcolor::bold << "Mismatch on row " << current_row + 1 << ", column "
-			    << result.ColumnName(current_column) << "(index " << current_column + 1 << ")" << std::endl
+			    << (current_column < result.names.size() ? result.names[current_column] : "?") << "(index "
+			    << current_column + 1 << ")" << std::endl
 			    << termcolor::reset;
 			oss << lvalue_str << " <> " << rvalue_str << std::endl;
 			logger.LogFailure(oss.str());

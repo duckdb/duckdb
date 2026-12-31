@@ -95,8 +95,10 @@ SQLLogicTestStats RunSQLLogicTestFile(const string &name, bool auto_switch_test_
 			if (!runner.con) {
 				runner.Reconnect();
 			}
-			auto result = runner.con->Query(cleanup);
-			result->ThrowIfError();
+			auto result = runner.con->ExecuteStatement(cleanup);
+			if (!result.ok) {
+				throw std::runtime_error(result.error_message);
+			}
 		} catch (std::exception &ex) {
 			ErrorData cleanup_error(ex);
 			auto message = "Error while running clean-up routine:\n" + cleanup_error.Message();
