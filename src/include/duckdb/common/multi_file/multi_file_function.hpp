@@ -96,7 +96,8 @@ struct MultiFileReaderInterface {
 	virtual void FinishReading(ClientContext &context, GlobalTableFunctionState &global_state,
 	                           LocalTableFunctionState &local_state);
 	//! Emit one chunk after every file has been read. Implementations must sync inside this function so
-	//! chunk is produced once per scan
+	//! chunk is produced once per scan. Not called when optimizer-time filter pushdown leaves no files, since the
+	//! scan is then replaced with an empty result
 	virtual bool FinalizeScan(ClientContext &context, GlobalTableFunctionState &global_state, DataChunk &output) {
 		return false;
 	}
