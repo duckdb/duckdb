@@ -2,6 +2,9 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -24,16 +27,78 @@ static void ReplaceSetOpBindings(vector<ColumnBinding> &bindings, Filter &filter
 	    });
 }
 
+//! Whether the filter only compares columns and constants, which cannot tell 0.0 and -0.0 apart
+static bool ComparesColumns(const Expression &filter) {
+	auto type = filter.GetExpressionType();
+	if (!BoundComparisonExpression::IsComparison(type) && type != ExpressionType::COMPARE_BETWEEN &&
+	    type != ExpressionType::COMPARE_IN) {
+		return false;
+	}
+	bool compares_columns = true;
+	ExpressionIterator::EnumerateChildren(filter, [&](const Expression &child) {
+		if (!child.IsFoldable() && child.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+			compares_columns = false;
+		}
+	});
+	return compares_columns;
+}
+
+bool FilterPushdown::CanCopyToOtherSetOperationInput(
+    optional_ptr<ClientContext> context, const Expression &filter, const vector<LogicalType> &left_types,
+    const vector<LogicalType> &right_types,
+    const std::function<optional_idx(const BoundColumnRefExpression &)> &column_index) {
+	if (!context || filter.IsVolatile() || filter.CanThrow() || filter.HasParameter() ||
+	    ExpressionBarrier::Contains(filter)) {
+		return false;
+	}
+	auto compares_columns = ComparesColumns(filter);
+	bool can_copy = true;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(filter, [&](const BoundColumnRefExpression &colref) {
+		auto index = column_index(colref);
+		if (!index.IsValid() || index.GetIndex() >= left_types.size() || index.GetIndex() >= right_types.size()) {
+			can_copy = false;
+			return;
+		}
+		for (auto &type : {colref.GetReturnType(), left_types[index.GetIndex()], right_types[index.GetIndex()]}) {
+			// the set operation compares under a collation, including the default collation of a plain VARCHAR
+			unique_ptr<Expression> compared = colref.Copy();
+			if (ExpressionBinder::PushCollation(*context, compared, type) ||
+			    !(type.EqualValuesAreIdentical() || (compares_columns && type.IsFloating()))) {
+				can_copy = false;
+			}
+		}
+	});
+	return can_copy;
+}
+
 unique_ptr<LogicalOperator> FilterPushdown::PushdownSetOperation(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_UNION || op->type == LogicalOperatorType::LOGICAL_EXCEPT ||
 	         op->type == LogicalOperatorType::LOGICAL_INTERSECT);
 	auto &setop = op->Cast<LogicalSetOperation>();
+	vector<LogicalType> left_types;
+	vector<LogicalType> right_types;
+	if (op->type != LogicalOperatorType::LOGICAL_UNION) {
+		op->children[0]->ResolveOperatorTypes();
+		op->children[1]->ResolveOperatorTypes();
+		left_types = op->children[0]->types;
+		right_types = op->children[1]->types;
+	}
+	auto setop_column_index = [](const BoundColumnRefExpression &colref) {
+		return optional_idx(colref.Binding().column_index);
+	};
 
-	for (auto &child : op->children) {
+	for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
+		auto &child = op->children[child_idx];
 		auto child_bindings = child->GetColumnBindings();
 
 		FilterPushdown child_pushdown(optimizer, convert_mark_joins, projection_mode);
 		for (auto &original_filter : filters) {
+			// a filter on the result of EXCEPT and INTERSECT applies to their left child
+			if (child_idx > 0 && op->type != LogicalOperatorType::LOGICAL_UNION &&
+			    !CanCopyToOtherSetOperationInput(GetContext(), *original_filter->filter, left_types, right_types,
+			                                     setop_column_index)) {
+				continue;
+			}
 			// first create a copy of the filter
 			auto filter = make_uniq<Filter>();
 			filter->filter = original_filter->filter->Copy();

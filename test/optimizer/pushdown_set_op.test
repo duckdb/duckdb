@@ -116,3 +116,157 @@ query I
 select * from (select 43 except select 42) tbl(i) where i=42;
 ----
 
+
+# rows that EXCEPT and INTERSECT consider equal need not be identical, so a filter only applies to the left input
+statement ok
+CREATE TABLE setop_l(s VARCHAR);
+
+statement ok
+CREATE TABLE setop_r(s VARCHAR COLLATE nocase);
+
+statement ok
+INSERT INTO setop_l VALUES ('a');
+
+statement ok
+INSERT INTO setop_r VALUES ('A');
+
+query I
+SELECT s FROM setop_l WHERE s = 'a' EXCEPT SELECT s FROM setop_r;
+----
+
+query I
+SELECT s FROM setop_l WHERE s = 'a' INTERSECT SELECT s FROM setop_r;
+----
+a
+
+query I
+SELECT * FROM (SELECT s FROM setop_l EXCEPT SELECT s FROM setop_r) WHERE s = 'a';
+----
+
+query I
+SELECT * FROM (SELECT s FROM setop_l INTERSECT SELECT s FROM setop_r) WHERE s = 'a';
+----
+a
+
+query I
+SELECT l.s FROM setop_l l, (SELECT 'a' AS k) p WHERE l.s = p.k EXCEPT SELECT s FROM setop_r;
+----
+
+query I
+SELECT l.s FROM setop_l l, (SELECT 'a' AS k) p WHERE l.s = p.k INTERSECT SELECT s FROM setop_r;
+----
+a
+
+query I
+SELECT s FROM setop_r INTERSECT SELECT s FROM setop_l WHERE s = 'a';
+----
+A
+
+# a filter can tell -0.0 and 0.0 apart, so it does not reach the right input
+query I
+SELECT * FROM (SELECT -0.0::DOUBLE AS v EXCEPT SELECT 0.0::DOUBLE) WHERE signbit(v) = true;
+----
+
+query I
+SELECT * FROM (SELECT -0.0::DOUBLE AS v INTERSECT SELECT 0.0::DOUBLE) WHERE signbit(v) = true;
+----
+-0.0
+
+# a filter that can throw is not evaluated on rows of the right input
+query I
+SELECT * FROM (SELECT '1' AS s EXCEPT SELECT 'x') WHERE s::INTEGER = 1;
+----
+1
+
+query I
+SELECT * FROM (SELECT '1' AS s INTERSECT SELECT 'x') WHERE s::INTEGER = 1;
+----
+
+# INTERVAL: '1 month' and '30 days' are equal but not identical
+query I
+SELECT * FROM (SELECT INTERVAL 1 MONTH AS v EXCEPT SELECT INTERVAL 30 DAY) WHERE v::VARCHAR = '1 month';
+----
+
+query I
+SELECT * FROM (SELECT INTERVAL 1 MONTH AS v INTERSECT SELECT INTERVAL 30 DAY) WHERE v::VARCHAR = '1 month';
+----
+1 month
+
+# a filter of the right input of INTERSECT is not pulled up when it can tell equal rows apart
+query I
+SELECT * FROM (SELECT s FROM setop_r INTERSECT SELECT s FROM setop_l WHERE ascii(s) = 97);
+----
+A
+
+statement ok
+CREATE TABLE setop_zero AS SELECT 0.0::DOUBLE AS v;
+
+query I
+SELECT * FROM (SELECT -0.0::DOUBLE AS v INTERSECT SELECT v FROM setop_zero WHERE signbit(v) = false);
+----
+-0.0
+
+# comparisons of FLOAT and DOUBLE columns with constants cannot tell -0.0 and 0.0 apart, so they reach both inputs
+statement ok
+CREATE TABLE setop_da AS SELECT range::DOUBLE AS v FROM range(100);
+
+statement ok
+CREATE TABLE setop_db AS SELECT range::DOUBLE AS v FROM range(100);
+
+query II
+EXPLAIN SELECT * FROM (SELECT v FROM setop_da EXCEPT SELECT v FROM setop_db) WHERE v = 3;
+----
+logical_opt	<REGEX>:.*v = 3.*v = 3.*
+
+query II
+EXPLAIN SELECT * FROM (SELECT v FROM setop_da INTERSECT SELECT v FROM setop_db) WHERE v BETWEEN 3 AND 9;
+----
+logical_opt	<REGEX>:.*v >= 3.*v >= 3.*
+
+query I
+SELECT * FROM (SELECT -0.0::DOUBLE AS v EXCEPT SELECT v FROM setop_zero) WHERE v = 0;
+----
+
+query I
+SELECT * FROM (SELECT -0.0::DOUBLE AS v INTERSECT SELECT v FROM setop_zero) WHERE v = 0;
+----
+-0.0
+
+# default_collation applies to the inputs of the set operation
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TABLE dl(s VARCHAR);
+
+statement ok
+CREATE TABLE dr(s VARCHAR);
+
+statement ok
+INSERT INTO dl VALUES ('a');
+
+statement ok
+INSERT INTO dr VALUES ('A');
+
+query I
+SELECT count(*) FROM (SELECT s FROM dl EXCEPT SELECT s FROM dr) WHERE ascii(s) = 97;
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT s FROM dl INTERSECT SELECT s FROM dr) WHERE ascii(s) = 97;
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT s FROM dl EXCEPT SELECT s FROM dr) q, (SELECT 97 AS k) p WHERE ascii(q.s) = p.k;
+----
+0
+
+query I
+SELECT * FROM (SELECT s FROM dr INTERSECT SELECT s FROM dl WHERE ascii(s) = 97);
+----
+A
+
+statement ok
+RESET default_collation;

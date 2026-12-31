@@ -1,0 +1,62 @@
+# name: test/optimizer/equivalent_filters_equal_values.test
+# description: A filter is not copied across a join equality for types whose equal values can differ
+# group: [optimizer]
+
+foreach type DOUBLE FLOAT
+
+statement ok
+CREATE OR REPLACE TABLE l AS SELECT -0.0::${type} AS v;
+
+statement ok
+CREATE OR REPLACE TABLE r AS SELECT 0.0::${type} AS v;
+
+query I
+SELECT count(*) FROM l JOIN r ON l.v = r.v WHERE signbit(l.v) = true;
+----
+1
+
+query I
+SELECT count(*) FROM l, r WHERE l.v = r.v AND signbit(l.v) = true;
+----
+1
+
+query I
+SELECT count(*) FROM l JOIN r ON l.v = r.v, (SELECT true AS k) p WHERE signbit(l.v) = p.k;
+----
+1
+
+query I
+SELECT count(*) FROM l JOIN r ON l.v = r.v WHERE signbit(r.v) = true;
+----
+0
+
+endloop
+
+# a nested key with -0.0 and 0.0
+statement ok
+CREATE TABLE nl AS SELECT [-0.0::DOUBLE] AS v;
+
+statement ok
+CREATE TABLE nr AS SELECT [0.0::DOUBLE] AS v;
+
+query I
+SELECT count(*) FROM nl JOIN nr ON nl.v = nr.v WHERE signbit(nl.v[1]) = true;
+----
+1
+
+query I
+SELECT count(*) FROM nl JOIN nr ON nl.v = nr.v, (SELECT true AS k) p WHERE signbit(nl.v[1]) = p.k;
+----
+1
+
+# types whose equal values are identical still get the filter on both sides
+statement ok
+CREATE TABLE il AS SELECT range AS v FROM range(10);
+
+statement ok
+CREATE TABLE ir AS SELECT range AS v FROM range(10);
+
+query II
+EXPLAIN SELECT count(*) FROM il JOIN ir ON il.v = ir.v WHERE (il.v & 1) = 0;
+----
+physical_plan	<REGEX>:.*\(v & 1\) = 0.*\(v & 1\) = 0.*

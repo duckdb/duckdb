@@ -2,6 +2,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
@@ -88,6 +89,10 @@ static FilterPropagateResult PropagateValueComparison(const Value &lmin, const V
 	default:
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
+}
+
+bool StatisticsPropagator::IsRemovable(const Expression &expr) {
+	return !expr.CanThrow() && !expr.IsVolatile() && !ExpressionBarrier::Contains(expr);
 }
 
 FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatistics &lstats,

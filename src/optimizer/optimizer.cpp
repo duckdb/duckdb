@@ -9,6 +9,7 @@
 #include "duckdb/optimizer/column_lifetime_analyzer.hpp"
 #include "duckdb/optimizer/common_aggregate_optimizer.hpp"
 #include "duckdb/optimizer/constant_or_null_simplification.hpp"
+#include "duckdb/optimizer/constant_propagation.hpp"
 #include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/optimizer/cte_inlining.hpp"
 #include "duckdb/optimizer/cte_filter_pusher.hpp"
@@ -292,9 +293,14 @@ void Optimizer::RunBuiltInOptimizers() {
 		aggregate_function_rewriter.Optimize(plan);
 	});
 
+	RunOptimizer(OptimizerType::CONSTANT_PROPAGATION, [&]() {
+		ConstantPropagation constant_propagation(context);
+		constant_propagation.Optimize(*plan);
+	});
+
 	// perform filter pullup
 	RunOptimizer(OptimizerType::FILTER_PULLUP, [&]() {
-		FilterPullup filter_pullup;
+		FilterPullup filter_pullup(false, false, context);
 		plan = filter_pullup.Rewrite(std::move(plan));
 	});
 
