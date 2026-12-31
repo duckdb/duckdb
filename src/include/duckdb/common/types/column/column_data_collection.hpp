@@ -16,6 +16,7 @@ class BufferManager;
 class BlockHandle;
 class ClientContext;
 class Context;
+class DatabaseInstance;
 struct ColumnDataCopyFunction;
 class ColumnDataAllocator;
 class ColumnDataCollection;
@@ -222,6 +223,28 @@ public:
 	static unique_ptr<ColumnDataCollection> Deserialize(Deserializer &deserializer);
 
 private:
+	struct AllocatorConfig {
+		ColumnDataAllocatorType type = ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR;
+		ColumnDataCollectionLifetime lifetime = ColumnDataCollectionLifetime::REGULAR;
+		union {
+			//! The allocator object (if this is an IN_MEMORY_ALLOCATOR)
+			Allocator *allocator = nullptr;
+			//! The buffer manager (if this is a BUFFER_MANAGER_ALLOCATOR or HYBRID)
+			BufferManager *buffer_manager;
+		} alloc;
+		//! Database reference when lifetime == THROW_ERROR_AFTER_DATABASE_CLOSES
+		weak_ptr<DatabaseInstance> db;
+	};
+
+	//! Configures allocator_config for a buffer-managed or hybrid allocator
+	void InitializeBufferManagerConfig(BufferManager &buffer_manager, ColumnDataAllocatorType type,
+	                                   ColumnDataCollectionLifetime lifetime);
+	//! Gets the database instance when lifetime == THROW_ERROR_AFTER_DATABASE_CLOSES, throwing if closed
+	shared_ptr<DatabaseInstance> GetDatabase() const;
+	//! Gets the buffer manager after checking that the database instance is still open when managed
+	BufferManager &GetBufferManagerInternal() const;
+	//! Lazily creates the ColumnDataAllocator if not yet materialized
+	shared_ptr<ColumnDataAllocator> &EnsureAllocator();
 	//! Creates a new segment within the ColumnDataCollection
 	void CreateSegment();
 
@@ -235,8 +258,10 @@ private:
 	                idx_t offset, idx_t count, bool keep_compact, ColumnDataChildSelections &child_selections);
 
 private:
-	//! The Column Data Allocator
+	//! The Column Data Allocator (created lazily when storage is needed)
 	shared_ptr<ColumnDataAllocator> allocator;
+	//! Configuration used to lazily create the ColumnDataAllocator
+	AllocatorConfig allocator_config;
 	//! The types of the stored entries
 	vector<LogicalType> types;
 	//! The number of entries stored in the column data collection
