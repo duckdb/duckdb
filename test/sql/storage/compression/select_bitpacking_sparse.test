@@ -163,3 +163,33 @@ query I
 SELECT sum(v) FROM db.modes WHERE id % 32 = 0;
 ----
 587200
+
+# DELTA_FOR selections crossing 128- and 256-element batch boundaries on both aligned and mid-group starts.
+query I
+SELECT count(*) = 9 AND bool_and(v = id * 3 + id % 2)
+FROM db.modes
+WHERE id >= 2048 AND id % 2048 IN (0, 127, 128, 129, 255, 256, 383, 384, 2047);
+----
+true
+
+query II
+SELECT id, v FROM db.modes WHERE id IN (2053, 2079, 2080, 2175, 2176, 2207, 2208, 2303, 2304, 2500) ORDER BY id;
+----
+2053	6160
+2079	6238
+2080	6240
+2175	6526
+2176	6528
+2207	6622
+2208	6624
+2303	6910
+2304	6912
+2500	7500
+
+query II
+SELECT id, v FROM db.modes WHERE id IN (1984, 2053, 2208, 2500) ORDER BY id;
+----
+1984	7
+2053	6160
+2208	6624
+2500	7500
