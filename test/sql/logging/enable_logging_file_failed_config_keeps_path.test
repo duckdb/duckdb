@@ -1,0 +1,45 @@
+# name: test/sql/logging/enable_logging_file_failed_config_keeps_path.test
+# description: A failed enable_logging storage_config update must keep writing to the active file log path (issue 30758)
+# group: [logging]
+
+require noforcestorage
+
+# Start normalized file logging in the previous directory
+statement ok
+CALL enable_logging(storage='file', storage_path='{TEST_DIR}/issue30758_prev', storage_normalize=true);
+
+statement ok
+SELECT write_log('issue30758_before');
+
+# Reconfigure to a new path together with an invalid option: the call must fail
+statement error
+CALL enable_logging(storage='file', storage_config={'path': '{TEST_DIR}/issue30758_new', 'bogus': 1});
+----
+Unrecognized log sink config option for sink: 'FileLogSink': 'bogus'
+
+# The failed call must leave the active sink and storage untouched
+query I
+SELECT value FROM duckdb_settings() WHERE name = 'logging_sink';
+----
+file
+
+# Logging afterwards must still land in the previous directory
+statement ok
+SELECT write_log('issue30758_after');
+
+statement ok
+CALL disable_logging();
+
+# Both entries were written to the previous path
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/issue30758_prev/duckdb_log_entries.csv', header=true)
+WHERE message IN ('issue30758_before', 'issue30758_after');
+----
+2
+
+# The rejected new path must never have been created
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/issue30758_new/*');
+----
+0

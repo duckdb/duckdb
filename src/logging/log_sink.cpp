@@ -158,21 +158,16 @@ void CSVLogSink::ResetAllBuffers() {
 void CSVLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) {
 	auto config_copy = config;
 
-	bool changed_writer_settings = false;
+	string new_delimiter;
+	bool delimiter_changed = false;
 
 	vector<string> to_remove;
 	for (const auto &it : config_copy) {
 		auto key = StringUtil::Lower(it.first);
 		if (key == "delim") {
-			changed_writer_settings = true;
-			reader_options->dialect_options.state_machine_options.delimiter = CSVOption<string>(it.second.ToString());
+			new_delimiter = it.second.ToString();
+			delimiter_changed = true;
 			to_remove.push_back(it.first);
-		}
-	}
-
-	if (changed_writer_settings) {
-		for (auto &writer : writers) {
-			SetWriterConfigs(*writer.second, GetColumnNames(writer.first));
 		}
 	}
 
@@ -180,7 +175,15 @@ void CSVLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map
 		config_copy.erase(it);
 	}
 
-	return BufferingLogSink::UpdateConfigInternal(db, config_copy);
+	// Validate and apply the shared buffering options first; if they are rejected the CSV options stay unchanged.
+	BufferingLogSink::UpdateConfigInternal(db, config_copy);
+
+	if (delimiter_changed) {
+		reader_options->dialect_options.state_machine_options.delimiter = CSVOption<string>(new_delimiter);
+		for (auto &writer : writers) {
+			SetWriterConfigs(*writer.second, GetColumnNames(writer.first));
+		}
+	}
 }
 
 void CSVLogSink::RegisterWriter(LoggingTargetTable table, unique_ptr<CSVWriter> writer) {
@@ -241,19 +244,29 @@ void CSVLogSink::FlushChunk(LoggingTargetTable table, DataChunk &chunk) {
 }
 
 void BufferingLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_map_t<Value> &config) {
+	// Parse and validate every option first, so a rejected config leaves the sink's settings and buffers unchanged.
+	idx_t new_buffer_limit = buffer_limit;
+	bool new_only_flush_on_full_buffer = only_flush_on_full_buffer;
+	bool buffer_size_updated = false;
 	for (const auto &it : config) {
 		if (StringUtil::CIEquals(it.first, "buffer_size")) {
-			buffer_limit = it.second.GetValue<uint64_t>();
-			ResetAllBuffers();
+			new_buffer_limit = it.second.GetValue<uint64_t>();
+			buffer_size_updated = true;
 		} else if (StringUtil::CIEquals(it.first, "only_flush_on_full_buffer")) {
 			// This is a debug option used during testing. It disables the manual
-			only_flush_on_full_buffer = it.second.GetValue<bool>();
+			new_only_flush_on_full_buffer = it.second.GetValue<bool>();
 		} else if (StringUtil::CIEquals(it.first, "normalize")) {
 			throw InternalException("'normalize' setting should be handled in child class");
 		} else {
 			throw InvalidInputException("Unrecognized log sink config option for sink: '%s': '%s'", GetSinkName(),
 			                            it.first);
 		}
+	}
+
+	buffer_limit = new_buffer_limit;
+	only_flush_on_full_buffer = new_only_flush_on_full_buffer;
+	if (buffer_size_updated) {
+		ResetAllBuffers();
 	}
 }
 
@@ -460,6 +473,14 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 		FlushAllInternal();
 	}
 
+	for (const auto &it : to_remove) {
+		config_copy.erase(it);
+	}
+
+	// Validate and apply the options handled by the base classes before changing the file paths, so a rejected
+	// config leaves the active files and their paths untouched.
+	CSVLogSink::UpdateConfigInternal(db, config_copy);
+
 	const bool normalize_changed = normalize_contexts != normalize_contexts_new_value;
 	require_reinitializing_files |= new_path != base_path || normalize_changed;
 	normalize_contexts = normalize_contexts_new_value;
@@ -479,12 +500,6 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 		base_path = new_path;
 		SetPaths(new_path);
 	}
-
-	for (const auto &it : to_remove) {
-		config_copy.erase(it);
-	}
-
-	CSVLogSink::UpdateConfigInternal(db, config_copy);
 }
 
 unique_ptr<TableRef> FileLogSink::BindReplaceInternal(ClientContext &context, TableFunctionBindInput &input,
