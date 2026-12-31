@@ -15,7 +15,8 @@ static optional_ptr<PhysicalComparisonJoin> RuntimeFilterProducer(Pipeline &pipe
 	switch (sink->type) {
 	case PhysicalOperatorType::HASH_JOIN:
 	case PhysicalOperatorType::NESTED_LOOP_JOIN:
-	case PhysicalOperatorType::PIECEWISE_MERGE_JOIN: {
+	case PhysicalOperatorType::PIECEWISE_MERGE_JOIN:
+	case PhysicalOperatorType::IE_JOIN: {
 		auto &join = sink->Cast<PhysicalComparisonJoin>();
 		return join.filter_pushdown && !join.filter_pushdown->probe_info.empty() ? &join : nullptr;
 	}
@@ -65,12 +66,28 @@ static bool HasJoinSink(Pipeline &pipeline) {
 	}
 }
 
-static vector<bool> CollectJoinBuildStages(const PipelineSchedule &schedule) {
+static reference_set_t<Pipeline> CollectBasePipelines(const PipelineSchedule &schedule) {
+	reference_set_t<Pipeline> base_pipelines;
+	for (const auto &stage : schedule.stages) {
+		if (stage.type == PipelineScheduleStageType::COMPLETE && stage.pipeline) {
+			base_pipelines.insert(*stage.pipeline);
+		}
+	}
+	return base_pipelines;
+}
+
+static bool IsBaseFinishStage(const PipelineScheduleStage &stage, const reference_set_t<Pipeline> &base_pipelines) {
+	return stage.type == PipelineScheduleStageType::FINISH && stage.pipeline &&
+	       base_pipelines.count(*stage.pipeline) > 0;
+}
+
+static vector<bool> CollectJoinBuildStages(const PipelineSchedule &schedule,
+                                           const reference_set_t<Pipeline> &base_pipelines) {
 	vector<bool> build_stages(schedule.stages.size(), false);
 	vector<idx_t> pending;
 	for (idx_t stage_idx = 0; stage_idx < schedule.stages.size(); stage_idx++) {
 		auto &stage = schedule.stages[stage_idx];
-		if (stage.type == PipelineScheduleStageType::COMPLETE && HasJoinSink(*stage.pipeline)) {
+		if (IsBaseFinishStage(stage, base_pipelines) && HasJoinSink(*stage.pipeline)) {
 			pending.push_back(stage_idx);
 		}
 	}
@@ -120,11 +137,12 @@ static PipelineSchedule RuntimeFilterDependencyCheck(const PipelineSchedule &sch
 // graph; the exchange liveness analysis in ResolveExternalInputs handles those. Both edge-adding call paths go
 // through this one function, so the analysis always sees the edge set the executor runs.
 static void ScheduleRuntimeFiltersInternal(PipelineSchedule &schedule, bool clear_filters, bool add_edges) {
+	const auto base_pipelines = CollectBasePipelines(schedule);
 	reference_map_t<PhysicalComparisonJoin, vector<idx_t>> publications;
 	vector<reference<PhysicalComparisonJoin>> producers;
 	for (idx_t stage_idx = 0; stage_idx < schedule.stages.size(); stage_idx++) {
 		auto &stage = schedule.stages[stage_idx];
-		if (stage.type != PipelineScheduleStageType::COMPLETE) {
+		if (!IsBaseFinishStage(stage, base_pipelines)) {
 			continue;
 		}
 		auto producer = RuntimeFilterProducer(*stage.pipeline);
@@ -145,7 +163,7 @@ static void ScheduleRuntimeFiltersInternal(PipelineSchedule &schedule, bool clea
 	vector<bool> join_build_stages;
 	if (add_edges) {
 		dependency_check = RuntimeFilterDependencyCheck(schedule);
-		join_build_stages = CollectJoinBuildStages(schedule);
+		join_build_stages = CollectJoinBuildStages(schedule, base_pipelines);
 	}
 	struct FilterSource {
 		idx_t stage_idx;

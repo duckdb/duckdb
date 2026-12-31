@@ -1,4 +1,5 @@
 #include "shell_prompt.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/attached_database.hpp"

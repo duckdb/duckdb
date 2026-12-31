@@ -130,6 +130,25 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
    AND CMAKE_SIZEOF_VOID_P EQUAL 8
    AND ENABLE_UNITTEST_CPP_TESTS
    AND TARGET duckdb)
+  # The pthread interposer must not replace sanitizer thread hooks.
+  if(NOT DISABLE_THREADS
+     AND NOT ENABLE_THREAD_SANITIZER
+     AND NOT
+         (ENABLE_SANITIZER
+          AND (FORCE_ASSERT
+               OR RELEASE_SANITIZER
+               OR CMAKE_BUILD_TYPE STREQUAL "Debug")))
+    add_executable(scheduler_thread_creation api/scheduler_thread_creation.cpp)
+    target_link_libraries(scheduler_thread_creation duckdb pthread
+                          ${CMAKE_DL_LIBS})
+    set_target_properties(
+      scheduler_thread_creation PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE
+                                           ENABLE_EXPORTS ON)
+    target_sources(duckdb_tests_loadable_extension
+                   PRIVATE api/test_scheduler_thread_creation.cpp)
+    add_dependencies(duckdb_tests_loadable_extension scheduler_thread_creation)
+  endif()
+
   # Exercise real allocator failures without installing hooks in the library.
   add_executable(
     block_allocator_fault_injection

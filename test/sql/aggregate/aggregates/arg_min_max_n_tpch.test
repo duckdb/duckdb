@@ -1,10 +1,14 @@
 # name: test/sql/aggregate/aggregates/arg_min_max_n_tpch.test
-# description: Test max/min N overloads with TPCH data
+# description: Test max/min N overloads over grouped keys with ties and NULL arguments
 # group: [aggregates]
 
-set variable sf 0.001
-
-include test/sql/tpch/tpch_setup.test_template
+statement ok
+CREATE TABLE lineitem AS
+SELECT * FROM (VALUES
+    ('A', 1), ('A', 1), ('A', 1), ('A', 10), ('A', 10), ('A', 10),
+    ('N', 2), ('N', 4), ('N', 11), ('N', 11), ('N', 11), ('N', 11),
+    ('R', 3), ('R', 5), ('R', 8), ('R', 9)
+) t(l_returnflag, l_orderkey);
 
 query I
 select min(l_orderkey, 3) from lineitem;
@@ -14,7 +18,7 @@ select min(l_orderkey, 3) from lineitem;
 query I
 select max(l_orderkey, 3) from lineitem;
 ----
-[5988, 5987, 5987]
+[11, 11, 11]
 
 # Test with different N values
 query II
@@ -23,8 +27,8 @@ SELECT l_returnflag, max(
 	CASE WHEN l_returnflag='N' THEN 5 ELSE 3 END)
 FROM lineitem GROUP BY ALL ORDER BY ALL;
 ----
-A	[5986, 5986, 5986]
-N	[5987, 5987, 5987, 5987, 5958]
+A	[10, 10, 10]
+N	[11, 11, 11, 11, 4]
 R	NULL
 
 # This should be equivalent to "SELECT max(val_col, k) FROM table_name GROUP BY group_col"

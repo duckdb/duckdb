@@ -7,6 +7,7 @@
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/allocator.hpp"
+#include "duckdb/common/enums/set_scope.hpp"
 #include "duckdb/common/arena_containers/arena_vector.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/function/table/native_scan_job.hpp"
@@ -111,6 +112,12 @@ public:
 	}
 	static idx_t Deallocated(const BlockAllocator &allocator) {
 		return allocator.estimated_unflushed_memory.load(std::memory_order_relaxed);
+	}
+	static annotated_mutex &QueryActivityLock(BlockAllocator &allocator) {
+		return allocator.query_activity_lock;
+	}
+	static idx_t AnnouncedQueries(const BlockAllocator &allocator) {
+		return allocator.active_queries.load(std::memory_order_acquire);
 	}
 	static idx_t ActiveQueries(const BlockAllocator &allocator) {
 		annotated_lock_guard<annotated_mutex> guard(allocator.query_activity_lock);
@@ -1182,6 +1189,27 @@ TEST_CASE("BlockAllocator idle purges wait for query activity to decay", "[api][
 	allocator.ThreadIdle();
 	CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == 0);
 }
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("A starting query announces itself while reclamation holds the activity lock", "[api][block_allocator]") {
+	Allocator fallback;
+	BlockAllocator allocator(fallback, 256 * 1024, 0);
+	std::thread query;
+	bool announced = false;
+	{
+		annotated_lock_guard<annotated_mutex> guard(BlockAllocatorTestHelper::QueryActivityLock(allocator));
+		query = std::thread([&] { BlockAllocatorQueryActivity activity(allocator); });
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (!announced && std::chrono::steady_clock::now() < deadline) {
+			announced = BlockAllocatorTestHelper::AnnouncedQueries(allocator) == 1;
+			std::this_thread::yield();
+		}
+	}
+	query.join();
+	CHECK(announced);
+	CHECK(BlockAllocatorTestHelper::ActiveQueries(allocator) == 0);
+}
+#endif
 
 TEST_CASE("BlockAllocator query activity follows result lifetime and errors", "[api][block_allocator]") {
 	DuckDB db(nullptr);

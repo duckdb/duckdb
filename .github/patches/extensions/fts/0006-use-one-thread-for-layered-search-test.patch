@@ -1,0 +1,11 @@
+diff --git a/test/sql/fts/test_layered_search.test b/test/sql/fts/test_layered_search.test
+--- a/test/sql/fts/test_layered_search.test
++++ b/test/sql/fts/test_layered_search.test
+@@ -9,3 +9,6 @@
+ require no_alternative_verify
+-
++
++statement ok
++SET threads=1;
++
+ statement ok

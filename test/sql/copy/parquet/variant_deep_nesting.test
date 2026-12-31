@@ -6,29 +6,14 @@ require parquet
 
 require json
 
-# 40000 levels, arrays and objects with a single key alternating, built from the binary encoding as in
-# test/issues/general/test_26373.test
-statement ok
-CREATE TABLE levels AS
-WITH RECURSIVE levels(depth, child_length, width) AS (
-    SELECT 1, 1, 1
-    UNION ALL
-    SELECT depth + 1, child_length + 2 + depth % 2 + 2 * width,
-           CASE WHEN child_length + 2 + depth % 2 + 2 * width < 256 THEN 1
-                WHEN child_length + 2 + depth % 2 + 2 * width < 65536 THEN 2 ELSE 3 END
-    FROM levels WHERE depth < 40000
-)
-SELECT depth,
-       CASE WHEN depth % 2 = 1 THEN printf('%02x0100', 2 + 4 * (width - 1))
-            ELSE printf('%02x01', 3 + 4 * (width - 1)) END ||
-       repeat('00', width) ||
-       left(printf('%02x%02x%02x', child_length % 256, child_length // 256 % 256, child_length // 65536), 2 * width) AS header
-FROM levels;
-
+# Alternate single-element arrays and objects using three-byte offsets.
 statement ok
 CREATE TABLE deep AS
-SELECT variant_bytes_to_variant(unhex('1101000161' || string_agg(header, '' ORDER BY depth DESC) || '04')) AS v
-FROM levels;
+SELECT variant_bytes_to_variant(unhex('1101000161' || string_agg(
+           CASE WHEN depth % 2 = 1 THEN '0a0100000000' ELSE '0b01000000' END ||
+           printf('%02x%02x%02x', child_length % 256, child_length // 256 % 256, child_length // 65536),
+           '' ORDER BY depth DESC) || '04')) AS v
+FROM (SELECT depth, 8 * depth + depth // 2 - 7 AS child_length FROM range(1, 40001) t(depth));
 
 query I
 SELECT variant_typeof(v) FROM deep;

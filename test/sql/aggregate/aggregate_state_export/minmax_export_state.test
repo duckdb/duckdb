@@ -201,16 +201,10 @@ SELECT count(*), sum(finalize(m)[1]) FROM (SELECT i, combine_aggr(s) m FROM (SEL
 ----
 20000	199990000
 
-# a repeated combine_aggr frees the imported entries of each input row
+# also with a multiplicity far beyond n
 statement ok
 SET memory_limit='64MB';
 
-query I
-SELECT finalize(combine_aggr(s, 2)) FROM (SELECT to_aggregate_state({'n': 2, 'entries': [md5(i::VARCHAR)]}, 'max', ['VARCHAR', 'BIGINT']) s FROM range(1000000) r(i));
-----
-[fffffe98d0963d27015c198262d97221, fffffe98d0963d27015c198262d97221]
-
-# also with a multiplicity far beyond n
 query II
 SELECT len(m), list_distinct(m) = [(SELECT max(repeat(md5(i::VARCHAR), 256)) FROM range(256) t(i))] FROM (SELECT finalize(combine_aggr(s, 1::BIGINT << 40)) m FROM (SELECT max(repeat(md5(i::VARCHAR), 256), 256) EXPORT_STATE s FROM range(256) t(i)));
 ----

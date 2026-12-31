@@ -65,7 +65,9 @@
       "reason": "Views over read_duckdb cannot be bound by older versions, which do not have the function.",
       "paths": [
         "test/sql/storage/read_duckdb/read_duckdb_filter_mixed_types.test",
-        "test/sql/storage/read_duckdb/read_duckdb_converted_filter_scan.test"
+        "test/sql/storage/read_duckdb/read_duckdb_filter_mixed_types_scale.test_slow",
+        "test/sql/storage/read_duckdb/read_duckdb_converted_filter_scan.test",
+        "test/sql/storage/read_duckdb/read_duckdb_converted_filter_scan_matrix.test_slow"
       ]
     },
     {
@@ -149,11 +151,13 @@
         "test/sql/types/geo/geometry_shred.test",
         "test/sql/types/geo/geometry_shred_types.test",
         "test/sql/types/geo/geometry_shred_empty.test",
+        "test/sql/types/geo/geometry_shred_empty_dimensions.test_slow",
         "test/sql/types/geo/geometry_shred_limit.test",
         "test/sql/types/geo/geometry_shred_fetch.test",
         "test/sql/types/geo/geometry_shred_list.test",
         "test/sql/types/geo/geometry_shred_checkpoint.test",
         "test/sql/types/geo/geometry_shred_more.test",
+        "test/sql/types/geo/geometry_shred_more_matrix.test_slow",
         "test/sql/types/geo/geometry_wkb.test",
         "test/sql/types/geo/geometry_crs.test",
         "test/sql/types/geo/geometry_crs_projjson.test",
@@ -185,7 +189,9 @@
         "test/sql/storage/types/variant/index_fetch.test",
         "test/sql/storage/types/variant/null_tests.test_slow",
         "test/sql/storage/types/variant/test_all_types.test",
+        "test/sql/storage/types/variant/test_all_types_matrix.test_slow",
         "test/sql/storage/types/variant/test_all_types_single_table.test",
+        "test/sql/storage/types/variant/test_all_types_single_table_matrix.test_slow",
         "test/sql/storage/types/variant/test_all_types_variant.test",
         "test/sql/storage/types/variant/tpcds_sf1.test_slow",
         "test/sql/storage/types/variant/tpch_sf1.test_slow",
@@ -195,6 +201,7 @@
         "test/sql/storage/types/variant/variant_stats_merging.test_slow",
         "test/parquet/variant/variant_legacy_encoding.test",
         "test/sql/types/variant/tpch_test.test",
+        "test/sql/types/variant/tpch_test_tpch.test_slow",
         "test/sql/optimizer/pushdown_extract_reapplied.test",
         "test/sql/storage/compression/default_storage_dict_fsst.test",
         "test/sql/storage/compression/roaring/roaring_bool_array_simple.test",
@@ -242,6 +249,7 @@
         "test/sql/index/art/storage/test_art_readonly.test",
         "test/sql/pragma/pragma_database_size_readonly.test",
         "test/sql/index/art/storage/test_art_duckdb_versions.test",
+        "test/sql/index/art/storage/test_art_duckdb_versions_scale.test_slow",
         "test/sql/attach/attach_read_only.test",
         "test/sql/function/list/lambdas/test_lambda_storage.test"
       ]
@@ -283,7 +291,8 @@
     {
       "reason": "Checkpoint vacuum of indexed tables requires storage version v2.0.0.",
       "paths": [
-        "test/sql/storage/checkpoint_vacuum_unbound_index.test"
+        "test/sql/storage/checkpoint_vacuum_unbound_index.test",
+        "test/sql/storage/checkpoint_vacuum_unbound_index_scale.test_slow"
       ]
     },
     {

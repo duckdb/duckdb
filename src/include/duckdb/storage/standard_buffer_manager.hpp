@@ -18,6 +18,7 @@
 
 namespace duckdb {
 
+class Context;
 class BlockManager;
 class BufferPool;
 class TemporaryMemoryManager;

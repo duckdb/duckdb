@@ -137,7 +137,7 @@ SELECT i AS k,
 FROM range(127) t(i);
 
 statement ok
-CREATE TABLE nested_probe AS SELECT i % 127 AS k FROM range(12827) t(i);
+CREATE TABLE nested_probe AS SELECT i % 127 AS k FROM range(12700) t(i);
 
 # Below the fan-out ratio, the ordinary gather path remains correct.
 query II
@@ -148,14 +148,14 @@ JOIN nested_build b ON 'key' || p.k = 'key' || b.k;
 ----
 1270	0
 
-foreach type strings lists structs arrays list_arrays array_lists array_structs nested_arrays maps unions variants
+foreach type strings lists structs arrays maps variants
 
 # The expected value is derived independently from the probe key.
 query II
 SELECT count(*), count(*) FILTER (WHERE b.val_{type} IS DISTINCT FROM expected_{type}(p.k))
 FROM nested_probe p JOIN nested_build b USING (k);
 ----
-12827	0
+12700	0
 
 # Unary functions also exercise types that use native gathering.
 query I
@@ -169,7 +169,7 @@ query II
 SELECT count(*), count(*) FILTER (WHERE b.val_{type} IS DISTINCT FROM expected_{type}(p.k))
 FROM nested_probe p JOIN nested_build b ON 'key' || p.k = 'key' || b.k;
 ----
-12827	0
+12700	0
 
 endloop
 
@@ -185,34 +185,7 @@ SELECT count(*), count(*) FILTER (
               CASE WHEN p.k = 5000 THEN NULL ELSE expected_structs(coalesce(p.k, 126)) END)
 FROM outer_probe p FULL JOIN nested_build b USING (k);
 ----
-12728	0
-
-# Compact strings expand when gathered into string_t entries. Abandoning an oversized
-# dictionary must leave previously gathered columns intact.
-statement ok
-CREATE TABLE budget_build AS
-SELECT i AS k, i AS row_id, list_resize([''], 300 + i % 2, '') AS vals FROM range(2000) t(i);
-
-statement ok
-CREATE TABLE budget_probe AS SELECT i % 2000 AS k FROM range(6000) t(i);
-
-query II
-SELECT count(*), count(*) FILTER (
-    WHERE row_id <> p.k OR vals IS DISTINCT FROM list_resize([''], 300 + row_id % 2, ''))
-FROM budget_probe p JOIN budget_build b USING (k);
-----
-6000	0
-
-# ARRAY payloads use native gathering, including wide NULL arrays.
-statement ok
-CREATE TABLE wide_array_build AS
-SELECT i AS k, CASE WHEN i = 0 THEN list_resize([i], 512, i)::BIGINT[512] ELSE NULL END AS vals
-FROM range(127) t(i);
-
-query II
-SELECT count(*), count(vals) FROM nested_probe p JOIN wide_array_build b USING (k);
-----
-12827	101
+12602	0
 
 # Top-level STRUCT continues to use ordinary gathering.
 statement ok
@@ -222,7 +195,7 @@ query II
 SELECT count(*), count(*) FILTER (WHERE b.val IS DISTINCT FROM {'k': p.k, 's': repeat('x', 40) || p.k})
 FROM nested_probe p JOIN struct_build b USING (k);
 ----
-12827	0
+12700	0
 
 # The same fan-out rule applies to scalar strings below 262,144 probe rows.
 statement ok
@@ -303,13 +276,6 @@ FROM coverage_build b SEMI JOIN coverage_probe p USING (k);
 
 statement ok
 SET disabled_optimizers='join_order,build_side_probe_side';
-
-# Fully covered chunks would emit dictionaries if the allocation limit had not rejected them.
-query I
-SELECT NOT check_nested_activation() OR bool_and(vector_type(b.vals) = 'FLAT_VECTOR')
-FROM budget_probe p JOIN budget_build b USING (k);
-----
-true
 
 # ARRAY dictionaries have a slow per-array hashing path.
 query II

@@ -386,7 +386,7 @@ TEST_CASE("A failed replacement through the system transaction keeps the replace
 		while (!drop_started) {
 			std::this_thread::yield();
 		}
-		std::this_thread::sleep_for(std::chrono::milliseconds(500));
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		drop_finished_during_store = drop_finished;
 	};
 	CHECK_NOTHROW(register_secret("s1", "xyz"));

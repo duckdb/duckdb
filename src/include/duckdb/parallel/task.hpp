@@ -48,6 +48,11 @@ public:
 		throw InternalException("Cannot reschedule task of base Task class");
 	}
 
+	//! Maintenance work does not require the full async worker pool.
+	virtual bool IsMaintenanceTask() const {
+		return false;
+	}
+
 	virtual string TaskType() const {
 		return "UnnamedTask";
 	}

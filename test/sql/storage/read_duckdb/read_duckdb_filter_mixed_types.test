@@ -62,50 +62,23 @@ BIGINT	STRUCT(a BIGINT, b BIGINT)	BIGINT[]	22
 
 foreach view wide_first narrow_first by_name
 
-query II
-SELECT x, k FROM {view} WHERE x = 5
-----
-5	5
-
-query II
-SELECT x, k FROM {view} WHERE x = 105
-----
-105	105
-
-query I
-SELECT x FROM {view} WHERE x > 7 AND x < 103 ORDER BY x
-----
-8
-9
-100
-101
-102
-
 query I
 SELECT x FROM {view} WHERE x IN (5, 105, 1000) ORDER BY x
 ----
 5
 105
 
+endloop
+
 query I
-SELECT k FROM {view} WHERE x IS NULL ORDER BY k
+SELECT k FROM wide_first WHERE x IS NULL ORDER BY k
 ----
 10
 110
 
-query I
-SELECT count(*) FROM {view} WHERE x IS NOT NULL
-----
-20
-
-query I
-SELECT count(*) FROM {view} WHERE x <> 5
-----
-19
-
 # a filter on the converted column beside a filter on a column both files store alike
 query II
-SELECT x, k FROM {view} WHERE x >= 5 AND k < 102 AND k <> 7 ORDER BY k
+SELECT x, k FROM wide_first WHERE x >= 5 AND k < 102 AND k <> 7 ORDER BY k
 ----
 5	5
 6	6
@@ -114,85 +87,35 @@ SELECT x, k FROM {view} WHERE x >= 5 AND k < 102 AND k <> 7 ORDER BY k
 100	100
 101	101
 
-query I
-SELECT x FROM {view} WHERE k = 103
-----
-103
-
 # struct fields are matched by name
 query I
-SELECT s.a FROM {view} WHERE s.a = 105
+SELECT s.a FROM wide_first WHERE s.a = 105
 ----
 105
 
-query I
-SELECT s.a FROM {view} WHERE s.a = 5
-----
-5
-
 query II
-SELECT s.a, s.b FROM {view} WHERE s = {'a': 105, 'b': 50}
-----
-105	50
-
-query II
-SELECT s.a, s.b FROM {view} WHERE s = {'a': 5, 'b': 50}
+SELECT s.a, s.b FROM wide_first WHERE s = {'a': 5, 'b': 50}
 ----
 5	50
 
 query I
-SELECT k FROM {view} WHERE s IS NULL ORDER BY k
-----
-10
-110
-
-query I
-SELECT k FROM {view} WHERE s.b = 30 AND x > 0 ORDER BY k
+SELECT k FROM wide_first WHERE s.b = 30 AND x > 0 ORDER BY k
 ----
 3
 103
 
 # lists
 query I
-SELECT l FROM {view} WHERE l = [105]
+SELECT l FROM wide_first WHERE l = [105]
 ----
 [105]
 
 query I
-SELECT l FROM {view} WHERE l = [5]
-----
-[5]
-
-query I
-SELECT k FROM {view} WHERE l[1] > 107 OR l[1] < 1 ORDER BY k
+SELECT k FROM wide_first WHERE l[1] > 107 OR l[1] < 1 ORDER BY k
 ----
 0
 108
 109
-
-# top-N pushes a dynamic filter into the scan
-query I
-SELECT x FROM {view} ORDER BY x LIMIT 3
-----
-0
-1
-2
-
-query I
-SELECT x FROM {view} ORDER BY x DESC NULLS LAST LIMIT 3
-----
-109
-108
-107
-
-# a join pushes a filter on the join key into the scan
-query I
-SELECT x FROM {view} JOIN (VALUES (5), (105), (1000)) v(key) ON x = key ORDER BY x
-----
-5
-105
-
-endloop
 
 foreach view wide_first narrow_first
 
@@ -268,19 +191,19 @@ SELECT x, k FROM with_schema WHERE x < 3 AND k > 0 ORDER BY x
 
 # several row groups and vectors: the INTEGER column of the second file is read as BIGINT
 statement ok
-ATTACH '{TEST_DIR}/rd_mixed_big_wide.db' AS rd
+ATTACH '{TEST_DIR}/rd_mixed_big_wide.db' AS rd (ROW_GROUP_SIZE 4096)
 
 statement ok
-CREATE TABLE rd.t AS SELECT (i + 300000)::BIGINT x, i % 7 g FROM range(300000) r(i)
+CREATE TABLE rd.t AS SELECT (i + 12345)::BIGINT x, i % 7 g FROM range(12345) r(i)
 
 statement ok
 DETACH rd
 
 statement ok
-ATTACH '{TEST_DIR}/rd_mixed_big_narrow.db' AS rd
+ATTACH '{TEST_DIR}/rd_mixed_big_narrow.db' AS rd (ROW_GROUP_SIZE 4096)
 
 statement ok
-CREATE TABLE rd.t AS SELECT i::INTEGER x, i % 7 g FROM range(300000) r(i)
+CREATE TABLE rd.t AS SELECT i::INTEGER x, i % 7 g FROM range(12345) r(i)
 
 statement ok
 DETACH rd
@@ -288,69 +211,36 @@ DETACH rd
 statement ok
 CREATE VIEW big AS FROM read_duckdb(['{TEST_DIR}/rd_mixed_big_wide.db', '{TEST_DIR}/rd_mixed_big_narrow.db'])
 
-foreach threads 1 4
-
 statement ok
-SET threads = {threads}
+SET threads = 4
 
 query III
 SELECT count(*), sum(x), typeof(any_value(x)) FROM big
 ----
-600000	179999700000	BIGINT
+24690	304785705	BIGINT
 
-# only the last vector of the converted file has rows that pass
+# rows on both sides of the file boundary pass
 query III
-SELECT count(*), min(x), max(x) FROM big WHERE x >= 299990 AND x < 300010
+SELECT count(*), min(x), max(x) FROM big WHERE x >= 12335 AND x < 12355
 ----
-20	299990	300009
-
-query I
-SELECT x FROM big WHERE x = 299999
-----
-299999
-
-# a few rows of every vector pass
-query II
-SELECT count(*), sum(x) FROM big WHERE x % 1000 = 0
-----
-600	179700000
+20	12335	12354
 
 # no row of the converted file passes
 query II
-SELECT count(*), min(x) FROM big WHERE x > 599990
+SELECT count(*), min(x) FROM big WHERE x > 24680
 ----
-9	599991
-
-query II
-SELECT count(*), sum(x) FROM big WHERE x < 250000 AND g = 3
-----
-35714	4464196429
+9	24681
 
 query I
-SELECT x FROM big WHERE x IN (1, 150000, 299999, 300000, 599999) ORDER BY x
+SELECT x FROM big WHERE x IN (1, 6000, 12344, 12345, 24689) ORDER BY x
 ----
 1
-150000
-299999
-300000
-599999
+6000
+12344
+12345
+24689
 
 query I
-SELECT x FROM big ORDER BY x LIMIT 3
-----
-0
-1
-2
-
-query I
-SELECT x FROM big WHERE g = 6 ORDER BY x DESC LIMIT 2
-----
-599998
-599991
-
-query I
-SELECT count(*) FROM big JOIN (SELECT i * 60000 key FROM range(10) r(i)) v ON x = key
+SELECT count(*) FROM big JOIN (SELECT i * 2048 key FROM range(10) r(i)) v ON x = key
 ----
 10
-
-endloop

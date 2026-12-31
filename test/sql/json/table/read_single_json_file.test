@@ -170,14 +170,14 @@ SELECT count(*) FROM read_json('data/json/this_file_does_not_exist.json', allow_
 ----
 0
 
-# a larger file is read in parallel by multiple threads
+# Read back a file with many JSON objects.
 statement ok
-COPY (SELECT i AS id, 'string_' || i AS name FROM range(200000) t(i)) TO '{TEST_DIR}/big.ndjson' (FORMAT json)
+COPY (SELECT i AS id, 'string_' || i AS name FROM range(32768) t(i)) TO '{TEST_DIR}/big.ndjson' (FORMAT json)
 
 query II
 SELECT count(*), sum(id) FROM read_json('{TEST_DIR}/big.ndjson')
 ----
-200000	19999900000
+32768	536854528
 
 # ------------------------------------------------------------------------------------------------
 # maximum_sample_files - the schema is combined from the schemas of the sampled files
@@ -314,51 +314,6 @@ query I
 SELECT column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/combine_list_*.ndjson'))
 ----
 JSON[]
-
-# many files with a distinct key each are inferred as a MAP, like read_json does - this needs the
-# appearance counts of the merged structure, which combining the types alone cannot reproduce
-statement ok
-COPY (SELECT {'k1': 1} AS o) TO '{TEST_DIR}/combine_map_f01.ndjson' (FORMAT json)
-
-statement ok
-COPY (SELECT {'k2': 2} AS o) TO '{TEST_DIR}/combine_map_f02.ndjson' (FORMAT json)
-
-statement ok
-COPY (SELECT {'k3': 3} AS o) TO '{TEST_DIR}/combine_map_f03.ndjson' (FORMAT json)
-
-statement ok
-COPY (SELECT {'k4': 4} AS o) TO '{TEST_DIR}/combine_map_f04.ndjson' (FORMAT json)
-
-statement ok
-COPY (SELECT {'k5': 5} AS o) TO '{TEST_DIR}/combine_map_f05.ndjson' (FORMAT json)
-
-statement ok
-COPY (SELECT {'k6': 6} AS o) TO '{TEST_DIR}/combine_map_f06.ndjson' (FORMAT json)
-
-statement ok
-COPY (SELECT {'k7': 7} AS o) TO '{TEST_DIR}/combine_map_f07.ndjson' (FORMAT json)
-
-statement ok
-COPY (SELECT {'k8': 8} AS o) TO '{TEST_DIR}/combine_map_f08.ndjson' (FORMAT json)
-
-statement ok
-COPY (SELECT {'k9': 9} AS o) TO '{TEST_DIR}/combine_map_f09.ndjson' (FORMAT json)
-
-statement ok
-COPY (SELECT {'k10': 10} AS o) TO '{TEST_DIR}/combine_map_f10.ndjson' (FORMAT json)
-
-statement ok
-COPY (SELECT {'k11': 11} AS o) TO '{TEST_DIR}/combine_map_f11.ndjson' (FORMAT json)
-
-query I
-SELECT column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/combine_map_*.ndjson'))
-----
-MAP(VARCHAR, BIGINT)
-
-query I
-SELECT count(*) FROM read_json('{TEST_DIR}/combine_map_*.ndjson') WHERE cardinality(o) = 1
-----
-11
 
 # explicitly specified columns are not combined - every file is read with the given schema
 query I

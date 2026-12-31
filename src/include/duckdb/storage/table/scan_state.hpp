@@ -23,6 +23,7 @@
 #include "duckdb/planner/table_filter_state.hpp"
 
 namespace duckdb {
+class Context;
 class AdaptiveFilter;
 class BlockAllocator;
 struct PrefetchState;

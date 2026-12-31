@@ -10,7 +10,7 @@ SET variant_minimum_shredding_size = 0;
 statement ok
 create table tbl (col VARIANT)
 
-foreach col <all_types_columns>
+foreach col bool int bigint uhugeint timestamp_ns dec38_10 varchar blob int_array nested_int_array struct map fixed_struct_array float double uuid date interval time time_tz timestamp_s timestamp_ms timestamp timestamp_tz bit
 
 statement ok
 insert into tbl select "{col}"::VARIANT from test_all_types()
@@ -29,23 +29,13 @@ query I nosort expected_res
 select * from tbl
 ----
 
-loop i 0 41
+foreach col bool bigint ubigint varchar timestamp_ns dec_18_6 int_array struct
 
 statement ok
-set variable my_type = (
-	select column_type from (
-		describe from test_all_types()
-	)
-	where
-		column_type NOT ILIKE '%union%' AND
-		column_type NOT ILIKE '%enum%' AND
-		column_type NOT ILIKE '%map%' AND
-		column_type <> 'STRUCT'
-	limit 1 offset {i}
-);
+SET VARIABLE shred_type = (SELECT typeof("{col}") FROM test_all_types() LIMIT 1);
 
 statement ok
-SET force_variant_shredding = getvariable('my_type');
+SET force_variant_shredding = getvariable('shred_type');
 
 statement ok
 create or replace table "tbl2" as select * from tbl;

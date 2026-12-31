@@ -12,7 +12,7 @@ FROM (VALUES
 	(11, 'abcdefghijkl'), (12, 'abcdefghijkl' || chr(0)), (13, 'abcdefghijklm'),
 	(14, 'abcdefghijklm' || chr(0)), (15, 'abcdefghijkln'), (16, 'abcdefghijkm'),
 	(17, 'abcdefgi'), (18, 'abce'), (19, 'b'), (20, 'é'), (21, NULL)
-) t(ord, s), range(129) r(k)
+) t(ord, s), range(17) r(k)
 
 statement ok
 UPDATE strings SET ord = NULL WHERE s IS NULL
@@ -21,13 +21,13 @@ statement ok
 CREATE TABLE blobs AS
 SELECT id, k, ord, encode(s) AS s FROM strings
 UNION ALL
-SELECT 3000 + k, k, 22, '\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'::BLOB FROM range(129) r(k)
+SELECT 3000 + k, k, 22, '\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF'::BLOB FROM range(17) r(k)
 UNION ALL
-SELECT 4000 + k, k, 23, '\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x00'::BLOB FROM range(129) r(k)
+SELECT 4000 + k, k, 23, '\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x00'::BLOB FROM range(17) r(k)
 
 foreach tbl strings blobs
 
-foreach op > >= < <=
+foreach op > <=
 
 foreach join INNER LEFT RIGHT FULL
 

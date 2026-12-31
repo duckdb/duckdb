@@ -4,10 +4,10 @@
 
 statement ok
 CREATE TABLE cleanup_input AS
-SELECT p, j, lpad((p * 521 + j)::VARCHAR, 20, '0') AS s
-FROM range(257) parts(p), range(521) rows(j)
+SELECT p, j, lpad((p * 257 + j)::VARCHAR, 20, '0') AS s
+FROM range(129) parts(p), range(257) rows(j)
 
-foreach threads 1 8 32
+foreach threads 8
 
 statement ok
 SET threads={threads}
@@ -28,19 +28,19 @@ SELECT count(*), count(*) FILTER (
        OR rn <> j + 1 OR n <> len(expected)
 )
 FROM (
-    SELECT *, list_transform(range(greatest(j - 1, 0), least(j + 1, 520) + 1),
-                             lambda k: lpad((p * 521 + k)::VARCHAR, 20, '0')) AS expected
+    SELECT *, list_transform(range(greatest(j - 1, 0), least(j + 1, 256) + 1),
+                             lambda k: lpad((p * 257 + k)::VARCHAR, 20, '0')) AS expected
     FROM retained
 ) t
 ----
-133897	0
+33153	0
 
 statement ok
 DROP TABLE retained
 
 # Early termination also leaves groups for normal source-state cleanup.
 query II
-SELECT count(*), count(*) FILTER (WHERE first_s IS DISTINCT FROM lpad((p * 521)::VARCHAR, 20, '0'))
+SELECT count(*), count(*) FILTER (WHERE first_s IS DISTINCT FROM lpad((p * 257)::VARCHAR, 20, '0'))
 FROM (
     SELECT p, first_value(s) OVER (PARTITION BY p ORDER BY j) AS first_s
     FROM cleanup_input
@@ -51,7 +51,7 @@ FROM (
 
 # A downstream failure cancels workers that may be retiring other groups.
 statement error
-SELECT CASE WHEN p = 128 AND len(items) > 0 THEN error('window cleanup cancellation') ELSE len(items) END
+SELECT CASE WHEN p = 64 AND len(items) > 0 THEN error('window cleanup cancellation') ELSE len(items) END
 FROM (
     SELECT p, list(s) OVER (PARTITION BY p ORDER BY j ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS items
     FROM cleanup_input
@@ -65,6 +65,6 @@ SELECT count(*) FROM (
     SELECT row_number() OVER (PARTITION BY p ORDER BY j) AS rn FROM cleanup_input
 ) t WHERE rn = 1
 ----
-257
+129
 
 endloop

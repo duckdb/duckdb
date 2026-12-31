@@ -158,11 +158,15 @@ TEST_CASE("Small runtime filter builds bound input work", "[runtime_filter_sched
 			state.SetPipelineSink(*producer_pipeline, producer, 1);
 			PipelineSchedule schedule;
 			schedule.stages.emplace_back(PipelineScheduleStageType::EXECUTE, consumer_pipeline);
+			schedule.stages.emplace_back(PipelineScheduleStageType::FINISH, producer_pipeline);
 			schedule.stages.emplace_back(PipelineScheduleStageType::COMPLETE, producer_pipeline);
+			schedule.stages[2].dependencies.push_back(1);
 			if (nested) {
 				state.SetPipelineSink(*consumer_pipeline, nested_join, 1);
+				schedule.stages.emplace_back(PipelineScheduleStageType::FINISH, consumer_pipeline);
 				schedule.stages.emplace_back(PipelineScheduleStageType::COMPLETE, consumer_pipeline);
-				schedule.stages[2].dependencies.push_back(0);
+				schedule.stages[3].dependencies.push_back(0);
+				schedule.stages[4].dependencies.push_back(3);
 			}
 			ScheduleRuntimeFilters(schedule);
 			REQUIRE(schedule.DependsOn(0, 1) == ((!nested && !filtered) || build.second));

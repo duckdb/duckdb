@@ -58,6 +58,7 @@ struct StatementProperties;
 
 //! The scalar function type
 typedef std::function<void(DataChunk &, ExpressionState &, Vector &)> scalar_function_t;
+typedef void (*scalar_function_pointer_t)(DataChunk &, ExpressionState &, Vector &);
 //! The type to bind the scalar function and to create the function data
 typedef unique_ptr<FunctionData> (*bind_scalar_function_t)(BindScalarFunctionInput &input);
 //! The type to resolve the argument and return types of the scalar function, before casts are added to the arguments
@@ -105,8 +106,6 @@ typedef unique_ptr<Expression> (*function_legacy_serialize_t)(FunctionToStringIn
 
 class ScalarFunctionCallbacks {
 public:
-	//! The main scalar function to execute
-	scalar_function_t function = nullptr;
 	//! Direct selection callback (if any)
 	scalar_function_select_t select_function = nullptr;
 	//! Resolves the argument / return types (if any)
@@ -140,6 +139,15 @@ public:
 
 	bool operator==(const ScalarFunctionCallbacks &rhs) const;
 	bool operator!=(const ScalarFunctionCallbacks &rhs) const;
+
+private:
+	template <class IMPL>
+	friend class BaseScalarFunction;
+
+	//! The main scalar function to execute
+	scalar_function_t function = nullptr;
+	//! The identity of a callback registered through SetFunctionPointer
+	scalar_function_pointer_t function_pointer = nullptr;
 };
 
 //! Functions that can throw runtime errors must be marked as fallible using SetFallible(), since many parts of the
@@ -191,7 +199,16 @@ public: // Callbacks
 
 	auto HasFunctionCallback() const -> bool { return callbacks.function != nullptr; }
 	auto GetFunctionCallback() const -> scalar_function_t { return callbacks.function; }
-	auto SetFunctionCallback(scalar_function_t callback) -> void { callbacks.function = std::move(callback); }
+	auto SetFunctionCallback(scalar_function_t callback) -> void {
+		callbacks.function = std::move(callback);
+		callbacks.function_pointer = nullptr;
+	}
+	//! Register a callback whose identity is needed after type erasure.
+	auto SetFunctionPointer(scalar_function_pointer_t callback) -> void {
+		callbacks.function = callback;
+		callbacks.function_pointer = callback;
+	}
+	auto GetFunctionPointer() const -> scalar_function_pointer_t { return callbacks.function_pointer; }
 
 	auto HasSelectCallback() const -> bool { return callbacks.select_function != nullptr; }
 	auto GetSelectCallback() const -> scalar_function_select_t { return callbacks.select_function; }

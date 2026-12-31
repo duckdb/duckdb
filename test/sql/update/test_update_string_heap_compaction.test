@@ -14,13 +14,13 @@ statement ok
 SET threads=1
 
 statement ok
-CREATE TABLE t AS SELECT i, repeat('base', 25) || i AS s FROM range(20000) tbl(i);
+CREATE TABLE t AS SELECT i, repeat('base', 25) || i AS s FROM range(8190) tbl(i);
 
 statement ok
 CREATE TABLE mem_before AS SELECT memory_usage_bytes AS bytes FROM duckdb_memory() WHERE tag = 'ALLOCATOR'
 
-# repeatedly overwrite all strings - every round adds ~2MB of strings to the update heaps
-loop round 0 30
+# repeatedly overwrite all strings - every round adds several vectors of strings to the update heaps
+loop round 0 18
 
 statement ok
 UPDATE t SET s = repeat('round{round}', 10) || i
@@ -29,15 +29,15 @@ endloop
 
 query III
 SELECT COUNT(*), COUNT(DISTINCT s), MIN(s)
-FROM t WHERE s = repeat('round29', 10) || i
+FROM t WHERE s = repeat('round17', 10) || i
 ----
-20000	20000	round29round29round29round29round29round29round29round29round29round290
+8190	8190	round17round17round17round17round17round17round17round17round17round170
 
 # only the latest strings are kept
 query I
-SELECT CASE WHEN m.memory_usage_bytes - b.bytes < 16 * 1024 * 1024
+SELECT CASE WHEN m.memory_usage_bytes - b.bytes < 4 * 1024 * 1024
             THEN 'ok'
-            ELSE error(concat('expected < 16MB of update strings, got ', m.memory_usage_bytes - b.bytes))
+            ELSE error(concat('expected < 4MB of update strings, got ', m.memory_usage_bytes - b.bytes))
        END
 FROM duckdb_memory() m, mem_before b
 WHERE m.tag = 'ALLOCATOR'
@@ -48,7 +48,7 @@ ok
 statement ok
 BEGIN
 
-loop round 0 30
+loop round 0 18
 
 statement ok
 UPDATE t SET s = repeat('txn{round}', 15) || i WHERE i % 2 = 0
@@ -56,17 +56,17 @@ UPDATE t SET s = repeat('txn{round}', 15) || i WHERE i % 2 = 0
 endloop
 
 query II
-SELECT COUNT(*), SUM((s = repeat('txn29', 15) || i)::INT) FROM t WHERE i % 2 = 0
+SELECT COUNT(*), SUM((s = repeat('txn17', 15) || i)::INT) FROM t WHERE i % 2 = 0
 ----
-10000	10000
+4095	4095
 
 statement ok
 COMMIT
 
 query I
-SELECT CASE WHEN m.memory_usage_bytes - b.bytes < 16 * 1024 * 1024
+SELECT CASE WHEN m.memory_usage_bytes - b.bytes < 4 * 1024 * 1024
             THEN 'ok'
-            ELSE error(concat('expected < 16MB of update strings, got ', m.memory_usage_bytes - b.bytes))
+            ELSE error(concat('expected < 4MB of update strings, got ', m.memory_usage_bytes - b.bytes))
        END
 FROM duckdb_memory() m, mem_before b
 WHERE m.tag = 'ALLOCATOR'
@@ -78,11 +78,11 @@ statement ok con1
 BEGIN
 
 query I con1
-SELECT COUNT(*) FROM t WHERE s = (CASE WHEN i % 2 = 0 THEN repeat('txn29', 15) ELSE repeat('round29', 10) END) || i
+SELECT COUNT(*) FROM t WHERE s = (CASE WHEN i % 2 = 0 THEN repeat('txn17', 15) ELSE repeat('round17', 10) END) || i
 ----
-20000
+8190
 
-loop round 0 20
+loop round 0 12
 
 statement ok con2
 UPDATE t SET s = repeat('snap{round}', 10) || i WHERE i % 3 = 0
@@ -90,19 +90,19 @@ UPDATE t SET s = repeat('snap{round}', 10) || i WHERE i % 3 = 0
 endloop
 
 query I con1
-SELECT COUNT(*) FROM t WHERE s = (CASE WHEN i % 2 = 0 THEN repeat('txn29', 15) ELSE repeat('round29', 10) END) || i
+SELECT COUNT(*) FROM t WHERE s = (CASE WHEN i % 2 = 0 THEN repeat('txn17', 15) ELSE repeat('round17', 10) END) || i
 ----
-20000
+8190
 
 query I con1
 SELECT s FROM t WHERE i = 9
 ----
-round29round29round29round29round29round29round29round29round29round299
+round17round17round17round17round17round17round17round17round17round179
 
 query I con2
-SELECT COUNT(*) FROM t WHERE i % 3 = 0 AND s = repeat('snap19', 10) || i
+SELECT COUNT(*) FROM t WHERE i % 3 = 0 AND s = repeat('snap11', 10) || i
 ----
-6667
+2730
 
 statement ok con1
 COMMIT
@@ -114,7 +114,7 @@ BEGIN
 statement ok con1
 UPDATE t SET s = repeat('rollback', 10) || i WHERE i % 3 = 1
 
-loop round 0 20
+loop round 0 12
 
 statement ok con2
 UPDATE t SET s = repeat('other{round}', 10) || i WHERE i % 3 = 2
@@ -124,20 +124,20 @@ endloop
 query I con1
 SELECT COUNT(*) FROM t WHERE i % 3 = 1 AND s = repeat('rollback', 10) || i
 ----
-6667
+2730
 
 statement ok con1
 ROLLBACK
 
 query I
-SELECT COUNT(*) FROM t WHERE i % 3 = 1 AND s = (CASE WHEN i % 2 = 0 THEN repeat('txn29', 15) ELSE repeat('round29', 10) END) || i
+SELECT COUNT(*) FROM t WHERE i % 3 = 1 AND s = (CASE WHEN i % 2 = 0 THEN repeat('txn17', 15) ELSE repeat('round17', 10) END) || i
 ----
-6667
+2730
 
 query I
-SELECT COUNT(*) FROM t WHERE i % 3 = 2 AND s = repeat('other19', 10) || i
+SELECT COUNT(*) FROM t WHERE i % 3 = 2 AND s = repeat('other11', 10) || i
 ----
-6666
+2730
 
 # mix in NULLs and inlined strings
 statement ok
@@ -146,7 +146,7 @@ UPDATE t SET s = CASE WHEN i % 5 = 0 THEN NULL WHEN i % 5 = 1 THEN 'short' || (i
 query III
 SELECT COUNT(s), COUNT(*) FILTER (s LIKE 'short%'), COUNT(DISTINCT s) FILTER (s NOT LIKE 'short%') FROM t
 ----
-16000	4000	12000
+6552	1638	4914
 
 statement ok
 CREATE TABLE expected AS SELECT * FROM t
@@ -160,7 +160,7 @@ SET wal_autocheckpoint='1TB'
 query I
 SELECT COUNT(*) FROM t JOIN expected USING (i) WHERE t.s IS NOT DISTINCT FROM expected.s
 ----
-20000
+8190
 
 statement ok
 CHECKPOINT
@@ -168,4 +168,4 @@ CHECKPOINT
 query I
 SELECT COUNT(*) FROM t JOIN expected USING (i) WHERE t.s IS NOT DISTINCT FROM expected.s
 ----
-20000
+8190

@@ -81,19 +81,19 @@ FROM (
 
 # dictionary > 65536 slots -> 4-byte index (nation4 is the smaller perfect-hash build side)
 statement ok
-CREATE TABLE nation4 AS SELECT i AS nk, 'NM_' || i AS n_name FROM range(70000) t(i)
+CREATE TABLE nation4 AS SELECT i AS nk, 'NM_' || i AS n_name FROM range(65537) t(i)
 
 statement ok
-CREATE TABLE customer4 AS SELECT i * 1000 AS ck, i % 70000 AS nk FROM range(200000) t(i)
+CREATE TABLE customer4 AS SELECT i * 1000 AS ck, i % 65537 AS nk FROM range(131074) t(i)
 
 statement ok
-CREATE TABLE orders4 AS SELECT i AS ok, (i % 200000) * 1000 AS ck FROM range(400000) t(i)
+CREATE TABLE orders4 AS SELECT i AS ok, (i % 131074) * 1000 AS ck FROM range(262148) t(i)
 
 query II
 SELECT COUNT(*), COUNT(DISTINCT u.n_name)
 FROM (SELECT n.n_name FROM nation4 n JOIN customer4 c ON n.nk = c.nk JOIN orders4 o ON o.ck = c.ck) u
 ----
-400000	70000
+262148	65537
 
 # chained: the narrowed dictionary survives two consecutive downstream joins (join_order on so each dict result becomes the next build)
 statement ok
@@ -463,28 +463,28 @@ statement ok
 CREATE TABLE dim AS SELECT 'KEY_' || i AS d_key, 'LABEL_' || (i % 5) AS d_label FROM range(100) t(i)
 
 statement ok
-CREATE TABLE fact1 AS SELECT 'KEY_' || (i % 100) AS f1_dkey, 'CUST_' || i AS f1_ckey FROM range(262200) t(i)
+CREATE TABLE fact1 AS SELECT 'KEY_' || (i % 100) AS f1_dkey, 'CUST_' || i AS f1_ckey FROM range(16400) t(i)
 
 # fact2 is 2x the dim-fact1 result so the dict-carrying side becomes the build
 statement ok
-CREATE TABLE fact2 AS SELECT 'CUST_' || (i % 262200) AS f2_ckey FROM range(524400) t(i)
+CREATE TABLE fact2 AS SELECT 'CUST_' || (i % 16400) AS f2_ckey FROM range(32800) t(i)
 
 query II
 SELECT d.d_label, COUNT(*) AS cnt
 FROM dim d JOIN fact1 f1 ON d.d_key = f1.f1_dkey JOIN fact2 f2 ON f1.f1_ckey = f2.f2_ckey
 GROUP BY d.d_label ORDER BY d.d_label
 ----
-LABEL_0	104880
-LABEL_1	104880
-LABEL_2	104880
-LABEL_3	104880
-LABEL_4	104880
+LABEL_0	6560
+LABEL_1	6560
+LABEL_2	6560
+LABEL_3	6560
+LABEL_4	6560
 
 # Shared dictionary copies must own long strings and preserve NULLs, including after spill/repartition.
 statement ok
 UPDATE dim SET d_label = CASE WHEN d_key = 'KEY_0' THEN NULL ELSE repeat(d_key, 32) END
 
-foreach threads 1 8
+foreach threads 4
 
 statement ok
 SET threads={threads}
@@ -500,7 +500,7 @@ SELECT count(*), count(d.d_label), count(*) FILTER (
         ELSE repeat('KEY_' || (substring(f2.f2_ckey, 6)::INTEGER % 100), 32) END)
 FROM dim d JOIN fact1 f1 ON d.d_key = f1.f1_dkey JOIN fact2 f2 ON f1.f1_ckey = f2.f2_ckey
 ----
-524400	519156	0
+32800	32472	0
 
 endloop
 

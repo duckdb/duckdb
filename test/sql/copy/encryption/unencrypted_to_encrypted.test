@@ -3,8 +3,6 @@
 
 require skip_reload
 
-require tpch
-
 # We need httpfs to do encrypted writes
 require httpfs
 
@@ -18,7 +16,9 @@ statement ok
 USE unencrypted;
 
 statement ok
-CALL dbgen(sf=0.01);
+CREATE TABLE lineitem AS
+SELECT i AS l_suppkey, CASE WHEN i % 3 = 0 THEN NULL ELSE 'payload ' || i END AS note
+FROM range(128) t(i);
 
 statement ok
 COPY FROM DATABASE unencrypted to encrypted;
@@ -38,16 +38,7 @@ DETACH encrypted
 statement ok
 ATTACH '{TEST_DIR}/encrypted.duckdb' AS encrypted (ENCRYPTION_KEY 'asdf');
 
-query I
-SELECT l_suppkey FROM encrypted.lineitem limit 10;
+query IIIT
+SELECT count(*), sum(l_suppkey), count(note), max(note) FROM encrypted.lineitem;
 ----
-93
-75
-38
-48
-23
-10
-33
-19
-70
-60
+128	8128	85	payload 98

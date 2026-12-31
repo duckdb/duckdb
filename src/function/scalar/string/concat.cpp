@@ -1,3 +1,4 @@
+#include "duckdb/main/context.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"

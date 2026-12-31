@@ -3,95 +3,50 @@
 
 require parquet
 
-#
-# do tests with IMPLICIT parquet_version, (default is v1)
-#
-
-foreach type TINYINT SMALLINT INTEGER BIGINT UTINYINT USMALLINT UINTEGER UBIGINT FLOAT DOUBLE VARCHAR
+# Write all column types together and keep two row groups.
+statement ok
+CREATE TABLE dictionary_values AS
+SELECT v::TINYINT AS i8, v::SMALLINT AS i16, v::INTEGER AS i32, v::BIGINT AS i64,
+       v::UTINYINT AS u8, v::USMALLINT AS u16, v::UINTEGER AS u32, v::UBIGINT AS u64,
+       v::FLOAT AS f32, v::DOUBLE AS f64, v::VARCHAR AS txt
+FROM (SELECT (r.range % 10) * 10 AS v FROM range(4096) r);
 
 statement ok
-copy (select (r1.range * 10)::{type} r from range(10) r1, range(1000) r2) to '{TEST_DIR}/dict-{type}.parquet' (row_group_size 2048);
+COPY dictionary_values TO '{TEST_DIR}/dict-default.parquet' (ROW_GROUP_SIZE 2048);
 
-query I
-select first(encodings) from parquet_metadata('{TEST_DIR}/dict-{type}.parquet') group by encodings;
-----
-PLAIN_DICTIONARY
+statement ok
+COPY dictionary_values TO '{TEST_DIR}/dict-v1.parquet' (ROW_GROUP_SIZE 2048, PARQUET_VERSION v1);
 
-query I
-SELECT COUNT(*) from '{TEST_DIR}/dict-{type}.parquet' WHERE r='20'
+statement ok
+COPY dictionary_values TO '{TEST_DIR}/dict-v2.parquet' (ROW_GROUP_SIZE 2048, PARQUET_VERSION v2);
+
+foreach version default v1 v2
+
+query IIII
+SELECT count(DISTINCT column_id),
+       bool_and(encodings = CASE WHEN '{version}' = 'v2' THEN 'RLE_DICTIONARY' ELSE 'PLAIN_DICTIONARY' END),
+       bool_and(bloom_filter_offset > 4),
+       bool_and(bloom_filter_length > 1)
+FROM parquet_metadata('{TEST_DIR}/dict-{version}.parquet');
 ----
-1000
+11	true	true	true
 
 query III
-select column_id, BOOL_AND(bloom_filter_offset > 4), BOOL_AND(bloom_filter_length > 1)  from parquet_metadata('{TEST_DIR}/dict-{type}.parquet') group by column_id order by column_id;
+SELECT count(*) FILTER (WHERE i8 = '20'),
+       count(*) FILTER (WHERE f64 = '20'),
+       count(*) FILTER (WHERE txt = '20')
+FROM '{TEST_DIR}/dict-{version}.parquet';
 ----
-0	true	true
-
-#query I
-#SELECT bloom_filter_excludes FROM parquet_bloom_probe('{TEST_DIR}/dict-{type}.parquet', 'r', '11');
-#----
-#true
+410	410	410
 
 endloop
 
-#
-# same tests with EXPLICIT parquet_version v1
-#
-
-foreach type TINYINT SMALLINT INTEGER BIGINT UTINYINT USMALLINT UINTEGER UBIGINT FLOAT DOUBLE VARCHAR
-
-statement ok
-copy (select (r1.range * 10)::{type} r from range(10) r1, range(1000) r2) to '{TEST_DIR}/dict-{type}-v1.parquet' (row_group_size 2048, parquet_version v1);
+foreach name i8 i16 u8 u16 u32 u64
 
 query I
-select first(encodings) from parquet_metadata('{TEST_DIR}/dict-{type}-v1.parquet') group by encodings;
+SELECT bool_or(bloom_filter_excludes)
+FROM parquet_bloom_probe('{TEST_DIR}/dict-v2.parquet', '{name}', 10);
 ----
-PLAIN_DICTIONARY
-
-query I
-SELECT COUNT(*) from '{TEST_DIR}/dict-{type}-v1.parquet' WHERE r='20'
-----
-1000
-
-query III
-select column_id, BOOL_AND(bloom_filter_offset > 4), BOOL_AND(bloom_filter_length > 1)  from parquet_metadata('{TEST_DIR}/dict-{type}-v1.parquet') group by column_id order by column_id;
-----
-0	true	true
-
-#query I
-#SELECT bloom_filter_excludes FROM parquet_bloom_probe('{TEST_DIR}/dict-{type}-v1.parquet', 'r', '11');
-#----
-#true
-
-endloop
-
-#
-# same tests with EXPLICIT parquet_version v2
-#
-
-foreach type TINYINT SMALLINT INTEGER BIGINT UTINYINT USMALLINT UINTEGER UBIGINT FLOAT DOUBLE VARCHAR
-
-statement ok
-copy (select (r1.range * 10)::{type} r from range(10) r1, range(1000) r2) to '{TEST_DIR}/dict-{type}-v2.parquet' (row_group_size 2048, parquet_version v2);
-
-query I
-select first(encodings) from parquet_metadata('{TEST_DIR}/dict-{type}-v2.parquet') group by encodings;
-----
-RLE_DICTIONARY
-
-query I
-SELECT COUNT(*) from '{TEST_DIR}/dict-{type}-v2.parquet' WHERE r='20'
-----
-1000
-
-query III
-select column_id, BOOL_AND(bloom_filter_offset > 4), BOOL_AND(bloom_filter_length > 1)  from parquet_metadata('{TEST_DIR}/dict-{type}-v2.parquet') group by column_id order by column_id;
-----
-0	true	true
-
-#query I
-#SELECT bloom_filter_excludes FROM parquet_bloom_probe('{TEST_DIR}/dict-{type}-v1.parquet', 'r', '11');
-#----
-#true
+false
 
 endloop

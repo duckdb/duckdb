@@ -1,0 +1,12 @@
+# name: test/sql/aggregate/aggregate_state_export/minmax_export_state_memory.test_slow
+# description: Test min/max EXPORT_STATE
+# group: [aggregate_state_export]
+
+# a repeated combine_aggr frees the imported entries of each input row
+statement ok
+SET memory_limit='64MB';
+
+query I
+SELECT finalize(combine_aggr(s, 2)) FROM (SELECT to_aggregate_state({'n': 2, 'entries': [md5(i::VARCHAR)]}, 'max', ['VARCHAR', 'BIGINT']) s FROM range(1000000) r(i));
+----
+[fffffe98d0963d27015c198262d97221, fffffe98d0963d27015c198262d97221]

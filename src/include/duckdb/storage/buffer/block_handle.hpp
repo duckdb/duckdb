@@ -21,6 +21,7 @@
 namespace duckdb {
 
 // Forward declaration.
+class Context;
 class BlockManager;
 class BufferHandle;
 class BufferManager;
