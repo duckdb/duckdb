@@ -364,14 +364,8 @@ public:
 		// 1. The MultiFileReader::Bind call
 		// 2. The 'schema' parquet option
 		auto &global_columns = bind_data.reader_bind.schema.empty() ? bind_data.columns : bind_data.reader_bind.schema;
-		auto result = bind_data.multi_file_reader->InitializeReader(
-		    reader_data, bind_data, global_columns, global_column_ids, table_filters, context, global_state);
-		if (!reader_data.reader) {
-			throw InternalException("MultiFileReader::InitializeReader removed the active file reader");
-		}
-		// InitializeReader may replace a deferred reader after inspecting the finalized columns and filters.
-		reader_data.reader->file_list_idx = file_idx;
-		return result;
+		return bind_data.multi_file_reader->InitializeReader(reader_data, bind_data, global_columns, global_column_ids,
+		                                                     table_filters, context, global_state);
 	}
 
 	static bool TrySkipFileFromFilters(ClientContext &context, const MultiFileBindData &bind_data,
