@@ -96,8 +96,8 @@ bool FilterCombiner::CanCopyFilter(const Expression &filter) {
 	return CanMatchExpression(compared && merged_comparison ? *compared : filter);
 }
 
-bool FilterCombiner::IsKeyConstraint(const Expression &filter, const vector<reference<const Expression>> &keys) {
-	if (!CanCopyFilter(filter)) {
+bool FilterCombiner::IsKeyPredicate(const Expression &filter, const vector<reference<const Expression>> &keys) {
+	if (filter.IsVolatile() || filter.CanThrow() || filter.HasParameter()) {
 		return false;
 	}
 	switch (filter.GetExpressionType()) {
@@ -106,7 +106,7 @@ bool FilterCombiner::IsKeyConstraint(const Expression &filter, const vector<refe
 	case ExpressionType::OPERATOR_NOT: {
 		bool valid = true;
 		ExpressionIterator::EnumerateChildren(filter,
-		                                      [&](const Expression &child) { valid &= IsKeyConstraint(child, keys); });
+		                                      [&](const Expression &child) { valid &= IsKeyPredicate(child, keys); });
 		return valid;
 	}
 	default:
@@ -126,6 +126,10 @@ bool FilterCombiner::IsKeyConstraint(const Expression &filter, const vector<refe
 		}
 	}
 	return false;
+}
+
+bool FilterCombiner::IsKeyConstraint(const Expression &filter, const vector<reference<const Expression>> &keys) {
+	return CanCopyFilter(filter) && IsKeyPredicate(filter, keys);
 }
 
 void FilterCombiner::DeduplicateFilters(vector<unique_ptr<Expression>> &filters) {

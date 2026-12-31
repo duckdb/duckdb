@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -162,6 +163,17 @@ PushDownFiltersOnCoalescedEqualJoinKeys(vector<unique_ptr<Filter>> &filters, vec
 		if (coalesce_exprs_to_replace.empty() || many_non_equivalent_coalesce_exprs ||
 		    !ExprIsFunctionOnlyOf(*filter, coalesce_exprs_to_replace)) {
 			continue;
+		}
+
+		// Equal keys of some types differ, such as 0.0 and -0.0, so only filters that
+		// cannot tell equal keys apart may be pushed down for those types.
+		if (!BoundComparisonExpression::EqualityPreservesValueRepresentation(join_cond_ptr->GetLHS().GetReturnType()) ||
+		    !BoundComparisonExpression::EqualityPreservesValueRepresentation(join_cond_ptr->GetRHS().GetReturnType())) {
+			const vector<reference<const Expression>> keys(coalesce_exprs_to_replace.begin(),
+			                                               coalesce_exprs_to_replace.end());
+			if (!FilterCombiner::IsKeyPredicate(*filter, keys)) {
+				continue;
+			}
 		}
 
 		auto left_filter = ReplaceIn(filter->Copy(), coalesce_exprs_to_replace, join_cond_ptr->GetLHS());
