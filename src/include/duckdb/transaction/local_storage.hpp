@@ -54,7 +54,8 @@ struct LocalStorageIndexes {
 class LocalTableStorage : public enable_shared_from_this<LocalTableStorage> {
 public:
 	// Create a new LocalTableStorage
-	explicit LocalTableStorage(Context &context, DataTable &table);
+	explicit LocalTableStorage(Context &context, DataTable &table,
+	                           IndexAppendMode index_append_mode = IndexAppendMode::DEFAULT);
 	//! Create the LocalTableStorage of the new version of a table from an ALTER TYPE: the storage of the old version
 	//! is not modified (it can still be in use), the new one shares what can be shared with it.
 	LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent,
@@ -81,8 +82,8 @@ public:
 	Allocator &allocator;
 	//! The main row group collection.
 	unique_ptr<OptimisticWriteCollection> row_groups;
-	//! Set to INSERT_DUPLICATES, if we are skipping constraint checking during, e.g., WAL replay.
-	IndexAppendMode index_append_mode = IndexAppendMode::DEFAULT;
+	//! Fixed at creation: INSERT_DUPLICATES skips constraint checking and transaction-local indexes (e.g., WAL replay).
+	const IndexAppendMode index_append_mode;
 	//! The number of deleted rows (parallel DELETEs update it concurrently)
 	atomic<idx_t> deleted_rows;
 
@@ -171,7 +172,8 @@ public:
 	//! The storage of the table, null if it has none. Throws if an ALTER of the transaction replaced the table
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table) const;
 	//! Creates the storage of the table if it has none. Throws if an ALTER of the transaction replaced the table
-	shared_ptr<LocalTableStorage> GetOrCreateStorage(Context &context, DataTable &table);
+	shared_ptr<LocalTableStorage> GetOrCreateStorage(Context &context, DataTable &table,
+	                                                 IndexAppendMode index_append_mode = IndexAppendMode::DEFAULT);
 	//! The storage of the table an ALTER replaces. A table without one is rejected right away, so that no storage of
 	//! the old version appears before ReplaceEntry. Throws if an ALTER of the transaction replaced the table already
 	shared_ptr<LocalTableStorage> GetStorageForAlter(const DataTable &old_table);
@@ -220,7 +222,8 @@ public:
 	                              CollectionScanState &scan_state, bool initialize_columns = true);
 
 	//! Begin appending to the local storage
-	void InitializeAppend(Context &context, LocalAppendState &state, DataTable &table, DuckTableEntry &table_entry);
+	void InitializeAppend(Context &context, LocalAppendState &state, DataTable &table, DuckTableEntry &table_entry,
+	                      IndexAppendMode index_append_mode = IndexAppendMode::DEFAULT);
 	//! Initialize the storage and its indexes, but no row groups.
 	void InitializeStorage(Context &context, LocalAppendState &state, DataTable &table, DuckTableEntry &table_entry);
 

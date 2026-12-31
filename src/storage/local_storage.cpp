@@ -24,17 +24,19 @@
 
 namespace duckdb {
 
-LocalTableStorage::LocalTableStorage(Context &context, DataTable &table)
-    : table_ref(table), allocator(Allocator::Get(table.db)), deleted_rows(0), optimistic_writer(table),
-      indexes(make_shared_ptr<LocalStorageIndexes>()) {
+LocalTableStorage::LocalTableStorage(Context &context, DataTable &table, IndexAppendMode index_append_mode_p)
+    : table_ref(table), allocator(Allocator::Get(table.db)), index_append_mode(index_append_mode_p), deleted_rows(0),
+      optimistic_writer(table), indexes(make_shared_ptr<LocalStorageIndexes>()) {
 	auto types = table.GetTypes();
-	auto data_table_info = table.GetDataTableInfo();
 	row_groups = optimistic_writer.CreateCollection(context, table, types, OptimisticWritePartialManagers::GLOBAL);
 	auto &collection = *row_groups->collection;
 	collection.InitializeEmpty();
 
-	// Create the transaction-local delete and append indexes.
-	data_table_info->GetIndexes().InitializeLocalIndexes(GetDeleteIndexes(), GetAppendIndexes());
+	// Skip transaction-local delete and append indexes when constraint checking is bypassed (e.g., WAL replay).
+	if (index_append_mode != IndexAppendMode::INSERT_DUPLICATES) {
+		auto data_table_info = table.GetDataTableInfo();
+		data_table_info->GetIndexes().InitializeLocalIndexes(GetDeleteIndexes(), GetAppendIndexes());
+	}
 }
 
 //! The storage of the old version of the table stays as it is: it shares the indexes and the persistent column
@@ -57,7 +59,8 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data
                                      const idx_t alter_column_index, const LogicalType &target_type,
                                      const vector<StorageIndex> &bound_columns, ExpressionExecutor &cast_executor,
                                      TransactionData transaction)
-    : table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)), deleted_rows(parent.deleted_rows.load()),
+    : table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)),
+      index_append_mode(parent.index_append_mode), deleted_rows(parent.deleted_rows.load()),
       optimistic_writer(new_data_table), indexes(parent.indexes) {
 	PrepareParentForAlter(context, parent);
 	// Alter the column type.
@@ -70,7 +73,8 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data
 
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent,
                                      const idx_t drop_column_index)
-    : table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)), deleted_rows(parent.deleted_rows.load()),
+    : table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)),
+      index_append_mode(parent.index_append_mode), deleted_rows(parent.deleted_rows.load()),
       optimistic_writer(new_data_table), indexes(parent.indexes) {
 	PrepareParentForAlter(context, parent);
 	// Remove the column from the previous table storage.
@@ -82,8 +86,8 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data
 
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, LocalTableStorage &parent,
                                      ColumnDefinition &new_column, ExpressionExecutor &default_executor)
-    : table_ref(new_dt), allocator(Allocator::Get(new_dt.db)), deleted_rows(parent.deleted_rows.load()),
-      optimistic_writer(new_dt), indexes(parent.indexes) {
+    : table_ref(new_dt), allocator(Allocator::Get(new_dt.db)), index_append_mode(parent.index_append_mode),
+      deleted_rows(parent.deleted_rows.load()), optimistic_writer(new_dt), indexes(parent.indexes) {
 	PrepareParentForAlter(context, parent);
 	auto &parent_collection = *parent.row_groups->collection;
 	auto new_collection = parent_collection.AddColumn(context, new_column, default_executor);
@@ -91,8 +95,8 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, 
 }
 
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, LocalTableStorage &parent)
-    : table_ref(new_dt), allocator(Allocator::Get(new_dt.db)), deleted_rows(parent.deleted_rows.load()),
-      optimistic_writer(new_dt), indexes(parent.indexes) {
+    : table_ref(new_dt), allocator(Allocator::Get(new_dt.db)), index_append_mode(parent.index_append_mode),
+      deleted_rows(parent.deleted_rows.load()), optimistic_writer(new_dt), indexes(parent.indexes) {
 	// a new constraint does not change the data: the row groups are shared with the old version
 	PrepareParentForAlter(context, parent);
 	row_groups = CreateAlteredCollection(parent.row_groups->collection);
@@ -199,6 +203,11 @@ ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, RowGr
 	DataChunk table_chunk;
 	table_chunk.InitializeEmpty(table_types);
 
+	optional_ptr<TableIndexList> delete_indexes;
+	if (index_append_mode != IndexAppendMode::INSERT_DUPLICATES) {
+		delete_indexes = &GetDeleteIndexes();
+	}
+
 	ErrorData error;
 	for (auto &index_chunk : source.Chunks(transaction, mapped_column_ids)) {
 		D_ASSERT(index_chunk.ColumnCount() == mapped_column_ids.size());
@@ -207,7 +216,7 @@ ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, RowGr
 			table_chunk.data[col_id].Reference(index_chunk.data[i]);
 		}
 
-		error = index_list.Append(GetDeleteIndexes(), table_chunk, start_row, index_append_mode, checkpoint_id);
+		error = index_list.Append(delete_indexes, table_chunk, start_row, index_append_mode, checkpoint_id);
 		if (error.HasError()) {
 			break;
 		}
@@ -385,17 +394,19 @@ shared_ptr<LocalTableStorage> LocalTableManager::GetStorage(const DataTable &tab
 	return nullptr;
 }
 
-shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &context, DataTable &table) {
+shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &context, DataTable &table,
+                                                                    IndexAppendMode index_append_mode) {
 	lock_guard<mutex> l(table_storage_lock);
 	auto entry = table_storage.find(table);
 	if (entry == table_storage.end()) {
 		if (altered_tables.find(table) != altered_tables.end()) {
 			ThrowAlteredTableConflict();
 		}
-		auto new_storage = make_shared_ptr<LocalTableStorage>(context, table);
+		auto new_storage = make_shared_ptr<LocalTableStorage>(context, table, index_append_mode);
 		table_storage.insert(make_pair(reference<const DataTable>(table), new_storage));
 		return new_storage;
 	}
+	D_ASSERT(entry->second->index_append_mode == index_append_mode);
 	return entry->second;
 }
 
@@ -565,10 +576,10 @@ optional_idx LocalStorage::NextParallelScan(ClientContext &context, DataTable &t
 }
 
 void LocalStorage::InitializeAppend(Context &context, LocalAppendState &state, DataTable &table,
-                                    DuckTableEntry &table_entry) {
+                                    DuckTableEntry &table_entry, IndexAppendMode index_append_mode) {
 	state.context = &context;
 	state.append_lock.Reset();
-	state.storage = table_manager.GetOrCreateStorage(context, table);
+	state.storage = table_manager.GetOrCreateStorage(context, table, index_append_mode);
 	state.append_lock = state.storage->LockAppend();
 	state.storage->table_entry = &table_entry;
 	state.storage->RemoveDroppedIndexes();
@@ -583,6 +594,9 @@ void LocalStorage::InitializeStorage(Context &context, LocalAppendState &state, 
 }
 
 void LocalTableStorage::RemoveDroppedIndexes() {
+	if (index_append_mode == IndexAppendMode::INSERT_DUPLICATES) {
+		return;
+	}
 	// The transaction-local indexes are created with the storage. An index that has left the table since, such as an
 	// index whose creation was rolled back by another transaction, is no longer enforced.
 	auto &table_indexes = table_ref.get().GetDataTableInfo()->GetIndexes();
@@ -638,10 +652,10 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 	auto storage = state.storage;
 	storage->table_entry = &table_entry;
 	CountWrite(state.context);
-	auto offset = NumericCast<idx_t>(MAX_ROW_ID) + storage->GetCollection().GetNextRowId();
-	idx_t base_id = offset + state.append_state.total_append_count;
 
-	if (!storage->GetAppendIndexes().Empty()) {
+	if (storage->index_append_mode != IndexAppendMode::INSERT_DUPLICATES && !storage->GetAppendIndexes().Empty()) {
+		auto offset = NumericCast<idx_t>(MAX_ROW_ID) + storage->GetCollection().GetNextRowId();
+		idx_t base_id = offset + state.append_state.total_append_count;
 		auto error =
 		    storage->GetAppendIndexes().Append(storage->GetDeleteIndexes(), table_chunk, NumericCast<row_t>(base_id),
 		                                       storage->index_append_mode, optional_idx());

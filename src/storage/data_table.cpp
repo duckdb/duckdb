@@ -1225,15 +1225,20 @@ void DataTable::LocalMerge(ClientContext &context, DuckTableEntry &table_entry, 
 	local_storage.LocalMerge(context.GetContext(), *this, table_entry, collection);
 }
 
-void DataTable::LocalWALAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
-                               const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
-	LocalAppendState append_state;
-	auto &storage = table.GetStorage();
-	storage.InitializeLocalAppend(append_state, table, context, bound_constraints);
+void DataTable::LocalWALAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk) {
+	if (chunk.size() == 0) {
+		return;
+	}
+	D_ASSERT(RefersToSameObject(*this, table.GetStorage()));
+	VerifyMainTable("insert into");
+	chunk.Verify(context.db);
 
-	storage.LocalAppend(append_state, table, context, chunk, true);
-	append_state.storage->index_append_mode = IndexAppendMode::INSERT_DUPLICATES;
-	storage.FinalizeLocalAppend(append_state);
+	LocalAppendState append_state;
+	auto &local_storage = LocalStorage::Get(context, db);
+	local_storage.InitializeAppend(context.GetContext(), append_state, *this, table,
+	                               IndexAppendMode::INSERT_DUPLICATES);
+	LocalStorage::Append(append_state, table, chunk);
+	FinalizeLocalAppend(append_state);
 }
 
 void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, ColumnDataCollection &collection,
@@ -1653,6 +1658,30 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 		delete_count += committed_count;
 	}
 	return delete_count;
+}
+
+idx_t DataTable::WALDelete(DuckTableEntry &table_entry, ClientContext &context, Vector &row_identifiers, idx_t count) {
+	D_ASSERT(row_identifiers.GetType().InternalType() == ROW_TYPE);
+	if (count == 0) {
+		return 0;
+	}
+
+	D_ASSERT(RefersToSameObject(*this, table_entry.GetStorage()));
+	VerifyMainTable("delete from");
+
+	auto &transaction = DuckTransaction::Get(context, db);
+	row_identifiers.Flatten();
+	auto ids = FlatVector::GetDataMutable<row_t>(row_identifiers);
+#ifdef D_ASSERT_IS_ENABLED
+	for (idx_t i = 0; i < count; i++) {
+		D_ASSERT(ids[i] >= 0 && ids[i] < MAX_ROW_ID);
+	}
+#endif
+	auto committed_count = row_groups->Delete(transaction, table_entry, ids, count);
+	if (committed_count > 0) {
+		context.CountWrite();
+	}
+	return committed_count;
 }
 
 //===--------------------------------------------------------------------===//
