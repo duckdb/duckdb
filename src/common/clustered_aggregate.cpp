@@ -262,7 +262,7 @@ const sel_t *ClusteredAggr::ClusterIter(const Vector &input) const {
 		return nullptr;
 	}
 	auto &child = DictionaryVector::Child(input);
-	if (child.GetVectorType() != VectorType::FLAT_VECTOR) {
+	if (child.GetVectorType() != VectorType::FLAT_VECTOR && child.GetVectorType() != VectorType::FOR_VECTOR) {
 		return nullptr;
 	}
 	const sel_t *dict_data = DictionaryVector::SelVector(input).data();

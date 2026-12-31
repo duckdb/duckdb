@@ -152,6 +152,10 @@ DUCKDB_V2_ERROR duckdb_v2_vector_get_view(duckdb_v2_vector_handle vector, duckdb
 	return WithErrorHandler(err, [&]() {
 		auto *vec = Convert(vector);
 		auto vt = vec->GetVectorType();
+		if (vt == duckdb::VectorType::FOR_VECTOR) { // a narrow payload: widen it in place to the flat form
+			vec->Flatten();
+			vt = vec->GetVectorType();
+		}
 		if (!IsSupportedVectorType(vt)) {
 			throw duckdb::InvalidInputException("duckdb_v2_vector_get_view: vector is FSST / SEQUENCE / SHREDDED — "
 			                                    "call duckdb_v2_vector_flatten first");

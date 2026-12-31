@@ -43,7 +43,9 @@ static void ScanValidityMask(ColumnSegment &segment, Vector &result, idx_t count
 			DictionaryVector::ApplyValidity(result, mask);
 			return;
 		}
-		result.Flatten();
+		if (result.GetVectorType() != VectorType::FOR_VECTOR) { // a narrow payload has a flat validity mask
+			result.Flatten();
+		}
 	}
 	scan(FlatVector::ValidityMutable(result));
 }

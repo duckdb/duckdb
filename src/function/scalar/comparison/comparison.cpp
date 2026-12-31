@@ -20,11 +20,7 @@ bool BoundComparisonExpression::EqualityPreservesValueRepresentation(const Logic
 }
 
 template <ExpressionType TYPE>
-void ComparisonFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	(void)state;
-	const auto &left = args.data[0];
-	const auto &right = args.data[1];
-
+static void ComparisonKernel(const Vector &left, const Vector &right, Vector &result) {
 	if constexpr (TYPE == ExpressionType::COMPARE_EQUAL) {
 		VectorOperations::Equals(left, right, result);
 	} else if constexpr (TYPE == ExpressionType::COMPARE_NOTEQUAL) {
@@ -44,6 +40,38 @@ void ComparisonFunction(DataChunk &args, ExpressionState &state, Vector &result)
 	} else {
 		throw InternalException("Unknown comparison type!");
 	}
+}
+
+template <ExpressionType TYPE>
+static void DenseComparisonKernel(Vector &left, optional_ptr<Vector> right, Vector &result, idx_t count) {
+	// The comparison vector operations infer the count from their inputs.
+	if (left.size() != count) {
+		Vector constant(left, 0, count);
+		ComparisonKernel<TYPE>(constant, *right, result);
+	} else if (right->size() != count) {
+		Vector constant(*right, 0, count);
+		ComparisonKernel<TYPE>(left, constant, result);
+	} else {
+		ComparisonKernel<TYPE>(left, *right, result);
+	}
+}
+
+template <ExpressionType TYPE>
+void ComparisonFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &left = args.data[0];
+	auto &right = args.data[1];
+	if constexpr (DUCKDB_AUTOVEC && TYPE != ExpressionType::COMPARE_DISTINCT_FROM &&
+	              TYPE != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+		if (left.GetVectorType() == VectorType::DICTIONARY_VECTOR ||
+		    right.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+			const auto physical = left.GetType().InternalType();
+			if (TypeIsNumeric(physical) && GetTypeIdSize(physical) <= sizeof(int64_t) &&
+			    ExecuteFunctionState::TryExecuteDenseFunction(args, state, result, DenseComparisonKernel<TYPE>)) {
+				return;
+			}
+		}
+	}
+	ComparisonKernel<TYPE>(left, right, result);
 }
 
 #if !DUCKDB_SMALLER_BINARY(comparison_select)
@@ -203,9 +231,8 @@ unique_ptr<Expression> BoundComparisonExpression::Create(ExpressionType type, un
 	children.push_back(std::move(left));
 	children.push_back(std::move(right));
 
-	auto result = make_uniq<BoundFunctionExpression>(BoundScalarFunction(GetComparisonFunction(type)),
-	                                                 std::move(children), nullptr, true);
-	return std::move(result);
+	return make_uniq<BoundFunctionExpression>(BoundScalarFunction(GetComparisonFunction(type)), std::move(children),
+	                                          nullptr, true);
 }
 
 unique_ptr<Expression> BoundComparisonExpression::Bind(ClientContext &context, ExpressionType type,

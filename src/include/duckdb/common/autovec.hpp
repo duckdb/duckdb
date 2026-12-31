@@ -30,6 +30,11 @@
 #else
 #define DUCKDB_AUTOVEC_X86 0
 #endif
+#if defined(__AVX2__)
+#define DUCKDB_AUTOVEC_SIMD_BYTES 32 // the registers the kernels are compiled for
+#else
+#define DUCKDB_AUTOVEC_SIMD_BYTES 16 // NEON, or baseline x86
+#endif
 #if defined(_MSC_VER)
 #define DUCKDB_BITPACKING_RESTRICT
 #define DUCKDB_NOINLINE __declspec(noinline)
@@ -37,21 +42,24 @@
 #define DUCKDB_BITPACKING_RESTRICT __restrict // MSVC cannot parse dependent __restrict pointers
 #define DUCKDB_NOINLINE            __attribute__((noinline))
 #endif
+// Pin the unroll of hot dense loops: ops with no vector instruction compile to a placement-sensitive scalar loop.
+#if defined(__clang__)
+#define DUCKDB_UNROLL_LOOP _Pragma("clang loop unroll_count(4)")
+#elif defined(__GNUC__)
+#define DUCKDB_UNROLL_LOOP _Pragma("GCC unroll 8")
+#else
+#define DUCKDB_UNROLL_LOOP
+#endif
+// Executor flat loops: unroll only on aarch64. The x86 avx2 vectorizer already unrolls, and the
+// pragma multiplies the per-instantiation code size of the widest-instantiated templates.
+#if defined(__aarch64__)
+#define DUCKDB_UNROLL_FLAT_LOOP DUCKDB_UNROLL_LOOP
+#else
+#define DUCKDB_UNROLL_FLAT_LOOP
+#endif
 
 namespace duckdb {
 struct AutoVec {
-	//! Types that benefit from staging range comparisons as booleans on the supported targets.
-	template <class T>
-	static constexpr bool SupportsBatchRangeChecks() {
-		// NEON can compare unsigned 64-bit lanes directly and narrow the results efficiently.
-#if defined(__aarch64__)
-		constexpr idx_t max_width = 8;
-#else
-		constexpr idx_t max_width = 4;
-#endif
-		return DUCKDB_AUTOVEC && std::is_integral<T>::value && sizeof(T) >= 2 && sizeof(T) <= max_width;
-	}
-
 	static uint8_t PackBooleanByte(const bool *matches) {
 		// Pack values without depending on bool's object representation.
 		uint8_t bytes[8];
@@ -101,21 +109,6 @@ struct AutoVec {
 		return result;
 	}
 
-	//! Visit one mask per eight booleans in complete 32-row blocks. Return the number of rows consumed.
-	template <class T, class OP>
-	static idx_t ForEachPackedBooleanMask(T matches, idx_t count, OP &&op) {
-		idx_t i = 0;
-		if constexpr (DUCKDB_AUTOVEC && std::is_same<T, const bool *>::value) {
-			for (; i + 32 <= count; i += 32) {
-				const auto masks = PackBooleanMasks(matches + i);
-				for (idx_t j = 0; j < masks.size(); ++j) {
-					op(i + 8 * j, masks[j]);
-				}
-			}
-		}
-		return i;
-	}
-
 	//! Inclusive prefix sum. The unsigned carry wraps at the width of the stored values.
 	template <class T>
 	static T PrefixSum(T *values, idx_t count, T carry) {
@@ -156,6 +149,13 @@ struct AutoVec {
 	}
 #endif
 };
+
+//! Whether computing all `span` rows densely beats computing the `selected` rows one by one: a dense pass gains
+//! `simd_bytes / type_width` per row, and must gain 1.5x since a consumer may read the result through the selection
+inline bool DenseAutoVecPaysOff(idx_t selected, idx_t span, idx_t type_width,
+                                idx_t simd_bytes = DUCKDB_AUTOVEC_SIMD_BYTES) {
+	return type_width && 2 * selected * simd_bytes >= 3 * span * type_width; // 0-width (nested) payloads => no autovec
+}
 
 //! Gather packed bytes into words and extract the fields with scalar arithmetic.
 template <uint32_t WIDTH, class T>

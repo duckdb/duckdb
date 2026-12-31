@@ -37,6 +37,7 @@ static BoundCastInfo GetNumericCast() {
 	if constexpr (std::is_integral<SRC>::value && std::is_integral<DST>::value && !std::is_same<SRC, bool>::value &&
 	              !std::is_same<DST, bool>::value) {
 		result.SetStatisticsCallback(PropagateNumericCastStatistics<SRC, DST>);
+		result.SetCopiesNarrowPayload();
 	}
 #endif
 	return result;
