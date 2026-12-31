@@ -231,6 +231,10 @@ bool AreCommentsAcceptable(const ColumnCountResult &result, idx_t num_cols, idx_
 	return valid_comments / detected_comments >= min_majority;
 }
 
+bool CSVSniffer::CanHoldText(const LogicalType &type) {
+	return !type.IsNumeric() && !type.IsTemporal() && type.id() != LogicalTypeId::BOOLEAN;
+}
+
 bool CSVSniffer::GuessedCommentTakesText(const ColumnCountResult &result, const bool first_chunk) const {
 	if (!options.ColumnsTellComments() || options.dialect_options.state_machine_options.comment.IsSetByUser()) {
 		return false;
@@ -251,7 +255,7 @@ bool CSVSniffer::GuessedCommentTakesText(const ColumnCountResult &result, const 
 		if (!is_header && (row.comment_starts_value || row.is_mid_comment) &&
 		    row.number_of_columns <= set_columns.Size()) {
 			auto &type = (*set_columns.types)[row.number_of_columns - 1];
-			if (!type.IsNumeric() && !type.IsTemporal() && type.id() != LogicalTypeId::BOOLEAN) {
+			if (CanHoldText(type)) {
 				return true;
 			}
 		}
@@ -276,7 +280,7 @@ static string ReadLine(CSVBufferManager &buffer_manager, const LinePosition &beg
 	return line;
 }
 
-static idx_t CountColumns(const CSVStateMachine &state_machine, const string &line, CSVStates &states) {
+idx_t CSVSniffer::CountColumns(const CSVStateMachine &state_machine, const string &line, CSVStates &states) {
 	idx_t columns = 1;
 	states.Initialize();
 	for (const auto byte : line) {
@@ -389,6 +393,7 @@ bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, co
 		}
 		takes_delimited_line |= columns == set_columns.Size() + 1 && states.EmptyLastValue();
 	}
+	options.dialect_options.rows_end_with_delimiter = rows_end_with_delimiter;
 	return takes_delimited_line && rows_end_with_delimiter;
 }
 

@@ -33,6 +33,7 @@ struct DialectOptions {
 	//! How many leading rows to skip
 	CSVOption<idx_t> skip_rows = 0;
 	idx_t rows_until_header = 0;
+	bool rows_end_with_delimiter = false;
 };
 
 struct CSVReaderOptions {

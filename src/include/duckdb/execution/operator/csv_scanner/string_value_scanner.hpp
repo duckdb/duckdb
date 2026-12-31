@@ -444,6 +444,10 @@ public:
 	bool HandleTooManyColumnsError(const char *value_ptr, const idx_t size);
 	inline void AddValueToVector(const char *value_ptr, idx_t size, bool allocate = false,
 	                             bool escape_and_character = false);
+	//! Reads a guessed comment as text, set if the columns are given
+	unique_ptr<CSVStateMachine> uncommented_machine;
+	//! Errors if the guessed comment takes the line that ends here, or a part of its text
+	void CheckGuessedComment(const idx_t line_end);
 	static inline void SetComment(StringValueResult &result, idx_t buffer_pos);
 	static inline bool UnsetComment(StringValueResult &result, idx_t buffer_pos);
 

@@ -17,6 +17,7 @@
 #include "duckdb/execution/operator/csv_scanner/csv_casting.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_file_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/skip_scanner.hpp"
+#include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "utf8proc_wrapper.hpp"
@@ -187,6 +188,18 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 	timestamp_format = state_machine.options.dialect_options.date_format.at(LogicalTypeId::TIMESTAMP).GetValue();
 	decimal_separator = state_machine.options.decimal_separator[0];
 
+	auto uncommented = state_machine.state_machine_options;
+	if (csv_file_scan && !sniffing && scan_id != StringValueScanner::LINE_FINDER_ID && !ignore_errors &&
+	    state_machine.options.columns_set && uncommented.comment != '\0' && !uncommented.comment.IsSetByUser()) {
+		uncommented.comment.Set('\0', false);
+		if (uncommented.quote == '\0' && !uncommented.quote.IsSetByUser()) {
+			// The lines that start with the comment can be the only ones with quotes
+			uncommented.quote.Set('\"', false);
+			uncommented.escape.Set('\"', false);
+		}
+		uncommented_machine = make_uniq<CSVStateMachine>(
+		    csv_file_scan->options, uncommented, CSVStateMachineCache::Get(csv_file_scan->buffer_manager->context));
+	}
 	if (iterator.first_one) {
 		lines_read +=
 		    state_machine.dialect_options.skip_rows.GetValue() + state_machine.dialect_options.header.GetValue();
@@ -252,7 +265,50 @@ void StringValueResult::SetComment(StringValueResult &result, idx_t buffer_pos) 
 	}
 }
 
+void StringValueResult::CheckGuessedComment(const idx_t line_end) {
+	FullLinePosition line;
+	line.begin = current_line_position.end;
+	line.end = {iterator.pos.buffer_idx, line_end, buffer_size};
+	bool first_nl = false;
+	auto text = line.ReconstructCurrentLine(first_nl, buffer_handles, true);
+	text.erase(0, text.find_first_not_of("\r\n"));
+	CSVStates text_states;
+	text_states.Initialize();
+	idx_t column = 0;
+	idx_t value_start = 0;
+	idx_t text_pos = 0;
+	for (; text_pos < text.size() && !text_states.IsComment(); text_pos++) {
+		state_machine.Transition(text_states, text[text_pos]);
+		if (text_states.NewValue()) {
+			column++;
+			value_start = text_pos + 1;
+		}
+	}
+	if (!text_states.IsComment() || line.end.buffer_idx > line.begin.buffer_idx + 1) {
+		// A part of the line is not at hand
+		return;
+	}
+	const auto &types = csv_file_scan->GetTypes();
+	bool takes_data = column < types.size() && CSVSniffer::CanHoldText(types[column]) &&
+	                  (text_states.WasStandard() || text_states.WasState(CSVState::DELIMITER));
+	if (text.find_first_not_of(' ', value_start) + 1 == text_pos && (column == 0 || value_start + 1 < text_pos)) {
+		// The scan leaves out the whole line
+		const idx_t columns = CSVSniffer::CountColumns(*uncommented_machine, text, text_states);
+		const bool one_more = state_machine.options.dialect_options.rows_end_with_delimiter && text_states.NewValue();
+		const bool has_columns = columns == types.size() || (columns == types.size() + 1 && one_more);
+		takes_data = column > 0 || (has_columns && !text_states.IsQuotedCurrent());
+	}
+	if (takes_data) {
+		error_handler.Error(CSVError::GuessedCommentError(
+		    state_machine.options, LinesPerBoundary(iterator.GetBoundaryIdx(), lines_read), text,
+		    line.begin.GetGlobalPosition(requested_size, first_nl), path));
+	}
+}
+
 bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos) {
+	if (result.uncommented_machine) {
+		result.CheckGuessedComment(buffer_pos);
+	}
 	bool done = false;
 	if (result.last_position.buffer_pos < result.position_before_comment) {
 		bool all_empty = true;
