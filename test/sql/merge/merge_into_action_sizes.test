@@ -1,0 +1,78 @@
+# name: test/sql/merge/merge_into_action_sizes.test
+# description: MERGE INTO with actions that get no rows, a few rows, and more rows than the merge buffers for them
+# group: [merge]
+
+set query_timeout 120
+
+foreach threads 1 2 8
+
+statement ok
+SET threads={threads}
+
+foreach rows 0 1 2049 30000 300000
+
+statement ok
+CREATE OR REPLACE TABLE tbl AS SELECT i AS id, 0::BIGINT AS v FROM range({rows}) t(i) WHERE i % 2 = 0
+
+statement ok
+MERGE INTO tbl USING (SELECT i AS id, i + 1 AS v FROM range({rows}) t(i)) src USING (id)
+WHEN MATCHED THEN UPDATE SET v = src.v
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.v)
+
+query II
+SELECT count(*) = {rows}, count(*) FILTER (v IS DISTINCT FROM id + 1) FROM tbl
+----
+true	0
+
+statement ok
+MERGE INTO tbl USING (SELECT i AS id FROM range({rows}) t(i)) src USING (id)
+WHEN MATCHED THEN UPDATE SET v = -1
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, -2)
+
+statement ok
+MERGE INTO tbl USING (SELECT i AS id FROM range(1000000, 1000000 + {rows}) t(i)) src USING (id)
+WHEN MATCHED THEN UPDATE SET v = -1
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, -2)
+
+query III
+SELECT count(*) = 2 * {rows}, count(*) FILTER (id < 1000000 AND v <> -1), count(*) FILTER (id >= 1000000 AND v <> -2) FROM tbl
+----
+true	0	0
+
+statement ok
+MERGE INTO tbl USING (SELECT i AS id FROM range({rows}) t(i)) src USING (id)
+WHEN MATCHED AND src.id < 0 THEN UPDATE SET v = -3
+WHEN MATCHED AND src.id % 3 = 0 THEN DELETE
+WHEN MATCHED AND src.id % 3 = 1 THEN UPDATE SET v = 1
+WHEN MATCHED THEN DO NOTHING
+WHEN NOT MATCHED BY SOURCE THEN DELETE
+
+query II
+SELECT count(*) = {rows} // 3 * 2 + ({rows} % 3 > 1)::INT, count(*) FILTER (v <> CASE WHEN id % 3 = 1 THEN 1 ELSE -1 END) FROM tbl
+----
+true	0
+
+statement ok
+MERGE INTO tbl USING (SELECT i AS id FROM range(1000000, 1000000 + {rows}) t(i)) src USING (id)
+WHEN NOT MATCHED AND src.id % 2 = 0 THEN INSERT VALUES (src.id, 1)
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, 2)
+
+query II
+SELECT count(*) = {rows}, count(*) FILTER (v <> id % 2 + 1) FROM tbl WHERE id >= 1000000
+----
+true	0
+
+statement ok
+MERGE INTO tbl USING (SELECT i AS id FROM range(1000000, 1000000 + 2 * {rows}) t(i)) src USING (id)
+WHEN MATCHED THEN UPDATE SET v = src.id
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.id)
+RETURNING merge_action, id, v
+
+query II
+SELECT count(*) = 2 * {rows}, count(*) FILTER (v <> id) FROM tbl WHERE id >= 1000000
+----
+true	0
+
+endloop
+
+endloop

@@ -115,6 +115,7 @@ set_source_files_properties(${TEST_COMMON_VARIANTS} PROPERTIES UNITY_GROUP
 
 set(TEST_COMMON_EXECUTION
     test_managed_async_task_queue.cpp
+    test_event_tasks.cpp
     test_hashed_sort.cpp
     test_expression_executor.cpp
     test_scalar_executor.cpp

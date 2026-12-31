@@ -35,6 +35,7 @@ public:
 	virtual void FinalizeFinish() {
 	}
 
+	//! The caller must own the event
 	void FinishTask();
 	void Finish();
 
@@ -50,6 +51,8 @@ public:
 	void CompleteDependency();
 
 	void SetTasks(vector<shared_ptr<Task>> tasks);
+	//! Schedule more tasks for a running event, called by one of its unfinished tasks
+	void AddTasks(vector<shared_ptr<Task>> tasks);
 
 	void InsertEvent(shared_ptr<Event> replacement_event);
 

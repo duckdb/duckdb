@@ -62,6 +62,15 @@ public:
 		return max_threads;
 	}
 
+	idx_t InitialThreads(idx_t) override {
+		return 1;
+	}
+
+	SourceLaunchResultType GetAdditionalThreads(idx_t launched_threads, idx_t &additional_threads,
+	                                            const InterruptState &interrupt_state) override {
+		return exchange->GetAdditionalScanThreads(consumer_idx, launched_threads, additional_threads, interrupt_state);
+	}
+
 	//! Signal that the pipeline of this action no longer reads from the exchange - the merge into must not block on
 	//! it, and any rows that are pushed afterwards are discarded
 	void Unregister() {

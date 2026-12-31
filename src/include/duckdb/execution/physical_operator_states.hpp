@@ -154,6 +154,17 @@ public:
 		return 1;
 	}
 
+	//! The number of threads the pipeline starts with
+	virtual idx_t InitialThreads(idx_t max_threads) {
+		return max_threads;
+	}
+
+	//! Whether the pipeline launches more threads
+	virtual SourceLaunchResultType GetAdditionalThreads(idx_t launched_threads, idx_t &additional_threads,
+	                                                    const InterruptState &interrupt_state) {
+		return SourceLaunchResultType::FINISHED;
+	}
+
 	virtual bool SupportsReuse() const {
 		return false;
 	}

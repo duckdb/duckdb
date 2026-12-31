@@ -96,6 +96,53 @@ idx_t PipelineTask::PartialChunkCount() const {
 	return PARTIAL_CHUNK_COUNT;
 }
 
+//! Launches the tasks that a pipeline did not start with
+class PipelineLaunchTask : public ExecutorTask {
+public:
+	PipelineLaunchTask(Pipeline &pipeline_p, shared_ptr<Event> event_p, shared_ptr<GlobalSourceState> source_state_p,
+	                   idx_t launched_threads_p, idx_t max_threads_p)
+	    : ExecutorTask(pipeline_p.executor, std::move(event_p)), pipeline(pipeline_p),
+	      source_state(std::move(source_state_p)), launched_threads(launched_threads_p), max_threads(max_threads_p) {
+	}
+
+	string TaskType() const override {
+		return "PipelineLaunchTask";
+	}
+
+public:
+	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override {
+		while (launched_threads < max_threads) {
+			idx_t additional_threads = 0;
+			auto result = source_state->GetAdditionalThreads(launched_threads, additional_threads,
+			                                                 InterruptState(shared_from_this()));
+			if (result == SourceLaunchResultType::BLOCKED) {
+				return TaskExecutionResult::TASK_BLOCKED;
+			}
+			if (result == SourceLaunchResultType::FINISHED) {
+				break;
+			}
+			D_ASSERT(additional_threads > 0);
+			auto launch_count = MinValue(additional_threads, max_threads - launched_threads);
+			vector<shared_ptr<Task>> tasks;
+			for (idx_t i = 0; i < launch_count; i++) {
+				tasks.push_back(make_uniq<PipelineTask>(pipeline, event));
+			}
+			event->AddTasks(std::move(tasks));
+			launched_threads += launch_count;
+		}
+		// release the source state before the pipeline can finish
+		source_state.reset();
+		event->FinishTask();
+		return TaskExecutionResult::TASK_FINISHED;
+	}
+
+private:
+	Pipeline &pipeline;
+	shared_ptr<GlobalSourceState> source_state;
+	idx_t launched_threads;
+	const idx_t max_threads;
+};
+
 Pipeline::Pipeline(Executor &executor_p)
     : executor(executor_p), ready(false), initialized(false), source(nullptr), sink(nullptr) {
 }
@@ -387,10 +434,17 @@ bool Pipeline::LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads) {
 		return false;
 	}
 
-	// launch a task for every thread
+	// launch a task for every initial thread
+	auto source_state = GetSourceState();
+	auto initial_threads = source_state->InitialThreads(max_threads);
+	D_ASSERT(initial_threads > 0 && initial_threads <= max_threads);
 	vector<shared_ptr<Task>> tasks;
-	for (idx_t i = 0; i < max_threads; i++) {
+	for (idx_t i = 0; i < initial_threads; i++) {
 		tasks.push_back(make_uniq<PipelineTask>(*this, event));
+	}
+	if (initial_threads < max_threads) {
+		tasks.push_back(
+		    make_uniq<PipelineLaunchTask>(*this, event, std::move(source_state), initial_threads, max_threads));
 	}
 	event->SetTasks(std::move(tasks));
 	return true;

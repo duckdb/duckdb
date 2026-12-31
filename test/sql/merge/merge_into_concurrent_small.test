@@ -1,0 +1,32 @@
+# name: test/sql/merge/merge_into_concurrent_small.test
+# description: Small merges from more connections than there are threads
+# group: [merge]
+
+set query_timeout 120
+
+statement ok
+SET GLOBAL threads=2
+
+statement ok
+CREATE TABLE tbl (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO tbl SELECT i, 0 FROM range(16) t(i)
+
+concurrentloop i 0 16
+
+loop j 0 50
+
+statement ok
+MERGE INTO tbl USING (VALUES ({i}, {j}), ({i} * 1000 + {j} + 100, {j})) src(id, v) USING (id)
+WHEN MATCHED THEN UPDATE SET v = tbl.v + 1
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.v)
+
+endloop
+
+endloop
+
+query II
+SELECT count(*), sum(v) FILTER (id < 16) FROM tbl
+----
+816	800
