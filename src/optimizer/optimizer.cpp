@@ -308,20 +308,23 @@ void Optimizer::RunBuiltInOptimizers() {
 	});
 
 	// Optional aggregate recipes own their optimizer strategy; DISTINCT remains controlled by its dedicated setting.
-	MultiStageAggregateRewriter aggregate_rewriter(*this, AggregateRewritePolicy::UNCONDITIONAL,
-	                                               !OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE));
-	aggregate_rewriter.VisitOperator(plan);
+	const auto run_aggregate_rewriter = [&]() {
+		MultiStageAggregateRewriter aggregate_rewriter(*this, AggregateRewritePolicy::UNCONDITIONAL,
+		                                               !OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE));
+		aggregate_rewriter.VisitOperator(plan);
 
-	if (aggregate_rewriter.HasNewFilters()) {
-		// Branching exposes filters shared by all aggregates in each branch.
-		RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
-		             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
-		RunOptimizer(OptimizerType::CTE_FILTER_PUSHER, [&]() {
-			CTEJoinFilterPusher cte_join_filter_pusher(*this);
-			cte_join_filter_pusher.Optimize(*plan);
-		});
-		CTEFilterDependency::Clear(*plan);
-	}
+		if (aggregate_rewriter.HasNewFilters()) {
+			// Branching exposes filters shared by all aggregates in each branch.
+			RunOptimizer(OptimizerType::FILTER_PUSHDOWN,
+			             [&]() { plan = FilterPushdown::RewriteAndRestrictCTEs(*this, std::move(plan)); });
+			RunOptimizer(OptimizerType::CTE_FILTER_PUSHER, [&]() {
+				CTEJoinFilterPusher cte_join_filter_pusher(*this);
+				cte_join_filter_pusher.Optimize(*plan);
+			});
+			CTEFilterDependency::Clear(*plan);
+		}
+	};
+	run_aggregate_rewriter();
 
 	RunOptimizer(OptimizerType::DISJUNCTIVE_JOIN_REWRITER, [&]() {
 		DisjunctiveJoinRewriter disjunctive_join_rewriter(binder);
@@ -360,6 +363,9 @@ void Optimizer::RunBuiltInOptimizers() {
 		WindowSelfJoinOptimizer window_self_join_optimizer(*this);
 		plan = window_self_join_optimizer.Optimize(std::move(plan));
 	});
+
+	// Window self-joins create plain DISTINCT aggregates, so normalize their keys and values as well.
+	run_aggregate_rewriter();
 
 	// IN-clause rewriting and delim elimination can expose more filtered markers.
 	RunOptimizer(OptimizerType::MARK_JOIN_SIMPLIFIER, [&]() {

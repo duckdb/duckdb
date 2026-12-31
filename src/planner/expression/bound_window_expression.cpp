@@ -76,8 +76,18 @@ bool BoundWindowExpression::Equals(const BaseExpression &other_p) const {
 		}
 	}
 	// check if the child expressions are equivalent
-	if (!Expression::ListEquals(children, other.children)) {
+	if (children.size() != other.children.size()) {
 		return false;
+	}
+	for (idx_t i = 0; i < children.size(); i++) {
+		if (!Expression::Equals(*children[i], *other.children[i])) {
+			return false;
+		}
+		// expression equality ignores the return type, but a collation lives in the return type and decides
+		// which argument values compare equal - two windows that disagree on it are not the same window
+		if (!children[i]->GetReturnType().EqualsIncludingCollation(other.children[i]->GetReturnType())) {
+			return false;
+		}
 	}
 	if (!Expression::ListEquals(partitions, other.partitions)) {
 		return false;

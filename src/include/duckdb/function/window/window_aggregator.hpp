@@ -15,6 +15,8 @@
 
 namespace duckdb {
 
+class BoundWindowExpression;
+class ClientContext;
 class WindowCollection;
 class WindowCursor;
 struct WindowSharedExpressions;
@@ -90,6 +92,10 @@ public:
 	WindowAggregator(const BoundWindowExpression &wexpr, WindowSharedExpressions &shared);
 	virtual ~WindowAggregator();
 
+	//! Wrap a DISTINCT argument in its comparison key functions (unless the function already binds keys)
+	static unique_ptr<Expression> CreateDistinctKey(ClientContext &context, const BoundWindowExpression &wexpr,
+	                                                unique_ptr<Expression> source);
+
 	//	Threading states
 	virtual unique_ptr<GlobalSinkState> GetGlobalState(ClientContext &client, idx_t group_count,
 	                                                   const ValidityMask &partition_mask) const;
@@ -112,6 +118,10 @@ public:
 	const AggregateObject aggr;
 	//! The argument types for the function
 	vector<LogicalType> arg_types;
+	//! The argument types used for DISTINCT comparison keys
+	vector<LogicalType> key_types;
+	//! The expressions producing DISTINCT comparison keys from argument values
+	vector<unique_ptr<Expression>> key_exprs;
 	//! The result type of the window function
 	const LogicalType result_type;
 	//! The size of a single aggregate state

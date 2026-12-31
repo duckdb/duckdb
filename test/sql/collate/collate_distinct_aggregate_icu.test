@@ -30,6 +30,25 @@ FROM (VALUES ('GÖTHE'), ('Z'), ('GÖTHE')) t(s);
 ----
 [GÖTHE, Z]	GÖTHE,Z
 
+# Window DISTINCT aggregates also keep original ICU spellings instead of BLOB comparison keys.
+query I
+SELECT list_sort(list(DISTINCT s COLLATE de) OVER ()) FROM (VALUES ('GÖTHE'), ('Z'), ('GÖTHE')) t(s) LIMIT 1
+----
+[GÖTHE, Z]
+
+query T
+SELECT max(DISTINCT s COLLATE de) OVER (ORDER BY i)
+FROM (VALUES (1, 'GÖTHE')) t(i, s)
+----
+GÖTHE
+
+query I
+SELECT len(list(DISTINCT s COLLATE de) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))
+FROM (VALUES (1, 'ä'), (2, 'ä'), (3, 'Z')) t(i, s)
+LIMIT 1
+----
+2
+
 # Rebinding and restoring the source type is also required for collated fields in nested values.
 query III
 SELECT count(DISTINCT row(s COLLATE de)), len(list(DISTINCT row(s COLLATE de))),
