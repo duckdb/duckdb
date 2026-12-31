@@ -347,9 +347,11 @@ private:
 	//! Appends the keys of committed rows a statement deletes to the transaction-local delete indexes
 	void AppendToDeleteIndexes(TableDeleteState &state, ClientContext &context, LocalStorage &local_storage,
 	                           Vector &row_ids, idx_t offset, idx_t count, optional_ptr<DataChunk> delete_chunk);
-	//! Verify constraints with a chunk from the Delete containing all columns of the table
+	//! Prepare the verification chunk and column IDs for delete constraint checking, initializing on first use
+	void PrepareDeleteVerifyChunk(TableDeleteState &state, ClientContext &context);
+	//! Verify constraints with state.verify_chunk containing the columns in state.col_ids
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
-	                             ClientContext &context, DataChunk &chunk);
+	                             ClientContext &context);
 
 	//! Rebuild all indexes after vacuuming changed rowid's (used with vacuum_rebuild_indexes setting).
 	void RebuildIndexes();
@@ -358,13 +360,14 @@ private:
 
 	void VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
 	                                const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
-	                                DataChunk &chunk, VerifyExistenceType type);
+	                                DataChunk &chunk, VerifyExistenceType type,
+	                                optional_ptr<const vector<StorageIndex>> col_ids);
 	void VerifyAppendForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
 	                                      const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
 	                                      DataChunk &chunk);
 	void VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
 	                                      const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
-	                                      DataChunk &chunk);
+	                                      DataChunk &chunk, const vector<StorageIndex> &col_ids);
 
 private:
 	//! The table info
