@@ -86,6 +86,15 @@ bool Interval::FromCString(const char *str, idx_t len, interval_t &result, strin
 		return false;
 	}
 
+	// a trailing "ago" negates the interval, so flip each number's sign as it is read
+	idx_t ago_end = len;
+	while (ago_end > 0 && (str[ago_end - 1] == ' ' || str[ago_end - 1] == '\t' || str[ago_end - 1] == '\n')) {
+		ago_end--;
+	}
+	const bool ago = ago_end >= 3 && (str[ago_end - 3] == 'a' || str[ago_end - 3] == 'A') &&
+	                 (str[ago_end - 2] == 'g' || str[ago_end - 2] == 'G') &&
+	                 (str[ago_end - 1] == 'o' || str[ago_end - 1] == 'O');
+
 	switch (str[pos]) {
 	case '@':
 		pos++;
@@ -113,9 +122,9 @@ standard_interval:
 			negative = true;
 			pos++;
 			goto interval_parse_number;
-		} else if (c == 'a' || c == 'A') {
-			// parse the word "ago" as the final specifier
-			goto interval_parse_ago;
+		} else if (ago && pos == ago_end - 3) {
+			// "ago" is only allowed as the last word
+			goto end_of_string;
 		} else {
 			// unrecognized character, expected a number or end of string
 			return false;
@@ -158,7 +167,9 @@ interval_parse_number:
 				fraction = Cast::Operation<string_t, double>(frac_string);
 			}
 		}
-		if (negative) {
+		// "ago" negates the number, so "-5 days ago" is 5 days
+		const bool flip_sign = negative != ago;
+		if (flip_sign) {
 			number = -number;
 			fraction = -fraction;
 		}
@@ -168,7 +179,8 @@ interval_parse_time : {
 	// parse the remainder of the time as a Time type
 	dtime_t time;
 	idx_t pos;
-	if (!Time::TryConvertInterval(str + start_pos, len - start_pos, pos, time, false, nullptr, negative)) {
+	const bool flip_sign = negative != ago;
+	if (!Time::TryConvertInterval(str + start_pos, len - start_pos, pos, time, false, nullptr, flip_sign)) {
 		return false;
 	}
 	if (!IntervalTryAddition<int64_t>(result.micros, time.value, 1, error_message)) {
@@ -328,41 +340,6 @@ interval_parse_identifier:
 	}
 	found_any = true;
 	goto standard_interval;
-interval_parse_ago:
-	D_ASSERT(str[pos] == 'a' || str[pos] == 'A');
-	// parse the "ago" string at the end of the interval
-	if (len - pos < 3) {
-		return false;
-	}
-	pos++;
-	if (!(str[pos] == 'g' || str[pos] == 'G')) {
-		return false;
-	}
-	pos++;
-	if (!(str[pos] == 'o' || str[pos] == 'O')) {
-		return false;
-	}
-	pos++;
-	// parse any trailing whitespace
-	for (; pos < len; pos++) {
-		char c = str[pos];
-		if (c == ' ' || c == '\t' || c == '\n') {
-			continue;
-		} else {
-			return false;
-		}
-	}
-	// invert all the values
-	if (result.months == NumericLimits<int32_t>::Minimum() || result.days == NumericLimits<int32_t>::Minimum() ||
-	    result.micros == NumericLimits<int64_t>::Minimum()) {
-		AssignOutOfRangeErrorOrThrow("AGO interval value is out of range", error_message);
-		return false;
-	}
-
-	result.months = -result.months;
-	result.days = -result.days;
-	result.micros = -result.micros;
-	goto end_of_string;
 end_of_string:
 	if (!found_any) {
 		// end of string and no identifiers were found: cannot convert empty interval
