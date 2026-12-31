@@ -147,6 +147,7 @@ void ColumnData::InitializeScan(ColumnScanState &state) {
 	state.offset_in_column = state.current ? state.current->GetRowStart() : 0;
 	state.internal_index = state.offset_in_column;
 	state.initialized = false;
+	state.segment_checked = false;
 	state.scan_state.reset();
 	state.last_offset = 0;
 }
@@ -160,6 +161,7 @@ void ColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx)
 	state.offset_in_column = row_idx;
 	state.internal_index = state.current->GetRowStart();
 	state.initialized = false;
+	state.segment_checked = false;
 	state.scan_state.reset();
 	state.last_offset = 0;
 }
@@ -506,29 +508,65 @@ void ColumnData::FinalizeAppendLocked(ColumnDataFinalizeAppendState &finalize_st
 	FinalizeAppend(finalize_state, state);
 }
 
+static bool IsFilterRejected(FilterPropagateResult result) {
+	return result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+	       result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+}
+
+static FilterPropagateResult CheckFilterStatistics(optional_ptr<ClientContext> context, ExpressionFilter &expr_filter,
+                                                   BaseStatistics &stats) {
+	return context ? expr_filter.CheckStatistics(*context, stats) : expr_filter.CheckStatistics(stats);
+}
+
 FilterPropagateResult ColumnData::CheckZonemap(ColumnScanState &state, const ScanFilter &filter,
                                                optional_idx &checked_end) {
-	if (filter.IsAlwaysTrue()) {
-		// the filter does not need to be checked in this row group
+	if (filter.IsAlwaysTrue() || !state.current) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	if (state.segment_checked) {
+	auto segment = state.current;
+	// ScanVector can leave state.current at the end of a segment on a vector boundary.
+	while (segment && state.offset_in_column >= segment->GetRowEnd()) {
+		segment = data.GetNextSegment(*segment);
+	}
+	if (!segment || (segment == state.current && state.segment_checked)) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	if (!state.current) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
-	// for dynamic filters we never consider the segment being "checked" as it can always change
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::CheckZonemap");
-	bool is_dynamic = ExpressionFilter::ContainsInternalFunction(*expr_filter.expr, DynamicFilterScalarFun::NAME);
-	state.segment_checked = !is_dynamic;
-	auto &checked_segment =
-	    IsDirectNullCheckFilter(filter.filter) && !state.child_states.empty() && state.child_states[0].current
-	        ? *state.child_states[0].current
-	        : *state.current;
+	if (segment == state.current) {
+		// for dynamic filters we never consider the segment being "checked" as it can always change
+		bool is_dynamic = ExpressionFilter::ContainsInternalFunction(*expr_filter.expr, DynamicFilterScalarFun::NAME);
+		state.segment_checked = !is_dynamic;
+	}
+	auto context = state.context.get().TryGetClientContext();
+	auto prune_result = CheckSegmentStatistics(context, *segment, expr_filter);
 	// segment rows are relative to the row group
-	checked_end = checked_segment.GetRowStart() + checked_segment.GetNode().count;
-	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), checked_segment, expr_filter);
+	idx_t segment_end = segment->GetRowEnd();
+	if (!IsFilterRejected(prune_result)) {
+		checked_end = segment_end;
+		return prune_result;
+	}
+	// Probe consecutive rejected segments; CheckSegmentStatistics already verified column-wide updates are rejected.
+	const idx_t max_row = state.parent ? state.parent->max_row_group_row : count.load();
+	if (segment_end < max_row) {
+		lock_guard<mutex> l(stats_lock);
+		while (segment_end < max_row) {
+			segment = data.GetNextSegment(*segment);
+			if (!segment) {
+				break;
+			}
+			auto &segment_stats = segment->GetNode().GetStatsMutable();
+			auto next_result = CheckFilterStatistics(context, expr_filter, segment_stats);
+			if (!IsFilterRejected(next_result)) {
+				break;
+			}
+			if (next_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+				prune_result = FilterPropagateResult::FILTER_FALSE_OR_NULL;
+			}
+			segment_end = segment->GetRowEnd();
+		}
+	}
+	checked_end = segment_end;
+	return prune_result;
 }
 
 FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
@@ -551,8 +589,7 @@ FilterPropagateResult ColumnData::CheckSegmentStatistics(optional_ptr<ClientCont
 	{
 		lock_guard<mutex> l(stats_lock);
 		auto &segment_stats = segment.GetNode().GetStatsMutable();
-		prune_result =
-		    context ? expr_filter.CheckStatistics(*context, segment_stats) : expr_filter.CheckStatistics(segment_stats);
+		prune_result = CheckFilterStatistics(context, expr_filter, segment_stats);
 	}
 	if (prune_result == FilterPropagateResult::NO_PRUNING_POSSIBLE) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
@@ -563,10 +600,12 @@ FilterPropagateResult ColumnData::CheckSegmentStatistics(optional_ptr<ClientCont
 		return prune_result;
 	}
 	// combine the update and original prune result
-	FilterPropagateResult update_result =
-	    context ? expr_filter.CheckStatistics(*context, *update_stats) : expr_filter.CheckStatistics(*update_stats);
+	FilterPropagateResult update_result = CheckFilterStatistics(context, expr_filter, *update_stats);
 	if (prune_result == update_result) {
 		return prune_result;
+	}
+	if (IsFilterRejected(prune_result) && IsFilterRejected(update_result)) {
+		return FilterPropagateResult::FILTER_FALSE_OR_NULL;
 	}
 	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 }

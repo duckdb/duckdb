@@ -24,6 +24,17 @@ void StandardColumnData::SetDataType(ColumnDataType data_type) {
 	validity->SetDataType(data_type);
 }
 
+FilterPropagateResult StandardColumnData::CheckZonemap(ColumnScanState &state, const ScanFilter &filter,
+                                                       optional_idx &checked_end) {
+	if (filter.IsAlwaysTrue()) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	if (IsDirectNullCheckFilter(filter.filter)) {
+		return CheckValidityZonemap(state, filter, checked_end, *validity);
+	}
+	return ColumnData::CheckZonemap(state, filter, checked_end);
+}
+
 ScanVectorType StandardColumnData::GetVectorScanType(ColumnScanState &state, idx_t scan_count, Vector &result) {
 	// if either the current column data, or the validity column data requires flat vectors, we scan flat vectors
 	auto scan_type = ColumnData::GetVectorScanType(state, scan_count, result);
