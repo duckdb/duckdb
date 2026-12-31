@@ -512,7 +512,13 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 
 	// commit the UndoBuffer of the transaction
 	if (!error.HasError()) {
-		if (HasOtherTransactions(transaction)) {
+		// Small lone WAL deletes keep deleted_rows_in_use so readers arriving during the unlocked sync still
+		// use index scans; large lone deletes use MAIN_INDEX_ONLY and let arriving readers fall back to a scan.
+		constexpr idx_t LONE_COMMIT_DELETE_DELTA_THRESHOLD = 256;
+		bool keep_deleted_rows_in_use =
+		    HasOtherTransactions(transaction) || (wal_written && undo_properties.deleted_rows > 0 &&
+		                                          undo_properties.deleted_rows <= LONE_COMMIT_DELETE_DELTA_THRESHOLD);
+		if (keep_deleted_rows_in_use) {
 			info.active_transactions = ActiveTransactionState::OTHER_TRANSACTIONS;
 		} else {
 			info.active_transactions = ActiveTransactionState::NO_OTHER_TRANSACTIONS;
@@ -545,7 +551,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		last_commit = info.commit_id;
 		if (wal_written && info.wal_sync_offset > 0) {
 			// published but not yet durable: the transaction stays active until the sync below. An offset
-			// of 0 means nothing reached the WAL, or the commit synced under the lock already
+			// of 0 means nothing reached the WAL
 			commit_wal = db.GetStorageManager().GetWAL();
 			if (commit_wal) {
 				// the catalog version is recorded before this commit's own bump below

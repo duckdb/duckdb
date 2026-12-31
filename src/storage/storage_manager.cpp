@@ -1195,7 +1195,7 @@ public:
 	//! Revert the commit
 	void RevertCommit() override;
 	// Make the commit persistent
-	idx_t FlushCommit(transaction_t commit_id, bool sync_now) override;
+	idx_t FlushCommit(transaction_t commit_id) override;
 
 	void AddRowGroupData(DataTable &table, idx_t start_index, idx_t count,
 	                     unique_ptr<PersistentCollectionData> row_group_data) override;
@@ -1257,7 +1257,7 @@ void SingleFileStorageCommitState::RevertCommit() {
 	state = WALCommitState::TRUNCATED;
 }
 
-idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sync_now) {
+idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id) {
 	if (state != WALCommitState::IN_PROGRESS) {
 		return 0;
 	}
@@ -1273,12 +1273,8 @@ idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sy
 			throw FatalException("Simulated crash before WAL_FLUSH write");
 		}
 
-		if (sync_now) {
-			wal.Flush();
-		} else {
-			// only the marker is written here: the sync happens once the locks are released
-			wal_sync_offset = wal.FlushMarker();
-		}
+		// only the marker is written here: the sync happens once the locks are released
+		wal_sync_offset = wal.FlushMarker();
 	}
 	state = WALCommitState::FLUSHED;
 	// checkpoints whose bound is past the commit include the blocks of its optimistically written row groups

@@ -344,8 +344,10 @@ void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexR
 	auto entry_lock = lock.GetExclusiveLock();
 	const auto removes_rows =
 	    removal_type == IndexRemovalType::MAIN_INDEX || removal_type == IndexRemovalType::MAIN_INDEX_ONLY;
-	if (removes_rows && commit_id > last_removal_commit) {
-		last_removal_commit = commit_id;
+	const auto tracked_in_delta = removal_type == IndexRemovalType::MAIN_INDEX && owned_index->IsBound() &&
+	                              owned_index->Cast<BoundIndex>().SupportsDeltaIndexes();
+	if (removes_rows && !tracked_in_delta && commit_id > last_untracked_removal_commit) {
+		last_untracked_removal_commit = commit_id;
 	}
 	if (!owned_index->IsBound()) {
 		if (building) {
