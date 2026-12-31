@@ -310,6 +310,11 @@ static void VerifyTableNotModified(DuckTableEntry &table, transaction_t transact
 	}
 }
 
+//! Whether this step replaces an existing entry with the marker that a rename leaves under the old name
+static bool IsRename(const CatalogEntry &old_entry, const CatalogEntry &new_entry) {
+	return new_entry.type == CatalogType::RENAMED_ENTRY && !old_entry.deleted;
+}
+
 void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commit_info) {
 	switch (type) {
 	case UndoFlags::CATALOG_ENTRY: {
@@ -336,7 +341,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 			}
 		} else if (new_entry.type == CatalogType::DELETED_ENTRY && old_entry.set) {
 			old_entry.set->CommitDrop(commit_id, transaction.view.visibility_bound, old_entry);
-		} else if (old_entry.set && new_entry.InvalidatesDependents(old_entry)) {
+		} else if (old_entry.set && (IsRename(old_entry, new_entry) || new_entry.InvalidatesDependents(old_entry))) {
 			// an alter that breaks what dependents rely on must not race a dependency created meanwhile, like a drop
 			old_entry.set->VerifyCommitDrop(commit_id, transaction.view.visibility_bound, old_entry);
 		}

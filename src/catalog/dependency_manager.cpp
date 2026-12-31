@@ -643,7 +643,7 @@ void DependencyManager::VerifyCommitDrop(CatalogTransaction transaction, Visibil
 			// Which differentiates between objects that we were already aware of (and will subsequently be dropped) and
 			// objects that were introduced inbetween, which should cause this error:
 			throw DependencyException(
-			    "Could not commit DROP of %s because a dependency was created after the transaction started",
+			    "Could not commit DROP or ALTER of %s because a dependency was created after the transaction started",
 			    object.name);
 		}
 	});
@@ -658,7 +658,7 @@ void DependencyManager::VerifyCommitDrop(CatalogTransaction transaction, Visibil
 			// transaction. Only objects that were introduced by other transactions, that this transaction could not
 			// see, should cause this error:
 			throw DependencyException(
-			    "Could not commit DROP of %s because a dependency was created after the transaction started",
+			    "Could not commit DROP or ALTER of %s because a dependency was created after the transaction started",
 			    object.name);
 		}
 	});

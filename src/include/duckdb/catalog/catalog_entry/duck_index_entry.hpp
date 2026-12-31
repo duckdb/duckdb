@@ -48,6 +48,11 @@ public:
 
 	//! Saves index removal into drop_state to be removed after FlushCommit().
 	void CommitDrop(CommitDropState &drop_state);
+
+private:
+	//! The name of the indexed table. The name in the shared table storage can be that of an uncommitted rename.
+	//! A table with an index cannot be renamed, so the name stays valid for the lifetime of the entry.
+	Identifier table_name;
 };
 
 } // namespace duckdb

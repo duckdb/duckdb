@@ -37,7 +37,7 @@ COMMIT;
 statement error con1
 COMMIT;
 ----
-Could not commit DROP of "tbl1"
+Could not commit DROP or ALTER of "tbl1"
 
 statement ok
 drop table tbl1
