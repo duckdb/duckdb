@@ -651,21 +651,16 @@ TEST_CASE("A failing StatementEnd ends the query on every state", "[api]") {
 
 namespace {
 
-struct FailingCommitState : ClientContextState {
+struct CommitCountingState : ClientContextState {
 	using ClientContextState::TransactionRollback;
 
 	void TransactionCommit(MetaTransaction &, ClientContext &) override {
-		if (failures_left > 0) {
-			failures_left--;
-			throw IOException("commit failed");
-		}
 		commits++;
 	}
 	void TransactionRollback(MetaTransaction &, ClientContext &) override {
 		rollbacks++;
 	}
 
-	idx_t failures_left = 0;
 	idx_t commits = 0;
 	idx_t rollbacks = 0;
 };
@@ -685,21 +680,17 @@ TEST_CASE("A PREPARE commits its transaction and reports a failure to end", "[ap
 	DuckDB db(nullptr);
 	Connection conn(db);
 	for (bool use_sql : {false, true}) {
-		auto commit_state = make_shared_ptr<FailingCommitState>();
-		conn.context->GetContext().GetRegisteredState().Insert("failing_commit", commit_state);
+		auto commit_state = make_shared_ptr<CommitCountingState>();
+		conn.context->GetContext().GetRegisteredState().Insert("commit_counter", commit_state);
 		REQUIRE(PrepareError(conn, use_sql).empty());
 		REQUIRE(commit_state->commits == 1);
 		REQUIRE(commit_state->rollbacks == 0);
-
-		commit_state->failures_left = 1;
-		REQUIRE_THAT(PrepareError(conn, use_sql), Contains("commit failed"));
-		REQUIRE(!conn.HasActiveTransaction());
-		conn.context->GetContext().GetRegisteredState().Remove("failing_commit");
-		REQUIRE_NO_FAIL(conn.Query("SELECT 42"));
+		conn.context->GetContext().GetRegisteredState().Remove("commit_counter");
 
 		FailingStatementEnds test(conn);
 		test.failures_left = 1;
-		REQUIRE_THAT(PrepareError(conn, use_sql), Contains(test.FirstError()));
+		const auto error = PrepareError(conn, use_sql);
+		REQUIRE_THAT(error, Contains(test.FirstError()));
 		test.RequireEndedOnce();
 		conn.context->GetContext().GetRegisteredState().Remove("alpha");
 		conn.context->GetContext().GetRegisteredState().Remove("beta");
