@@ -11,6 +11,7 @@
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/common/enums/checkpoint_type.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/queue.hpp"
 
 #include <condition_variable>
@@ -132,6 +133,8 @@ private:
 
 	//! Whether a commit that needed a WAL sync is still in its commit path, possibly inside SyncUpTo
 	bool HasUnsyncedCommits();
+	void AddUnsyncedCommit(DuckTransaction &transaction) noexcept;
+	void RemoveUnsyncedCommit(DuckTransaction &transaction) noexcept;
 	struct DurableSnapshot {
 		//! Every commit before this bound is durable
 		VisibilityBound visibility_bound = VisibilityBound::IncludingUncommitted();
@@ -166,7 +169,7 @@ private:
 	StorageLock checkpoint_lock;
 	//! The vacuum lock - necessary to start vacuum operations
 	StorageLock vacuum_lock;
-	//! Set of currently running transactions
+	//! Set of currently running transactions, ordered by start_time (and monotonically by visibility_bound)
 	vector<unique_ptr<DuckTransaction>> active_transactions;
 	//! Set of recently committed transactions
 	vector<unique_ptr<DuckTransaction>> recently_committed_transactions;
@@ -179,6 +182,9 @@ private:
 	//! active_transactions until its commit is durable, so new snapshots are bounded below commits
 	//! that are not yet durable
 	VisibilityBound durable_bound;
+	//! Intrusive list of active transactions awaiting their WAL sync, ordered by commit_id (and wal_sync_offset)
+	optional_ptr<DuckTransaction> unsynced_head;
+	optional_ptr<DuckTransaction> unsynced_tail;
 	//! Signalled (under transaction_lock) when no active transaction awaits its WAL sync
 	std::condition_variable durability_cv;
 

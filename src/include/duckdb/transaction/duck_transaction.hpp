@@ -49,11 +49,13 @@ public:
 	SnapshotView view;
 	//! The commit id of this transaction, if it has successfully been committed
 	transaction_t commit_id;
-	//! WAL offset covering the commit's flush marker, set when the commit is published; the commit
-	//! is durable once the WAL is synced up to it (0 while uncommitted or when nothing was written)
+	//! WAL offset covering the commit's flush marker while the commit awaits its WAL sync (0 otherwise)
 	idx_t wal_sync_offset = 0;
 	//! The committed catalog version just before this commit published
 	idx_t catalog_version_before_commit = 0;
+	//! Intrusive list links for DuckTransactionManager's unsynced commits list (guarded by transaction_lock)
+	optional_ptr<DuckTransaction> prev_unsynced;
+	optional_ptr<DuckTransaction> next_unsynced;
 
 	atomic<idx_t> catalog_version;
 
