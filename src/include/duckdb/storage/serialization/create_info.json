@@ -317,6 +317,13 @@
         "name": "logical_type",
         "property": "type",
         "type": "LogicalType"
+      },
+      {
+        "id": 202,
+        "name": "field_comments_map",
+        "type": "identifier_map_t<Value>",
+        "default": "identifier_map_t<Value>()",
+        "version": "v2.1.0"
       }
     ],
     "methods": {

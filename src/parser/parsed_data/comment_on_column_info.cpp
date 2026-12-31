@@ -45,14 +45,18 @@ string SetColumnCommentInfo::ToString() const {
 
 optional_ptr<CatalogEntry> SetColumnCommentInfo::TryResolveCatalogEntry(CatalogEntryRetriever &retriever) {
 	EntryLookupInfo lookup_info(CatalogType::TABLE_ENTRY, GetQualifiedName());
-	auto entry = retriever.GetEntry(lookup_info, if_not_found);
-
-	if (entry) {
-		catalog_entry_type = entry->type;
-		return entry;
+	auto entry = retriever.GetEntry(lookup_info, OnEntryNotFound::RETURN_NULL);
+	if (!entry) {
+		// Column comments can also target fields of a user-defined STRUCT type
+		EntryLookupInfo type_lookup_info(CatalogType::TYPE_ENTRY, GetQualifiedName());
+		entry = retriever.GetEntry(type_lookup_info, OnEntryNotFound::RETURN_NULL);
+	}
+	if (!entry) {
+		return retriever.GetEntry(lookup_info, if_not_found);
 	}
 
-	return nullptr;
+	catalog_entry_type = entry->type;
+	return entry;
 }
 
 // Note: this is a bit of a weird one: the exact type is not yet known: it can be either a view or a column this needs

@@ -78,6 +78,9 @@ static unique_ptr<FunctionData> DuckDBTypesBind(ClientContext &context, TableFun
 	names.emplace_back("varargs");
 	return_types.emplace_back(LogicalType::VARCHAR);
 
+	names.emplace_back("field_comments");
+	return_types.emplace_back(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
+
 	return nullptr;
 }
 
@@ -135,6 +138,8 @@ void DuckDBTypesFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 	auto &parameter_types = output.data[15];
 	// varargs, VARCHAR
 	auto &varargs = output.data[16];
+	// field_comments, MAP(VARCHAR, VARCHAR)
+	auto &field_comments = output.data[17];
 
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
 		auto &type_entry = data.entries[data.offset].get();
@@ -257,6 +262,23 @@ void DuckDBTypesFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 		}
 		// the legacy "varargs" column cannot tell "*args" and "**kwargs" apart
 		varargs.Append(variadic ? Value(variadic->GetType().ToString()) : Value());
+
+		InsertionOrderPreservingMap<string> field_comment_map;
+		// The built-in parameterless STRUCT and ROW types carry no child parameters, so only
+		// resolved user STRUCT types can be iterated here.
+		if (type.id() == LogicalTypeId::STRUCT && type.HasParameters()) {
+			for (const auto &child : StructType::GetChildTypes(type)) {
+				auto comment_val = type_entry.GetFieldComment(child.first);
+				if (!comment_val.IsNull()) {
+					field_comment_map[child.first.GetIdentifierName()] = comment_val.ToString();
+				}
+			}
+		}
+		if (field_comment_map.empty()) {
+			field_comments.Append(Value());
+		} else {
+			field_comments.Append(Value::MAP(field_comment_map));
+		}
 
 		count++;
 	}
