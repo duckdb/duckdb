@@ -12,6 +12,7 @@
 #include "duckdb/execution/index/art/node.hpp"
 #include "duckdb/execution/index/art/node256.hpp"
 #include "duckdb/execution/index/fixed_size_allocator.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 
 namespace duckdb {
 
