@@ -458,3 +458,65 @@ RESET search_path;
 
 statement ok
 DETACH ext_destroy_db;
+
+# Default-path resource types return a fully qualified deleter_function, and fully qualified deleters keep the
+# internal connection's default search_path so unqualified references inside the deleter body still resolve
+# after USE on an attached database and are not shadowed by a same-named macro on the caller's path.
+statement ok
+CREATE SEQUENCE def_destroy_calls;
+
+statement ok
+CREATE MACRO def_c(p) AS TABLE SELECT MAP {'id': 'r1'} AS handle;
+
+statement ok
+CREATE MACRO def_s(h) AS TABLE SELECT 'ready' AS state, MAP {'ip': '10.0.0.1'} AS result;
+
+statement ok
+CREATE MACRO def_d(h) AS TABLE SELECT nextval('def_destroy_calls') AS n;
+
+statement ok
+CALL register_external_resource_type('def_path@local', kind := 'compute', create_function := 'def_c',
+    status_function := 'def_s', destroy_function := 'def_d');
+
+statement ok
+SET VARIABLE def_dfn = (SELECT deleter_function FROM create_external_resource('def_path@local'));
+
+query T
+SELECT getvariable('def_dfn') LIKE '%.main.def_d';
+----
+true
+
+statement ok
+ATTACH ':memory:' AS ext_remote;
+
+statement ok
+USE ext_remote;
+
+statement ok
+CALL destroy_external_resource(getvariable('def_dfn'), MAP {'id': 'r1'});
+
+# A same-named macro in the caller's search_path must not shadow the returned deleter.
+statement ok
+CREATE SEQUENCE ext_remote.shadow_calls;
+
+statement ok
+CREATE MACRO ext_remote.def_d(h) AS TABLE SELECT nextval('ext_remote.shadow_calls') AS n;
+
+statement ok
+CALL destroy_external_resource(getvariable('def_dfn'), MAP {'id': 'r1'});
+
+query I
+SELECT nextval('ext_remote.shadow_calls');
+----
+1
+
+statement ok
+RESET search_path;
+
+query I
+SELECT nextval('def_destroy_calls');
+----
+3
+
+statement ok
+DETACH ext_remote;

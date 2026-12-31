@@ -368,11 +368,10 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 		}
 	}
 
-	// If the callbacks live in a non-default search path, hand back the destroy function fully qualified so the
-	// deleter binding stays resolvable from any other connection later (e.g. when DETACH fires it). Callbacks on
-	// the default path are left as-is so the returned name is stable across catalogs/configs.
+	// Hand back the destroy function fully qualified so the deleter binding stays resolvable from any other
+	// connection or search path later (e.g. after USE / SET search_path, or when DETACH fires it).
 	string deleter_function = type->destroy_function;
-	if (!deleter_function.empty() && !type->search_path.empty()) {
+	if (!deleter_function.empty()) {
 		con.BeginTransaction();
 		auto qualified = QualifyTableCallback(*con.context, deleter_function);
 		con.Commit();
@@ -455,14 +454,17 @@ static void DestroyExternalResourceFunction(ClientContext &context, TableFunctio
 	// CALL <deleter_function>(<deleter_payload>) on a separate internal connection.
 	auto callback_con = CreateExternalResourceCallbackConnection(DatabaseInstance::GetDatabase(context), &context);
 	auto &con = *callback_con;
-	// Resolve an unqualified deleter against the caller's search path (SET search_path / USE), not this fresh
-	// internal connection's default path.
-	auto &set_paths = ClientData::Get(context).catalog_search_path->GetSetPaths();
-	if (!set_paths.empty()) {
-		ClientData::Get(*con.context).catalog_search_path = make_uniq<CatalogSearchPath>(*con.context, set_paths);
+	auto deleter = QualifiedName::Parse(bind_data.deleter_function);
+	if (deleter.Catalog().empty()) {
+		// Resolve a deleter without an explicit catalog (e.g. `d` or `s.d`) against the caller's search path
+		// (SET search_path / USE), not this fresh internal connection's default path. Keep the default path for
+		// fully qualified deleters so unqualified references in their bodies match DESTROY EXTERNAL RESOURCE / DETACH.
+		auto &set_paths = ClientData::Get(context).catalog_search_path->GetSetPaths();
+		if (!set_paths.empty()) {
+			ClientData::Get(*con.context).catalog_search_path = make_uniq<CatalogSearchPath>(*con.context, set_paths);
+		}
 	}
-	auto sql = "SELECT * FROM " + QualifiedName::Parse(bind_data.deleter_function).ToString() + "(" +
-	           bind_data.deleter_payload.ToSQLString() + ")";
+	auto sql = "SELECT * FROM " + deleter.ToString() + "(" + bind_data.deleter_payload.ToSQLString() + ")";
 	// resource_type/name are unknown at this callsite (the deleter binding does not carry them).
 	try {
 		auto result = con.Query(sql);
