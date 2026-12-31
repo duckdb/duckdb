@@ -303,11 +303,11 @@ SELECT least(['12:00:00+05'::TIMETZ]::TIMETZ[1], ['10:00:00+00'::TIMETZ]::TIMETZ
 ----
 ['12:00:00+05']	true
 
-# the operators compare the keys of a MAP that holds a TIMETZ as they are stored: least agrees with them
+# a MAP that holds a TIMETZ compares it by the instant it denotes, as a LIST and a STRUCT do: least agrees with them
 query II
 SELECT least(MAP {'k': '12:00:00+05'::TIMETZ}, MAP {'k': '10:00:00+00'::TIMETZ}), MAP {'k': '12:00:00+05'::TIMETZ} < MAP {'k': '10:00:00+00'::TIMETZ}
 ----
-{k='10:00:00+00'}	false
+{k='12:00:00+05'}	true
 
 # deeper nesting, and a field in front of the interval that decides first
 query III

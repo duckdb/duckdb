@@ -344,15 +344,26 @@ BindAggregateFunctionInput::BindAggregateFunctionInput(ClientContext &context_p,
 bool BindAggregateFunctionInput::PushKeyCollation(unique_ptr<Expression> &key, idx_t argument_index) {
 	auto collated_type =
 	    CollationBinding::GetCollatedType(GetClientContext(), key->GetReturnType(), GetCollationType());
-	// a rebound key has its string collations applied, the comparators of other types still convert it
+	// a rebound key has its string collations applied, which do not change its type
 	auto key_type = key->GetReturnType();
 	auto push_type = arguments_collated ? CollationBinding::RemoveCollations(key_type) : key_type;
+	auto recorded_key = arguments_collated ? key->Copy() : nullptr;
 	if (!ExpressionBinder::PushCollation(GetClientContext(), key, push_type, GetCollationType())) {
 		return false;
 	}
 	if (arguments_collated) {
 		// the push rebuilt the key from the type without its string collations
 		key->SetReturnType(CollationBinding::AddCollations(key->GetReturnType(), key_type));
+		const auto recorded_id = key_type.id();
+		if (key->GetReturnType() != key_type &&
+		    (recorded_id == LogicalTypeId::MAP || recorded_id == LogicalTypeId::UNION)) {
+			// MAP and UNION keys were not compared through a sort key before this version, so a state written by an
+			// older one holds them raw. Keeping the recorded key lets those states be read, where a comparison key
+			// would describe the state with a type it does not hold. Types that always used a sort key, such as BIT,
+			// TIMETZ and VARIANT, are left to fail: no version wrote a raw key for them.
+			key = std::move(recorded_key);
+			return false;
+		}
 	}
 	bound_function.SetKeyCollation(argument_index,
 	                               CollationBinding::AddCollations(key->GetReturnType(), collated_type));

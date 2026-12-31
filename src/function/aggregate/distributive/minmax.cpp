@@ -376,6 +376,17 @@ static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input
 		return MinMaxUsesCollation(context, ListType::GetChildType(input_type), collation_type, true);
 	case LogicalTypeId::ARRAY:
 		return MinMaxUsesCollation(context, ArrayType::GetChildType(input_type), collation_type, true);
+	case LogicalTypeId::MAP:
+		// a map is compared as the list of its entries, so it reaches collations through them
+		return MinMaxUsesCollation(context, ListType::GetChildType(input_type), collation_type, true);
+	case LogicalTypeId::UNION: {
+		for (idx_t i = 0; i < UnionType::GetMemberCount(input_type); i++) {
+			if (MinMaxUsesCollation(context, UnionType::GetMemberType(input_type, i), collation_type, true)) {
+				return true;
+			}
+		}
+		return false;
+	}
 	default:
 		return false;
 	}

@@ -16,6 +16,26 @@ CREATE TABLE vl(v VARIANT[]);
 statement ok
 CREATE INDEX vi ON vl (list_position(v, 1::TINYINT::VARIANT));
 
+# MAP, UNION and STRUCT reach their comparison keys through their children, so an index over them must leave those
+# keys alone as well - pushing them in would need a lambda, which an index key cannot hold
+statement ok
+CREATE TABLE ml(v MAP(VARCHAR, INTERVAL));
+
+statement ok
+CREATE INDEX mi ON ml (hash(v));
+
+statement ok
+CREATE TABLE ul(v UNION(a INTERVAL, b VARCHAR));
+
+statement ok
+CREATE INDEX ui ON ul (hash(v));
+
+statement ok
+CREATE TABLE sl(v STRUCT(a INTERVAL));
+
+statement ok
+CREATE INDEX si ON sl (hash(v));
+
 statement ok
 CREATE TABLE t(s VARCHAR);
 
@@ -29,6 +49,15 @@ statement ok
 INSERT INTO vl VALUES ([1::TINYINT::VARIANT]);
 
 statement ok
+INSERT INTO ml VALUES (MAP {'k': INTERVAL 1 DAY});
+
+statement ok
+INSERT INTO ul VALUES (union_value(a := INTERVAL 1 DAY));
+
+statement ok
+INSERT INTO sl VALUES ({'a': INTERVAL 1 DAY});
+
+statement ok
 INSERT INTO t VALUES ('A'), ('b');
 
 restart
@@ -38,6 +67,15 @@ INSERT INTO il VALUES ([INTERVAL 2 DAY]);
 
 statement ok
 INSERT INTO vl VALUES ([2::TINYINT::VARIANT]);
+
+statement ok
+INSERT INTO ml VALUES (MAP {'k': INTERVAL 2 DAY});
+
+statement ok
+INSERT INTO ul VALUES (union_value(a := INTERVAL 2 DAY));
+
+statement ok
+INSERT INTO sl VALUES ({'a': INTERVAL 2 DAY});
 
 statement ok
 SET default_collation = 'nocase';
@@ -50,6 +88,15 @@ DELETE FROM il WHERE v = [INTERVAL 1 DAY];
 
 statement ok
 DELETE FROM vl WHERE v = [1::TINYINT::VARIANT];
+
+statement ok
+DELETE FROM ml WHERE v = MAP {'k': INTERVAL 1 DAY};
+
+statement ok
+DELETE FROM ul WHERE v = union_value(a := INTERVAL 1 DAY);
+
+statement ok
+DELETE FROM sl WHERE v = {'a': INTERVAL 1 DAY};
 
 query I
 SELECT count(*) FROM t
@@ -65,3 +112,67 @@ query I
 SELECT count(*) FROM vl
 ----
 1
+
+query I
+SELECT count(*) FROM ml
+----
+1
+
+query I
+SELECT count(*) FROM ul
+----
+1
+
+query I
+SELECT count(*) FROM sl
+----
+1
+
+# index keys built from comparisons, IN and BETWEEN, and from a function with an explicitly collated argument beside
+# a MAP or UNION one, reach the collation pushdown by other paths than a plain function call. None of them can hold
+# the lambda a MAP or UNION comparison key is built with, so those values are left as they are.
+statement ok
+CREATE TABLE cmp(id INTEGER, s VARCHAR, v MAP(VARCHAR, INTERVAL), w MAP(VARCHAR, INTERVAL), u UNION(a INTERVAL))
+
+statement ok
+CREATE INDEX cmp_eq ON cmp ((v = w))
+
+statement ok
+CREATE INDEX cmp_in ON cmp ((v IN (w)))
+
+statement ok
+CREATE INDEX cmp_between ON cmp ((v BETWEEN w AND w))
+
+statement ok
+CREATE INDEX cmp_collated_arg ON cmp (hash(v, s COLLATE NOCASE))
+
+statement ok
+CREATE INDEX cmp_union_eq ON cmp ((u = u))
+
+statement ok
+INSERT INTO cmp SELECT r, 'x', MAP {'k': INTERVAL '48 hours'}, MAP {'k': INTERVAL '2 days'},
+                       union_value(a := INTERVAL '1 day') FROM range(3) q(r)
+
+statement ok
+SET default_collation = 'nocase'
+
+statement ok
+DELETE FROM cmp WHERE id = 0
+
+statement ok
+UPDATE cmp SET v = MAP {'k': INTERVAL '1 day'} WHERE id = 1
+
+query I
+SELECT count(*) FROM cmp
+----
+2
+
+# the index key leaves the values alone, but a query over them still compares them as equal values: 48 hours and
+# 2 days are the same interval, so the row that was not updated still matches
+query I
+SELECT count(*) FROM cmp WHERE v = w
+----
+1
+
+statement ok
+RESET default_collation

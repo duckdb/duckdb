@@ -60,7 +60,8 @@ LogicalType ExpressionBinder::ResolveCoalesceType(ExpressionType operator_type, 
 		child = BoundCastExpression::AddCastToType(context, std::move(child), max_type);
 		if (is_in_operator) {
 			// If it's IN/NOT_IN operator, push collation functions.
-			ExpressionBinder::PushCollation(context, child, max_type);
+			ExpressionBinder::PushCollation(context, child, max_type, CollationType::ALL_COLLATIONS,
+			                                GetBinder().IsBindingIndexKey());
 		}
 	}
 	return max_type;

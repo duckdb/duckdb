@@ -1284,6 +1284,33 @@ static void ExtractCollationFromType(const LogicalType &source_type, const Logic
 		ExtractCollationFromType(source_child, target_child, collations);
 		break;
 	}
+	case LogicalTypeId::MAP: {
+		// a map carries its collations on the entries it is compared as, so walk into them as into a list
+		auto &source_child = ListType::GetChildType(source_type);
+		auto &target_child = target.id() == LogicalTypeId::MAP ? ListType::GetChildType(target) : source_child;
+		ExtractCollationFromType(source_child, target_child, collations);
+		break;
+	}
+	case LogicalTypeId::UNION: {
+		auto &target_type = target.id() == LogicalTypeId::UNION ? target : source_type;
+		// members are paired by name, as comparisons and casts pair them, so that a collation cannot land on the
+		// member that happens to share a position with it. Members missing on either side are skipped.
+		identifier_map_t<idx_t> source_members;
+		for (idx_t i = 0; i < UnionType::GetMemberCount(source_type); i++) {
+			source_members.emplace(UnionType::GetMemberName(source_type, i), i);
+		}
+		for (idx_t i = 0; i < UnionType::GetMemberCount(target_type); i++) {
+			auto &member_name = UnionType::GetMemberName(target_type, i);
+			auto entry = source_members.find(member_name);
+			if (entry == source_members.end()) {
+				continue;
+			}
+			auto &field = collations.GetField(member_name);
+			ExtractCollationFromType(UnionType::GetMemberType(source_type, entry->second),
+			                         UnionType::GetMemberType(target_type, i), field);
+		}
+		break;
+	}
 	case LogicalTypeId::STRUCT:
 	case LogicalTypeId::TUPLE: {
 		auto &target_type = StructType::IsStruct(target) && target.HasParameters() ? target : source_type;
@@ -1336,6 +1363,20 @@ static LogicalType ApplyCollationToType(const LogicalType &type, const FunctionC
 	case LogicalTypeId::ARRAY:
 		return LogicalType::ARRAY(ApplyCollationToType(ArrayType::GetChildType(type), collations),
 		                          ArrayType::GetSize(type));
+	case LogicalTypeId::MAP:
+		return LogicalType::MAP(ApplyCollationToType(ListType::GetChildType(type), collations));
+	case LogicalTypeId::UNION: {
+		child_list_t<LogicalType> members;
+		for (idx_t i = 0; i < UnionType::GetMemberCount(type); i++) {
+			auto &member_name = UnionType::GetMemberName(type, i);
+			auto &member_type = UnionType::GetMemberType(type, i);
+			auto entry = collations.fields.find(member_name);
+			members.emplace_back(member_name, entry == collations.fields.end()
+			                                      ? member_type
+			                                      : ApplyCollationToType(member_type, *entry->second));
+		}
+		return LogicalType::UNION(std::move(members));
+	}
 	case LogicalTypeId::STRUCT:
 	case LogicalTypeId::TUPLE: {
 		auto children = StructType::GetChildTypes(type);
@@ -1370,6 +1411,21 @@ static string ExtractCollation(const vector<unique_ptr<Expression>> &children) {
 	return collation;
 }
 
+//! Whether the extracted collations hold an explicit collation anywhere. Fields are created while the type is walked,
+//! so a field exists even for a type that carries no collation of its own, such as a STRUCT or MAP of INTERVALs:
+//! only a collation string says that something was actually found.
+static bool HasExplicitCollation(const FunctionCollations &collations) {
+	if (!collations.collation.empty()) {
+		return true;
+	}
+	for (auto &field : collations.fields) {
+		if (HasExplicitCollation(*field.second)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! Pushes the collations of the arguments into the children, returns the collation to propagate to the return type
 static string PushCollations(ClientContext &context, BoundSimpleFunction &bound_function,
                              vector<unique_ptr<Expression>> &children, CollationType type, bool is_index_key) {
@@ -1380,7 +1436,7 @@ static string PushCollations(ClientContext &context, BoundSimpleFunction &bound_
 		auto &target_type = argument_types[i].IsComplete() ? argument_types[i] : source_type;
 		ExtractCollationFromType(source_type, target_type, collations);
 	}
-	if (is_index_key && collations.collation.empty() && collations.fields.empty()) {
+	if (is_index_key && !HasExplicitCollation(collations)) {
 		// index keys only use explicit collations, comparison keys and the default collation would change them
 		return string();
 	}
@@ -1396,8 +1452,9 @@ static string PushCollations(ClientContext &context, BoundSimpleFunction &bound_
 			// if this is a varchar type - propagate the collation
 			arg->SetReturnType(collated_type);
 		}
-		// now push the actual collation handling
-		if (ExpressionBinder::PushCollation(context, arg, collated_type, type)) {
+		// now push the actual collation handling. An index key is decided per argument: an explicit collation on one
+		// argument does not mean that a MAP or UNION argument beside it can carry its comparison key.
+		if (ExpressionBinder::PushCollation(context, arg, collated_type, type, is_index_key)) {
 			// Normalization can change field types, so do not cast back to the original argument type.
 			arg_type = arg->GetReturnType();
 		}

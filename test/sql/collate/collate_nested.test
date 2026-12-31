@@ -202,3 +202,304 @@ query I
 SELECT ('b', 0) = ('B', 0)
 ----
 true
+
+statement ok
+RESET default_collation
+
+# collations are pushed into MAP entries
+query I
+SELECT map(['k'], ['b' COLLATE NOCASE]) = map(['k'], ['B'])
+----
+true
+
+query I
+SELECT list_has_any([map(['k'], ['b' COLLATE NOCASE])], [map(['k'], ['B'])])
+----
+true
+
+query I
+SELECT list_has_all([map(['k'], ['b' COLLATE NOCASE])], [map(['k'], ['B'])])
+----
+true
+
+# the keys of a map are collated as well
+query I
+SELECT list_has_any([map(['K' COLLATE NOCASE], ['v'])], [map(['k'], ['v'])])
+----
+true
+
+# a differing key is still a differing entry
+query I
+SELECT list_has_any([map(['a' COLLATE NOCASE], ['v'])], [map(['b'], ['v'])])
+----
+false
+
+# collations are pushed into UNION members
+query I
+SELECT union_value(k := 'b' COLLATE NOCASE) = union_value(k := 'B')
+----
+true
+
+query I
+SELECT list_has_any([union_value(k := 'b' COLLATE NOCASE)], [union_value(k := 'B')])
+----
+true
+
+query I
+SELECT list_has_all([union_value(k := 'b' COLLATE NOCASE)], [union_value(k := 'B')])
+----
+true
+
+# a member named like the tag does not collide, and a union that holds NULL keeps union comparison semantics: the
+# tags still tell the two apart, but comparing it with itself is unknown, and it stays distinct from a NULL union
+query III
+WITH vals AS (
+    SELECT union_value(tag := NULL::INTERVAL)::UNION(tag INTERVAL, b INTERVAL) AS x,
+           union_value(b := NULL::INTERVAL)::UNION(tag INTERVAL, b INTERVAL) AS y
+)
+SELECT x = y, x = x, x IS DISTINCT FROM NULL::UNION(tag INTERVAL, b INTERVAL) FROM vals
+----
+false	NULL	true
+
+# a collated union compares exactly as an uncollated one does, NULL members included: the collation changes which
+# values are equal, never whether a comparison is known
+statement ok
+CREATE TABLE union_null_input AS SELECT * FROM (VALUES
+    ('an', union_value(a := NULL::INT)::UNION(a INT, b INT), union_value(a := NULL::INTERVAL)::UNION(a INTERVAL, b INTERVAL)),
+    ('bn', union_value(b := NULL::INT)::UNION(a INT, b INT), union_value(b := NULL::INTERVAL)::UNION(a INTERVAL, b INTERVAL)),
+    ('av', union_value(a := 1)::UNION(a INT, b INT), union_value(a := INTERVAL '1 day')::UNION(a INTERVAL, b INTERVAL)),
+    ('un', NULL::UNION(a INT, b INT), NULL::UNION(a INTERVAL, b INTERVAL))) v(n, plain, collated)
+
+query I
+SELECT count(*) FROM union_null_input l, union_null_input r
+WHERE (l.plain = r.plain) IS DISTINCT FROM (l.collated = r.collated)
+----
+0
+
+# the same holds for the operators that read a comparison as a value rather than as a predicate
+query I
+SELECT count(*) FROM union_null_input l, union_null_input r
+WHERE (l.plain IS DISTINCT FROM r.plain) <> (l.collated IS DISTINCT FROM r.collated)
+   OR (l.plain IS NULL) <> (l.collated IS NULL)
+----
+0
+
+# both entries take part when their keys are equal under the collation
+query II
+SELECT map(['A' COLLATE NOCASE, 'a'], [1,2]) = map(['a' COLLATE NOCASE, 'A'], [1,2]),
+       map(['A' COLLATE NOCASE, 'a'], [1,2]) = map(['a' COLLATE NOCASE, 'A'], [1,3])
+----
+true	false
+
+# INTERVAL normalization reaches values nested in MAP and UNION
+query I
+SELECT list_has_any([map(['k'], [INTERVAL '48 hours'])], [map(['k'], [INTERVAL '2 days'])])
+----
+true
+
+query I
+SELECT list_has_all([union_value(k := INTERVAL '48 hours')], [union_value(k := INTERVAL '2 days')])
+----
+true
+
+query I
+SELECT list_has_any([map(['k'], [INTERVAL '49 hours'])], [map(['k'], [INTERVAL '2 days'])])
+----
+false
+
+# the tag keeps the members apart, so equal values under different tags stay distinct
+statement ok
+CREATE TABLE collate_union(v UNION(a INTERVAL, b INTERVAL))
+
+statement ok
+INSERT INTO collate_union VALUES (union_value(a := INTERVAL '2 days')), (union_value(b := INTERVAL '48 hours'))
+
+query I
+SELECT list_has_any([(SELECT v FROM collate_union LIMIT 1)],
+                    [(SELECT v FROM collate_union OFFSET 1 LIMIT 1)])
+----
+false
+
+statement ok
+DROP TABLE collate_union
+
+# a NULL map or union must remain distinct from one holding a NULL value
+query I
+SELECT NULL::MAP(VARCHAR, VARCHAR) IS DISTINCT FROM map(['k'], [NULL::VARCHAR COLLATE NOCASE])
+----
+true
+
+query I
+SELECT NULL::UNION(k VARCHAR) IS DISTINCT FROM union_value(k := NULL::VARCHAR COLLATE NOCASE)
+----
+true
+
+query I
+SELECT list_has_any([NULL::MAP(VARCHAR, VARCHAR)], [map(['k'], [NULL::VARCHAR COLLATE NOCASE])])
+----
+false
+
+# nesting in either direction
+query I
+SELECT {'x': map(['k'], ['b' COLLATE NOCASE])} = {'x': map(['k'], ['B'])}
+----
+true
+
+query I
+SELECT map(['k'], [{'x': 'b' COLLATE NOCASE}]) = map(['k'], [{'x': 'B'}])
+----
+true
+
+query I
+SELECT map(['k'], [union_value(u := 'b' COLLATE NOCASE)]) = map(['k'], [union_value(u := 'B')])
+----
+true
+
+query I
+SELECT union_value(k := map(['k'], ['b' COLLATE NOCASE])) = union_value(k := map(['k'], ['B']))
+----
+true
+
+# grouping and ordering agree with the comparison
+statement ok
+CREATE TABLE collate_map(id INTEGER, s VARCHAR COLLATE NOCASE)
+
+statement ok
+INSERT INTO collate_map VALUES (1, 'B'), (2, 'a'), (3, 'b')
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT map(['k'], [s]) FROM collate_map)
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT union_value(k := s) FROM collate_map)
+----
+2
+
+query I
+SELECT id FROM collate_map ORDER BY map(['k'], [s]), id
+----
+2
+1
+3
+
+statement ok
+DROP TABLE collate_map
+
+# a collation reaches a list function's elements from either argument, as it already does for LIST and STRUCT: the
+# argument types are combined before the collations are pushed, so it does not matter which side carries it
+query IIII
+SELECT list_has_any([map(['k'], ['ABC' COLLATE NOCASE])], [map(['k'], ['abc'])]),
+       list_has_any([map(['k'], ['ABC'])], [map(['k'], ['abc' COLLATE NOCASE])]),
+       list_has_all([map(['k'], ['ABC'])], [map(['k'], ['abc' COLLATE NOCASE])]),
+       list_contains([map(['k'], ['ABC'])], map(['k'], ['abc' COLLATE NOCASE]))
+----
+true	true	true	true
+
+query IIII
+SELECT list_has_any([union_value(k := 'ABC' COLLATE NOCASE)], [union_value(k := 'abc')]),
+       list_has_any([union_value(k := 'ABC')], [union_value(k := 'abc' COLLATE NOCASE)]),
+       list_has_all([union_value(k := 'ABC')], [union_value(k := 'abc' COLLATE NOCASE)]),
+       list_contains([union_value(k := 'ABC')], union_value(k := 'abc' COLLATE NOCASE))
+----
+true	true	true	true
+
+# values that differ under the collation stay apart, whichever argument carries it
+query IIII
+SELECT list_has_any([map(['k'], ['ABC'])], [map(['k'], ['xyz' COLLATE NOCASE])]),
+       list_has_any([map(['j'], ['ABC'])], [map(['k'], ['abc' COLLATE NOCASE])]),
+       list_has_any([union_value(k := 'ABC')], [union_value(k := 'xyz' COLLATE NOCASE)]),
+       list_has_any([union_value(a := 'ABC')::UNION(a VARCHAR, b VARCHAR)], [union_value(b := 'abc' COLLATE NOCASE)::UNION(a VARCHAR, b VARCHAR)])
+----
+false	false	false	false
+
+# the same holds when the collation sits deeper than the first level
+query II
+SELECT list_has_any([map(['k'], [['ABC']])], [map(['k'], [['abc' COLLATE NOCASE]])]),
+       list_has_any([[map(['k'], ['ABC'])]], [[map(['k'], ['abc' COLLATE NOCASE])]])
+----
+true	true
+
+# union members are paired by name, as comparisons and casts pair them: a collation reaches the member it belongs to
+# even when the two sides list their members in a different order or hold a different number of them
+query III
+SELECT list_has_any([union_value(a := 1), union_value(b := 'ABC')],
+                    [union_value(b := 'abc' COLLATE NOCASE)]),
+       list_has_any([union_value(a := 'ABC'), union_value(b := 'x')],
+                    [union_value(b := 'y' COLLATE NOCASE), union_value(a := 'abc')]),
+       list_has_any([union_value(a := 'x' COLLATE NOCASE), union_value(b := 'y' COLLATE NOACCENT)],
+                    [union_value(b := 'y' COLLATE NOACCENT), union_value(a := 'x' COLLATE NOCASE)])
+----
+true	false	true
+
+# min and max read the same order as ORDER BY for collations inside a MAP or a UNION, so the aggregate and the sort
+# cannot disagree. The values are compared as text so that the check does not depend on the collation it tests.
+statement ok
+CREATE TABLE minmax_nested AS
+SELECT map(['k'], [s COLLATE NOCASE]) AS m, union_value(k := s COLLATE NOCASE) AS u,
+       map(['k'], [i]) AS mi, union_value(k := i) AS ui
+FROM (VALUES ('a', INTERVAL '48 hours'), ('B', INTERVAL '2 days'), ('c', INTERVAL '1 month')) v(s, i)
+
+query IIIIII
+SELECT min(m)::VARCHAR = (SELECT m FROM minmax_nested ORDER BY m LIMIT 1)::VARCHAR,
+       max(m)::VARCHAR = (SELECT m FROM minmax_nested ORDER BY m DESC LIMIT 1)::VARCHAR,
+       min(u)::VARCHAR = (SELECT u FROM minmax_nested ORDER BY u LIMIT 1)::VARCHAR,
+       max(u)::VARCHAR = (SELECT u FROM minmax_nested ORDER BY u DESC LIMIT 1)::VARCHAR,
+       min(mi)::VARCHAR = (SELECT mi FROM minmax_nested ORDER BY mi LIMIT 1)::VARCHAR,
+       max(ui)::VARCHAR = (SELECT ui FROM minmax_nested ORDER BY ui DESC LIMIT 1)::VARCHAR
+FROM minmax_nested
+----
+true	true	true	true	true	true
+
+statement ok
+DROP TABLE minmax_nested
+
+# the tag of a collated union is compared as the ENUM it is, so members whose names are equal under the default
+# collation stay apart and keep their own values
+statement ok
+CREATE TABLE union_accent_names(u UNION(resume VARCHAR, "résumé" VARCHAR))
+
+statement ok
+INSERT INTO union_accent_names VALUES (union_value("résumé" := 'p')), (union_value("résumé" := 'q'))
+
+statement ok
+SET default_collation = 'noaccent'
+
+query II
+SELECT u, count(*) FROM union_accent_names GROUP BY u ORDER BY ALL
+----
+p	1
+q	1
+
+query I
+SELECT count(*) FROM union_accent_names WHERE u = u
+----
+2
+
+statement ok
+RESET default_collation
+
+statement ok
+DROP TABLE union_accent_names
+
+# aggregate states written before MAP and UNION values took part in key collation hold their keys as they were, so
+# rebinding them must keep the recorded key type: a comparison key would describe the state with a type it does not
+# hold. to_aggregate_state spells such a state without needing a file from an older version.
+query IIII
+SELECT finalize(to_aggregate_state({'arg': 42, 'by': MAP {'k': INTERVAL '1 day'}},
+                                   'arg_max', ['INTEGER', 'MAP(VARCHAR, INTERVAL)'])),
+       finalize(to_aggregate_state({'arg': 42, 'by': union_value(k := INTERVAL '1 day')},
+                                   'arg_max', ['INTEGER', 'UNION(k INTERVAL)'])),
+       finalize(to_aggregate_state(MAP {'k': INTERVAL '1 day'}, 'min', ['MAP(VARCHAR, INTERVAL)']))::VARCHAR,
+       finalize(to_aggregate_state({'arg': 42, 'by': 'abc'}, 'arg_max', ['INTEGER', 'VARCHAR']))
+----
+42	42	{k=1 day}	42
+
+# a state written by this version still finalizes to the row its collated key selects: 48 hours is longer than
+# 25 hours, which only holds when the key compares the intervals as equal values
+query I
+SELECT finalize(arg_max(id, map(['k'], [i])) EXPORT_STATE)
+FROM (VALUES (1, INTERVAL '48 hours'), (2, INTERVAL '25 hours')) v(id, i)
+----
+1

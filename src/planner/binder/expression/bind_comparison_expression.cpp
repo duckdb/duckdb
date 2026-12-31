@@ -15,7 +15,13 @@
 namespace duckdb {
 
 bool ExpressionBinder::PushCollation(ClientContext &context, unique_ptr<Expression> &source,
-                                     const LogicalType &sql_type, CollationType type) {
+                                     const LogicalType &sql_type, CollationType type, bool is_index_key) {
+	if (is_index_key && (sql_type.id() == LogicalTypeId::MAP || sql_type.id() == LogicalTypeId::UNION) &&
+	    !sql_type.HasAlias()) {
+		// the comparison key of a MAP or a UNION is built with a lambda, which an index key cannot hold, so the
+		// value is left as it is - as it was before these types took part in collation pushdown
+		return false;
+	}
 	auto &collation_binding = CollationBinding::Get(context);
 	return collation_binding.PushCollation(context, source, sql_type, type);
 }

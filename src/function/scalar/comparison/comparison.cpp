@@ -10,6 +10,7 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/planner/binder.hpp"
 
 namespace duckdb {
 
@@ -96,10 +97,11 @@ static unique_ptr<FunctionData> ComparisonBind(BindScalarFunctionInput &input) {
 		throw BinderException("Cannot compare values of type %s and type %s - an explicit cast is required",
 		                      left_type.ToString(), right_type.ToString());
 	}
+	const bool is_index_key = input.HasBinder() && input.GetBinder().IsBindingIndexKey();
 	for (auto &argument : arguments) {
 		argument = BoundCastExpression::AddCastToType(context, std::move(argument), input_type,
 		                                              input_type.id() == LogicalTypeId::ENUM);
-		ExpressionBinder::PushCollation(context, argument, input_type);
+		ExpressionBinder::PushCollation(context, argument, input_type, CollationType::ALL_COLLATIONS, is_index_key);
 	}
 	return nullptr;
 }
