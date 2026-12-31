@@ -332,6 +332,9 @@ public:
 	DUCKDB_API virtual string CanonicalizePath(Context &context, const string &path);
 	//! Canonicalizes a path without consulting the file system: removes "." and ".." segments
 	DUCKDB_API string GenericCanonicalizePath(const string &path);
+	//! Whether the backend of a remote path may decode %2F and %5C into separators. A file system that sends them
+	//! as part of a name, e.g. an object key, can return false
+	DUCKDB_API virtual bool DecodesEscapedSeparators(const string &path);
 
 protected:
 	DUCKDB_API virtual unique_ptr<FileHandle> OpenFileExtended(Context &context, const OpenFileInfo &path,

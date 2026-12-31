@@ -384,6 +384,8 @@ public:
 	DUCKDB_API const HTTPTransportManager &GetHTTPTransportManager() const;
 
 private:
+	//! Whether a remote path with escaped parent segments stays inside an allowed directory however it is read
+	bool RemoteTraversalStaysInAllowedDirectory(const string &path) const;
 	mutable std::recursive_mutex config_lock;
 	//! Guards allowed_paths and allowed_directories, which a running instance can extend while files are being opened
 	mutable mutex allowed_paths_lock;

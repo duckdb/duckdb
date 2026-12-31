@@ -859,7 +859,7 @@ vector<string> DBConfig::GetAllowedPaths() const {
 	return vector<string>(options.allowed_paths.begin(), options.allowed_paths.end());
 }
 
-static bool HasRemotePathTraversal(const string &path) {
+static bool HasRemotePathTraversal(const string &path, bool escaped_separators) {
 	auto scheme_end = path.find("://");
 	if (scheme_end == string::npos || Path::FromString(path).IsLocal()) {
 		return false;
@@ -878,8 +878,10 @@ static bool HasRemotePathTraversal(const string &path) {
 	// Replace all separator variants with a literal /
 	path_to_check = path_to_check.substr(path_start);
 	path_to_check = StringUtil::Replace(path_to_check, "\\", "/");
-	path_to_check = StringUtil::Replace(path_to_check, "%2f", "/");
-	path_to_check = StringUtil::Replace(path_to_check, "%5c", "/");
+	if (escaped_separators) {
+		path_to_check = StringUtil::Replace(path_to_check, "%2f", "/");
+		path_to_check = StringUtil::Replace(path_to_check, "%5c", "/");
+	}
 	// Ensure encoded dots are also treated as a .
 	path_to_check = StringUtil::Replace(path_to_check, "%2e", ".");
 
@@ -891,13 +893,62 @@ static bool HasRemotePathTraversal(const string &path) {
 	return false;
 }
 
+//! Whether "rest", the part of a remote path below an allowed directory, can climb above that directory.
+//! Names that only a backslash, %2F or %5C divide count as one level, because a server may read them as one name
+static bool CanClimbOut(const string &rest) {
+	auto normalized = StringUtil::Replace(StringUtil::Lower(rest), "%2e", ".");
+	normalized = StringUtil::Replace(normalized, "%2f", "\\");
+	normalized = StringUtil::Replace(normalized, "%5c", "\\");
+	idx_t depth = 0;
+	for (auto &part : StringUtil::Split(normalized, '/')) {
+		bool counted = false;
+		for (auto &name : StringUtil::Split(part, '\\')) {
+			if (name == "..") {
+				if (depth == 0) {
+					return true;
+				}
+				depth--;
+				counted = false;
+			} else if (!counted && !name.empty() && name != ".") {
+				depth++;
+				counted = true;
+			}
+		}
+	}
+	return false;
+}
+
+bool DBConfig::RemoteTraversalStaysInAllowedDirectory(const string &input_path) const {
+	auto path = input_path;
+	if (StringUtil::CIStartsWith(path, "http://") || StringUtil::CIStartsWith(path, "https://")) {
+		// HTTP queries and fragments are not part of the path
+		path = path.substr(0, path.find_first_of("?#"));
+	}
+	// the file system of the path says whether its backend can decode escaped separators; this does not autoload it
+	if (!file_system->IsDisabledForPath(path) && !file_system->FindFileSystem(path).DecodesEscapedSeparators(path)) {
+		// %2F and %5C are part of a name here, so the allowlist alone decides
+		return true;
+	}
+	lock_guard<mutex> guard(allowed_paths_lock);
+	for (const auto &allowed_directory : options.allowed_directories) {
+		if (StringUtil::StartsWith(path, allowed_directory) && !CanClimbOut(path.substr(allowed_directory.size()))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool DBConfig::CanAccessFile(Context &context, const string &input_path, FileType type) {
 	if (Settings::Get<EnableExternalAccessSetting>(*this)) {
 		// all external access is allowed
 		return true;
 	}
-	// Remote backends can resolve parent segments outside the allowed prefix.
-	if (HasRemotePathTraversal(input_path)) {
+	// A remote backend may follow a link before it resolves a parent segment, so a literal one is refused
+	if (HasRemotePathTraversal(input_path, false)) {
+		return false;
+	}
+	// A parent segment behind an escaped separator is allowed where no reading can leave an allowed directory
+	if (HasRemotePathTraversal(input_path, true) && !RemoteTraversalStaysInAllowedDirectory(input_path)) {
 		return false;
 	}
 	string path = SanitizeAllowedPath(context, input_path);

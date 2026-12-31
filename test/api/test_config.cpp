@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/http/http_util.hpp"
@@ -848,4 +849,99 @@ TEST_CASE("Test tracked_metrics in the startup config", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("RESET tracked_metrics"));
 	result = con.Query("SELECT current_setting('tracked_metrics')");
 	REQUIRE(CHECK_COLUMN(result, 0, {expected}));
+}
+
+namespace {
+
+// A remote file system whose CanonicalizePath resolves dot segments
+class ResolvingRemoteFileSystem : public BaseFileSystem {
+public:
+	string GetName() const override {
+		return "ResolvingRemoteFileSystem";
+	}
+	bool CanHandleFile(const string &path) override {
+		return StringUtil::StartsWith(path, "resolving://");
+	}
+	bool IsManuallySet() override {
+		return true;
+	}
+	string CanonicalizePath(Context &, const string &path) override {
+		return StringUtil::Replace(path, "/other/../", "/");
+	}
+	vector<OpenFileInfo> Glob(Context &, const string &path) override {
+		return {OpenFileInfo(path)};
+	}
+};
+
+// A remote file system whose backend keeps escaped separators as part of a name
+class LiteralKeyRemoteFileSystem : public ResolvingRemoteFileSystem {
+public:
+	string GetName() const override {
+		return "LiteralKeyRemoteFileSystem";
+	}
+	bool CanHandleFile(const string &path) override {
+		return StringUtil::StartsWith(path, "literal://");
+	}
+	bool DecodesEscapedSeparators(const string &) override {
+		return false;
+	}
+};
+
+} // namespace
+
+TEST_CASE("Remote parent segments are checked before the file system canonicalizes the path", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	VirtualFileSystem::Get(*con.context).RegisterSubSystem(make_uniq<ResolvingRemoteFileSystem>());
+	REQUIRE_NO_FAIL(con.Query("SET allowed_directories=['resolving://bucket/allowed/']"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_external_access=false"));
+
+	auto result = con.Query("SELECT file FROM glob('resolving://bucket/allowed/file.csv')");
+	REQUIRE(CHECK_COLUMN(result, 0, {"resolving://bucket/allowed/file.csv"}));
+	result = con.Query("SELECT file FROM glob('resolving://bucket/allowed/sub%2f..%2ffile.csv')");
+	REQUIRE(CHECK_COLUMN(result, 0, {"resolving://bucket/allowed/sub%2f..%2ffile.csv"}));
+	// canonicalizes into the allowed directory, but an object store may keep ".." in a key under "other/"
+	result = con.Query("SELECT file FROM glob('resolving://bucket/other/../allowed/file.csv')");
+	REQUIRE_FAIL(result);
+	REQUIRE(result->GetError().find("Cannot access file") != string::npos);
+}
+
+TEST_CASE("Remote parent segments of a disabled file system are refused as an access error", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	VirtualFileSystem::Get(*con.context).RegisterSubSystem(make_uniq<ResolvingRemoteFileSystem>());
+	REQUIRE_NO_FAIL(con.Query("SET allowed_directories=['resolving://bucket/allowed/']"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_filesystems='ResolvingRemoteFileSystem'"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_external_access=false"));
+
+	for (auto &path : {"resolving://bucket/allowed/../private", "resolving://bucket/allowed/sub%2f..%2f..%2fprivate"}) {
+		auto result = con.Query(string("SELECT file FROM glob('") + path + "')");
+		REQUIRE_FAIL(result);
+		REQUIRE(result->GetError().find("Cannot access file") != string::npos);
+	}
+	auto result = con.Query("SELECT file FROM glob('resolving://bucket/allowed/sub%2f..%2ffile.csv')");
+	REQUIRE_FAIL(result);
+	REQUIRE(result->GetError().find("has been disabled by configuration") != string::npos);
+}
+
+TEST_CASE("Escaped parent segments of a file system that keeps them in names are left to the allowlist", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &fs = VirtualFileSystem::Get(*con.context);
+	fs.RegisterSubSystem(make_uniq<ResolvingRemoteFileSystem>());
+	fs.RegisterSubSystem(make_uniq<LiteralKeyRemoteFileSystem>());
+	REQUIRE_NO_FAIL(con.Query("SET allowed_paths=['literal://bucket/t/p=a%2F..%2Fb/data.parquet', "
+	                          "'resolving://bucket/t/p=a%2F..%2Fb/data.parquet']"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_external_access=false"));
+
+	auto result = con.Query("SELECT file FROM glob('literal://bucket/t/p=a%2F..%2Fb/data.parquet')");
+	REQUIRE(CHECK_COLUMN(result, 0, {"literal://bucket/t/p=a%2F..%2Fb/data.parquet"}));
+	// a backend that decodes them may resolve the entry elsewhere, so it needs an allowed directory
+	result = con.Query("SELECT file FROM glob('resolving://bucket/t/p=a%2F..%2Fb/data.parquet')");
+	REQUIRE_FAIL(result);
+	REQUIRE(result->GetError().find("Cannot access file") != string::npos);
+	// a literal parent segment is refused either way
+	result = con.Query("SELECT file FROM glob('literal://bucket/t/../data.parquet')");
+	REQUIRE_FAIL(result);
+	REQUIRE(result->GetError().find("Cannot access file") != string::npos);
 }
