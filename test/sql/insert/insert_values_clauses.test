@@ -1,0 +1,117 @@
+# name: test/sql/insert/insert_values_clauses.test
+# description: Test INSERT from a VALUES list with ORDER BY, LIMIT and OFFSET, also after printing and parsing it again
+# group: [insert]
+
+foreach mode NONE REPARSE_STATEMENT
+
+statement ok
+SET debug_verify_statement='{mode}'
+
+statement ok
+CREATE OR REPLACE TABLE tbl(i INTEGER DEFAULT 7, s VARCHAR);
+
+query II
+INSERT INTO tbl VALUES (1, 'a'), (2, 'b'), (3, 'c') LIMIT 1 RETURNING *
+----
+1	a
+
+query II
+INSERT INTO tbl VALUES (1, 'a'), (2, 'b'), (3, 'c') OFFSET 2 RETURNING *
+----
+3	c
+
+query II
+INSERT INTO tbl VALUES (1, 'a'), (2, 'b') LIMIT 50% RETURNING *
+----
+1	a
+
+query II
+INSERT INTO tbl VALUES (1, 'a'), (2, 'b') LIMIT (SELECT 1) RETURNING *
+----
+1	a
+
+query II
+INSERT INTO tbl VALUES (1, 'a'), (2, 'b') LIMIT NULL RETURNING *
+----
+1	a
+2	b
+
+query II
+INSERT INTO tbl VALUES (1, 'a'), (3, 'c'), (2, 'b') ORDER BY i DESC LIMIT 1 OFFSET 1 RETURNING *
+----
+2	b
+
+query II
+INSERT INTO tbl VALUES (1, 'b'), (1, 'a'), (2, 'c') ORDER BY i, s LIMIT 1 BY i RETURNING *
+----
+1	a
+2	c
+
+query II
+INSERT INTO tbl VALUES (DEFAULT, 'a'), (2, DEFAULT), (3, 'c') LIMIT 2 RETURNING *
+----
+7	a
+2	NULL
+
+query II
+INSERT INTO tbl(s) VALUES ('a'), (DEFAULT) OFFSET 1 RETURNING *
+----
+7	NULL
+
+query II
+INSERT INTO tbl ((VALUES (1, 'a'), (2, 'b'), (3, 'c') ORDER BY i DESC LIMIT 2) ORDER BY i LIMIT 1) RETURNING *
+----
+2	b
+
+query II
+INSERT INTO tbl ((VALUES (DEFAULT, 'a'), (2, 'b'), (3, 'c') OFFSET 1) OFFSET 1) RETURNING *
+----
+3	c
+
+query II
+WITH c AS (SELECT 1 AS k) INSERT INTO tbl VALUES ((SELECT k FROM c), 'a'), (2, 'b') LIMIT 1 RETURNING *
+----
+1	a
+
+query II
+INSERT INTO tbl WITH c AS (SELECT 1 AS k) VALUES ((SELECT k FROM c), 'a'), (2, 'b') LIMIT 1 RETURNING *
+----
+1	a
+
+query II
+WITH ins AS (INSERT INTO tbl VALUES (1, 'a'), (2, 'b') LIMIT 1 RETURNING *) SELECT * FROM ins
+----
+1	a
+
+statement ok
+PREPARE ins AS INSERT INTO tbl VALUES ($1, $2), (2, 'b') LIMIT $3 RETURNING *
+
+query II
+EXECUTE ins('1', 'a', 1)
+----
+1	a
+
+query II
+EXECUTE ins('1', 'a', 2)
+----
+1	a
+2	b
+
+statement ok
+DEALLOCATE ins
+
+statement ok
+CREATE OR REPLACE TABLE keys(i INTEGER PRIMARY KEY, s VARCHAR);
+
+query II
+INSERT INTO keys VALUES (1, 'a'), (2, 'b') LIMIT 1 RETURNING *
+----
+1	a
+
+query II
+INSERT INTO keys VALUES (1, 'c'), (2, 'd'), (3, 'e') LIMIT 2 ON CONFLICT (i) DO UPDATE SET s = excluded.s RETURNING *
+----
+1	c
+2	d
+
+endloop
