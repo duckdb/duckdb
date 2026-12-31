@@ -1,5 +1,6 @@
 #include "duckdb/storage/table/update_segment.hpp"
 
+#include "duckdb/common/autovec.hpp"
 #include "duckdb/common/printer.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -1089,33 +1090,73 @@ static UndoBufferReference GetTransactionUpdate(UndoBufferPointer next_ptr, Tran
 //===--------------------------------------------------------------------===//
 // Merge update info
 //===--------------------------------------------------------------------===//
-//! Merge "count" new tuples (sorted by id) into the info - new values replace existing values of the same tuple
+static constexpr idx_t BINARY_SEARCH_THRESHOLD = 32;
+
+//! Use binary search when lookup count is much smaller than the sorted tuple range
+static bool ShouldUseBinarySearch(idx_t lookup_count, idx_t info_count) {
+	return lookup_count * BINARY_SEARCH_THRESHOLD < info_count;
+}
+
+//! Advance info_idx in sorted info_tuples[info_idx, info_end) to the first entry >= id
+static idx_t AdvanceToId(const sel_t *info_tuples, idx_t info_idx, idx_t info_end, sel_t id, bool use_binary_search) {
+	if (info_idx >= info_end || info_tuples[info_idx] >= id) {
+		return info_idx;
+	}
+	if (use_binary_search) {
+		auto it = std::lower_bound(info_tuples + info_idx + 1, info_tuples + info_end, id);
+		return UnsafeNumericCast<idx_t>(it - info_tuples);
+	}
+	do {
+		info_idx++;
+	} while (info_idx < info_end && info_tuples[info_idx] < id);
+	return info_idx;
+}
+
+//! Count how many of the updated tuples are already present in the root update info
+static idx_t CountRootValues(UpdateInfo &root, row_t *ids, idx_t count, const SelectionVector &sel,
+                             idx_t vector_offset) {
+	if (root.N == 0) {
+		return 0;
+	}
+	if (root.N == STANDARD_VECTOR_SIZE) {
+		return count;
+	}
+	if (count == STANDARD_VECTOR_SIZE) {
+		return root.N;
+	}
+	const auto root_tuples = root.GetTuples();
+	const bool use_binary_search = ShouldUseBinarySearch(count, root.N);
+	idx_t root_idx = 0;
+	idx_t matches = 0;
+	for (idx_t i = 0; i < count; i++) {
+		if (root_idx == root.N) {
+			break;
+		}
+		auto id = UnsafeNumericCast<sel_t>(UnsafeNumericCast<idx_t>(ids[sel.get_index(i)]) - vector_offset);
+		root_idx = AdvanceToId(root_tuples, root_idx, root.N, id, use_binary_search);
+		if (root_idx < root.N && root_tuples[root_idx] == id) {
+			matches++;
+			root_idx++;
+		}
+	}
+	return matches;
+}
+
+//! Forward-merge the remaining suffixes info[info_idx, info.N) and new[new_idx, count) via stack buffers
 template <class T, class FETCH_ID, class FETCH_VALUE>
-static void MergeIntoUpdateInfo(UpdateInfo &info, idx_t count, FETCH_ID &&fetch_id, FETCH_VALUE &&fetch_value) {
+static DUCKDB_NOINLINE void MergeSuffixIntoUpdateInfo(UpdateInfo &info, idx_t info_idx, idx_t new_idx, idx_t count,
+                                                      FETCH_ID &&fetch_id, FETCH_VALUE &&fetch_value) {
 	auto info_data = info.GetData<T>();
 	auto info_tuples = info.GetTuples();
-	if (info.N == 0) {
-		// no existing updates: write the new tuples directly
-		D_ASSERT(count <= info.max);
-		for (idx_t i = 0; i < count; i++) {
-			info_tuples[i] = fetch_id(i);
-			info_data[i] = fetch_value(i);
-		}
-		info.N = UnsafeNumericCast<sel_t>(count);
-		return;
-	}
-	// merge into temporary arrays, and copy them back afterwards
+	const idx_t suffix_start = info_idx;
 	T result_values[STANDARD_VECTOR_SIZE];
 	sel_t result_ids[STANDARD_VECTOR_SIZE];
-	idx_t info_idx = 0;
-	idx_t new_idx = 0;
 	idx_t result_count = 0;
 	while (info_idx < info.N && new_idx < count) {
 		auto new_id = fetch_id(new_idx);
 		auto old_id = info_tuples[info_idx];
 		if (new_id <= old_id) {
 			if (new_id == old_id) {
-				// the new value replaces the old value
 				info_idx++;
 			}
 			result_ids[result_count] = new_id;
@@ -1133,10 +1174,76 @@ static void MergeIntoUpdateInfo(UpdateInfo &info, idx_t count, FETCH_ID &&fetch_
 		result_ids[result_count] = fetch_id(new_idx);
 		result_values[result_count++] = fetch_value(new_idx);
 	}
-	D_ASSERT(result_count <= info.max);
-	info.N = UnsafeNumericCast<sel_t>(result_count);
-	memcpy(info_data, result_values, result_count * sizeof(T));
-	memcpy(info_tuples, result_ids, result_count * sizeof(sel_t));
+	idx_t total_count = suffix_start + result_count;
+	D_ASSERT(total_count <= info.max);
+	info.N = UnsafeNumericCast<sel_t>(total_count);
+	memcpy(info_data + suffix_start, result_values, result_count * sizeof(T));
+	memcpy(info_tuples + suffix_start, result_ids, result_count * sizeof(sel_t));
+}
+
+//! Merge "count" new tuples (sorted by id) into the info - new values replace existing values of the same tuple
+template <class T, class FETCH_ID, class FETCH_VALUE>
+static void MergeIntoUpdateInfo(UpdateInfo &info, idx_t count, FETCH_ID &&fetch_id, FETCH_VALUE &&fetch_value) {
+	auto info_data = info.GetData<T>();
+	auto info_tuples = info.GetTuples();
+	if (info.N == STANDARD_VECTOR_SIZE) {
+		// all tuples are present in [0, STANDARD_VECTOR_SIZE): overwrite directly by id
+		for (idx_t i = 0; i < count; i++) {
+			auto id = fetch_id(i);
+			D_ASSERT(info_tuples[id] == id);
+			info_data[id] = fetch_value(i);
+		}
+		return;
+	}
+	if (info.N == 0 || count == STANDARD_VECTOR_SIZE) {
+		// no existing updates, or all tuples are replaced: write the new tuples directly
+		D_ASSERT(count <= info.max);
+		for (idx_t i = 0; i < count; i++) {
+			info_tuples[i] = fetch_id(i);
+			info_data[i] = fetch_value(i);
+		}
+		info.N = UnsafeNumericCast<sel_t>(count);
+		return;
+	}
+	// overwrite existing tuples in place until the first new id
+	const bool use_binary_search = ShouldUseBinarySearch(count, info.N);
+	idx_t info_idx = 0;
+	idx_t new_idx = 0;
+	while (new_idx < count) {
+		auto id = fetch_id(new_idx);
+		info_idx = AdvanceToId(info_tuples, info_idx, info.N, id, use_binary_search);
+		if (info_idx == info.N || info_tuples[info_idx] != id) {
+			break;
+		}
+		info_data[info_idx++] = fetch_value(new_idx++);
+	}
+	if (new_idx == count) {
+		return;
+	}
+	if (info_idx == info.N) {
+		// remaining new tuples append strictly after all existing tuples
+		idx_t total_count = idx_t(info.N) + (count - new_idx);
+		D_ASSERT(total_count <= info.max);
+		for (; new_idx < count; new_idx++) {
+			info_tuples[info_idx] = fetch_id(new_idx);
+			info_data[info_idx++] = fetch_value(new_idx);
+		}
+		info.N = UnsafeNumericCast<sel_t>(total_count);
+		return;
+	}
+	if (new_idx + 1 == count) {
+		// single new tuple to insert in place at info_idx
+		idx_t total_count = idx_t(info.N) + 1;
+		D_ASSERT(total_count <= info.max);
+		idx_t tail = idx_t(info.N) - info_idx;
+		memmove(info_tuples + info_idx + 1, info_tuples + info_idx, tail * sizeof(sel_t));
+		memmove(info_data + info_idx + 1, info_data + info_idx, tail * sizeof(T));
+		info_tuples[info_idx] = fetch_id(new_idx);
+		info_data[info_idx] = fetch_value(new_idx);
+		info.N = UnsafeNumericCast<sel_t>(total_count);
+		return;
+	}
+	MergeSuffixIntoUpdateInfo<T>(info, info_idx, new_idx, count, fetch_id, fetch_value);
 }
 
 static void VerifyUpdateIds(row_t *ids, idx_t count, const SelectionVector &sel, idx_t vector_offset) {
@@ -1668,8 +1775,10 @@ void UpdateSegment::InitializeUpdateInfo(idx_t vector_idx) {
 	}
 }
 
-void UpdateSegment::ReallocateRootInfoIfNeeded(UpdateInfo &current_info, idx_t update_count, idx_t vector_index) {
-	idx_t required_capacity = MinValue<idx_t>(idx_t(current_info.N) + update_count, STANDARD_VECTOR_SIZE);
+void UpdateSegment::ReallocateRootInfoIfNeeded(UndoBufferReference &root_pin, idx_t required_capacity,
+                                               idx_t vector_index) {
+	auto &current_info = UpdateInfo::Get(root_pin);
+	D_ASSERT(required_capacity <= STANDARD_VECTOR_SIZE);
 	if (required_capacity <= idx_t(current_info.max)) {
 		return;
 	}
@@ -1701,6 +1810,7 @@ void UpdateSegment::ReallocateRootInfoIfNeeded(UpdateInfo &current_info, idx_t u
 	}
 
 	root->info[vector_index] = new_handle.GetBufferPointer();
+	root_pin = std::move(new_handle);
 }
 
 bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
@@ -1761,24 +1871,34 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	}
 	InitializeUpdateInfo(vector_index);
 
+	UndoBufferReference root_pin;
+	optional_idx root_value_count;
 	if (!root->info[vector_index].IsSet()) {
 		// there are no updates for this vector yet: create the root update info
 		idx_t compact_capacity = UpdateInfo::GetCompactCapacity(count);
-		auto handle = root->allocator.Allocate(UpdateInfo::GetAllocSize(type_size, compact_capacity));
-		auto &root_info = UpdateInfo::Get(handle);
+		root_pin = root->allocator.Allocate(UpdateInfo::GetAllocSize(type_size, compact_capacity));
+		auto &root_info = UpdateInfo::Get(root_pin);
 		UpdateInfo::Initialize(root_info, table_entry, MAX_COMMIT_ID, row_group_start, compact_capacity);
 		root_info.segment = this;
 		root_info.vector_index = vector_index;
 		root_info.column_index = column_index;
-		root->info[vector_index] = handle.GetBufferPointer();
-	}
-	// make room in the root before modifying anything
-	{
-		auto root_pin = root->info[vector_index].Pin();
-		ReallocateRootInfoIfNeeded(UpdateInfo::Get(root_pin), count, vector_index);
+		root->info[vector_index] = root_pin.GetBufferPointer();
+	} else {
+		// make room in the root before modifying anything
+		root_pin = root->info[vector_index].Pin();
+		auto &current_info = UpdateInfo::Get(root_pin);
+		if (MinValue<idx_t>(idx_t(current_info.N) + count, STANDARD_VECTOR_SIZE) > idx_t(current_info.max)) {
+			VerifyUpdateIds(ids, count, sel, vector_offset);
+			if (count == STANDARD_VECTOR_SIZE) {
+				ReallocateRootInfoIfNeeded(root_pin, STANDARD_VECTOR_SIZE, vector_index);
+			} else {
+				root_value_count = CountRootValues(current_info, ids, count, sel, vector_offset);
+				ReallocateRootInfoIfNeeded(root_pin, idx_t(current_info.N) + count - root_value_count.GetIndex(),
+				                           vector_index);
+			}
+		}
 	}
 	auto root_pointer = root->info[vector_index];
-	auto root_pin = root_pointer.Pin();
 	auto &root_info = UpdateInfo::Get(root_pin);
 	// for strings - copy the new strings into the string heap of the vector before modifying anything
 	unique_ptr<Vector> heap_strings;
@@ -1843,7 +1963,9 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 			tuple_count = count;
 			value_count = root_info.N == 0 ? 0 : count;
 		} else {
-			CountUndoValues(node, root_info, ids, count, sel, vector_offset, tuple_count, value_count);
+			tuple_count = count;
+			value_count = root_value_count.IsValid() ? root_value_count.GetIndex()
+			                                         : CountRootValues(root_info, ids, count, sel, vector_offset);
 		}
 		if (save_required && node && !fits) {
 			CountUndoValues(node, root_info, ids, count, sel, vector_offset, tuple_count, value_count);
