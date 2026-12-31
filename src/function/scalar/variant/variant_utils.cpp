@@ -12,6 +12,8 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/function/variant/variant_shredding.hpp"
 #include "duckdb/common/types/variant/variant_builder.hpp"
+#include "duckdb/common/types/interval.hpp"
+#include "duckdb/common/types/value.hpp"
 
 namespace duckdb {
 
@@ -433,6 +435,215 @@ bool VariantUtils::Verify(const Vector &variant, const SelectionVector &sel_p, i
 		}
 	}
 
+	return true;
+}
+
+//===--------------------------------------------------------------------===//
+// Validation of a VARIANT value
+//===--------------------------------------------------------------------===//
+namespace {
+
+bool BytesAvailable(const string &blob, idx_t offset, idx_t size) {
+	return offset <= blob.size() && size <= blob.size() - offset;
+}
+
+bool ReadVarint(const string &blob, idx_t &offset, uint32_t &result) {
+	auto ptr = const_data_ptr_cast(blob.data()) + offset;
+	if (offset > blob.size() || !TryVarintDecode(ptr, const_data_ptr_cast(blob.data()) + blob.size(), result)) {
+		return false;
+	}
+	offset = NumericCast<idx_t>(ptr - const_data_ptr_cast(blob.data()));
+	return true;
+}
+
+//! Whether the length-prefixed bytes at 'offset' are inside the blob
+bool StringIsInside(const string &blob, idx_t offset) {
+	uint32_t length;
+	return ReadVarint(blob, offset, length) && BytesAvailable(blob, offset, length);
+}
+
+bool DecimalIsInside(const string &blob, idx_t offset) {
+	uint32_t width;
+	uint32_t scale;
+	if (!ReadVarint(blob, offset, width) || !ReadVarint(blob, offset, scale)) {
+		return false;
+	}
+	if (!Decimal::IsValidWidthScale(width, scale)) {
+		// the decoders throw for these before they read the value
+		return true;
+	}
+	switch (VariantDecimalData(width, scale, nullptr).GetPhysicalType()) {
+	case PhysicalType::INT16:
+		return BytesAvailable(blob, offset, sizeof(int16_t));
+	case PhysicalType::INT32:
+		return BytesAvailable(blob, offset, sizeof(int32_t));
+	case PhysicalType::INT64:
+		return BytesAvailable(blob, offset, sizeof(int64_t));
+	case PhysicalType::INT128:
+		return BytesAvailable(blob, offset, sizeof(hugeint_t));
+	default:
+		// a BIGNUM blob
+		return StringIsInside(blob, offset);
+	}
+}
+
+//! Whether the bytes of a value other than an OBJECT or ARRAY are inside the blob. The contents are not looked at
+bool PrimitiveIsInside(VariantLogicalType type, const string &blob, idx_t offset) {
+	switch (type) {
+	case VariantLogicalType::VARIANT_NULL:
+	case VariantLogicalType::BOOL_TRUE:
+	case VariantLogicalType::BOOL_FALSE:
+		return true;
+	case VariantLogicalType::INT8:
+	case VariantLogicalType::UINT8:
+		return BytesAvailable(blob, offset, sizeof(uint8_t));
+	case VariantLogicalType::INT16:
+	case VariantLogicalType::UINT16:
+		return BytesAvailable(blob, offset, sizeof(uint16_t));
+	case VariantLogicalType::INT32:
+	case VariantLogicalType::UINT32:
+	case VariantLogicalType::FLOAT:
+	case VariantLogicalType::DATE:
+		return BytesAvailable(blob, offset, sizeof(uint32_t));
+	case VariantLogicalType::INT64:
+	case VariantLogicalType::UINT64:
+	case VariantLogicalType::DOUBLE:
+	case VariantLogicalType::TIME_MICROS:
+	case VariantLogicalType::TIME_NANOS:
+	case VariantLogicalType::TIME_MICROS_TZ:
+	case VariantLogicalType::TIMESTAMP_SEC:
+	case VariantLogicalType::TIMESTAMP_MILIS:
+	case VariantLogicalType::TIMESTAMP_MICROS:
+	case VariantLogicalType::TIMESTAMP_NANOS:
+	case VariantLogicalType::TIMESTAMP_MICROS_TZ:
+	case VariantLogicalType::TIMESTAMP_NANOS_TZ:
+		return BytesAvailable(blob, offset, sizeof(uint64_t));
+	case VariantLogicalType::INT128:
+	case VariantLogicalType::UINT128:
+	case VariantLogicalType::UUID:
+		return BytesAvailable(blob, offset, sizeof(hugeint_t));
+	case VariantLogicalType::INTERVAL:
+		return BytesAvailable(blob, offset, sizeof(interval_t));
+	case VariantLogicalType::DECIMAL:
+		return DecimalIsInside(blob, offset);
+	case VariantLogicalType::VARCHAR:
+	case VariantLogicalType::BLOB:
+	case VariantLogicalType::BITSTRING:
+	case VariantLogicalType::BIGNUM:
+	case VariantLogicalType::GEOMETRY:
+	case VariantLogicalType::GEOGRAPHY:
+		return StringIsInside(blob, offset);
+	default:
+		// the readers fail an internal check for a type id they do not know
+		return false;
+	}
+}
+
+} // namespace
+
+bool VariantUtils::ValueIsValid(const Value &variant) {
+	if (variant.IsNull()) {
+		return true;
+	}
+	// The readers go through the data of the vectors and do not look at the validity of an entry, apart from
+	// keys_index. The data of a NULL entry is not written, so no field and no entry they read may be NULL
+	auto &layout = StructType::GetChildTypes(LogicalType::VARIANT());
+	auto &fields = StructValue::GetChildren(variant);
+	if (fields.size() != layout.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < fields.size(); i++) {
+		if (fields[i].IsNull() || fields[i].type() != layout[i].second) {
+			return false;
+		}
+	}
+	auto &keys = ListValue::GetChildren(fields[0]);
+	auto &children = ListValue::GetChildren(fields[1]);
+	auto &values = ListValue::GetChildren(fields[2]);
+	auto &blob = StringValue::Get(fields[3]);
+
+	for (auto &key : keys) {
+		if (key.IsNull()) {
+			return false;
+		}
+	}
+
+	// children: the value and, for the children of an OBJECT, the key
+	vector<uint32_t> child_values(children.size());
+	vector<bool> child_has_key(children.size());
+	for (idx_t i = 0; i < children.size(); i++) {
+		if (children[i].IsNull()) {
+			return false;
+		}
+		auto &entry = StructValue::GetChildren(children[i]);
+		if (entry.size() != 2 || entry[1].IsNull()) {
+			return false;
+		}
+		child_values[i] = entry[1].GetValueUnsafe<uint32_t>();
+		child_has_key[i] = !entry[0].IsNull();
+		if (child_values[i] >= values.size() ||
+		    (child_has_key[i] && entry[0].GetValueUnsafe<uint32_t>() >= keys.size())) {
+			return false;
+		}
+	}
+
+	// values: the root is the first one
+	if (values.empty()) {
+		return false;
+	}
+	vector<VariantNestedData> nested(values.size(), VariantNestedData {0, 0});
+	vector<bool> is_object(values.size());
+	for (idx_t i = 0; i < values.size(); i++) {
+		if (values[i].IsNull()) {
+			return false;
+		}
+		auto &entry = StructValue::GetChildren(values[i]);
+		if (entry.size() != 2 || entry[0].IsNull() || entry[1].IsNull()) {
+			return false;
+		}
+		const auto type = static_cast<VariantLogicalType>(entry[0].GetValueUnsafe<uint8_t>());
+		idx_t offset = entry[1].GetValueUnsafe<uint32_t>();
+		if (type != VariantLogicalType::OBJECT && type != VariantLogicalType::ARRAY) {
+			if (!PrimitiveIsInside(type, blob, offset)) {
+				return false;
+			}
+			continue;
+		}
+		// the number of children, followed by the index of the first one unless there are none
+		auto &range = nested[i];
+		is_object[i] = type == VariantLogicalType::OBJECT;
+		if (!ReadVarint(blob, offset, range.child_count)) {
+			return false;
+		}
+		if (range.child_count == 0) {
+			continue;
+		}
+		if (!ReadVarint(blob, offset, range.children_idx) || range.children_idx > children.size() ||
+		    range.child_count > children.size() - range.children_idx) {
+			return false;
+		}
+	}
+
+	// The readers recurse into the children without a limit: a value that is its own descendant never ends, and
+	// one that is shared between parents is read once for each path to it. Every child is looked at once here
+	vector<bool> reached(values.size());
+	vector<uint32_t> pending;
+	reached[0] = true;
+	pending.push_back(0);
+	while (!pending.empty()) {
+		const auto parent = pending.back();
+		const auto range = nested[parent];
+		pending.pop_back();
+		for (idx_t child_idx = 0; child_idx < range.child_count; child_idx++) {
+			const auto child = child_values[range.children_idx + child_idx];
+			// the key of the child of an OBJECT is read without looking at its validity
+			if (reached[child] || (is_object[parent] && !child_has_key[range.children_idx + child_idx])) {
+				return false;
+			}
+			reached[child] = true;
+			pending.push_back(child);
+		}
+	}
 	return true;
 }
 

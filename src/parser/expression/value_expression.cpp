@@ -11,6 +11,8 @@
 
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/variant_iterator.hpp"
+#include "duckdb/common/types/variant_visitor.hpp"
+#include "duckdb/function/variant/variant_value_convert.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/parser/expression/collate_expression.hpp"
@@ -180,19 +182,25 @@ static unique_ptr<ParsedExpression> GeometryExpression(const Value &value) {
 	return result;
 }
 
-static bool HasUnsupportedVariantKeys(const VariantNode &node) {
+static bool HasUnsupportedVariantKeys(const VariantNode &node, idx_t depth = 0) {
+	const auto nested = node.GetTypeId() == LogicalTypeId::STRUCT || node.GetTypeId() == LogicalTypeId::LIST;
+	if (nested && depth >= VariantVisitor<ValueConverter>::MAX_RECURSION_DEPTH) {
+		// the conversion of the value below has this limit as well
+		throw InvalidInputException("VARIANT exceeds maximum recursion depth of %d",
+		                            VariantVisitor<ValueConverter>::MAX_RECURSION_DEPTH);
+	}
 	// Struct literals require nonempty, case-insensitively unique keys; inspect before the lossy STRUCT conversion.
 	if (node.GetTypeId() == LogicalTypeId::STRUCT) {
 		identifier_set_t names;
 		for (auto &child : node.GetObjectChildren()) {
 			if (child.key.GetSize() == 0 || !names.insert(Identifier(child.key.GetString())).second ||
-			    HasUnsupportedVariantKeys(child.value)) {
+			    HasUnsupportedVariantKeys(child.value, depth + 1)) {
 				return true;
 			}
 		}
 	} else if (node.GetTypeId() == LogicalTypeId::LIST) {
 		for (auto child : node.GetArrayChildren()) {
-			if (HasUnsupportedVariantKeys(child)) {
+			if (HasUnsupportedVariantKeys(child, depth + 1)) {
 				return true;
 			}
 		}
