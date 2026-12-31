@@ -188,7 +188,7 @@ bool ExistenceDomainUse::MatchRecovery(LogicalComparisonJoin &join, ExistenceMat
 	return true;
 }
 
-static unique_ptr<Expression> CopyProbeKey(const Expression &expression, ExpressionType comparison) {
+static unique_ptr<Expression> CopyProbeKey(const Expression &expression) {
 	if (DomainExpression::DirectColumn(expression)) {
 		return expression.Copy();
 	}
@@ -216,9 +216,6 @@ static unique_ptr<Expression> CopyProbeKey(const Expression &expression, Express
 	auto input = GetCastFunctionInput::Default();
 	auto expected = defaults.GetCastFunction(BoundCastExpression::SourceType(cast), cast.GetReturnType(), input);
 	if (bound.GetCastData() || bound.HasInitLocalState() || !bound.Equals(expected) || cast.IsVolatile()) {
-		return nullptr;
-	}
-	if (!DomainExpression::IsSafe(cast) && comparison != ExpressionType::COMPARE_EQUAL) {
 		return nullptr;
 	}
 	// A cast that can fail stays a CAST, so the rewritten join raises the same error.
@@ -297,7 +294,7 @@ bool ExistenceDomainUse::TransferKeyCondition(const Expression &predicate, const
 	if (domain_index == domain_layout.positions.end() || base_index == base_layout.positions.end()) {
 		return false;
 	}
-	auto key = CopyProbeKey(left_key ? left : right, type);
+	auto key = CopyProbeKey(left_key ? left : right);
 	if (!key) {
 		return false;
 	}
@@ -331,6 +328,14 @@ bool ExistenceDomainUse::TransferPredicates(ExistenceMatch &match) {
 			match.filters.push_back(std::move(predicate));
 		} else if (!TransferKeyCondition(*predicate, *base.layout, *domain.layout, match)) {
 			return false;
+		}
+	}
+	// Another key can remove a row before its cast runs, which a single join does not guarantee.
+	if (match.conditions.size() > 1) {
+		for (auto &condition : match.conditions) {
+			if (condition.GetLHS().CanThrow()) {
+				return false;
+			}
 		}
 	}
 	return !match.conditions.empty();
