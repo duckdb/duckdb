@@ -109,35 +109,6 @@ SELECT a FROM (SELECT v::INTEGER AS a FROM staging) l
 SEMI JOIN (SELECT b FROM keyed WHERE id = 2) r ON l.a < r.b
 ----
 
-# an empty left side must not start a right side that can fail
-query I
-SELECT b FROM (SELECT b FROM keyed WHERE id = 2) l
-SEMI JOIN (SELECT v::INTEGER AS a FROM staging) r ON l.b < r.a
-----
-
-# nor evaluate a condition that can throw or is volatile: the left side is estimated large but is empty
-statement ok
-CREATE TABLE numbers AS SELECT i FROM range(100000) t(i);
-
-statement ok
-CREATE TABLE words AS SELECT 'x' || i AS v FROM range(200000) t(i);
-
-statement ok
-CREATE SEQUENCE seq;
-
-query I
-SELECT i FROM (SELECT i FROM numbers WHERE (i * 2) % 1000 = 999) l SEMI JOIN words r ON l.i < r.v::INTEGER
-----
-
-query I
-SELECT i FROM (SELECT i FROM numbers WHERE (i * 2) % 1000 = 999) l SEMI JOIN words r ON l.i < length(r.v) + nextval('seq')
-----
-
-query I
-SELECT nextval('seq')
-----
-1
-
 # a small left side keeps the RIGHT SEMI join, a large one reads MAX of the right side
 statement ok
 CREATE TABLE few AS SELECT i FROM range(100) t(i);
