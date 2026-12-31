@@ -56,6 +56,7 @@ CompressionFunction GetAlpFunction<float>(PhysicalType data_type) {
 	                           AlpFinalAnalyze<float>, AlpInitCompression<float>, AlpCompress<float>,
 	                           AlpFinalizeCompress<float>, AlpInitScan<float>, AlpScan<float>, AlpScanPartial<float>,
 	                           AlpSkip<float>);
+	result.select = AlpSelect<float>;
 	result.zero_initialize_segments = false;
 	return result;
 }
@@ -66,6 +67,7 @@ CompressionFunction GetAlpFunction<double>(PhysicalType data_type) {
 	                           AlpFinalAnalyze<double>, AlpInitCompression<double>, AlpCompress<double>,
 	                           AlpFinalizeCompress<double>, AlpInitScan<double>, AlpScan<double>,
 	                           AlpScanPartial<double>, AlpSkip<double>);
+	result.select = AlpSelect<double>;
 	result.zero_initialize_segments = false;
 	return result;
 }
