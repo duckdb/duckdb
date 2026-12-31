@@ -1,0 +1,124 @@
+# name: benchmark/micro/parquet/read_shredded_variant_field.benchmark
+# description: Extract a single field from a wide shredded VARIANT object in Parquet, skipping the unread shredded siblings
+# group: [parquet]
+
+name Read Shredded Variant Field
+group micro
+subgroup parquet
+
+require parquet
+
+load
+COPY (
+	SELECT {
+	        'f0': CASE WHEN i % 1000 = 0 THEN ('s' || i)::VARIANT ELSE i::INTEGER::VARIANT END,
+	        'f1': i::INTEGER::VARIANT,
+	        'f2': i::INTEGER::VARIANT,
+	        'f3': i::INTEGER::VARIANT,
+	        'f4': i::INTEGER::VARIANT,
+	        'f5': i::INTEGER::VARIANT,
+	        'f6': i::INTEGER::VARIANT,
+	        'f7': i::INTEGER::VARIANT,
+	        'f8': i::INTEGER::VARIANT,
+	        'f9': i::INTEGER::VARIANT,
+	        'f10': i::INTEGER::VARIANT,
+	        'f11': i::INTEGER::VARIANT,
+	        'f12': i::INTEGER::VARIANT,
+	        'f13': i::INTEGER::VARIANT,
+	        'f14': i::INTEGER::VARIANT,
+	        'f15': i::INTEGER::VARIANT,
+	        'f16': i::INTEGER::VARIANT,
+	        'f17': i::INTEGER::VARIANT,
+	        'f18': i::INTEGER::VARIANT,
+	        'f19': i::INTEGER::VARIANT,
+	        'f20': i::INTEGER::VARIANT,
+	        'f21': i::INTEGER::VARIANT,
+	        'f22': i::INTEGER::VARIANT,
+	        'f23': i::INTEGER::VARIANT,
+	        'f24': i::INTEGER::VARIANT,
+	        'f25': i::INTEGER::VARIANT,
+	        'f26': i::INTEGER::VARIANT,
+	        'f27': i::INTEGER::VARIANT,
+	        'f28': i::INTEGER::VARIANT,
+	        'f29': i::INTEGER::VARIANT,
+	        'f30': i::INTEGER::VARIANT,
+	        'f31': i::INTEGER::VARIANT,
+	        'f32': i::INTEGER::VARIANT,
+	        'f33': i::INTEGER::VARIANT,
+	        'f34': i::INTEGER::VARIANT,
+	        'f35': i::INTEGER::VARIANT,
+	        'f36': i::INTEGER::VARIANT,
+	        'f37': i::INTEGER::VARIANT,
+	        'f38': i::INTEGER::VARIANT,
+	        'f39': i::INTEGER::VARIANT,
+	        'f40': i::INTEGER::VARIANT,
+	        'f41': i::INTEGER::VARIANT,
+	        'f42': i::INTEGER::VARIANT,
+	        'f43': i::INTEGER::VARIANT,
+	        'f44': i::INTEGER::VARIANT,
+	        'f45': i::INTEGER::VARIANT,
+	        'f46': i::INTEGER::VARIANT,
+	        'f47': i::INTEGER::VARIANT,
+	        'f48': i::INTEGER::VARIANT,
+	        'f49': i::INTEGER::VARIANT,
+	        'f50': i::INTEGER::VARIANT,
+	        'f51': i::INTEGER::VARIANT,
+	        'f52': i::INTEGER::VARIANT,
+	        'f53': i::INTEGER::VARIANT,
+	        'f54': i::INTEGER::VARIANT,
+	        'f55': i::INTEGER::VARIANT,
+	        'f56': i::INTEGER::VARIANT,
+	        'f57': i::INTEGER::VARIANT,
+	        'f58': i::INTEGER::VARIANT,
+	        'f59': i::INTEGER::VARIANT,
+	        'f60': i::INTEGER::VARIANT,
+	        'f61': i::INTEGER::VARIANT,
+	        'f62': i::INTEGER::VARIANT,
+	        'f63': i::INTEGER::VARIANT,
+	        'f64': i::INTEGER::VARIANT,
+	        'f65': i::INTEGER::VARIANT,
+	        'f66': i::INTEGER::VARIANT,
+	        'f67': i::INTEGER::VARIANT,
+	        'f68': i::INTEGER::VARIANT,
+	        'f69': i::INTEGER::VARIANT,
+	        'f70': i::INTEGER::VARIANT,
+	        'f71': i::INTEGER::VARIANT,
+	        'f72': i::INTEGER::VARIANT,
+	        'f73': i::INTEGER::VARIANT,
+	        'f74': i::INTEGER::VARIANT,
+	        'f75': i::INTEGER::VARIANT,
+	        'f76': i::INTEGER::VARIANT,
+	        'f77': i::INTEGER::VARIANT,
+	        'f78': i::INTEGER::VARIANT,
+	        'f79': i::INTEGER::VARIANT,
+	        'f80': i::INTEGER::VARIANT,
+	        'f81': i::INTEGER::VARIANT,
+	        'f82': i::INTEGER::VARIANT,
+	        'f83': i::INTEGER::VARIANT,
+	        'f84': i::INTEGER::VARIANT,
+	        'f85': i::INTEGER::VARIANT,
+	        'f86': i::INTEGER::VARIANT,
+	        'f87': i::INTEGER::VARIANT,
+	        'f88': i::INTEGER::VARIANT,
+	        'f89': i::INTEGER::VARIANT,
+	        'f90': i::INTEGER::VARIANT,
+	        'f91': i::INTEGER::VARIANT,
+	        'f92': i::INTEGER::VARIANT,
+	        'f93': i::INTEGER::VARIANT,
+	        'f94': i::INTEGER::VARIANT,
+	        'f95': i::INTEGER::VARIANT,
+	        'f96': i::INTEGER::VARIANT,
+	        'f97': i::INTEGER::VARIANT,
+	        'f98': i::INTEGER::VARIANT,
+	        'f99': i::INTEGER::VARIANT
+	}::VARIANT AS v
+	FROM range(200000) t(i)
+) TO '${BENCHMARK_DIR}/read_shredded_variant_field.parquet' (
+	SHREDDING {'v': 'STRUCT(f0 INTEGER, f1 INTEGER, f2 INTEGER, f3 INTEGER, f4 INTEGER, f5 INTEGER, f6 INTEGER, f7 INTEGER, f8 INTEGER, f9 INTEGER, f10 INTEGER, f11 INTEGER, f12 INTEGER, f13 INTEGER, f14 INTEGER, f15 INTEGER, f16 INTEGER, f17 INTEGER, f18 INTEGER, f19 INTEGER, f20 INTEGER, f21 INTEGER, f22 INTEGER, f23 INTEGER, f24 INTEGER, f25 INTEGER, f26 INTEGER, f27 INTEGER, f28 INTEGER, f29 INTEGER, f30 INTEGER, f31 INTEGER, f32 INTEGER, f33 INTEGER, f34 INTEGER, f35 INTEGER, f36 INTEGER, f37 INTEGER, f38 INTEGER, f39 INTEGER, f40 INTEGER, f41 INTEGER, f42 INTEGER, f43 INTEGER, f44 INTEGER, f45 INTEGER, f46 INTEGER, f47 INTEGER, f48 INTEGER, f49 INTEGER, f50 INTEGER, f51 INTEGER, f52 INTEGER, f53 INTEGER, f54 INTEGER, f55 INTEGER, f56 INTEGER, f57 INTEGER, f58 INTEGER, f59 INTEGER, f60 INTEGER, f61 INTEGER, f62 INTEGER, f63 INTEGER, f64 INTEGER, f65 INTEGER, f66 INTEGER, f67 INTEGER, f68 INTEGER, f69 INTEGER, f70 INTEGER, f71 INTEGER, f72 INTEGER, f73 INTEGER, f74 INTEGER, f75 INTEGER, f76 INTEGER, f77 INTEGER, f78 INTEGER, f79 INTEGER, f80 INTEGER, f81 INTEGER, f82 INTEGER, f83 INTEGER, f84 INTEGER, f85 INTEGER, f86 INTEGER, f87 INTEGER, f88 INTEGER, f89 INTEGER, f90 INTEGER, f91 INTEGER, f92 INTEGER, f93 INTEGER, f94 INTEGER, f95 INTEGER, f96 INTEGER, f97 INTEGER, f98 INTEGER, f99 INTEGER)'}
+);
+
+run
+SELECT count(v.f0) FROM '${BENCHMARK_DIR}/read_shredded_variant_field.parquet';
+
+result I
+200000
