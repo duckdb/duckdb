@@ -454,6 +454,8 @@ bool VectorStringToArray::StringToNestedTypeCastLoop(const string_t *source_data
 	bool cast_result = parameters.CastChild(ArrayBoundCastData::ELEMENT_CAST, varchar_vector, result_child, child_count,
 	                                        parameters.nullify_parent);
 	if (!cast_result && parameters.nullify_parent) {
+		// SetNull recurses into the elements, and a cast can leave a nested element that is not flat (a VARIANT)
+		result_child.Flatten();
 		auto varchar_validity = varchar_vector.Validity();
 		auto result_validity = result_child.Validity();
 		for (idx_t i = 0; i < count; i++) {

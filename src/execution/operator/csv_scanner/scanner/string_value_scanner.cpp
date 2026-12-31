@@ -1336,6 +1336,7 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 				auto inserted_validity = result_vector.Validity();
 				auto parse_validity = parse_vector.Validity();
 				bool found_failed_row = false;
+				string type_name;
 
 				for (idx_t line_error = 0; line_error < parse_chunk.size(); line_error++) {
 					if (inserted_validity.IsValid(line_error) || !parse_validity.IsValid(line_error)) {
@@ -1346,6 +1347,13 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 					if (state_machine->options.IgnoreErrors()) {
 						continue;
 					}
+					if (type_name.empty()) {
+						// the full name of an ENUM lists all its values, too much to store with every rejected row
+						type_name = type.ToString();
+						if (type_name.size() > 200) {
+							type_name = LogicalTypeIdToString(type.id());
+						}
+					}
 					LinesPerBoundary lines_per_batch(iterator.GetBoundaryIdx(),
 					                                 lines_read - parse_chunk.size() + line_error);
 					bool first_nl = false;
@@ -1353,7 +1361,7 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 					    first_nl, result.buffer_handles, result.PrintErrorLine());
 					std::ostringstream error;
 					error << "Could not convert string \"" << parse_vector.GetValue(line_error) << "\" to \'"
-					      << type.ToString() << "\'";
+					      << type_name << "\'";
 					string error_msg = error.str();
 					FullLinePosition::SanitizeError(error_msg);
 					idx_t row_byte_pos = 0;

@@ -456,3 +456,31 @@ TEST_CASE("Test the error of a registered cast between plain types", "[capi]") {
 	REQUIRE(result->row_count() == 1);
 	REQUIRE(result->Fetch<int32_t>(0, 0) == 3);
 }
+
+// Refuses the whole chunk without marking a row
+static bool RefuseCast(duckdb_function_info info, idx_t count, duckdb_vector input, duckdb_vector output) {
+	duckdb_cast_function_set_error(info, "the registered cast refuses the value");
+	return false;
+}
+
+TEST_CASE("Test the error of a registered cast in a CSV scan", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	CAPIRegisterCustomType(tester.connection, "my_uuid", DUCKDB_TYPE_UUID, DuckDBSuccess);
+	auto varchar_type = duckdb_create_logical_type(DUCKDB_TYPE_VARCHAR);
+	auto my_uuid = duckdb_create_logical_type(DUCKDB_TYPE_UUID);
+	duckdb_logical_type_set_alias(my_uuid, "my_uuid");
+	RegisterCast(tester.connection, varchar_type, my_uuid, RefuseCast);
+	duckdb_destroy_logical_type(&varchar_type);
+	duckdb_destroy_logical_type(&my_uuid);
+
+	const auto path = TestCreatePath("registered_cast.csv");
+	REQUIRE_NO_FAIL(tester.Query("COPY (SELECT 'x' AS v) TO '" + path + "' (HEADER)"));
+	for (string option : {"", ", ignore_errors = true"}) {
+		auto result = tester.Query("FROM read_csv('" + path + "', columns = {'v': 'my_uuid'}, header = true, " +
+		                           "auto_detect = false" + option + ")");
+		REQUIRE_FAIL(result);
+		REQUIRE_THAT(result->ErrorMessage(),
+		             Catch::Matchers::StartsWith("Conversion Error: the registered cast refuses the value"));
+	}
+}
