@@ -286,7 +286,7 @@ Currently installed extension is from repository 'http://duckdb-minio.com:9000/t
 
 # Installing the same extension from a different repository is also not allowed
 statement error
-install '{REMOTE_EXTENSION_REPO_DIRECT_PATH}/icu.duckdb_extension.gz' FROM './dummy_repo'
+install icu FROM './dummy_repo'
 ----
 Invalid Input Error: Installing extension 'icu' failed. The extension is already installed but the origin is different.
 Currently installed extension is from repository 'http://duckdb-minio.com:9000/test-bucket-public/ci-test-repo', while the extension to be installed is from repository './dummy_repo'.

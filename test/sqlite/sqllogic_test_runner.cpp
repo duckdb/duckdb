@@ -33,7 +33,7 @@ SQLLogicTestRunner::SQLLogicTestRunner(string dbpath) : dbpath(std::move(dbpath)
 	config->SetOptionByName("allow_unredacted_secrets", true);
 	config->options.load_extensions = false;
 #ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE
-	config->options.debug_async_scan_errors = true;
+	config->SetOptionByName("debug_async_scan_errors", true);
 #endif
 	test_dir_prefix = TestDirectoryPath();
 

@@ -192,6 +192,7 @@ static constexpr RecoveryRuleCase RECOVERY_RULE_CASES[] = {
     {"DeleteStar", RecoveryRuleCaseKind::FIRES, "DELETE * FROM t"},
     {"DeleteStar", RecoveryRuleCaseKind::VALID, "DELETE FROM t"},
     {"DeleteColumnList", RecoveryRuleCaseKind::FIRES, "DELETE a, b FROM t"},
+    {"DeleteColumnList", RecoveryRuleCaseKind::FIRES, "DELETE a, b"},
     {"DeleteColumnList", RecoveryRuleCaseKind::VALID, "DELETE FROM t"},
     {"DeleteTableFrom", RecoveryRuleCaseKind::FIRES, "DELETE t FROM t JOIN t2 ON t.a = t2.a"},
     {"DeleteTableFrom", RecoveryRuleCaseKind::VALID, "DELETE FROM t USING t2 WHERE t.a = t2.a"},

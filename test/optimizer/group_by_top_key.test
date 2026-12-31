@@ -426,11 +426,6 @@ EXPLAIN SELECT DISTINCT k1 FROM t ORDER BY k1 LIMIT 3
 physical_plan	<REGEX>:.*Top Key Filter.*
 
 query II
-EXPLAIN SELECT t.k1, count(*), sum(w) FROM t JOIN s USING (k1) GROUP BY t.k1 ORDER BY t.k1 LIMIT 3
-----
-physical_plan	<REGEX>:.*Top Key Filter.*
-
-query II
 EXPLAIN SELECT k2, count(*), sum(v) FROM t GROUP BY k2 ORDER BY k2 LIMIT 3
 ----
 physical_plan	<REGEX>:.*Top Key Filter.*

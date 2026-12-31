@@ -6,6 +6,12 @@
       "paths": [
         "test/sql/order/sort_key_exceeds_statistics.test"
       ]
+    },
+    {
+      "reason": "The generic mode aggregate omits the window callback that rebuilds the frequency map.",
+      "paths": [
+        "test/sql/aggregate/aggregates/mode_window_memory_limit.test"
+      ]
     }
   ]
 }

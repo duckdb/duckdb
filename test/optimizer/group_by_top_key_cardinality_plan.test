@@ -1,0 +1,32 @@
+# name: test/optimizer/group_by_top_key_cardinality_plan.test
+# description: Top key filtering on groups whose cardinality is estimated from distinct statistics
+# group: [optimizer]
+
+statement ok
+CREATE TABLE t(k1 INTEGER);
+
+statement ok
+INSERT INTO t SELECT CASE WHEN i % 97 = 0 THEN NULL ELSE (i * 37) % 1000 END FROM range(5000) r(i);
+
+statement ok
+CREATE TABLE s(k1 INTEGER, w INTEGER);
+
+statement ok
+INSERT INTO s SELECT i, i * 3 FROM range(200) r(i);
+
+query II
+EXPLAIN SELECT t.k1, count(*), sum(w) FROM t JOIN s USING (k1) GROUP BY t.k1 ORDER BY t.k1 LIMIT 3
+----
+physical_plan	<REGEX>:.*Top Key Filter.*
+
+statement ok
+CREATE TABLE w AS SELECT ((i * 37) % 1000)::BIGINT * 10000000000 AS k, i AS v FROM range(5000) r(i);
+
+statement ok
+SET explain_output = 'optimized_only';
+
+# With LIMIT alone, the top key rule supplies the scan's dynamic filter.
+query II
+EXPLAIN SELECT k, count(*), sum(v) FROM w GROUP BY k LIMIT 3
+----
+logical_opt	<REGEX>:.*Top Key Filter.*Dynamic Filter.*
