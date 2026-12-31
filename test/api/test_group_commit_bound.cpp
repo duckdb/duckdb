@@ -5,6 +5,7 @@
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/logging/log_sink.hpp"
+#include "duckdb/main/appender.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
@@ -942,4 +943,38 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		REQUIRE(ScalarValue(verify, "SELECT count(*) FROM t") == 5002);
 	}
 	DeleteDatabase(log_path);
+
+	// 5) Pending external-resource teardowns queued before a checkpointing commit never self-deadlock while
+	// CommitTransaction holds the checkpoint or commit lock (including in-memory auto-checkpoints).
+	{
+		DuckDB mem_db(nullptr);
+		Connection mem_con(mem_db);
+		REQUIRE_NO_FAIL(mem_con.Query("CREATE TABLE t AS SELECT range AS i FROM range(500000)"));
+		REQUIRE_NO_FAIL(mem_con.Query("CREATE SEQUENCE destroy_seq"));
+		REQUIRE_NO_FAIL(mem_con.Query("CREATE MACRO r_destroy(h) AS TABLE SELECT nextval('destroy_seq') AS status"));
+		DatabaseManager::Get(*mem_db.instance)
+		    .AddPendingTeardown(
+		        make_uniq<ResourceDeleter>(*mem_db.instance, "r_destroy", Value::INTEGER(1), "memory_db", "r"));
+		REQUIRE_NO_FAIL(mem_con.Query("DELETE FROM t"));
+		REQUIRE(ScalarValue(mem_con, "SELECT count(*) FROM t") == 0);
+	}
+
+	// 6) A leftover Interrupt() flag on an open transaction does not abort non-query transaction starters
+	// (Appender / TableInfo) when no WAL-skipping checkpoint stall is active.
+	auto intr_path = TestCreatePath("skip_wal_leftover_interrupt.db");
+	DeleteDatabase(intr_path);
+	{
+		DuckDB intr_db(intr_path);
+		Connection intr_con(intr_db);
+		REQUIRE_NO_FAIL(intr_con.Query("CREATE TABLE t (i INTEGER)"));
+		REQUIRE_NO_FAIL(intr_con.Query("BEGIN"));
+		intr_con.Interrupt();
+		REQUIRE(intr_con.TableInfo("t") != nullptr);
+		Appender appender(intr_con, "t");
+		appender.AppendRow(7);
+		appender.Close();
+		REQUIRE_NO_FAIL(intr_con.Query("COMMIT"));
+		REQUIRE(ScalarValue(intr_con, "SELECT count(*) FROM t") == 1);
+	}
+	DeleteDatabase(intr_path);
 }

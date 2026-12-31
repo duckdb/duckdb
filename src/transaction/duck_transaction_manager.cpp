@@ -112,9 +112,6 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 				                       [&]() { return !is_stalled_for_caller() || context.IsInterrupted(); });
 			}
 		}
-		if (!is_checkpoint_ctx) {
-			context.InterruptCheck();
-		}
 		auto invalidation_error = db.InvalidationError("start transaction");
 		if (invalidation_error.HasError()) {
 			invalidation_error.Throw();
@@ -542,12 +539,18 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
 	// A commit that may skip the WAL opens the checkpoint's internal connection before taking any lock, so that its
 	// connection callbacks can run statements on this database without self-blocking.
+	auto &db_manager = DatabaseManager::Get(db.GetDatabase());
 	unique_ptr<Connection> preopened_checkpoint_connection;
 	if (!error.HasError() && context.GetContext().IsClient() && MaySkipWALForCheckpoint(db, context, transaction)) {
 		try {
 			preopened_checkpoint_connection = make_uniq<Connection>(Connection::CreateInternal(db.GetDatabase()));
 		} catch (std::exception &) { // NOLINT
 			                         // without the connection, the commit writes the WAL below instead of skipping it
+		}
+		// Opening the internal connection runs OnConnectionOpened callbacks while no commit or checkpoint lock is held;
+		// drain any teardowns those callbacks queued right away unless another database is stalling StartTransaction.
+		if (!db_manager.HasActiveCheckpointStall()) {
+			db_manager.DrainPendingTeardowns();
 		}
 	}
 	if (!db.IsSystem() && !db.IsTemporary()) {
@@ -804,12 +807,12 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		lock.Reset();
 	}
 
-	// A failed commit rolls back inline (and pre-opening the checkpoint connection may run callbacks),
-	// queueing teardowns as RollbackTransaction does. DrainPendingTeardowns returns lock-free when empty;
-	// defer while a WAL-skipping checkpoint stalls StartTransaction so teardown SQL cannot wait for itself.
-	auto &db_manager = DatabaseManager::Get(db.GetDatabase());
-	if (!db_manager.HasActiveCheckpointStall()) {
-		db_manager.DrainPendingTeardowns();
+	if (error.HasError()) {
+		// A failed commit rolls back inline, queueing teardowns as RollbackTransaction does. Drain here too,
+		// unless another database's WAL-skipping checkpoint currently stalls StartTransaction.
+		if (!db_manager.HasActiveCheckpointStall()) {
+			db_manager.DrainPendingTeardowns();
+		}
 	}
 
 	// now perform a checkpoint if (1) we are able to checkpoint, and (2) the WAL has reached sufficient size to
