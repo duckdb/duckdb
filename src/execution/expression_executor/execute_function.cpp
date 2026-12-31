@@ -3,6 +3,7 @@
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/common/enums/debug_verification_mode.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -209,10 +210,21 @@ static idx_t SelectBooleanResult(Vector &result, const SelectionVector *sel, idx
 	    result, sel, count, [](bool value) { return value; }, true_sel, false_sel);
 }
 
+//! Collects the buffers that shrinking the vector to one row resizes, which other vectors can share
+static void SaveConstantArgumentBuffers(Vector &arg, vector<buffer_ptr<VectorBuffer>> &buffers) {
+	buffers.push_back(arg.GetBufferRef());
+	if (!arg.GetBufferRef() || arg.Buffer().GetBufferType() != VectorBufferType::STRUCT_BUFFER) {
+		return;
+	}
+	for (auto &field : StructVector::GetEntries(arg)) {
+		SaveConstantArgumentBuffers(field, buffers);
+	}
+}
+
 static void SetConstantArgumentCardinality(DataChunk &arguments, vector<buffer_ptr<VectorBuffer>> &buffers) {
 	buffers.clear();
 	for (auto &arg : arguments.data) {
-		buffers.push_back(arg.GetBufferRef());
+		SaveConstantArgumentBuffers(arg, buffers);
 	}
 	arguments.SetChildCardinality(1ULL);
 }
@@ -220,10 +232,11 @@ static void SetConstantArgumentCardinality(DataChunk &arguments, vector<buffer_p
 static void RestoreConstantArgumentCardinality(DataChunk &arguments, vector<buffer_ptr<VectorBuffer>> &buffers,
                                                idx_t count) {
 	for (auto &arg : arguments.data) {
-		arg.SetVectorType(VectorType::CONSTANT_VECTOR);
+		// the function can have left a vector that is not flat in the argument, e.g. by slicing it
+		arg.FlattenAndSetConstant();
 	}
 	arguments.SetChildCardinality(count);
-	// the function can have replaced an argument's buffer (e.g. by flattening it)
+	// the function can have replaced the buffer of an argument or a field (e.g. by flattening it)
 	for (auto &buffer : buffers) {
 		if (buffer) {
 			buffer->SetVectorSize(count);
