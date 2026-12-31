@@ -1019,22 +1019,7 @@ TEST_CASE("Unary execution copies preserve verification by expression occurrence
 	    *ordinary->expr, [](const BoundReferenceExpression &ref) { REQUIRE_FALSE(ref.GetVerificationStats()); });
 }
 
-TEST_CASE("Whole-table pruning callbacks discharge only their own predicate", "[optimizer][statistics]") {
-	const string mode =
-	    GENERATE("disjoint", "nullable", "overlap", "always_true", "unknown", "child", "sibling", "narrowed");
-	const bool reverse = GENERATE(false, true);
-	DuckDB db;
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE prune_proof(a INTEGER, b INTEGER)"));
-	REQUIRE_NO_FAIL(con.Query(mode == "always_true" ? "INSERT INTO prune_proof VALUES (1, 1)"
-	                                                : "INSERT INTO prune_proof VALUES (1, 1), (3, 3)"));
-	if (mode == "nullable") {
-		REQUIRE_NO_FAIL(con.Query("INSERT INTO prune_proof VALUES (NULL, NULL)"));
-	}
-	if (mode == "child" || mode == "narrowed") {
-		REQUIRE_NO_FAIL(con.Query("INSERT INTO prune_proof VALUES (300, 300)"));
-	}
-	con.BeginTransaction();
+static ScalarFunction ScanPruneProof() {
 	ScalarFunction function("scan_prune_proof", {LogicalType::INTEGER, LogicalType::INTEGER}, LogicalType::BOOLEAN,
 	                        [](DataChunk &args, ExpressionState &, Vector &result) {
 		                        BinaryExecutor::Execute<int32_t, int32_t, bool>(
@@ -1062,6 +1047,55 @@ TEST_CASE("Whole-table pruning callbacks discharge only their own predicate", "[
 		}
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	});
+	return function;
+}
+
+TEST_CASE("Join prefilters preserve whole-table pruning callbacks", "[optimizer][statistics]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE points(id INTEGER, x INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO points VALUES (1, 1), (2, 300), (3, NULL)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ids AS SELECT id FROM points"));
+	con.BeginTransaction();
+	CreateScalarFunctionInfo function_info(ScanPruneProof());
+	Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, function_info);
+	REQUIRE_NO_FAIL(con.Query("SET profiling_renderer_settings = MAP {'operator_casing': 'upper'}"));
+	const string query = "SELECT count(*) FROM points JOIN ids USING (id) WHERE scan_prune_proof(";
+	auto plan = con.Query("EXPLAIN " + query + "x, 1000)");
+	REQUIRE_NO_FAIL(*plan);
+	REQUIRE_THAT(plan->Collection().GetValue(1, 0).ToString(), Catch::Contains("EMPTY_RESULT"));
+	auto overlap = con.Query(query + "x, 300)");
+	REQUIRE_NO_FAIL(*overlap);
+	REQUIRE(overlap->Collection().GetValue(0, 0) == Value::BIGINT(1));
+	// A different NULL fallback must keep the row with a NULL input.
+	auto nullable =
+	    con.Query("SELECT id FROM points WHERE COALESCE(TRY(COALESCE(scan_prune_proof(x, 1000), true)), true)");
+	REQUIRE_NO_FAIL(*nullable);
+	REQUIRE(nullable->RowCount() == 1);
+	REQUIRE(nullable->Collection().GetValue(0, 0) == Value::INTEGER(3));
+	auto error = con.Query(query + "x::TINYINT::INTEGER, 1000)");
+	REQUIRE_FAIL(error);
+	REQUIRE(error->GetError().find("out of range") != string::npos);
+	con.Rollback();
+}
+
+TEST_CASE("Whole-table pruning callbacks discharge only their own predicate", "[optimizer][statistics]") {
+	const string mode =
+	    GENERATE("disjoint", "nullable", "overlap", "always_true", "unknown", "child", "sibling", "narrowed");
+	const bool reverse = GENERATE(false, true);
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE prune_proof(a INTEGER, b INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query(mode == "always_true" ? "INSERT INTO prune_proof VALUES (1, 1)"
+	                                                : "INSERT INTO prune_proof VALUES (1, 1), (3, 3)"));
+	if (mode == "nullable") {
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO prune_proof VALUES (NULL, NULL)"));
+	}
+	if (mode == "child" || mode == "narrowed") {
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO prune_proof VALUES (300, 300)"));
+	}
+	con.BeginTransaction();
+	auto function = ScanPruneProof();
 	if (mode == "unknown") {
 		function.SetFilterPruneCallback(
 		    [](const FunctionStatisticsPruneInput &) { return FilterPropagateResult::NO_PRUNING_POSSIBLE; });

@@ -87,6 +87,8 @@ public:
 	static FilterPropagateResult
 	CheckExpressionStatistics(optional_ptr<ClientContext> context_p, const Expression &expr,
 	                          const vector<optional_ptr<const BaseStatistics>> &input_stats);
+	//! A pruning callback may discharge its own predicate, but never a throwing argument.
+	static bool CanPruneWithCallback(const Expression &expr);
 	//! Prove row truth without treating optional pruning hints as required predicates.
 	static FilterPropagateResult CheckRowStatistics(optional_ptr<ClientContext> context, const Expression &expression,
 	                                                const BaseStatistics &stats);

@@ -887,6 +887,24 @@ static FilterPropagateResult CheckBoolStatistics(const BaseStatistics &stats, bo
 	return stats.CanHaveNull() ? FilterPropagateResult::FILTER_TRUE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_TRUE;
 }
 
+bool ExpressionFilter::CanPruneWithCallback(const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || BoundComparisonExpression::IsComparison(expr) ||
+	    expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
+		return false;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	if (!function.Function().HasFilterPruneCallback() || expr.HasParameter() ||
+	    ContainsInternalTableFilterFunction(expr)) {
+		return false;
+	}
+	for (auto &child : function.GetChildren()) {
+		if (child->CanThrow()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static FilterPropagateResult CheckFunctionStatistics(optional_ptr<ClientContext> context_p,
                                                      const BoundFunctionExpression &func_expr,
                                                      const FilterStatisticsView &input_stats) {
@@ -1050,10 +1068,49 @@ static FilterPropagateResult CheckNotOperatorStatistics(optional_ptr<ClientConte
 	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 }
 
+static optional_ptr<const Expression> GetBooleanCoalesceInput(const Expression &expr, bool fallback) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_OPERATOR ||
+	    expr.GetExpressionType() != ExpressionType::OPERATOR_COALESCE) {
+		return nullptr;
+	}
+	const auto &children = expr.Cast<BoundOperatorExpression>().GetChildren();
+	if (children.size() != 2 || children[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+		return nullptr;
+	}
+	const auto &value = children[1]->Cast<BoundConstantExpression>().GetValue();
+	if (value.type().id() != LogicalTypeId::BOOLEAN || value.IsNull() || BooleanValue::Get(value) != fallback) {
+		return nullptr;
+	}
+	return children[0].get();
+}
+
+static FilterPropagateResult CheckJoinPrefilterStatistics(optional_ptr<ClientContext> context,
+                                                          const BoundOperatorExpression &expr,
+                                                          const FilterStatisticsView &input_stats) {
+	// CreateJoinPrefilter rejects NULL before TRY turns errors into passing rows.
+	auto attempt = GetBooleanCoalesceInput(expr, true);
+	if (!attempt || attempt->GetExpressionClass() != ExpressionClass::BOUND_OPERATOR ||
+	    attempt->GetExpressionType() != ExpressionType::OPERATOR_TRY) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	auto predicate = GetBooleanCoalesceInput(*attempt->Cast<BoundOperatorExpression>().GetChildren()[0], false);
+	if (!predicate || !ExpressionFilter::CanPruneWithCallback(*predicate) || !predicate->IsConsistent() ||
+	    ExpressionBarrier::Contains(*predicate)) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	auto truth = CheckFunctionStatistics(context, predicate->Cast<BoundFunctionExpression>(), input_stats);
+	if (truth == FilterPropagateResult::FILTER_ALWAYS_FALSE || truth == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
+	}
+	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+}
+
 static FilterPropagateResult CheckOperatorStatistics(optional_ptr<ClientContext> context_p,
                                                      const BoundOperatorExpression &op_expr,
                                                      const FilterStatisticsView &input_stats) {
 	switch (op_expr.GetExpressionType()) {
+	case ExpressionType::OPERATOR_COALESCE:
+		return CheckJoinPrefilterStatistics(context_p, op_expr, input_stats);
 	case ExpressionType::OPERATOR_IS_NULL:
 	case ExpressionType::OPERATOR_IS_NOT_NULL:
 		return CheckNullOperatorStatistics(context_p, op_expr, input_stats, op_expr.GetExpressionType());
