@@ -692,6 +692,10 @@ TEST_CASE("Test Arrow VARIANT roundtrip", "[arrow]") {
 	    "SELECT CASE WHEN i % 2 = 0 THEN NULL ELSE i::VARIANT END AS v FROM range(10) t(i)",
 	    "SELECT CASE WHEN i % 3 = 0 THEN NULL WHEN i % 3 = 1 THEN i::VARIANT "
 	    "ELSE ('s' || i::VARCHAR)::VARIANT END AS v FROM range(100) t(i)",
+	    // integers beyond INT64 travel as DECIMAL(38, 0)
+	    "SELECT x::VARIANT AS v FROM (VALUES (9223372036854775807::UBIGINT), (18446744073709551615::UBIGINT)) t(x)",
+	    "SELECT x::VARIANT AS v FROM (VALUES ((-9223372036854775809)::HUGEINT), (-5::HUGEINT)) t(x)",
+	    "SELECT {'a': 99999999999999999999999999999999999999::UHUGEINT}::VARIANT AS v",
 	};
 	for (auto &query : queries) {
 		INFO("query: " << query);
