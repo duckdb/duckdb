@@ -176,6 +176,8 @@ jobs:
             tests_slow:
               - test/**/*.cpp
               - test/**/*.test_slow
+            python:
+              - '**/*.py'
             format:
               - CMakeLists.txt
               - api_spec/v2/**
@@ -310,6 +312,11 @@ jobs:
           echo "::group::Check generated files"
           git diff --exit-code
           echo "::endgroup::"
+
+      - name: Run Python CI tests
+        if: steps.changed.outputs.python_any_modified == 'true'
+        timeout-minutes: 10
+        run: make test_ci
 
  linux-relassert:
     name: Linux Relassert
