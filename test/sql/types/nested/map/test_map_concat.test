@@ -180,3 +180,26 @@ execute q1(
 )
 ----
 {1=a, 2=a, 7=non_inlined_string, 3=b, 4=c, 5=d}
+
+# many keys, half of them in both maps: the order of the keys and the last value are kept
+query IIII
+SELECT cardinality(m), map_keys(m) = range(30000), m[0], m[29999]
+FROM (
+	SELECT map_concat(
+		map_from_entries([{'k': i, 'v': 'left'} for i in range(20000)]),
+		map_from_entries([{'k': i, 'v': 'right'} for i in range(10000, 30000)])) AS m
+)
+----
+30000	true	left	right
+
+# keys that are equal but have another representation
+query I
+SELECT map_concat(map([0.0::DOUBLE, 'nan'::DOUBLE], [1, 2]), map([-0.0::DOUBLE, 'nan'::DOUBLE], [3, 4]))
+----
+{0.0=3, nan=4}
+
+# nested keys with a NULL
+query I
+SELECT map_concat(map([{'a': 1, 'b': NULL::INTEGER}], [1]), map([{'a': 1, 'b': NULL::INTEGER}], [2]))
+----
+{{'a': 1, 'b': NULL}=2}
