@@ -3,6 +3,7 @@
 
 #include "duckdb/function/window/window_distinct_aggregator.hpp"
 #include "duckdb/common/sorting/sort.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/merge_sort_tree.hpp"
 #include "duckdb/function/window/window_aggregate_states.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
@@ -35,6 +36,12 @@ bool WindowDistinctAggregator::CanAggregate(const BoundWindowExpression &wexpr) 
 WindowDistinctAggregator::WindowDistinctAggregator(const BoundWindowExpression &wexpr, WindowSharedExpressions &shared,
                                                    ClientContext &context)
     : WindowAggregator(wexpr, shared), context(context) {
+	for (idx_t c = 0; c < arg_types.size(); ++c) {
+		unique_ptr<Expression> key = make_uniq<BoundReferenceExpression>(arg_types[c], child_idx[c]);
+		key = WindowAggregator::CreateDistinctKey(context, wexpr, std::move(key));
+		key_types.emplace_back(key->GetReturnType());
+		key_exprs.emplace_back(std::move(key));
+	}
 }
 
 class WindowDistinctAggregatorLocalState;
@@ -129,7 +136,7 @@ WindowDistinctAggregatorGlobalState::WindowDistinctAggregatorGlobalState(ClientC
 	//	2:		sorted ← []
 	//	We sort the aggregate arguments and use the partition index as a tie-breaker.
 	//	TODO: Use a hash table?
-	sort_types = aggregator.arg_types;
+	sort_types = aggregator.key_types;
 	sort_types.emplace_back(LogicalType::UBIGINT);
 
 	//	All expressions will be precomputed for sharing, so we just need to reference the arguments
@@ -140,7 +147,7 @@ WindowDistinctAggregatorGlobalState::WindowDistinctAggregatorGlobalState(ClientC
 		sort_cols.emplace_back(sort_cols.size());
 	}
 
-	auto key_type = WindowCollectionChunkScanner::PrefixStructType(sort_types, aggregator.arg_types.size());
+	auto key_type = WindowCollectionChunkScanner::PrefixStructType(sort_types, aggregator.key_types.size());
 	key_distinct_from = BoundComparisonExpression::CreateOnColumns(client, ExpressionType::COMPARE_DISTINCT_FROM,
 	                                                               key_type, 0, key_type, 1);
 
@@ -224,6 +231,10 @@ protected:
 	const WindowDistinctAggregatorGlobalState &gdstate;
 	//! The sort input chunk
 	DataChunk sort_chunk;
+	//! The evaluated DISTINCT comparison keys
+	DataChunk key_values;
+	//! Executor for the DISTINCT comparison keys
+	unique_ptr<ExpressionExecutor> key_executor;
 	//! Reused result state container for the window functions
 	WindowAggregateStates statef;
 	//! A vector of pointers to "state", used for buffering intermediate aggregates
@@ -244,6 +255,13 @@ WindowDistinctAggregatorLocalState::WindowDistinctAggregatorLocalState(
 	InitSubFrames(frames, gdstate.aggregator.exclude_mode);
 
 	sort_chunk.Initialize(context.client, gdstate.sort_types);
+	key_values.Initialize(context.client, gdstate.aggregator.key_types);
+	if (!gdstate.aggregator.key_exprs.empty()) {
+		key_executor = make_uniq<ExpressionExecutor>(context.client);
+		for (auto &key : gdstate.aggregator.key_exprs) {
+			key_executor->AddExpression(*key);
+		}
+	}
 
 	gdstate.locals++;
 }
@@ -268,17 +286,22 @@ void WindowDistinctAggregatorLocalState::Sink(ExecutionContext &context, DataChu
 	//	3: 	for i ← 0 to in.size do
 	//	4: 		sorted[i] ← (in[i], i)
 	const auto count = sink_chunk.size();
+	key_values.Reset();
+	if (key_executor) {
+		key_executor->Execute(coll_chunk, key_values);
+		key_values.Flatten();
+	}
+
 	sort_chunk.Reset();
 	auto &sorted_vec = sort_chunk.data.back();
 	auto sorted = FlatVector::GetDataMutable<idx_t>(sorted_vec);
 	std::iota(sorted, sorted + count, input_idx);
 	FlatVector::SetSize(sorted_vec, count_t(count));
 
-	// Our arguments are being fully materialised,
-	// but we also need them as sort keys.
-	auto &child_idx = gdstate.aggregator.child_idx;
-	for (column_t c = 0; c < child_idx.size(); ++c) {
-		sort_chunk.data[c].Reference(coll_chunk.data[child_idx[c]]);
+	// The arguments are stored as original values; sort only their comparison keys.
+	const auto key_count = gdstate.aggregator.key_types.size();
+	for (column_t c = 0; c < key_count; ++c) {
+		sort_chunk.data[c].Reference(key_values.data[c]);
 	}
 
 	//	Apply FILTER clause, if any
@@ -433,7 +456,7 @@ void WindowDistinctAggregatorLocalState::Sorted(Context &context) {
 	const auto block_end = ((block_idx + 1) * collection.ChunkCount()) / gdstate.total_tasks;
 
 	const auto &scan_cols = gdstate.sort_cols;
-	const auto key_count = aggregator.arg_types.size();
+	const auto key_count = aggregator.key_types.size();
 
 	//	Setting up the first row is a bit tricky - we have to scan the first value ourselves
 	WindowCollectionChunkScanner scanner(collection, scan_cols, block_begin ? block_begin - 1 : 0);

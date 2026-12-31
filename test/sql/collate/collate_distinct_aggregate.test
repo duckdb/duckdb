@@ -160,6 +160,86 @@ SELECT string_agg(DISTINCT s COLLATE NOCASE, ',' ORDER BY s COLLATE NOCASE) FROM
 ----
 x,Z
 
+# Window DISTINCT aggregates apply collations only to duplicate lookup and keep original values.
+query I
+SELECT list_sort(list(DISTINCT s COLLATE NOCASE) OVER ()) FROM (VALUES ('x'), ('Z')) t(s) LIMIT 1
+----
+[x, Z]
+
+query I
+SELECT list_sort(list(DISTINCT s COLLATE NOCASE) OVER (ORDER BY i))
+FROM (VALUES (1, 'x'), (2, 'Z')) t(i, s)
+ORDER BY i
+----
+[x]
+[x, Z]
+
+query T
+SELECT max(DISTINCT s COLLATE NOCASE) OVER () FROM (VALUES ('Apple')) t(s)
+----
+Apple
+
+query T
+SELECT max(DISTINCT s COLLATE NOCASE) OVER (ORDER BY i)
+FROM (VALUES (1, 'Apple')) t(i, s)
+----
+Apple
+
+query I
+SELECT DISTINCT len(list(DISTINCT s COLLATE NOCASE) OVER ())
+FROM (VALUES ('Apple'), ('APPLE')) t(s)
+----
+1
+
+# DISTINCT window aggregates keep the original argument type and value for key-transforming types.
+query TT
+SELECT max(DISTINCT v) OVER (), typeof(max(DISTINCT v) OVER ())
+FROM (VALUES ('12:00:00+01'::TIMETZ)) t(v)
+----
+12:00:00+01	TIME WITH TIME ZONE
+
+query TT
+SELECT bit_or(DISTINCT v) OVER (), typeof(bit_or(DISTINCT v) OVER ())
+FROM (VALUES ('101'::BIT)) t(v)
+----
+101	BIT
+
+query TT
+SELECT sum(DISTINCT v) OVER (), typeof(sum(DISTINCT v) OVER ())
+FROM (VALUES (INTERVAL '30 days')) t(v)
+----
+30 days	INTERVAL
+
+query TT
+SELECT list(DISTINCT v) OVER (), typeof(list(DISTINCT v) OVER ())
+FROM (VALUES (42::VARIANT)) t(v)
+----
+[42]	VARIANT[]
+
+query TT
+SELECT max(DISTINCT v) OVER (ORDER BY i), typeof(max(DISTINCT v) OVER (ORDER BY i))
+FROM (VALUES (1, '12:00:00+01'::TIMETZ)) t(i, v)
+----
+12:00:00+01	TIME WITH TIME ZONE
+
+query TT
+SELECT bit_or(DISTINCT v) OVER (ORDER BY i), typeof(bit_or(DISTINCT v) OVER (ORDER BY i))
+FROM (VALUES (1, '101'::BIT)) t(i, v)
+----
+101	BIT
+
+query TT
+SELECT sum(DISTINCT v) OVER (ORDER BY i), typeof(sum(DISTINCT v) OVER (ORDER BY i))
+FROM (VALUES (1, INTERVAL '30 days')) t(i, v)
+----
+30 days	INTERVAL
+
+query TT
+SELECT list(DISTINCT v) OVER (ORDER BY i), typeof(list(DISTINCT v) OVER (ORDER BY i))
+FROM (VALUES (1, 42::VARIANT)) t(i, v)
+----
+[42]	VARIANT[]
+
 # aggregates that disagree on the collation of their argument do not share a deduplication
 query II
 SELECT count(DISTINCT s COLLATE NOCASE), count(DISTINCT s) FROM (VALUES ('a'), ('A'), ('Z')) t(s)
@@ -210,3 +290,54 @@ query I
 SELECT count(DISTINCT s) FROM tbl
 ----
 5
+
+# streaming and naive window aggregators both deduplicate collated values
+query III
+SELECT i, list(DISTINCT s COLLATE NOCASE) OVER (ROWS UNBOUNDED PRECEDING) AS streaming,
+       list(DISTINCT s COLLATE NOCASE) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) AS naive
+FROM (VALUES (1, 'A'), (2, 'a'), (3, 'B')) t(i, s) ORDER BY i
+----
+1	[A]	[a, B]
+2	[A]	[A, B]
+3	[A, B]	[A]
+
+# the streaming DISTINCT aggregator must also deduplicate comparison keys
+query II
+SELECT i, sum(DISTINCT v) OVER (ORDER BY i)
+FROM (VALUES (1, INTERVAL '1 month'), (2, INTERVAL '30 days')) t(i, v) ORDER BY i
+----
+1	1 month
+2	1 month
+
+# struct comparison keys must not overwrite each other when evaluated for equality
+query I
+SELECT len(list(DISTINCT {'v': v}) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES)) AS n
+FROM (VALUES (1, INTERVAL '1 day'), (2, INTERVAL '1 month')) t(i, v);
+----
+2
+2
+
+# windows that differ only in argument collation must not be merged
+query TT
+SELECT list(DISTINCT s COLLATE NOCASE) OVER w AS nocase, list(DISTINCT s) OVER w AS plain
+FROM (VALUES (1, 'a'), (2, 'A'), (3, 'b')) t(i, s)
+WINDOW w AS (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+LIMIT 1;
+----
+[a, b]	[a, A, b]
+
+query TT
+SELECT list(DISTINCT s) OVER w AS plain, list(DISTINCT s COLLATE NOCASE) OVER w AS nocase
+FROM (VALUES (1, 'a'), (2, 'A'), (3, 'b')) t(i, s)
+WINDOW w AS (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+LIMIT 1;
+----
+[a, A, b]	[a, b]
+
+# ORDER BY expressions that distinguish collated duplicates cannot be moved into a plain DISTINCT aggregate
+query T
+SELECT list(DISTINCT s COLLATE NOCASE) OVER (ORDER BY ascii(s) ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS l
+FROM (VALUES ('a'), ('A'), ('b')) t(s)
+LIMIT 1;
+----
+[A, b]

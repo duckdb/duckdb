@@ -1,5 +1,7 @@
 #include "duckdb/execution/operator/aggregate/physical_streaming_window.hpp"
 #include "duckdb/function/window_function_input.hpp"
+#include "duckdb/function/window/window_aggregator.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -58,8 +60,19 @@ public:
 				filter_sel.Initialize();
 			}
 			if (wexpr.Distinct()) {
-				distinct = make_uniq<GroupedAggregateHashTable>(client, allocator, arg_types);
-				distinct_args.Initialize(allocator, arg_types);
+				key_executor = make_uniq<ExpressionExecutor>(client);
+				for (idx_t c = 0; c < arg_types.size(); ++c) {
+					unique_ptr<Expression> key = make_uniq<BoundReferenceExpression>(arg_types[c], c);
+					key = WindowAggregator::CreateDistinctKey(client, wexpr, std::move(key));
+					key_types.emplace_back(key->GetReturnType());
+					key_exprs.emplace_back(std::move(key));
+				}
+				for (auto &key : key_exprs) {
+					key_executor->AddExpression(*key);
+				}
+				key_chunk.Initialize(allocator, key_types);
+				distinct = make_uniq<GroupedAggregateHashTable>(client, allocator, key_types);
+				distinct_args.Initialize(allocator, key_types);
 				distinct_sel.Initialize();
 			}
 		}
@@ -105,6 +118,11 @@ public:
 
 		//! Hash table for accumulating the distinct values
 		unique_ptr<GroupedAggregateHashTable> distinct;
+		//! DISTINCT comparison key expressions computed from the evaluated arguments
+		unique_ptr<ExpressionExecutor> key_executor;
+		vector<unique_ptr<Expression>> key_exprs;
+		vector<LogicalType> key_types;
+		DataChunk key_chunk;
 		//! Filtered arguments for checking distinctness
 		DataChunk distinct_args;
 		//! Rows that produced new distinct values
@@ -263,8 +281,12 @@ void StreamingWindowState::AggregateState::Execute(ExecutionContext &context, Da
 	// Update the distinct hash table
 	ValidityMask distinct_mask;
 	if (aggr_state.distinct) {
+		auto &key_chunk = aggr_state.key_chunk;
+		key_chunk.Reset();
+		aggr_state.key_executor->Execute(arg_chunk, key_chunk);
+		key_chunk.Flatten();
 		auto &distinct_args = aggr_state.distinct_args;
-		distinct_args.Reference(arg_chunk);
+		distinct_args.Reference(key_chunk);
 		if (wexpr.Filter()) {
 			distinct_args.Slice(filter_sel, filtered);
 		}

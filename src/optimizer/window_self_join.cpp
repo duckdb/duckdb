@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/window_self_join.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/function/window/window_aggregator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
@@ -54,29 +55,42 @@ static bool FrameOrderIsRedundant(const BoundWindowExpression &w_expr) {
 	return true;
 }
 
-static bool IsOrderableDistinctAggregate(const BoundWindowExpression &w_expr) {
+static bool IsOrderableDistinctAggregate(ClientContext &context, const BoundWindowExpression &w_expr) {
 	//	If the aggregate is order-sensitive and distinct,
-	//	then the ORDER BYs need to be functional dependencies of the arguments.
+	//	then the ORDER BYs must not distinguish rows that are DISTINCT duplicates.
 	auto agg_func = *w_expr.AggregateFunction();
 	if (agg_func.GetOrderDependent() != AggregateOrderDependent::ORDER_DEPENDENT || !w_expr.Distinct()) {
 		return true;
 	}
 
 	const auto &arguments = w_expr.GetChildren();
-	vector<reference<Expression>> arg_refs;
-	arg_refs.reserve(arguments.size());
+	vector<unique_ptr<Expression>> key_exprs;
+	key_exprs.reserve(arguments.size());
 	for (auto &arg : arguments) {
-		arg_refs.emplace_back(*arg);
+		key_exprs.push_back(WindowAggregator::CreateDistinctKey(context, w_expr, arg->Copy()));
 	}
+	vector<reference<Expression>> key_refs;
+	key_refs.reserve(key_exprs.size());
+	for (auto &key : key_exprs) {
+		key_refs.emplace_back(*key);
+	}
+	auto order_is_safe = [&](const unique_ptr<Expression> &order) {
+		for (auto &arg : arguments) {
+			if (Expression::Equals(*order, *arg)) {
+				return true;
+			}
+		}
+		return BaseSelectBinder::IsFunctionallyDependent(order, key_refs);
+	};
 	bool in_args = true;
 	for (auto &order : w_expr.ArgOrders()) {
-		in_args &= BaseSelectBinder::IsFunctionallyDependent(order.expression, arg_refs);
+		in_args &= order_is_safe(order.expression);
 	}
 	if (FrameOrderIsRedundant(w_expr)) {
 		return in_args;
 	}
 	for (auto &order : w_expr.OrderBy()) {
-		in_args &= BaseSelectBinder::IsFunctionallyDependent(order.expression, arg_refs);
+		in_args &= order_is_safe(order.expression);
 	}
 
 	return in_args;
@@ -185,7 +199,7 @@ bool WindowSelfJoinOptimizer::CanOptimize(const BoundWindowExpression &w_expr,
 		return false;
 	}
 
-	if (!IsOrderableDistinctAggregate(w_expr)) {
+	if (!IsOrderableDistinctAggregate(optimizer.GetContext(), w_expr)) {
 		return false;
 	}
 

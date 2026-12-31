@@ -1,7 +1,9 @@
 #include "duckdb/function/window/window_naive_aggregator.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_hash_expression.hpp"
+#include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/common/sorting/sort.hpp"
 #include "duckdb/function/window/window_collection.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
@@ -23,15 +25,21 @@ WindowNaiveAggregator::WindowNaiveAggregator(const WindowAggregateExecutor &exec
 		arg_order_idx.emplace_back(shared.RegisterCollection(order.expression, false));
 	}
 	if (!arg_types.empty()) {
+		auto distinct_key = [&](idx_t arg_idx, idx_t column_idx) {
+			unique_ptr<Expression> argument = make_uniq<BoundReferenceExpression>(arg_types[arg_idx], column_idx);
+			return WindowAggregator::CreateDistinctKey(client, wexpr, std::move(argument));
+		};
 		vector<unique_ptr<Expression>> arg_equals;
+		vector<unique_ptr<Expression>> hash_keys;
 		for (idx_t arg_idx = 0; arg_idx < arg_types.size(); arg_idx++) {
-			auto &arg_type = arg_types[arg_idx];
-			arg_equals.push_back(
-			    BoundComparisonExpression::CreateOnColumns(client, ExpressionType::COMPARE_NOT_DISTINCT_FROM, arg_type,
-			                                               arg_idx, arg_type, arg_types.size() + arg_idx));
+			arg_equals.push_back(BoundComparisonExpression::Create(
+			    ExpressionType::COMPARE_NOT_DISTINCT_FROM, distinct_key(arg_idx, arg_idx),
+			    distinct_key(arg_idx, arg_types.size() + arg_idx)));
+			hash_keys.push_back(distinct_key(arg_idx, arg_idx));
 		}
 		args_equal = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(arg_equals));
-		args_hash = BoundHashExpression::CreateOnColumns(client, arg_types);
+		args_hash = make_uniq<BoundFunctionExpression>(BoundScalarFunction(HashFun::GetFunction()), std::move(hash_keys),
+		                                               nullptr);
 	}
 }
 
@@ -103,7 +111,9 @@ protected:
 	SubFrames frames;
 	//! The optional hash table used for DISTINCT
 	Vector hashes;
+	//! Executor computing the DISTINCT hash keys from the evaluated arguments
 	unique_ptr<ExpressionExecutor> args_hash;
+	DataChunk key_input;
 	//! The state used for comparing the collection across chunk boundaries
 	unique_ptr<WindowCursor> comparer;
 	//! Whether two rows have the same arguments, over [left arguments..., right arguments...]
@@ -165,6 +175,7 @@ void WindowNaiveLocalState::Finalize(ExecutionContext &context, WindowAggregator
 			compare_types.insert(compare_types.end(), aggregator.arg_types.begin(), aggregator.arg_types.end());
 			args_compare.InitializeEmpty(compare_types);
 			args_hash = make_uniq<ExpressionExecutor>(context.client.GetContext(), *aggregator.args_hash);
+			key_input.Initialize(context.client, aggregator.arg_types);
 		}
 	}
 
@@ -218,10 +229,10 @@ void WindowNaiveLocalState::FlushStates(const WindowAggregatorGlobalState &gsink
 size_t WindowNaiveLocalState::Hash(idx_t rid) {
 	D_ASSERT(cursor->RowIsVisible(rid));
 	auto s = cursor->RowOffset(rid);
-	auto &scanned = cursor->chunk;
 	SelectionVector sel(&s, 1);
-	leaves.Slice(scanned, sel, 1);
-	BoundHashExpression::Execute(*args_hash, leaves, hashes);
+	key_input.Reset();
+	key_input.Slice(cursor->chunk, sel, 1);
+	BoundHashExpression::Execute(*args_hash, key_input, hashes);
 
 	return *FlatVector::GetData<hash_t>(hashes);
 }
@@ -255,10 +266,10 @@ bool WindowNaiveLocalState::KeyEqual(const idx_t &lidx, const idx_t &ridx) {
 	sel_t t = 0;
 	SelectionVector tsel(&t, 1);
 
-	const auto column_count = scanned.ColumnCount();
-	for (column_t c = 0; c < column_count; ++c) {
+	const auto key_count = aggregator.arg_types.size();
+	for (column_t c = 0; c < key_count; ++c) {
 		args_compare.data[c].Slice(scanned.data[c], lsel, 1);
-		args_compare.data[column_count + c].Slice(rscanned->data[c], rsel, 1);
+		args_compare.data[key_count + c].Slice(rscanned->data[c], rsel, 1);
 	}
 	args_compare.CheckCardinality(1);
 	return args_equal->SelectExpression(args_compare, tsel) == 1;
