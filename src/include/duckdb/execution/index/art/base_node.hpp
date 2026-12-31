@@ -80,6 +80,24 @@ public:
 		return OptionalNodePtr();
 	}
 
+	//! Invokes lambda(byte, child_ptr) in ascending byte order for children in [start_byte, end_byte].
+	//! Stops early if lambda returns false.
+	template <class F>
+	static void ForEachChild(const BaseNode &n, const uint8_t start_byte, const uint8_t end_byte, F &&lambda) {
+		uint8_t i = 0;
+		while (i < n.count && n.key[i] < start_byte) {
+			i++;
+		}
+		for (; i < n.count && n.key[i] <= end_byte; i++) {
+			if (!n.children[i].HasMetadata()) {
+				throw InternalException("empty child i = %d for byte %d in BaseNode::ForEachChild", i, n.key[i]);
+			}
+			if (!lambda(n.key[i], n.children[i])) {
+				return;
+			}
+		}
+	}
+
 	//! Get the child at byte.
 	static unsafe_optional_ptr<NodePtr> GetChild(BaseNode &n, const uint8_t byte, const bool unsafe = false) {
 		for (uint8_t i = 0; i < n.count; i++) {

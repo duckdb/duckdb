@@ -86,6 +86,20 @@ public:
 		return OptionalNodePtr();
 	}
 
+	//! Invokes lambda(byte, child_ptr) in ascending byte order for children in [start_byte, end_byte].
+	//! Stops early if lambda returns false.
+	template <class F>
+	static void ForEachChild(const Node256 &n, const uint8_t start_byte, const uint8_t end_byte, F &&lambda) {
+		for (idx_t i = start_byte; i <= end_byte; i++) {
+			if (!n.children[i].HasMetadata()) {
+				continue;
+			}
+			if (!lambda(UnsafeNumericCast<uint8_t>(i), n.children[i])) {
+				return;
+			}
+		}
+	}
+
 	template <class NODE>
 	static unsafe_optional_ptr<NodePtr> GetChild(NODE &n, const uint8_t byte, const bool unsafe = false) {
 		if (unsafe) {

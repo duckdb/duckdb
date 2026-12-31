@@ -1,0 +1,284 @@
+# name: test/sql/index/art/scan/test_art_scan_inlined_siblings.test
+# description: Test ART Iterator::Scan single-pin draining of LEAF_INLINED siblings across node types and boundaries
+# group: [scan]
+
+statement ok
+SET index_scan_percentage = 0
+
+statement ok
+SET index_scan_max_count = 4096
+
+# Node4 with boundary bytes 0 and 255
+statement ok
+CREATE TABLE t4 (k USMALLINT PRIMARY KEY)
+
+statement ok
+INSERT INTO t4 VALUES (0), (10), (200), (255)
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(k) FROM t4 WHERE k <= 200
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(k) FROM t4 WHERE k <= 200
+----
+3	210
+
+query II
+SELECT count(*), sum(k) FROM t4 WHERE k < 200
+----
+2	10
+
+query II
+SELECT count(*), sum(k) FROM t4 WHERE k <= 0
+----
+1	0
+
+query II
+SELECT count(*), sum(k) FROM t4 WHERE k < 0
+----
+0	NULL
+
+query II
+SELECT count(*), sum(k) FROM t4 WHERE k >= 255
+----
+1	255
+
+query II
+SELECT count(*), sum(k) FROM t4 WHERE k >= 0
+----
+4	465
+
+# Node16 range scans (inclusive and exclusive bounds)
+statement ok
+CREATE TABLE t16 (k USMALLINT PRIMARY KEY)
+
+statement ok
+INSERT INTO t16 SELECT i FROM range(16) t(i)
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(k) FROM t16 WHERE k < 12
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(k) FROM t16 WHERE k < 12
+----
+12	66
+
+query II
+SELECT count(*), sum(k) FROM t16 WHERE k <= 12
+----
+13	78
+
+query II
+SELECT count(*), sum(k) FROM t16 WHERE k >= 3 AND k <= 14
+----
+12	102
+
+query II
+SELECT count(*), sum(k) FROM t16 WHERE k > 3 AND k < 14
+----
+10	85
+
+# Node48 sparse slots and upper bounds on both present and empty bytes
+statement ok
+CREATE TABLE t48 (k USMALLINT PRIMARY KEY)
+
+statement ok
+INSERT INTO t48 SELECT i * 4 FROM range(40) t(i)
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(k) FROM t48 WHERE k <= 100
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(k) FROM t48 WHERE k <= 100
+----
+26	1300
+
+query II
+SELECT count(*), sum(k) FROM t48 WHERE k < 100
+----
+25	1200
+
+query II
+SELECT count(*), sum(k) FROM t48 WHERE k <= 101
+----
+26	1300
+
+query II
+SELECT count(*), sum(k) FROM t48 WHERE k >= 20 AND k < 120
+----
+25	1700
+
+# Multiple Node256 nodes spanning byte 255 -> 0 transitions and capacity boundaries
+statement ok
+CREATE TABLE t256 (k USMALLINT PRIMARY KEY)
+
+statement ok
+INSERT INTO t256 SELECT i FROM range(1024) t(i)
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(k) FROM t256 WHERE k < 512
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(k) FROM t256 WHERE k < 512
+----
+512	130816
+
+query II
+SELECT count(*), sum(k) FROM t256 WHERE k <= 512
+----
+513	131328
+
+query II
+SELECT count(*), sum(k) FROM t256 WHERE k >= 250 AND k <= 520
+----
+271	104335
+
+query II
+SELECT count(*), sum(k) FROM t256 WHERE k > 255 AND k < 512
+----
+256	98176
+
+query II
+SELECT count(*), sum(k) FROM t256 WHERE k >= 255 AND k <= 256
+----
+2	511
+
+statement ok
+SET index_scan_max_count = 100
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(k) FROM t256 WHERE k < 100
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(k) FROM t256 WHERE k < 100
+----
+100	4950
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(k) FROM t256 WHERE k <= 100
+----
+analyzed_plan	<REGEX>:.*Type: Sequential Scan.*
+
+query II
+SELECT count(*), sum(k) FROM t256 WHERE k <= 100
+----
+101	5050
+
+statement ok
+SET index_scan_max_count = 4096
+
+# Mixed LEAF_INLINED and gated duplicate siblings within the same Node256
+statement ok
+CREATE TABLE t_mixed (id INTEGER, k INTEGER)
+
+statement ok
+CREATE INDEX idx_mixed ON t_mixed(k)
+
+statement ok
+INSERT INTO t_mixed SELECT i, i FROM range(300) t(i)
+
+statement ok
+INSERT INTO t_mixed SELECT 1000 + i, 50 FROM range(5) t(i)
+
+statement ok
+INSERT INTO t_mixed SELECT 2000 + i, 100 FROM range(10) t(i)
+
+statement ok
+INSERT INTO t_mixed SELECT 3000 + i, 255 FROM range(3) t(i)
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(k) FROM t_mixed WHERE k >= 48 AND k <= 52
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(k) FROM t_mixed WHERE k >= 48 AND k <= 52
+----
+10	500
+
+query II
+SELECT count(*), sum(k) FROM t_mixed WHERE k >= 48 AND k < 50
+----
+2	97
+
+query II
+SELECT count(*), sum(k) FROM t_mixed WHERE k >= 48 AND k <= 50
+----
+8	397
+
+query II
+SELECT count(*), sum(k) FROM t_mixed WHERE k >= 253 AND k <= 257
+----
+8	2040
+
+# LEAF_INLINED siblings inside a gate (sparse duplicate row IDs across 256-row buckets)
+statement ok
+CREATE TABLE t_gate_inlined (id INTEGER, k INTEGER)
+
+statement ok
+CREATE INDEX idx_gate ON t_gate_inlined(k)
+
+statement ok
+INSERT INTO t_gate_inlined SELECT i, CASE WHEN i % 300 = 0 THEN 1 ELSE i + 10 END FROM range(6000) t(i)
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(id) FROM t_gate_inlined WHERE k = 1
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(id) FROM t_gate_inlined WHERE k = 1
+----
+20	57000
+
+# Variable-length VARCHAR keys with mixed LEAF_INLINED and prefix/subtree siblings
+statement ok
+CREATE TABLE t_str (s VARCHAR PRIMARY KEY)
+
+statement ok
+INSERT INTO t_str VALUES ('a'), ('aa'), ('ab'), ('aba'), ('abb'), ('ac'), ('ad'), ('ae'), ('b'), ('ba'), ('bb')
+
+query II
+EXPLAIN ANALYZE SELECT list(s ORDER BY s) FROM t_str WHERE s >= 'a' AND s <= 'ab'
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT list(s ORDER BY s) FROM t_str WHERE s >= 'a' AND s <= 'ab'
+----
+[a, aa, ab]
+
+query I
+SELECT list(s ORDER BY s) FROM t_str WHERE s >= 'a' AND s < 'ab'
+----
+[a, aa]
+
+query I
+SELECT list(s ORDER BY s) FROM t_str WHERE s >= 'a' AND s <= 'aba'
+----
+[a, aa, ab, aba]
+
+query I
+SELECT list(s ORDER BY s) FROM t_str WHERE s >= 'a' AND s < 'ac'
+----
+[a, aa, ab, aba, abb]
+
+query I
+SELECT list(s ORDER BY s) FROM t_str WHERE s > 'ab' AND s <= 'ad'
+----
+[aba, abb, ac, ad]
+
+query I
+SELECT list(s ORDER BY s) FROM t_str WHERE s >= 'aa' AND s < 'b'
+----
+[aa, ab, aba, abb, ac, ad, ae]
