@@ -211,6 +211,30 @@ void VerifyCheckpointRows(Connection &con) {
 
 } // namespace
 
+TEST_CASE("Table size estimates remain available while a checkpoint is writing", "[api][storage][checkpoint]") {
+	const bool warm_cache = GENERATE(false, true);
+	GatedCheckpointDatabase database("table_size_checkpoint.db", true);
+	Connection con(*database.db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET checkpoint_threshold='1TB'"));
+	REQUIRE_NO_FAIL(con.Query("SET force_compression='uncompressed'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE data.t AS FROM range(2048)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT data"));
+	const string query =
+	    "SELECT estimated_data_bytes FROM duckdb_tables() WHERE database_name='data' AND table_name='t'";
+	if (warm_cache) {
+		RequireScalar(con, query, 16384);
+	}
+	// Keep the append below one row group so its first write happens in the checkpoint.
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO data.t FROM range(2048, 3072)"));
+	CheckpointReleaseGuard release {database};
+	database.StartCheckpoint(false, "CHECKPOINT data");
+	RequireScalar(con, query, 16384);
+	database.FinishCheckpoint();
+	REQUIRE_NO_FAIL(*database.checkpoint_result);
+	RequireScalar(con, query, 24576);
+}
+
 TEST_CASE("Deferred checkpoint publication preserves concurrent writes and recovers failed flushes",
           "[api][storage][checkpoint]") {
 	const bool fail_checkpoint = GENERATE(false, true);

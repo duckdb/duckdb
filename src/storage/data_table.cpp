@@ -33,6 +33,7 @@
 #include "duckdb/planner/expression_binder/check_binder.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/planner/table_filter.hpp"
+#include "duckdb/storage/checkpoint/checkpointed_table_size.hpp"
 #include "duckdb/storage/checkpoint/pending_publication.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -91,6 +92,10 @@ DataTable::DataTable(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_m
 	auto types = GetTypes();
 	auto &io_manager = TableIOManager::Get(*this);
 	this->row_groups = make_shared_ptr<RowGroupCollection>(info, io_manager, types, 0);
+	if (data) {
+		info->checkpointed_size =
+		    make_shared_ptr<CheckpointedTableSize>(data->block_pointer, data->row_group_count, std::move(types));
+	}
 	if (data && data->row_group_count > 0) {
 		this->row_groups->Initialize(*data);
 		row_groups->SetRowGroupAppendMode(RowGroupAppendMode::SUGGEST_NEW);
@@ -701,6 +706,16 @@ TableStorageInfo DataTable::GetStorageInfo() const {
 	result.cardinality = GetTotalRows();
 	result.index_info = info->indexes.GetStorageInfo();
 	return result;
+}
+
+optional_idx DataTable::GetEstimatedDataSize(ClientContext &context, idx_t sample_row_groups) const {
+	if (info->IsTemporary() || db.GetStorageManager().InMemory()) {
+		return optional_idx();
+	}
+	// Start the transaction before reading the directory so its metadata cannot be reused during sampling.
+	DuckTransaction::Get(context, db);
+	auto snapshot = info->checkpointed_size.atomic_load();
+	return snapshot ? snapshot->Estimate(context, *info, sample_row_groups) : optional_idx();
 }
 
 //===--------------------------------------------------------------------===//

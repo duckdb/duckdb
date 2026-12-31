@@ -1462,11 +1462,8 @@ PersistentColumnData ColumnData::Serialize() {
 	return result;
 }
 
-shared_ptr<ColumnData> ColumnData::Deserialize(BlockManager &block_manager, DataTableInfo &info, idx_t column_index,
-                                               ReadStream &source, const LogicalType &type) {
-	auto entry = ColumnData::CreateColumn(block_manager, info, column_index, type);
-
-	// deserialize the persistent column data
+PersistentColumnData ColumnData::DeserializePersistentData(BlockManager &block_manager, DataTableInfo &info,
+                                                           ReadStream &source, const LogicalType &type) {
 	BinaryDeserializer deserializer(source);
 	deserializer.Begin();
 	deserializer.Set<DatabaseInstance &>(info.GetDB().GetDatabase());
@@ -1484,8 +1481,13 @@ shared_ptr<ColumnData> ColumnData::Deserialize(BlockManager &block_manager, Data
 	deserializer.Unset<const CompressionInfo>();
 	deserializer.Unset<DatabaseInstance>();
 	deserializer.End();
+	return persistent_column_data;
+}
 
-	// initialize the column
+shared_ptr<ColumnData> ColumnData::Deserialize(BlockManager &block_manager, DataTableInfo &info, idx_t column_index,
+                                               ReadStream &source, const LogicalType &type) {
+	auto entry = ColumnData::CreateColumn(block_manager, info, column_index, type);
+	auto persistent_column_data = DeserializePersistentData(block_manager, info, source, type);
 	entry->InitializeColumn(persistent_column_data, entry->stats->statistics);
 	return entry;
 }

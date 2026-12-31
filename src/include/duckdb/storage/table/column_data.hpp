@@ -229,6 +229,8 @@ public:
 	virtual void InitializeColumn(PersistentColumnData &column_data, BaseStatistics &target_stats);
 	static shared_ptr<ColumnData> Deserialize(BlockManager &block_manager, DataTableInfo &info, idx_t column_index,
 	                                          ReadStream &source, const LogicalType &type);
+	static PersistentColumnData DeserializePersistentData(BlockManager &block_manager, DataTableInfo &info,
+	                                                      ReadStream &source, const LogicalType &type);
 
 	virtual void GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<idx_t> col_path,
 	                                  vector<ColumnSegmentInfo> &result, const ColumnSegmentInfoScanOptions &options);

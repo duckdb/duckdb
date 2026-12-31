@@ -36,6 +36,8 @@ public:
 	unique_ptr<Expression> expr;
 
 public:
+	//! Unwrap optional filters once when evaluating a series of constants.
+	unique_ptr<Expression> GetConstantEvaluationExpression() const;
 	bool EvaluateWithConstant(ClientContext &context, const Value &val) const;
 	bool EvaluateWithConstant(ExpressionExecutor &executor, const Value &val) const;
 

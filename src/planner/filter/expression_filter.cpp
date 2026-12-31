@@ -323,8 +323,12 @@ static unique_ptr<Expression> UnwrapOptionalFiltersForConstantEvaluation(const E
 	return result;
 }
 
+unique_ptr<Expression> ExpressionFilter::GetConstantEvaluationExpression() const {
+	return UnwrapOptionalFiltersForConstantEvaluation(*expr);
+}
+
 bool ExpressionFilter::EvaluateWithConstant(ClientContext &context, const Value &val) const {
-	auto constant_eval_expr = UnwrapOptionalFiltersForConstantEvaluation(*expr);
+	auto constant_eval_expr = GetConstantEvaluationExpression();
 	ExpressionExecutor executor(context, *constant_eval_expr);
 	return EvaluateWithConstant(executor, val);
 }
