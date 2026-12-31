@@ -197,8 +197,8 @@ public:
 	void Append(DataChunk &chunk, TableAppendState &state);
 	//! Finalize an append
 	void FinalizeAppend(DuckTransaction &transaction, TableAppendState &state);
-	//! Commit the append
-	void CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count);
+	//! Commit the append; returns true if any vector was filled and needs CleanupAppend
+	bool CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count);
 	//! Write a segment of the table to the WAL
 	void WriteToLog(WriteAheadLog &log, idx_t row_start, idx_t count, optional_ptr<StorageCommitState> commit_state);
 	//! Revert a set of appends made by the given AppendState, used to revert appends in the event of an error during

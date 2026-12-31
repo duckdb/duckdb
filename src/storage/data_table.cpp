@@ -1398,9 +1398,9 @@ void DataTable::WriteToLog(WriteAheadLog &log, idx_t row_start, idx_t count,
 	ScanTableSegment(row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
 }
 
-void DataTable::CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count) {
+bool DataTable::CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count) {
 	lock_guard<mutex> lock(append_lock);
-	row_groups->CommitAppend(commit_id, row_start, count);
+	return row_groups->CommitAppend(commit_id, row_start, count);
 }
 
 void DataTable::RevertAppendInternal(idx_t start_row) {

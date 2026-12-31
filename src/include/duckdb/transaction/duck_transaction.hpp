@@ -35,6 +35,8 @@ struct CommitInfo {
 	idx_t wal_sync_offset = 0;
 	//! Whether the commit left deleted rows in deleted_rows_in_use for cleanup
 	bool has_index_deletes = false;
+	//! Whether any committed append filled a vector and needs CleanupAppend
+	bool has_append_cleanup = false;
 };
 
 class DuckTransaction : public Transaction {

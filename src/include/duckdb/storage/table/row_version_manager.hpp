@@ -34,7 +34,8 @@ public:
 	idx_t GetVisibleRows(TransactionData transaction, const idx_t *offsets, idx_t count, SelectionVector &visible_sel);
 
 	void AppendVersionInfo(TransactionData transaction, idx_t count, idx_t row_group_start, idx_t row_group_end);
-	void CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count);
+	//! Commit the append; returns true if any vector was filled and needs CleanupAppend
+	bool CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count);
 	void RevertAppend(idx_t new_count);
 	void CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t row_group_start, idx_t count);
 

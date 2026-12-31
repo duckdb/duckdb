@@ -132,22 +132,30 @@ void RowVersionManager::AppendVersionInfo(TransactionData transaction, idx_t cou
 	}
 }
 
-void RowVersionManager::CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count) {
+static idx_t AppendVectorEnd(idx_t vector_idx, idx_t end_vector_idx, idx_t row_group_end) {
+	return vector_idx == end_vector_idx ? row_group_end - end_vector_idx * STANDARD_VECTOR_SIZE : STANDARD_VECTOR_SIZE;
+}
+
+bool RowVersionManager::CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count) {
 	if (count == 0) {
-		return;
+		return false;
 	}
 	idx_t row_group_end = row_group_start + count;
 
 	lock_guard<mutex> lock(version_lock);
 	idx_t start_vector_idx = row_group_start / STANDARD_VECTOR_SIZE;
 	idx_t end_vector_idx = (row_group_end - 1) / STANDARD_VECTOR_SIZE;
+	bool fills_vector = false;
 	for (idx_t vector_idx = start_vector_idx; vector_idx <= end_vector_idx; vector_idx++) {
 		idx_t vstart = vector_idx == start_vector_idx ? row_group_start - start_vector_idx * STANDARD_VECTOR_SIZE : 0;
-		idx_t vend =
-		    vector_idx == end_vector_idx ? row_group_end - end_vector_idx * STANDARD_VECTOR_SIZE : STANDARD_VECTOR_SIZE;
+		idx_t vend = AppendVectorEnd(vector_idx, end_vector_idx, row_group_end);
 		auto &info = *vector_info[vector_idx];
 		info.CommitAppend(commit_id, vstart, vend);
+		if (vend == STANDARD_VECTOR_SIZE) {
+			fills_vector = true;
+		}
 	}
+	return fills_vector;
 }
 
 void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t row_group_start, idx_t count) {
@@ -160,8 +168,7 @@ void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, i
 	idx_t start_vector_idx = row_group_start / STANDARD_VECTOR_SIZE;
 	idx_t end_vector_idx = (row_group_end - 1) / STANDARD_VECTOR_SIZE;
 	for (idx_t vector_idx = start_vector_idx; vector_idx <= end_vector_idx; vector_idx++) {
-		idx_t vcount =
-		    vector_idx == end_vector_idx ? row_group_end - end_vector_idx * STANDARD_VECTOR_SIZE : STANDARD_VECTOR_SIZE;
+		idx_t vcount = AppendVectorEnd(vector_idx, end_vector_idx, row_group_end);
 		if (vcount != STANDARD_VECTOR_SIZE) {
 			// not written fully - skip
 			continue;

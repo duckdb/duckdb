@@ -573,10 +573,11 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	bool store_transaction = undo_properties.has_updates || info.has_index_deletes ||
 	                         undo_properties.has_catalog_changes || error.HasError();
 
+	unique_ptr<DuckTransaction> removed_transaction;
 	if (!commit_wal) {
 		// Remove the transaction from the list of active transactions and gather cleanup information.
 		// A commit that needs a WAL sync stays active until the sync below has completed.
-		QueueCleanup(RemoveTransaction(transaction, store_transaction));
+		QueueCleanup(RemoveTransaction(transaction, store_transaction, removed_transaction, info.has_append_cleanup));
 	}
 
 	// We do not need to hold the transaction lock during cleanup of transactions,
@@ -616,13 +617,16 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				}
 			}
 		}
-		QueueCleanup(RemoveTransaction(transaction, store_transaction));
+		QueueCleanup(RemoveTransaction(transaction, store_transaction, removed_transaction, info.has_append_cleanup));
 		bool notify_others = !HasUnsyncedCommits();
 		t_lock.unlock();
 		if (notify_others) {
 			durability_cv.notify_all();
 		}
 	}
+
+	// Destroy the transaction outside transaction_lock and before any checkpoint runs.
+	removed_transaction.reset();
 
 	CleanupTransactions();
 
@@ -676,11 +680,13 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 	// rows or catalog entries may still see normal optimistic write-write conflicts until rollback finishes.
 	ErrorData error = transaction.Rollback();
 
+	unique_ptr<DuckTransaction> removed_transaction;
 	{
 		// Remove the transaction from the list of active transactions and gather cleanup information.
 		lock_guard<mutex> t_lock(transaction_lock);
-		QueueCleanup(RemoveTransaction(transaction, transaction.ChangesMade()));
+		QueueCleanup(RemoveTransaction(transaction, transaction.ChangesMade(), removed_transaction, false));
 	}
+	removed_transaction.reset();
 
 	CleanupTransactions();
 
@@ -708,7 +714,9 @@ static idx_t CountSweepableTransactions(const vector<unique_ptr<DuckTransaction>
 }
 
 unique_ptr<DuckCleanupInfo> DuckTransactionManager::RemoveTransaction(DuckTransaction &transaction,
-                                                                      bool store_transaction) {
+                                                                      bool store_transaction,
+                                                                      unique_ptr<DuckTransaction> &removed_transaction,
+                                                                      bool needs_cleanup) {
 	// Compute the new lowest visibility bound and exact cleanup size before allocating or mutating anything,
 	// so that an allocation failure leaves the transaction lists untouched.
 	idx_t t_index = active_transactions.size();
@@ -733,7 +741,7 @@ unique_ptr<DuckCleanupInfo> DuckTransactionManager::RemoveTransaction(DuckTransa
 			recently_committed_transactions.reserve(
 			    MaxValue<idx_t>(recently_committed_transactions.capacity() * 2, 16));
 		}
-	} else if (store_transaction || transaction.ChangesMade()) {
+	} else if (store_transaction || needs_cleanup) {
 		cleanup_count++;
 	}
 
@@ -770,11 +778,14 @@ unique_ptr<DuckCleanupInfo> DuckTransactionManager::RemoveTransaction(DuckTransa
 		// The transaction was aborted.
 		D_ASSERT(cleanup_info && cleanup_info->transactions.size() < cleanup_info->transactions.capacity());
 		cleanup_info->transactions.push_back(std::move(current_transaction));
-	} else if (transaction.ChangesMade()) {
+	} else if (needs_cleanup) {
 		// We do not need to store the transaction, directly schedule it for cleanup.
 		D_ASSERT(cleanup_info && cleanup_info->transactions.size() < cleanup_info->transactions.capacity());
 		current_transaction->awaiting_cleanup = true;
 		cleanup_info->transactions.push_back(std::move(current_transaction));
+	} else {
+		D_ASSERT(!removed_transaction);
+		removed_transaction = std::move(current_transaction);
 	}
 
 	// Remove the transaction from the list of active transactions.

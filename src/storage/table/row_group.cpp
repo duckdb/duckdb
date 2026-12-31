@@ -1532,9 +1532,9 @@ void RowGroup::AppendVersionInfo(TransactionData transaction, idx_t count) {
 	SetCount(row_group_end);
 }
 
-void RowGroup::CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count) {
+bool RowGroup::CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count) {
 	auto &vinfo = GetOrCreateVersionInfo();
-	vinfo.CommitAppend(commit_id, row_group_start, count);
+	return vinfo.CommitAppend(commit_id, row_group_start, count);
 }
 
 void RowGroup::RevertAppend(idx_t new_count) {
