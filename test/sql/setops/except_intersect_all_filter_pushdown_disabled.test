@@ -1,0 +1,93 @@
+# name: test/sql/setops/except_intersect_all_filter_pushdown_disabled.test
+# description: EXCEPT ALL / INTERSECT ALL must not leak internal row_number() columns when filter_pushdown is disabled
+# group: [setops]
+
+statement ok
+SET threads = 4
+
+statement ok
+CREATE TABLE a AS SELECT range % 8 AS m FROM range(1302)
+
+statement ok
+CREATE TABLE b AS SELECT range % 8 AS x FROM range(1290)
+
+statement ok
+SET disabled_optimizers = 'filter_pushdown'
+
+# Unwrapped root: Order By -> Filter -> Projection(#0) -> RIGHT_ANTI(#0, #1)
+query I
+SELECT m FROM a WHERE m IS NOT NULL EXCEPT ALL SELECT x FROM b ORDER BY m
+----
+0
+1
+2
+2
+3
+3
+4
+4
+5
+5
+6
+7
+
+# Same with >= filter and LIMIT (Top N)
+query I
+SELECT m FROM a WHERE m >= 0 EXCEPT ALL SELECT x FROM b ORDER BY m LIMIT 5
+----
+0
+1
+2
+2
+3
+
+# Same with equality filter
+query I
+SELECT m FROM a WHERE m = 1 EXCEPT ALL SELECT x FROM b ORDER BY m
+----
+1
+
+# Without ORDER BY (Filter directly at root)
+query I rowsort
+SELECT m FROM a WHERE m IS NOT NULL EXCEPT ALL SELECT x FROM b
+----
+0
+1
+2
+2
+3
+3
+4
+4
+5
+5
+6
+7
+
+# INTERSECT ALL with equality filter (unwrapped root)
+query I
+SELECT m FROM a WHERE m = 1 INTERSECT ALL SELECT x FROM b LIMIT 3
+----
+1
+1
+1
+
+# CTAS has no root LogicalProjection barrier either
+statement ok
+CREATE TABLE ctas_except AS SELECT m FROM a WHERE m IS NOT NULL EXCEPT ALL SELECT x FROM b ORDER BY m
+
+query I
+SELECT m FROM ctas_except ORDER BY m
+----
+0
+1
+2
+2
+3
+3
+4
+4
+5
+5
+6
+7
