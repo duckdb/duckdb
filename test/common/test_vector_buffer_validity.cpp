@@ -526,3 +526,20 @@ TEST_CASE("VectorOperations NULL checks across vector types", "[vector_buffer]")
 		REQUIRE(VectorOperations::CountNotNull(dict_all_null) == 0);
 	}
 }
+
+TEST_CASE("SetNull handles ARRAY vectors with shared or constant elements", "[vector_buffer]") {
+	SECTION("shared elements") {
+		Vector source(Value::ARRAY(LogicalType::BIGINT, {Value::BIGINT(1), Value::BIGINT(2)}), count_t(3));
+		Vector slice(source, 0, 1);
+		ConstantVector::SetNull(slice, count_t(1));
+		REQUIRE(ConstantVector::IsNull(slice));
+		REQUIRE(source.GetValue(0).ToString() == "[1, 2]");
+	}
+	SECTION("constant elements") {
+		Vector array(LogicalType::ARRAY(LogicalType::BIGINT, 2), idx_t(1));
+		ConstantVector::Reference(ArrayVector::GetChildMutable(array), Value::BIGINT(7), count_t(2));
+		FlatVector::SetSize(array, count_t(1));
+		ConstantVector::SetNull(array, count_t(3));
+		REQUIRE(ConstantVector::IsNull(array));
+	}
+}

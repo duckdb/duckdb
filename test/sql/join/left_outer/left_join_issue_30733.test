@@ -3,6 +3,9 @@
 # group: [left_outer]
 
 statement ok
+SET nested_loop_join_threshold=0;
+
+statement ok
 CREATE TABLE a AS SELECT i FROM range(20) r(i);
 
 statement ok
@@ -67,6 +70,15 @@ SELECT count(*), count(b_struct_arr.s) FROM a LEFT JOIN b_struct_arr ON a.i >= b
 ----
 20	0
 
+# Plain ARRAY longer than a vector (e.g. embedding column FLOAT[3072])
+statement ok
+CREATE TABLE b_long_arr AS SELECT i, list_resize([i], 3072, i)::FLOAT[3072] AS s FROM range(5) r(i);
+
+query II
+SELECT count(*), count(b_long_arr.s) FROM a LEFT JOIN b_long_arr ON a.i >= b_long_arr.i AND a.i * b_long_arr.i = 37;
+----
+20	0
+
 # FULL OUTER JOIN and RIGHT JOIN with ARRAY of STRUCT
 query III
 SELECT count(*), count(a.i), count(b.s) FROM a FULL OUTER JOIN b ON a.i >= b.i AND a.i * b.i = 37;
@@ -77,3 +89,12 @@ query III
 SELECT count(*), count(a.i), count(b.s) FROM b RIGHT JOIN a ON a.i >= b.i AND a.i * b.i = 37;
 ----
 20	20	0
+
+# IEJoin takes the same path with two range conditions
+statement ok
+SET merge_join_threshold=0;
+
+query II
+SELECT count(*), count(b.s) FROM a LEFT JOIN b ON a.i >= b.i AND a.i <= b.i + 10 AND a.i * b.i = 37;
+----
+20	0

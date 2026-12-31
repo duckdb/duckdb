@@ -51,14 +51,13 @@ static bool IsReusableBufferType(VectorBufferType buffer_type) {
 	}
 }
 
-//! Whether a flat child vector (inside an ARRAY) can have elements [0, required_capacity) nulled in place: it must
-//! be flat, uniquely owned, large enough, and any nested STRUCT/ARRAY children must satisfy the same invariants
-static bool CanSetFlatNullInPlace(const Vector &vector, idx_t required_capacity) {
-	if (vector.GetVectorType() != VectorType::FLAT_VECTOR) {
+//! Whether "rows" entries can be nulled in place, which needs unshared buffers with enough room and flat ARRAY elements
+static bool CanSetNullInPlace(const Vector &vector, idx_t rows, bool in_array = false) {
+	if (in_array && vector.GetVectorType() != VectorType::FLAT_VECTOR) {
 		return false;
 	}
 	auto &buffer_ref = vector.GetBufferRef();
-	if (!buffer_ref || buffer_ref.use_count() > 1 || buffer_ref->Capacity() < required_capacity) {
+	if (!buffer_ref || buffer_ref.use_count() > 1 || buffer_ref->Capacity() < rows) {
 		return false;
 	}
 	switch (buffer_ref->GetBufferType()) {
@@ -68,48 +67,13 @@ static bool CanSetFlatNullInPlace(const Vector &vector, idx_t required_capacity)
 		return true;
 	case VectorBufferType::STRUCT_BUFFER:
 		for (auto &entry : StructVector::GetEntries(vector)) {
-			if (!CanSetFlatNullInPlace(entry, required_capacity)) {
+			if (!CanSetNullInPlace(entry, rows, in_array)) {
 				return false;
 			}
 		}
 		return true;
-	case VectorBufferType::ARRAY_BUFFER: {
-		auto array_size = ArrayType::GetSize(vector.GetType());
-		return CanSetFlatNullInPlace(ArrayVector::GetChild(vector), required_capacity * array_size);
-	}
-	default:
-		return false;
-	}
-}
-
-//! Whether the buffer of the vector can be turned into a NULL constant in place: it must not be shared with other
-//! vectors (e.g. a referenced payload), must have capacity for the constant entry, and the children that are nulled
-//! as well must be safe to null in place
-static bool CanSetNullInPlace(const Vector &vector) {
-	auto &buffer_ref = vector.GetBufferRef();
-	if (!buffer_ref || buffer_ref.use_count() > 1 || buffer_ref->Capacity() < 1) {
-		return false;
-	}
-	switch (buffer_ref->GetBufferType()) {
-	case VectorBufferType::STANDARD_BUFFER:
-	case VectorBufferType::LIST_BUFFER:
-	case VectorBufferType::STRING_BUFFER:
-		return true;
-	case VectorBufferType::STRUCT_BUFFER:
-		for (auto &entry : StructVector::GetEntries(vector)) {
-			if (!CanSetNullInPlace(entry)) {
-				return false;
-			}
-		}
-		return true;
-	case VectorBufferType::ARRAY_BUFFER: {
-		auto &child = ArrayVector::GetChild(vector);
-		auto array_size = ArrayType::GetSize(vector.GetType());
-		if (child.GetVectorType() == VectorType::CONSTANT_VECTOR) {
-			return array_size == 1 && CanSetNullInPlace(child);
-		}
-		return CanSetFlatNullInPlace(child, array_size);
-	}
+	case VectorBufferType::ARRAY_BUFFER:
+		return CanSetNullInPlace(ArrayVector::GetChild(vector), rows * ArrayType::GetSize(vector.GetType()), true);
 	default:
 		return false;
 	}
@@ -122,7 +86,7 @@ void ConstantVector::SetNull(Vector &vector, count_t count) {
 		Reference(vector, Value(vector.GetType()), count);
 		return;
 	}
-	if (!CanSetNullInPlace(vector)) {
+	if (!CanSetNullInPlace(vector, 1)) {
 		// the buffer is shared with other vectors (or has children that cannot be nulled) - use a fresh buffer
 		auto capacity = MaxValue<idx_t>(buffer_ref->Capacity(), 1);
 		vector.Initialize(VectorDataInitialization::UNINITIALIZED, capacity);
