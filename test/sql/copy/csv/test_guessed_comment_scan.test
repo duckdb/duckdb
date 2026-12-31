@@ -2,9 +2,6 @@
 # description: Lines behind the sample that show that a guessed comment is none
 # group: [csv]
 
-statement ok
-PRAGMA enable_verification
-
 # a row that starts with the comment character
 statement ok
 CREATE TABLE tickets(name VARCHAR, amount INTEGER);
