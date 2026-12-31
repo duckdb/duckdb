@@ -126,6 +126,21 @@ public:
 	}
 
 private:
+	static constexpr uint32_t MAX_DEPTH = 1000;
+
+	struct DepthGuard {
+		uint32_t &depth;
+		explicit DepthGuard(uint32_t &depth_p) : depth(depth_p) {
+			if (depth >= MAX_DEPTH) {
+				throw InvalidInputException("WKT input is too deeply nested to parse");
+			}
+			depth++;
+		}
+		~DepthGuard() {
+			depth--;
+		}
+	};
+
 	const char *beg;
 	const char *end;
 	const char *pos;
@@ -260,10 +275,8 @@ private:
 	}
 
 	unique_ptr<WKTValue> ParseNode() {
-		// Increment depth to avoid stack overflow on malicious input
-		if (depth++ > 1000) {
-			throw InvalidInputException("WKT input is too deeply nested to parse");
-		}
+		// Track nesting depth to avoid stack overflow on malicious input
+		DepthGuard depth_guard(depth);
 
 		unique_ptr<WKTValue> node = nullptr;
 
