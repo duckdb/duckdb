@@ -86,14 +86,16 @@ bool Interval::FromCString(const char *str, idx_t len, interval_t &result, strin
 		return false;
 	}
 
-	// a trailing "ago" negates the interval, so flip each number's sign as it is read
+	// a trailing word "ago" negates the interval, so flip each number's sign as it is read
+	auto is_space = [](char c) {
+		return c == ' ' || c == '\t' || c == '\n';
+	};
 	idx_t ago_end = len;
-	while (ago_end > 0 && (str[ago_end - 1] == ' ' || str[ago_end - 1] == '\t' || str[ago_end - 1] == '\n')) {
+	while (ago_end > 0 && is_space(str[ago_end - 1])) {
 		ago_end--;
 	}
-	const bool ago = ago_end >= 3 && (str[ago_end - 3] == 'a' || str[ago_end - 3] == 'A') &&
-	                 (str[ago_end - 2] == 'g' || str[ago_end - 2] == 'G') &&
-	                 (str[ago_end - 1] == 'o' || str[ago_end - 1] == 'O');
+	const bool ago = ago_end >= 3 && StringUtil::CIEquals(string(str + ago_end - 3, 3), "ago") &&
+	                 (ago_end == 3 || is_space(str[ago_end - 4]));
 
 	switch (str[pos]) {
 	case '@':
@@ -149,11 +151,18 @@ interval_parse_number:
 		if (pos == start_pos) {
 			return false;
 		}
+		// "ago" negates the number, so "-5 days ago" is 5 days
+		const bool flip_sign = negative != ago;
+		// read the digits unsigned, so that the minimum (-2^63) fits once the sign is applied
 		string_t nr_string(str + start_pos, UnsafeNumericCast<uint32_t>(pos - start_pos));
-		if (!TryCast::Operation<string_t, int64_t>(nr_string, number)) {
+		uint64_t magnitude;
+		const auto max_magnitude = static_cast<uint64_t>(NumericLimits<int64_t>::Maximum()) + (flip_sign ? 1 : 0);
+		if (!TryCast::Operation<string_t, uint64_t>(nr_string, magnitude) || magnitude > max_magnitude) {
 			AssignInvalidInputErrorOrThrow(CastExceptionText<string_t, int64_t>(nr_string), error_message);
 			return false;
 		}
+		number =
+		    flip_sign && magnitude > 0 ? -static_cast<int64_t>(magnitude - 1) - 1 : static_cast<int64_t>(magnitude);
 		fraction = 0;
 		if (pos < len && str[pos] == '.') {
 			idx_t frac_start = 0;
@@ -167,10 +176,7 @@ interval_parse_number:
 				fraction = Cast::Operation<string_t, double>(frac_string);
 			}
 		}
-		// "ago" negates the number, so "-5 days ago" is 5 days
-		const bool flip_sign = negative != ago;
 		if (flip_sign) {
-			number = -number;
 			fraction = -fraction;
 		}
 		goto interval_parse_identifier;
@@ -182,6 +188,14 @@ interval_parse_time : {
 	const bool flip_sign = negative != ago;
 	if (!Time::TryConvertInterval(str + start_pos, len - start_pos, pos, time, false, nullptr, flip_sign)) {
 		return false;
+	}
+	if (ago) {
+		// only "ago" may follow the time
+		for (pos += start_pos; pos < ago_end - 3; pos++) {
+			if (!is_space(str[pos])) {
+				return false;
+			}
+		}
 	}
 	if (!IntervalTryAddition<int64_t>(result.micros, time.value, 1, error_message)) {
 		return false;
