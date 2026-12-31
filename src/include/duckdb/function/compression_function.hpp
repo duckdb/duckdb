@@ -288,7 +288,6 @@ public:
 	//! Initialize the append state (optional)
 	compression_init_append_t init_append;
 	//! Append to the compressed segment (optional)
-	//! If this throws, the segment must hold the same rows as before: the revert only looks at the count
 	compression_append_t append;
 	//! Finalize an append to the segment
 	compression_finalize_append_t finalize_append;

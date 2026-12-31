@@ -140,7 +140,6 @@ public:
 		auto handle_ptr = handle.GetDataMutable() + segment.GetBlockOffset();
 		auto source_data = UnifiedVectorFormat::GetData<string_t>(data);
 		auto result_data = reinterpret_cast<int32_t *>(handle_ptr + DICTIONARY_HEADER_SIZE);
-		// stored together with the new count: if the append throws, the segment keeps both
 		auto dictionary = GetDictionary(segment, handle);
 
 		idx_t remaining_space = RemainingSpace(segment, handle);
@@ -234,7 +233,6 @@ public:
 #endif
 		}
 		stats_writer.Merge(stats);
-		// not SetDictionary: scans read the end of the dictionary without a lock
 		Store<uint32_t>(dictionary.size, handle_ptr);
 		segment.count += count;
 		return count;
