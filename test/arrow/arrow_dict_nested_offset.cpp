@@ -405,3 +405,28 @@ TEST_CASE("Arrow scan of dict LIST(int32) with a NULL index", "[arrow]") {
 	col.dict_array.children = arrays;
 	REQUIRE(ScanMatches(col.schema, col.array, "SELECT * FROM (VALUES ([0, 1]), (NULL), ([1, 2]), ([0, 1])) t(a)"));
 }
+
+TEST_CASE("Arrow scan of LIST(dict dict int32) with a NULL", "[arrow]") {
+	// the dictionary's values are dictionary-encoded themselves
+	DictChild values(3, {});
+	DictChild child(8, {5});
+	child.dict_schema.dictionary = &values.dict_schema;
+	child.dict_array.dictionary = &values.dict_array;
+	child.dict_buffers[1] = values.indices.data();
+	ListColumn col(child, 8, 0);
+	REQUIRE(ScanMatches(col.schema, col.array,
+	                    "SELECT [CASE WHEN r = 5 THEN NULL ELSE (10 * (r % 3 + 1))::INT END] FROM range(8) t(r)"));
+}
+
+TEST_CASE("Arrow scan of LIST(ARRAY(dict int32)) whose first chunk has no elements", "[arrow]") {
+	DictChild child(6144, {});
+	FixedArrayColumn arrays(child, 3, 0, 2048);
+	ListColumn col(child, 4096, 0);
+	col.schema_children[0] = &arrays.schema;
+	col.array_children[0] = &arrays.array;
+	for (idx_t i = 0; i <= 4096; i++) {
+		col.offsets[i] = i <= 2048 ? 0 : int32_t(i - 2048);
+	}
+	REQUIRE(ScanMatches(col.schema, col.array,
+	                    "SELECT CASE WHEN r < 2048 THEN [] ELSE [[10, 20, 30]] END::INT[3][] FROM range(4096) t(r)"));
+}
