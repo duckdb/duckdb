@@ -131,6 +131,16 @@ static constexpr ExtensionFunctionEntry EXTENSION_FUNCTIONS[] = {
     {"atanh", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
     {"avg", "core_functions", CatalogType::AGGREGATE_FUNCTION_ENTRY},
     {"avro_metadata", "avro", CatalogType::TABLE_FUNCTION_ENTRY},
+    {"aws_sdk_call", "aws", CatalogType::SCALAR_FUNCTION_ENTRY},
+    {"aws_sdk_call", "aws", CatalogType::TABLE_FUNCTION_ENTRY},
+    {"aws_sdk_customizations", "aws", CatalogType::TABLE_FUNCTION_ENTRY},
+    {"aws_sdk_implemented_traits", "aws", CatalogType::TABLE_FUNCTION_ENTRY},
+    {"aws_sdk_initialized", "aws", CatalogType::SCALAR_FUNCTION_ENTRY},
+    {"aws_sdk_models", "aws", CatalogType::TABLE_FUNCTION_ENTRY},
+    {"aws_sdk_models_sources", "aws", CatalogType::TABLE_FUNCTION_ENTRY},
+    {"aws_sdk_models_version", "aws", CatalogType::SCALAR_FUNCTION_ENTRY},
+    {"aws_sdk_parse_response", "aws", CatalogType::SCALAR_FUNCTION_ENTRY},
+    {"aws_sdk_resolve_endpoint", "aws", CatalogType::SCALAR_FUNCTION_ENTRY},
     {"aws_system_table", "aws", CatalogType::TABLE_FUNCTION_ENTRY},
     {"aws_system_table_families", "aws", CatalogType::TABLE_FUNCTION_ENTRY},
     {"aws_system_tables", "aws", CatalogType::TABLE_FUNCTION_ENTRY},
@@ -1360,6 +1370,7 @@ static constexpr ExtensionEntry EXTENSION_SETTINGS[] = {
     {"auto_fallback_to_full_download", "httpfs"},
     {"aws_default_credentials", "aws"},
     {"aws_network_calls_via_duckdb", "aws"},
+    {"aws_sdk_models_source", "aws"},
     {"azure_account_name", "azure"},
     {"azure_context_caching", "azure"},
     {"azure_credential_chain", "azure"},
@@ -1381,6 +1392,7 @@ static constexpr ExtensionEntry EXTENSION_SETTINGS[] = {
     {"binary_as_string", "parquet"},
     {"ca_cert_file", "httpfs"},
     {"calendar", "icu"},
+    {"debug_aws_default_credentials_expired", "aws"},
     {"disable_parquet_prefetching", "parquet"},
     {"ducklake_debug_internal_commit_error", "ducklake"},
     {"ducklake_debug_rest_commit_hold", "ducklake"},
@@ -1657,8 +1669,9 @@ static constexpr ExtensionEntry EXTENSION_SECRET_PROVIDERS[] = {
 // Note: these are currently hardcoded in scripts/generate_extensions_function.py
 // TODO: automate by passing though to script via duckdb
 static constexpr ExtensionEntry EXTENSION_LOG_TYPES[] = {
-    {"DeltaKernel", "delta"}, {"DuckLakeMetadata", "ducklake"},         {"HTTPFSInfo", "httpfs"},
-    {"Iceberg", "iceberg"},   {"PostgresQueryLog", "postgres_scanner"}, {"Quack", "quack"},
+    {"aws", "aws"},           {"DeltaKernel", "delta"}, {"DuckLakeMetadata", "ducklake"},
+    {"HTTPFSInfo", "httpfs"}, {"Iceberg", "iceberg"},   {"PostgresQueryLog", "postgres_scanner"},
+    {"Quack", "quack"},
 }; // END_OF_EXTENSION_LOG_TYPES
 
 static constexpr const char *AUTOLOADABLE_EXTENSIONS[] = {"avro",
