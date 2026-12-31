@@ -122,10 +122,11 @@ static void DeepMergeFunction(DataChunk &args, ExpressionState &state, Vector &r
 		for (idx_t i = 0; i < count; i++) {
 			if (patches[i] == nullptr) {
 				origs[i] = nullptr;
-			} else if (origs[i] == nullptr) {
-				origs[i] = patches[i];
-			} else {
+			} else if (origs[i] != nullptr) {
 				origs[i] = DeepMerge(doc, origs[i], patches[i]);
+			} else if (arg_idx == 1) {
+				// Only a NULL first arg is replaced by the next arg, a NULL patch keeps the result NULL
+				origs[i] = patches[i];
 			}
 		}
 	}
