@@ -71,8 +71,7 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 		result.error_handler.Error(error);
 		result.error = true;
 	}
-	if (!result.comment && result.current_column_count == 0 &&
-	    result.SeparatorEndsNoValue(result.RowEndState())) {
+	if (!result.comment && result.current_column_count == 0 && result.SeparatorEndsNoValue(result.RowEndState())) {
 		// a line containing only spaces and tabs has no fields: count it as an empty line, not a one-column row
 		return ColumnCountResult::EmptyLine(result, buffer_pos);
 	}
