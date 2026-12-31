@@ -55,7 +55,8 @@ static unique_ptr<OptimisticWriteCollection> CreateAlteredCollection(shared_ptr<
 
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent,
                                      const idx_t alter_column_index, const LogicalType &target_type,
-                                     const vector<StorageIndex> &bound_columns, ExpressionExecutor &cast_executor,
+                                     const vector<StorageIndex> &bound_columns,
+                                     vector<unique_ptr<ExpressionExecutor>> &cast_executors,
                                      TransactionData transaction)
     : table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)), deleted_rows(parent.deleted_rows.load()),
       optimistic_writer(new_data_table), indexes(parent.indexes) {
@@ -63,7 +64,7 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data
 	// Alter the column type.
 	auto &parent_collection = *parent.row_groups->collection;
 	auto new_collection = parent_collection.AlterType(context, alter_column_index, target_type, bound_columns,
-	                                                  cast_executor, transaction);
+	                                                  cast_executors, transaction);
 	parent_collection.CommitDropColumn(alter_column_index);
 	row_groups = CreateAlteredCollection(std::move(new_collection));
 }
@@ -985,12 +986,12 @@ void LocalStorage::DropColumn(ClientContext &context, DataTable &old_dt, DataTab
 
 void LocalStorage::ChangeType(ClientContext &context, DataTable &old_dt, DataTable &new_dt, idx_t changed_idx,
                               const LogicalType &target_type, const vector<StorageIndex> &bound_columns,
-                              ExpressionExecutor &cast_executor) {
+                              vector<unique_ptr<ExpressionExecutor>> &cast_executors) {
 	auto locks = BeginAlter(old_dt);
 	shared_ptr<LocalTableStorage> new_storage;
 	if (locks.storage) {
 		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *locks.storage, changed_idx, target_type,
-		                                                 bound_columns, cast_executor, transaction);
+		                                                 bound_columns, cast_executors, transaction);
 	}
 	FinishAlter(old_dt, new_dt, std::move(new_storage));
 }

@@ -22,3 +22,21 @@ query I
 SELECT s.approx_unique BETWEEN 1000 AND 10000 FROM (SELECT stats(v) s FROM c LIMIT 1);
 ----
 true
+
+# distinct stats must also be merged across row groups during parallel ALTER COLUMN TYPE
+statement ok
+SET threads = 4;
+
+statement ok
+ATTACH ':memory:' AS multi_rg (ROW_GROUP_SIZE 4096);
+
+statement ok
+CREATE TABLE multi_rg.c AS SELECT hash(range) % 2000 AS v FROM range(100000);
+
+statement ok
+ALTER TABLE multi_rg.c ALTER COLUMN v SET DATA TYPE VARCHAR USING v::VARCHAR;
+
+query I
+SELECT s.approx_unique BETWEEN 1000 AND 10000 FROM (SELECT stats(v) s FROM multi_rg.c LIMIT 1);
+----
+true

@@ -475,9 +475,11 @@ unique_ptr<RowGroup> RowGroup::CreateNewRowGroupCopy(RowGroupCollection &new_col
 unique_ptr<RowGroup> RowGroup::AlterType(RowGroupCollection &new_collection, const LogicalType &target_type,
                                          idx_t changed_idx, ExpressionExecutor &executor,
                                          CollectionScanState &scan_state, SegmentNode<RowGroup> &node,
-                                         DataChunk &scan_chunk, TransactionData transaction,
-                                         ColumnStatistics &changed_stats) {
+                                         DataChunk &scan_chunk, DataChunk &append_chunk, Vector &hashes,
+                                         TransactionData transaction, ColumnStatistics &changed_stats) {
 	Verify();
+	D_ASSERT(append_chunk.ColumnCount() == 1 && append_chunk.GetTypes()[0] == target_type);
+	D_ASSERT(hashes.GetType() == LogicalType::HASH);
 
 	// construct a new column data for this type
 	auto column_data = ColumnData::CreateColumn(GetBlockManager(), GetTableInfo(), changed_idx, target_type);
@@ -488,12 +490,7 @@ unique_ptr<RowGroup> RowGroup::AlterType(RowGroupCollection &new_collection, con
 	// scan the original table, and fill the new column with the transformed value
 	InitializeScan(scan_state, node);
 
-	DataChunk append_chunk;
-	vector<LogicalType> append_types;
-	append_types.push_back(target_type);
-	append_chunk.Initialize(Allocator::DefaultAllocator(), append_types);
 	auto &append_vector = append_chunk.data[0];
-	Vector hashes(LogicalType::HASH);
 	ScanOptions options(transaction);
 	options.insert_type = InsertedScanType::ALL_ROWS;
 	options.delete_type = DeletedScanType::INCLUDE_ALL_DELETED;
