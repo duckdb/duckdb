@@ -47,3 +47,28 @@ FROM read_csv('{TEST_DIR}/map_errors.csv', columns = {'s': 'MAP(VARCHAR, INTEGER
 ----
 {a=1}
 {a=2}
+
+# the failing field sits inside another nested value
+statement ok
+COPY (SELECT * FROM (VALUES (1, '[[1]]', '[{''k'': 1}]', '{''l'': [1]}'), (2, '[[x]]', NULL, NULL), (3, NULL, '[{''k'': x}]', NULL), (4, NULL, NULL, '{''l'': [x]}')) t(i, ll, ls, sl)) TO '{TEST_DIR}/nested_twice.csv'
+
+query IIII
+FROM read_csv('{TEST_DIR}/nested_twice.csv', columns = {'i': 'INTEGER', 'll': 'INTEGER[][]', 'ls': 'STRUCT(k INTEGER)[]', 'sl': 'STRUCT(l INTEGER[])'}, header = true, auto_detect = false, delim = ',', quote = '"', rejects_table = 'nested_rejects', rejects_scan = 'nested_scans')
+----
+1	[[1]]	[{'k': 1}]	{'l': [1]}
+
+query II
+SELECT line, column_name FROM nested_rejects ORDER BY line
+----
+3	ll
+4	ls
+5	sl
+
+# the failing field sits inside an ARRAY or MAP inside a STRUCT
+statement ok
+COPY (SELECT * FROM (VALUES (1, '{''a'': [1]}', '{''m'': {a=1}}'), (2, '{''a'': [x]}', NULL), (3, NULL, '{''m'': {a=x}}')) t(i, sa, sm)) TO '{TEST_DIR}/nested_mixed.csv'
+
+query III
+FROM read_csv('{TEST_DIR}/nested_mixed.csv', columns = {'i': 'INTEGER', 'sa': 'STRUCT(a INTEGER[1])', 'sm': 'STRUCT(m MAP(VARCHAR, INTEGER))'}, header = true, auto_detect = false, delim = ',', quote = '"', ignore_errors = true)
+----
+1	{'a': [1]}	{'m': {a=1}}
