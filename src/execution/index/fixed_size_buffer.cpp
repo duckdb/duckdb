@@ -1,6 +1,7 @@
 #include "duckdb/execution/index/fixed_size_buffer.hpp"
 
 #include "duckdb/common/assert.hpp"
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/main/database.hpp"
@@ -14,12 +15,9 @@ namespace duckdb {
 // FixedSizeBuffer
 //===--------------------------------------------------------------------===//
 
-constexpr idx_t FixedSizeBuffer::BASE[];
-constexpr uint8_t FixedSizeBuffer::SHIFT[];
-
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, idx_t segment_count, idx_t allocation_size)
     : block_manager(block_manager), readers(0), segment_count(segment_count), allocation_size(allocation_size),
-      dirty(false), vacuum(false), loaded(false), block_pointer(), block_handle(nullptr) {
+      first_free_word_hint(0), dirty(false), vacuum(false), loaded(false), block_pointer(), block_handle(nullptr) {
 }
 
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, MemoryTag memory_tag)
@@ -36,7 +34,8 @@ FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, MemoryTag memory_t
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
                                  shared_ptr<BlockHandle> block_handle_p)
     : block_manager(block_manager), readers(0), segment_count(segment_count), allocation_size(allocation_size),
-      dirty(false), vacuum(false), loaded(false), block_pointer(), block_handle(std::move(block_handle_p)) {
+      first_free_word_hint(0), dirty(false), vacuum(false), loaded(false), block_pointer(),
+      block_handle(std::move(block_handle_p)) {
 	D_ASSERT(block_handle);
 	buffer_handle = block_manager.buffer_manager.Pin(block_handle);
 	D_ASSERT(buffer_handle.IsValid());
@@ -45,7 +44,7 @@ FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segmen
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
                                  const BlockPointer &block_pointer)
     : block_manager(block_manager), readers(0), segment_count(segment_count), allocation_size(allocation_size),
-      dirty(false), vacuum(false), loaded(false), block_pointer(block_pointer) {
+      first_free_word_hint(0), dirty(false), vacuum(false), loaded(false), block_pointer(block_pointer) {
 	D_ASSERT(block_pointer.IsValid());
 	block_handle = block_manager.RegisterBlock(block_pointer.block_id, MemoryTag::BASE_TABLE);
 	D_ASSERT(block_handle->BlockId() < MAXIMUM_BLOCK);
@@ -151,50 +150,23 @@ uint32_t FixedSizeBuffer::AllocateSegment(const idx_t bitmask_count, const idx_t
 	// Get a handle to the buffer's validity mask (offset 0).
 	SegmentHandle handle(*this, 0);
 	handle.MarkModified();
-	const auto bitmask_ptr = handle.GetPtr<validity_t>();
+	const auto data = handle.GetPtr<validity_t>();
 
-	ValidityMask mask(bitmask_ptr, available_segments);
-	const auto data = mask.GetData();
-
-	// fills up a buffer sequentially before searching for free bits
-	if (mask.RowIsValid(segment_count)) {
-		const auto offset = segment_count;
-		mask.SetInvalid(offset);
-		segment_count++;
-		return UnsafeNumericCast<uint32_t>(offset);
-	}
-
-	for (idx_t entry_idx = 0; entry_idx < bitmask_count; entry_idx++) {
-		// get an entry with free bits
-		if (data[entry_idx] == 0) {
+	for (idx_t entry_idx = first_free_word_hint; entry_idx < bitmask_count; entry_idx++) {
+		const auto entry = data[entry_idx];
+		if (entry == 0) {
 			continue;
 		}
 
-		// find the position of the free bit
-		auto entry = data[entry_idx];
-		idx_t first_valid_bit = 0;
-
-		// this loop finds the position of the rightmost set bit in entry and stores it
-		// in first_valid_bit
-		for (idx_t i = 0; i < 6; i++) {
-			// set the left half of the bits of this level to zero and test if the entry is still not zero
-			if (entry & BASE[i]) {
-				// first valid bit is in the rightmost s[i] bits
-				// permanently set the left half of the bits to zero
-				entry &= BASE[i];
-			} else {
-				// first valid bit is in the leftmost s[i] bits
-				// shift by s[i] for the next iteration and add s[i] to the position of the rightmost set bit
-				entry >>= SHIFT[i];
-				first_valid_bit += SHIFT[i];
-			}
+		const auto first_valid_bit = CountZeros<validity_t>::Trailing(entry);
+		const auto offset = entry_idx * ValidityMask::BITS_PER_VALUE + first_valid_bit;
+		if (offset >= available_segments) {
+			break;
 		}
-		D_ASSERT(entry);
-
-		const auto offset = entry_idx * sizeof(validity_t) * 8 + first_valid_bit;
-		D_ASSERT(mask.RowIsValid(offset));
-		mask.SetInvalid(offset);
+		const auto remaining = entry & (entry - 1);
+		data[entry_idx] = remaining;
 		segment_count++;
+		first_free_word_hint = remaining != 0 ? entry_idx : entry_idx + 1;
 		return UnsafeNumericCast<uint32_t>(offset);
 	}
 
@@ -211,9 +183,11 @@ void FixedSizeBuffer::FreeSegment(const idx_t offset, const idx_t available_segm
 
 	ValidityMask mask(bitmask_ptr, available_segments);
 	D_ASSERT(!mask.RowIsValid(offset));
-	mask.SetValid(offset);
+	mask.SetValidUnsafe(offset);
 
 	segment_count--;
+	const auto entry_idx = offset / ValidityMask::BITS_PER_VALUE;
+	first_free_word_hint = MinValue(first_free_word_hint, entry_idx);
 }
 
 void FixedSizeBuffer::SetAllocationSize(const idx_t available_segments, const idx_t segment_size,
