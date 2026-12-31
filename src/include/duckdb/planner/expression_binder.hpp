@@ -268,6 +268,8 @@ public:
 
 	//! Continues the expression depth of the binder this one binds a nested expression for
 	void ContinueStackDepth(const ExpressionBinder &parent);
+	//! Check and account for expression depth while the returned guard is in scope.
+	StackChecker<ExpressionBinder> StackCheck(const ParsedExpression &expr, idx_t extra_stack = 1);
 
 	//! While set, scalar subqueries bound by this binder are lowered with an exposed error flag, which
 	//! the TRY subquery lowering of the enclosing select node consumes
@@ -280,7 +282,6 @@ private:
 	idx_t stack_depth = DConstants::INVALID_INDEX;
 
 	void InitializeStackCheck();
-	StackChecker<ExpressionBinder> StackCheck(const ParsedExpression &expr, idx_t extra_stack = 1);
 
 protected:
 	BindResult BindExpression(const BetweenExpression &expr, idx_t depth);

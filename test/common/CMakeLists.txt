@@ -65,6 +65,7 @@ set(TEST_COMMON_PARSER
     test_parse_logical_type.cpp
     test_parser_statement.cpp
     test_table_binding.cpp
+    test_sorted_keys.cpp
     test_value_to_expression.cpp)
 set_source_files_properties(${TEST_COMMON_PARSER} PROPERTIES UNITY_GROUP parser)
 
@@ -150,6 +151,15 @@ add_library_unity(
 
 # Keep platform semaphore headers separate from DuckDB using-directives.
 target_sources(test_common PRIVATE test_concurrentqueue.cpp)
+
+# Host-bound tests use binder symbols that a static shell with no SQL callers
+# can omit.
+if(TARGET duckdb_sorted_storage)
+  list(APPEND UNITTEST_OBJECT_FILES $<TARGET_OBJECTS:duckdb_sorted_storage>)
+else()
+  target_sources(
+    test_common PRIVATE "${PROJECT_SOURCE_DIR}/src/storage/sorted/sort_key.cpp")
+endif()
 
 set(UNITTEST_OBJECT_FILES
     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_common>
