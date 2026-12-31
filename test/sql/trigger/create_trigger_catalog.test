@@ -254,3 +254,24 @@ DROP TABLE trig_cat.t_audit;
 
 statement ok
 DETACH trig_cat;
+
+# Trigger with clauses after a VALUES list
+statement ok
+CREATE TABLE limit_base (id INTEGER);
+
+statement ok
+CREATE TABLE limit_audit (id INTEGER);
+
+statement ok
+CREATE TRIGGER limit_trigger AFTER INSERT ON limit_base INSERT INTO limit_audit VALUES (1), (2) ORDER BY id DESC LIMIT 1;
+
+query I
+SELECT sql FROM duckdb_triggers() WHERE trigger_name = 'limit_trigger';
+----
+CREATE TRIGGER limit_trigger AFTER INSERT ON limit_base FOR EACH STATEMENT INSERT INTO limit_audit (VALUES (1), (2)) ORDER BY id DESC LIMIT 1;
+
+statement ok
+DROP TABLE limit_base CASCADE;
+
+statement ok
+DROP TABLE limit_audit;
