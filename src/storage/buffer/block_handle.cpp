@@ -175,6 +175,10 @@ BlockHandle::~BlockHandle() { // NOLINT: allow internal exceptions
 	if (block_id >= MAXIMUM_BLOCK) {
 		return;
 	}
+	// A kept scan result can release its pin after the database was detached, the block manager is gone then.
+	if (block_manager_destroyed) {
+		return;
+	}
 	try {
 		block_manager.UnregisterPersistentBlock(*this);
 	} catch (...) { // NOLINT

@@ -1,0 +1,35 @@
+# name: test/sql/storage/optimistic_write/optimistic_write_self_insert.test
+# description: Insert a table into itself while the transaction's own rows wait in a partially filled block
+# group: [optimistic_write]
+
+statement ok
+ATTACH '{TEST_DIR}/optimistic_write_self_insert.db' AS d (ROW_GROUP_SIZE 2048)
+
+statement ok
+USE d
+
+statement ok
+SET threads=4
+
+statement ok
+BEGIN
+
+# five full row groups are written early, their block waits for the commit
+statement ok
+CREATE TABLE t AS SELECT i, 'value ' || i AS v FROM range(10644) r(i)
+
+statement ok
+INSERT INTO t SELECT * FROM t
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (v = 'value ' || i) FROM t
+----
+21288	113284092	21288
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (v = 'value ' || i) FROM t
+----
+21288	113284092	21288

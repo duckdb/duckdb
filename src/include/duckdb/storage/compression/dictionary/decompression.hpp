@@ -29,7 +29,7 @@ public:
 	}
 
 public:
-	void InitializeDictionary(const ColumnSegment &segment);
+	void InitializeDictionary(ColumnSegment &segment);
 	//! Scans require InitializeDictionary, COPY_STRINGS scans validate their selected entries instead.
 	template <bool NEEDS_STRING_OFFSET_CHECK = false>
 	void ScanToFlatVector(Vector &result, idx_t result_offset, idx_t start, idx_t scan_count,
@@ -51,6 +51,8 @@ private:
 	//! Returns packed bytes starting at the group containing start.
 	//! decompress_count must cover whole bitpacking groups that fit within the selection buffer.
 	unsafe_array_ptr<const uint8_t> GetSelectionBytes(idx_t start, idx_t decompress_count) const;
+	//! Makes sel_vec a selection of at least decompress_count entries that no result references
+	void EnsureSelectionBuffer(idx_t decompress_count);
 
 public:
 	BufferHandle owned_handle;

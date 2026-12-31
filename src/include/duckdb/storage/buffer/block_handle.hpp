@@ -311,6 +311,11 @@ public:
 	weak_ptr<BlockMemory> GetMemoryWeak() const {
 		return weak_ptr<BlockMemory>(memory_p);
 	}
+	//! Called by the block manager when it is destroyed before this handle, e.g. by a DETACH while a scan result
+	//! still pins the block. The handle must not reach the block manager afterwards.
+	void MarkBlockManagerDestroyed() {
+		block_manager_destroyed = true;
+	}
 
 public:
 	//! Pin resident memory without loading an unloaded block.
@@ -333,6 +338,8 @@ private:
 	idx_t block_header_size;
 	//! The block id of the block.
 	const block_id_t block_id;
+	//! Whether the block manager was destroyed while this handle was alive.
+	atomic<bool> block_manager_destroyed {false};
 
 	//! Pointer to the underlying memory of the block.
 	const shared_ptr<BlockMemory> memory_p;

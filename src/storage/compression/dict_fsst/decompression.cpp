@@ -102,7 +102,6 @@ string_t CompressedStringScanState::FetchStringFromDict(Vector &result, uint32_t
 		if (string_scan_type == StringScanType::COPY_STRINGS) {
 			return StringVector::AddStringOrBlob(result, string_t(str_ptr, string_len));
 		}
-		// FIXME: the Vector doesn't seem to take ownership of the non-inlined string data???
 		return string_t(str_ptr, string_len);
 	}
 }
@@ -251,8 +250,10 @@ bool CompressedStringScanState::EnsureDictionary() {
 	auto &dict_data = dictionary->data;
 	if (layout.mode == DictFSSTMode::DICTIONARY && !all_values_inlined) {
 		// Out-of-line plain strings borrow bytes from the block, and the dictionary can outlive this scan.
+		// The strings point into the block this scan state pinned, a flush can have moved the segment to a copy.
 		auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
-		StringVector::AddHandle(dict_data, buffer_manager.Pin(segment.GetBlockHandle()));
+		auto block = handle.GetBlockHandle();
+		StringVector::AddHandle(dict_data, buffer_manager.Pin(block));
 	}
 	auto dict_child_data = FlatVector::GetDataMutable<string_t>(dict_data);
 	auto &validity = FlatVector::ValidityMutable(dict_data);
@@ -322,9 +323,11 @@ const SelectionVector &CompressedStringScanState::GetSelVec(idx_t start, idx_t s
 		    BitpackingPrimitives::GetRequiredSize(decompress_count, layout.dictionary_indices_width);
 		auto indices = layout.dictionary_indices.SubArray(source_offset, source_size);
 
-		if (!sel_vec || sel_vec_size < decompress_count) {
-			sel_vec_size = decompress_count;
-			sel_vec = make_buffer<SelectionVector>(decompress_count);
+		// A kept dictionary result may still reference the selection, so allocate a new one instead of overwriting it.
+		if (!sel_vec || sel_vec_size < decompress_count ||
+		    sel_vec->sel_data().use_count(std::memory_order_acquire) > 1) {
+			sel_vec_size = MaxValue(sel_vec_size, decompress_count);
+			sel_vec = make_buffer<SelectionVector>(sel_vec_size);
 		}
 
 		sel_t *sel_vec_ptr = sel_vec->data();
@@ -396,6 +399,8 @@ void CompressedStringScanState::Select(Vector &result, idx_t result_offset, idx_
 			}
 			result_data.WriteStringRef(dictionary_values[string_number]);
 		}
+		// the referenced bytes are owned by the dictionary (its pin or its heap)
+		StringVector::AddHeapReference(result, dictionary->data);
 	} else {
 		LoadStringLengths();
 		optional_ptr<ArenaAllocator> str_allocator;

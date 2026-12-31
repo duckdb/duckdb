@@ -83,6 +83,8 @@ public:
 	idx_t row_group_size;
 	idx_t insert_count;
 	vector<RowGroupBatchEntry> collections;
+	//! The threads' writers, merged into the table's writer in Finalize once the source can no longer scan the table
+	vector<unique_ptr<OptimisticDataWriter>> unmerged_writers;
 	idx_t next_start = 0;
 	atomic<bool> optimistically_written;
 	idx_t minimum_memory_per_thread;
@@ -517,9 +519,10 @@ SinkCombineResultType PhysicalBatchInsert::Combine(ExecutionContext &context, Op
 		}
 	}
 	if (lstate.optimistic_writer) {
+		// merging into the table's writer can flush a block the table's own rows live in, which other threads may
+		// still be scanning for this insert, so defer the merge to Finalize
 		annotated_lock_guard<annotated_mutex> l(gstate.lock);
-		auto &optimistic_writer = gstate.table.GetStorage().GetOptimisticWriter(context.client);
-		optimistic_writer.Merge(context.client.GetContext(), *lstate.optimistic_writer);
+		gstate.unmerged_writers.push_back(std::move(lstate.optimistic_writer));
 	}
 
 	// unblock any blocked tasks
@@ -538,6 +541,15 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 	auto &table = g_state.table;
 	auto &data_table = g_state.table.GetStorage();
 	auto &memory_manager = g_state.memory_manager;
+
+	if (!g_state.unmerged_writers.empty()) {
+		// the scan of the source has finished, so flushing the table's partial blocks can no longer race with it
+		auto &optimistic_writer = data_table.GetOptimisticWriter(context);
+		for (auto &writer : g_state.unmerged_writers) {
+			optimistic_writer.Merge(context.GetContext(), *writer);
+		}
+		g_state.unmerged_writers.clear();
+	}
 
 	if (g_state.optimistically_written || g_state.insert_count >= g_state.row_group_size) {
 		// we have written data to disk optimistically or are inserting a large amount of data

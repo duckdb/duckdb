@@ -14,6 +14,17 @@ BlockManager::BlockManager(BufferManager &buffer_manager, const optional_idx blo
       block_alloc_size(block_alloc_size_p), block_header_size(block_header_size_p) {
 }
 
+BlockManager::~BlockManager() {
+	// Scan results can keep handles to this manager's blocks past a DETACH, they must not reach it once it is gone.
+	lock_guard<mutex> lock(blocks_lock);
+	for (auto &entry : blocks) {
+		auto handle = entry.second.lock();
+		if (handle) {
+			handle->MarkBlockManagerDestroyed();
+		}
+	}
+}
+
 bool BlockManager::BlockIsRegistered(block_id_t block_id) {
 	lock_guard<mutex> lock(blocks_lock);
 	// check if the block already exists

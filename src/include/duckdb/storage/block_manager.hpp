@@ -35,7 +35,7 @@ public:
 	BlockManager() = delete;
 	BlockManager(BufferManager &buffer_manager, const optional_idx block_alloc_size_p,
 	             const optional_idx block_header_size_p);
-	virtual ~BlockManager() = default;
+	virtual ~BlockManager();
 
 	//! The buffer manager
 	BufferManager &buffer_manager;

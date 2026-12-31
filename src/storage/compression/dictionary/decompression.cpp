@@ -1,6 +1,8 @@
 #include "duckdb/storage/compression/dictionary/decompression.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 namespace duckdb {
 
@@ -140,7 +142,7 @@ CompressedStringScanState::SegmentLayout CompressedStringScanState::ReadLayout(c
 //===--------------------------------------------------------------------===//
 // Scan
 //===--------------------------------------------------------------------===//
-void CompressedStringScanState::InitializeDictionary(const ColumnSegment &segment) {
+void CompressedStringScanState::InitializeDictionary(ColumnSegment &segment) {
 	// Validate the whole index buffer once so the dictionary build below can trust it.
 	ValidateIndexBuffer();
 
@@ -149,9 +151,19 @@ void CompressedStringScanState::InitializeDictionary(const ColumnSegment &segmen
 	// A separate validity scan can mark a row selecting index zero valid, so initialize its string slot.
 	dict_child_data.WriteStringRef(string_t(nullptr, 0));
 	FlatVector::SetNull(dictionary->data, 0, true);
+	uint32_t max_string_length = 0;
 	for (idx_t i = 1; i < layout.index_buffer.size(); i++) {
 		const auto str_len = GetStringLength(i);
+		max_string_length = MaxValue(max_string_length, str_len);
 		dict_child_data.WriteStringRef(FetchStringFromDict(layout.index_buffer[i], str_len));
+	}
+	if (max_string_length > string_t::INLINE_LENGTH) {
+		// Out-of-line strings borrow bytes from the block, and the dictionary can outlive this scan state's own pin.
+		// Inlined strings carry their bytes, so an all-inlined dictionary leaves the block evictable.
+		// The strings point into the block this scan state pinned, a flush can have moved the segment to a copy.
+		auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
+		auto block = owned_handle.GetBlockHandle();
+		StringVector::AddHandle(dictionary->data, buffer_manager.Pin(block));
 	}
 }
 
@@ -169,11 +181,7 @@ void CompressedStringScanState::ScanToFlatVector(Vector &result, idx_t result_of
 	// We will scan in blocks of BITPACKING_ALGORITHM_GROUP_SIZE, so we may scan some extra values.
 	idx_t decompress_count = BitpackingPrimitives::RoundUpToAlgorithmGroupSize(scan_count + start_offset);
 
-	// Create a decompression buffer of sufficient size if we don't already have one.
-	if (!sel_vec || sel_vec_size < decompress_count) {
-		sel_vec_size = decompress_count;
-		sel_vec = make_buffer<SelectionVector>(decompress_count);
-	}
+	EnsureSelectionBuffer(decompress_count);
 
 	D_ASSERT(decompress_count <= sel_vec->Capacity());
 	auto src = GetSelectionBytes(start, decompress_count);
@@ -222,6 +230,11 @@ void CompressedStringScanState::ScanToFlatVector(Vector &result, idx_t result_of
 	if (has_index_error) {
 		ThrowDictionaryIndexOutOfRange();
 	}
+	if (string_scan_type != StringScanType::COPY_STRINGS) {
+		D_ASSERT(dictionary);
+		// the referenced bytes live in the segment's block, which the dictionary pins when any string is out of line
+		StringVector::AddHeapReference(result, dictionary->data);
+	}
 }
 
 template void CompressedStringScanState::ScanToFlatVector<false>(Vector &result, idx_t result_offset, idx_t start,
@@ -237,11 +250,7 @@ void CompressedStringScanState::ScanToDictionaryVector(ColumnSegment &segment, V
 	idx_t start_offset = start % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 	idx_t decompress_count = BitpackingPrimitives::RoundUpToAlgorithmGroupSize(scan_count + start_offset);
 
-	// Create a selection vector of sufficient size if we don't already have one.
-	if (!sel_vec || sel_vec_size < decompress_count) {
-		sel_vec_size = decompress_count;
-		sel_vec = make_buffer<SelectionVector>(decompress_count);
-	}
+	EnsureSelectionBuffer(decompress_count);
 
 	// Scanning 2048 values, emitting a dict vector
 	data_ptr_t dst = data_ptr_cast(sel_vec->data());
@@ -253,6 +262,14 @@ void CompressedStringScanState::ScanToDictionaryVector(ColumnSegment &segment, V
 	ValidateDictionaryIndices(*sel_vec, 0, scan_count);
 
 	result.Dictionary(dictionary, *sel_vec, scan_count);
+}
+
+void CompressedStringScanState::EnsureSelectionBuffer(idx_t decompress_count) {
+	// A kept dictionary result may still reference the selection, so allocate a new one instead of overwriting it.
+	if (!sel_vec || sel_vec_size < decompress_count || sel_vec->sel_data().use_count(std::memory_order_acquire) > 1) {
+		sel_vec_size = MaxValue(sel_vec_size, decompress_count);
+		sel_vec = make_buffer<SelectionVector>(sel_vec_size);
+	}
 }
 
 unsafe_array_ptr<const uint8_t> CompressedStringScanState::GetSelectionBytes(idx_t start,

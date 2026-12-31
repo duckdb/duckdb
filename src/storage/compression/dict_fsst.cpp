@@ -209,9 +209,6 @@ static void DictFSSTFilter(ColumnSegment &segment, ColumnScanState &state, idx_t
 
 		// Restore the original row positions expected by the scan.
 		StringVector::AddHeapReference(result, decoded);
-		if (scan_state.dictionary) {
-			StringVector::AddHeapReference(result, scan_state.dictionary->data);
-		}
 		auto values = decoded.Values<string_t>();
 		auto writer = FlatVector::Writer<string_t>(result, vector_count);
 		idx_t survivor = 0;

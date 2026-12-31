@@ -192,8 +192,11 @@ void PartialBlock::Flush(Context &context, PartialBlockType type) {
 		if (fetch_new_block) {
 			block_id = block_manager.GetFreeBlockId();
 		}
-		block_handle =
-		    block_manager.ConvertToPersistent(context, block_id, std::move(block_handle), std::move(buffer_handle));
+		// scan results may still pin the in-memory block, so write a copy instead of converting it in place
+		const auto mode = block_handle->GetMemory().GetReaders() > 1 ? ConvertToPersistentMode::THREAD_SAFE
+		                                                             : ConvertToPersistentMode::DESTRUCTIVE;
+		block_handle = block_manager.ConvertToPersistent(context, block_id, std::move(block_handle),
+		                                                 std::move(buffer_handle), mode);
 
 		if (fetch_new_block) {
 			for (idx_t i = 1; i < UseCount(); i++) {
