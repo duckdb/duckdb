@@ -227,6 +227,7 @@ static void CSVListCopyOptions(ClientContext &context, CopyOptionsInput &input) 
 	copy_options["unterminated_quote"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
 	copy_options["column_count_mismatch"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
 	copy_options["unescaped_quote"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
+	copy_options["whitespace_delimiter"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::READ_ONLY);
 }
 
 //===--------------------------------------------------------------------===//

@@ -1,0 +1,5 @@
+# NOAA-like whitespace delimited file
+# year   month   average
+1958    1       313.43
+1958    2       314.71
+1959    1       315.62

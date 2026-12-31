@@ -302,6 +302,8 @@ void CSVReaderOptions::SetReadOption(Context &context, const Identifier &loption
 		null_padding.Set(ParseBoolean(context, value, loption));
 	} else if (loption == "parallel") {
 		parallel = ParseBoolean(context, value, loption);
+	} else if (loption == "whitespace_delimiter") {
+		dialect_options.state_machine_options.whitespace_delimiter.Set(ParseBoolean(context, value, loption));
 	} else if (loption == "allow_quoted_nulls") {
 		allow_quoted_nulls = ParseBoolean(context, value, loption);
 	} else if (loption == "store_rejects") {
@@ -670,6 +672,9 @@ string CSVReaderOptions::ToString(const String &current_file_path) const {
 		error +=
 		    "unescaped_quote = '" + string(sm_options.allow_unescaped_quotes.GetValue() ? "ignore" : "error") + "'\n  ";
 	}
+	if (sm_options.whitespace_delimiter.IsSetByUser()) {
+		error += "whitespace_delimiter = " + to_string(sm_options.whitespace_delimiter.GetValue()) + "\n  ";
+	}
 	if (column_count_mismatch.IsSetByUser()) {
 		error += "column_count_mismatch = '" + ColumnCountMismatchValue(column_count_mismatch.GetValue()) + "'\n  ";
 	}
@@ -742,9 +747,15 @@ void CSVReaderOptions::Verify(MultiFileOptions &file_options) {
 	}
 	{
 		// the rules a user set directly need the characters they act on
-		const auto &state_machine_options = dialect_options.state_machine_options;
-		const auto error = state_machine_options.QuoteEscapeError(state_machine_options.quote.GetValue(),
-		                                                          state_machine_options.escape.GetValue());
+		auto &state_machine_options = dialect_options.state_machine_options;
+		if (state_machine_options.whitespace_delimiter.GetValue()) {
+			if (state_machine_options.delimiter.IsSetByUser() && state_machine_options.delimiter.GetValue() != " ") {
+				throw BinderException("whitespace_delimiter = true cannot be combined with a different delimiter");
+			}
+			state_machine_options.delimiter.Set(" ", false);
+		}
+		const auto &sm_options = dialect_options.state_machine_options;
+		const auto error = sm_options.QuoteEscapeError(sm_options.quote.GetValue(), sm_options.escape.GetValue());
 		if (!error.empty()) {
 			throw BinderException(error);
 		}

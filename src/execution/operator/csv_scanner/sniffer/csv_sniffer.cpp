@@ -52,6 +52,8 @@ void MatchAndReplaceUserSetVariables(DialectOptions &original, DialectOptions &s
 	MatchAndReplace(original.state_machine_options.quote, sniffed.state_machine_options.quote, "Quote", error);
 	MatchAndReplace(original.state_machine_options.escape, sniffed.state_machine_options.escape, "Escape", error);
 	MatchAndReplace(original.state_machine_options.comment, sniffed.state_machine_options.comment, "Comment", error);
+	MatchAndReplace(original.state_machine_options.whitespace_delimiter,
+	                sniffed.state_machine_options.whitespace_delimiter, "Whitespace Delimiter", error);
 	if (found_date) {
 		MatchAndReplace(original.date_format[LogicalTypeId::DATE], sniffed.date_format[LogicalTypeId::DATE],
 		                "Date Format", error);

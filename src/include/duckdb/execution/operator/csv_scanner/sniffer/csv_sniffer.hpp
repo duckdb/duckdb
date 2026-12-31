@@ -62,6 +62,8 @@ struct DialectCandidates {
 	vector<char> comment_candidates;
 	//! Candidates for combinations of quotes and escapes
 	vector<QuoteEscapeCombination> quote_escape_candidates;
+	//! Whether the delimiter candidate is the whitespace delimiter
+	bool whitespace_candidate = false;
 };
 
 //! Struct used to know if we have a date or timestamp type already identified in this CSV File

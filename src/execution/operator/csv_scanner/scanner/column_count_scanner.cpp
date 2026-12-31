@@ -9,11 +9,25 @@ ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_m
 }
 
 void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
+	if (result.SeparatorEndsNoValue(result.states.states[0])) {
+		// leading whitespace or another byte in a run of spaces and tabs: no empty field
+		return;
+	}
 	result.current_column_count++;
 }
 
 inline void ColumnCountResult::InternalAddRow() {
-	const idx_t column_count = current_column_count + 1;
+	// The last separator already ended the final field when the row ends in trailing whitespace or in a comment
+	// that directly follows a separator, so there is no open field to count on top of the ended values.
+	bool final_field_open;
+	if (comment) {
+		// a separator run directly before the comment already ended the final field, but a line-start comment
+		// keeps its single comment column
+		final_field_open = !(comment_follows_separator && current_column_count > 0);
+	} else {
+		final_field_open = !SeparatorEndsNoValue(RowEndState());
+	}
+	const idx_t column_count = current_column_count + (final_field_open ? 1 : 0);
 	column_counts[result_position].number_of_columns = column_count;
 	column_counts[result_position].empty_lines = empty_lines;
 	rows_per_column_count[column_count]++;
@@ -57,9 +71,13 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 		result.error_handler.Error(error);
 		result.error = true;
 	}
+	if (!result.comment && result.current_column_count == 0 && result.SeparatorEndsNoValue(result.RowEndState())) {
+		// a line containing only spaces and tabs has no fields: count it as an empty line, not a one-column row
+		return ColumnCountResult::EmptyLine(result, buffer_pos);
+	}
 	result.InternalAddRow();
 	result.last_position = cur_position;
-	if (!result.states.EmptyLastValue()) {
+	if (result.state_machine.state_machine_options.whitespace_delimiter.GetValue() || !result.states.EmptyLastValue()) {
 		idx_t col_count_idx = result.result_position;
 		for (idx_t i = 0; i < result.result_position + 1; i++) {
 			if (!result.column_counts[col_count_idx].last_value_always_empty) {
@@ -77,8 +95,14 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 }
 
 void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) {
+	// the state before the comment character tells whether a separator run directly precedes it
+	result.comment_follows_separator = result.SeparatorEndsNoValue(result.states.states[0]);
 	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
 	    !result.states.IsDelimiterBytes()) {
+		result.cur_line_starts_as_comment = true;
+	}
+	if (result.SeparatorEndsNoValue(result.states.states[0]) && result.current_column_count == 0) {
+		// an indented comment: only spaces and tabs precede it, so it starts the line
 		result.cur_line_starts_as_comment = true;
 	}
 	result.comment = true;
@@ -94,6 +118,7 @@ bool ColumnCountResult::UnsetComment(ColumnCountResult &result, idx_t buffer_pos
 		result.column_counts[result.result_position - 1].is_mid_comment = true;
 	}
 	result.comment = false;
+	result.comment_follows_separator = false;
 	result.cur_line_starts_as_comment = false;
 	return done;
 }

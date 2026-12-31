@@ -55,7 +55,8 @@ struct HashCSVStateMachineConfig {
 		                                          (static_cast<uint16_t>(config.embedded_quotes.GetValue()) << 2) +
 		                                          (static_cast<uint16_t>(config.unterminated_quote.GetValue()) << 4) +
 		                                          (config.allow_unescaped_quotes.GetValue() ? 64 : 0) +
-		                                          ((config.new_line_terminators.GetValue() & 7) << 7)));
+		                                          ((config.new_line_terminators.GetValue() & 7) << 7) +
+		                                          (config.whitespace_delimiter.GetValue() ? 2048 : 0)));
 		return CombineHash(
 		    h_delimiter,
 		    CombineHash(h_quote, CombineHash(h_escape, CombineHash(h_newline, CombineHash(h_comment, h_rules)))));

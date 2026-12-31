@@ -248,6 +248,8 @@ bool StringValueResult::HandleTooManyColumnsError(const char *value_ptr, const i
 void StringValueResult::SetComment(StringValueResult &result, idx_t buffer_pos) {
 	if (!result.comment) {
 		result.position_before_comment = buffer_pos;
+		// the state before the comment character tells whether a separator run directly precedes it
+		result.comment_follows_separator = result.SeparatorEndsNoValue(result.states.states[0]);
 		result.comment = true;
 	}
 }
@@ -274,6 +276,7 @@ bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos
 		result.first_line_is_comment = true;
 	}
 	result.comment = false;
+	result.comment_follows_separator = false;
 	// The next line starts behind the line break that ended the comment
 	result.SetLastPositionAfterNewline(buffer_pos);
 	LinePosition current_line_start = {result.iterator.pos.buffer_idx, result.iterator.pos.buffer_pos,
@@ -770,6 +773,11 @@ void StringValueResult::AddValue(StringValueResult &result, const idx_t buffer_p
 	if (result.last_position.buffer_pos > buffer_pos) {
 		return;
 	}
+	if (result.SeparatorEndsNoValue(result.states.states[0])) {
+		// leading whitespace or another byte in a run of spaces and tabs: no empty field
+		result.last_position.buffer_pos = buffer_pos + 1;
+		return;
+	}
 	if (result.embedded_quote_fields) {
 		result.DemoteUnenclosedQuotedValue(result.buffer_ptr + result.last_position.buffer_pos,
 		                                   result.HandleMultiDelimiter(buffer_pos));
@@ -1094,8 +1102,19 @@ bool StringValueResult::AddRow(StringValueResult &result, const idx_t buffer_pos
 		// the line feed completed the pair of a pending return, which ends the value before the return
 		value_end--;
 	}
+	if (!result.comment && result.cur_col_id == 0 && result.SeparatorEndsNoValue(result.RowEndState())) {
+		// a line containing only spaces and tabs has no fields: handle it as an empty line
+		return EmptyLine(result, buffer_pos);
+	}
+	// trailing whitespace, or a separator run directly before a comment, ends no empty last field
+	const bool separator_ends_empty_field =
+	    result.comment ? result.comment_follows_separator : result.SeparatorEndsNoValue(result.RowEndState());
 	if (result.last_position.buffer_pos <= buffer_pos) {
 		// We add the value
+		if (separator_ends_empty_field) {
+			result.SetLastPositionAfterNewline(buffer_pos);
+			return result.AddRowInternal();
+		}
 		if (result.line_record_rows && result.RecordEndsInsideQuotes()) {
 			// the line break ended the record inside an open quote
 			result.AddUnterminatedQuoteNull();
@@ -1938,8 +1957,10 @@ void StringValueScanner::ProcessOverBufferValue() {
 	bool skip_value = false;
 	if (result.projecting_columns && !leading_empty_line) {
 		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id]) {
-			// only count a skipped column if we would have added a value, the text of a comment is not a value
-			if (!states.IsNotSet() && (!result.comment || !over_buffer_string.empty())) {
+			// only count a skipped column if we would have added a value, the text of a comment is not a value;
+			// a repeated or leading whitespace separator crossing the buffer ends no value either
+			if (!states.IsNotSet() && !result.SeparatorEndsNoValue(states.states[0]) &&
+			    (!result.comment || !over_buffer_string.empty())) {
 				result.cur_col_id++;
 			}
 			skip_value = true;
@@ -2072,7 +2093,9 @@ void StringValueScanner::ProcessOverBufferValue() {
 				result.EmptyLine(result, iterator.pos.buffer_pos);
 				lines_read++;
 			}
-		} else if (!cast_errored && !states.IsNotSet() && (!result.comment || !value.Empty())) {
+		} else if (!cast_errored && !states.IsNotSet() && (!result.comment || !value.Empty()) &&
+		           !result.SeparatorEndsNoValue(states.states[0])) {
+			// a repeated or leading separator run crossing the buffer boundary ends no value
 			idx_t value_size = value.GetSize();
 			if (!removed_extra_delimiter_bytes) {
 				if (extra_delimiter_bytes > value_size) {
@@ -2164,8 +2187,10 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 		result.cur_col_id = 0;
 		result.chunk_col_id = 0;
 	} else if (states.NewValue()) {
-		// we add the value
-		result.AddValue(result, previous_buffer_handle->actual_size);
+		// a delimiter ending the file opens a final empty field, except a trailing whitespace run ends no field
+		if (!result.SeparatorEndsNoValue(states.states[1])) {
+			result.AddValue(result, previous_buffer_handle->actual_size);
+		}
 		// And an extra empty value to represent what comes after the delimiter
 		if (result.IsCommentSet(result)) {
 			result.UnsetComment(result, iterator.pos.buffer_pos);

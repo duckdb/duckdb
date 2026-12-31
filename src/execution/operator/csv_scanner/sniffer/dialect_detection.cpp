@@ -79,7 +79,11 @@ DialectCandidates::DialectCandidates(const CSVStateMachineOptions &options) {
 	const auto default_comment = GetDefaultComment();
 	const auto default_quote_escape = GetDefaultQuoteEscapeCombination();
 
-	if (options.delimiter.IsSetByUser()) {
+	if (options.whitespace_delimiter.GetValue()) {
+		// whitespace delimiter: runs of spaces and tabs separate fields
+		delim_candidates = {" "};
+		whitespace_candidate = true;
+	} else if (options.delimiter.IsSetByUser()) {
 		// user provided a delimiter: use that delimiter
 		delim_candidates = {options.delimiter.GetValue()};
 	} else {
@@ -165,7 +169,8 @@ void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountSc
 				    options.dialect_options.state_machine_options.embedded_quotes,
 				    options.dialect_options.state_machine_options.unterminated_quote,
 				    options.dialect_options.state_machine_options.new_line_terminators,
-				    options.dialect_options.state_machine_options.allow_unescaped_quotes);
+				    options.dialect_options.state_machine_options.allow_unescaped_quotes,
+				    dialect_candidates.whitespace_candidate);
 				auto sniffing_state_machine =
 				    make_shared_ptr<CSVStateMachine>(options, state_machine_options, state_machine_cache);
 				if (options.dialect_options.skip_rows.IsSetByUser()) {

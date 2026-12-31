@@ -248,7 +248,11 @@ static void CSVSniffFunction(ClientContext &context, TableFunctionInput &data_p,
 	// Base, Path and auto_detect=false
 	csv_read << "FROM read_csv(" << SQLString::ToString(files[0].path) << separator << "auto_detect=false" << separator;
 	// 10.1. Delimiter
-	if (!sniffer_options.dialect_options.state_machine_options.delimiter.IsSetByUser()) {
+	if (sniffer_options.dialect_options.state_machine_options.whitespace_delimiter.GetValue()) {
+		if (!sniffer_options.dialect_options.state_machine_options.whitespace_delimiter.IsSetByUser()) {
+			csv_read << "whitespace_delimiter=true" << separator;
+		}
+	} else if (!sniffer_options.dialect_options.state_machine_options.delimiter.IsSetByUser()) {
 		csv_read << "delim="
 		         << "'" << FormatOptions(sniffer_options.dialect_options.state_machine_options.delimiter.GetValue())
 		         << "'" << separator;

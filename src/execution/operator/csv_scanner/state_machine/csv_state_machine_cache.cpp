@@ -12,6 +12,9 @@ void InitializeTransitionArray(StateMachine &transition_array, const CSVState cu
 
 //! The block scanner assumes these transitions, a state machine whose table differs anywhere stays on the byte loop
 static bool BlockScanEligible(const StateMachine &transition_array, const CSVStateMachineOptions &options) {
+	if (options.whitespace_delimiter.GetValue()) {
+		return false;
+	}
 	const auto &delimiter = options.delimiter.GetValue();
 	const auto new_line = options.new_line.GetValue();
 	const auto quote = static_cast<uint8_t>(options.quote.GetValue());
@@ -209,6 +212,7 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 
 	const bool multi_byte_delimiter = delimiter_value.size() > 1;
 
+	const bool whitespace_delimiter = state_machine_options.whitespace_delimiter.GetValue();
 	const bool escape_quotes_only = state_machine_options.EscapeQuotesOnly();
 	const bool enable_unquoted_escape = state_machine_options.UnquotedEscapes() &&
 	                                    state_machine_options.quote != state_machine_options.escape &&
@@ -738,6 +742,13 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 		                [static_cast<uint8_t>(CSVState::DELIMITER_THIRD_BYTE)] = CSVState::DELIMITER;
 	}
 
+	// A tab separates fields wherever a space does
+	if (whitespace_delimiter) {
+		for (uint32_t state = 0; state < StateMachine::NUM_STATES; state++) {
+			transition_array[static_cast<uint8_t>('\t')][state] = transition_array[static_cast<uint8_t>(' ')][state];
+		}
+	}
+
 	// Initialize characters we can skip during processing, for Standard and Quoted states
 	for (idx_t i = 0; i < StateMachine::NUM_TRANSITIONS; i++) {
 		transition_array.skip_standard[i] = true;
@@ -746,6 +757,9 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 	}
 	// For standard states we only care for delimiters \r and \n
 	transition_array.skip_standard[delimiter_first_byte] = false;
+	if (whitespace_delimiter) {
+		transition_array.skip_standard[static_cast<uint8_t>('\t')] = false;
+	}
 	transition_array.skip_standard[static_cast<uint8_t>('\n')] = false;
 	transition_array.skip_standard[static_cast<uint8_t>('\r')] = false;
 	transition_array.skip_standard[comment] = false;
@@ -767,7 +781,11 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 	transition_array.skip_comment[static_cast<uint8_t>('\n')] = false;
 
 	auto &stop_patterns = transition_array.stop_patterns;
-	stop_patterns.push_back(SwarBlock::BytePattern::Byte(delimiter_first_byte));
+	if (whitespace_delimiter) {
+		stop_patterns.push_back(SwarBlock::BytePattern::Either(' ', '\t'));
+	} else {
+		stop_patterns.push_back(SwarBlock::BytePattern::Byte(delimiter_first_byte));
+	}
 	if (quote != '\0') {
 		stop_patterns.push_back(SwarBlock::BytePattern::Byte(quote));
 	}
