@@ -1,0 +1,82 @@
+# name: test/sql/join/left_outer/left_join_issue_30733.test
+# description: Issue #30733: LEFT JOIN with ARRAY of STRUCT / nested ARRAY after empty slice
+# group: [left_outer]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE a AS SELECT i FROM range(20) r(i);
+
+statement ok
+CREATE TABLE b AS SELECT i, [{'x': i}, {'x': i + 1}]::STRUCT(x BIGINT)[2] AS s FROM range(5) r(i);
+
+# Exact #30733 reproducer: 0 matches after complex filter, followed by OuterJoinMarker::ConstructLeftJoinResult
+query II
+SELECT count(*), count(b.s) FROM a LEFT JOIN b ON a.i >= b.i AND a.i * b.i = 37;
+----
+20	0
+
+# Partial match: verify matched rows keep exact values and unmatched rows receive NULL
+query II
+SELECT count(*), count(b.s) FROM a LEFT JOIN b ON a.i >= b.i AND a.i * b.i = 12;
+----
+20	3
+
+query IT
+SELECT a.i, b.s FROM a LEFT JOIN b ON a.i >= b.i AND a.i * b.i = 12 WHERE b.s IS NOT NULL ORDER BY a.i;
+----
+4	[{'x': 3}, {'x': 4}]
+6	[{'x': 2}, {'x': 3}]
+12	[{'x': 1}, {'x': 2}]
+
+# Nested ARRAY (BIGINT[2][2])
+statement ok
+CREATE TABLE b_nested_arr AS SELECT i, [[i, i + 1], [i + 2, i + 3]]::BIGINT[2][2] AS s FROM range(5) r(i);
+
+query II
+SELECT count(*), count(b_nested_arr.s) FROM a LEFT JOIN b_nested_arr ON a.i >= b_nested_arr.i AND a.i * b_nested_arr.i = 37;
+----
+20	0
+
+query II
+SELECT count(*), count(b_nested_arr.s) FROM a LEFT JOIN b_nested_arr ON a.i >= b_nested_arr.i AND a.i * b_nested_arr.i = 12;
+----
+20	3
+
+# ARRAY of STRUCT containing ARRAY (both size 1 and size 2)
+statement ok
+CREATE TABLE b_arr_struct_arr1 AS SELECT i, [{'a': [i, i + 1]::BIGINT[2]}]::STRUCT(a BIGINT[2])[1] AS s FROM range(5) r(i);
+
+query II
+SELECT count(*), count(b_arr_struct_arr1.s) FROM a LEFT JOIN b_arr_struct_arr1 ON a.i >= b_arr_struct_arr1.i AND a.i * b_arr_struct_arr1.i = 37;
+----
+20	0
+
+statement ok
+CREATE TABLE b_arr_struct_arr2 AS SELECT i, [{'a': [i, i + 1]::BIGINT[2]}, {'a': [i + 2, i + 3]::BIGINT[2]}]::STRUCT(a BIGINT[2])[2] AS s FROM range(5) r(i);
+
+query II
+SELECT count(*), count(b_arr_struct_arr2.s) FROM a LEFT JOIN b_arr_struct_arr2 ON a.i >= b_arr_struct_arr2.i AND a.i * b_arr_struct_arr2.i = 37;
+----
+20	0
+
+# STRUCT containing ARRAY of STRUCT
+statement ok
+CREATE TABLE b_struct_arr AS SELECT i, {'arr': [{'x': i}, {'x': i + 1}]::STRUCT(x BIGINT)[2]} AS s FROM range(5) r(i);
+
+query II
+SELECT count(*), count(b_struct_arr.s) FROM a LEFT JOIN b_struct_arr ON a.i >= b_struct_arr.i AND a.i * b_struct_arr.i = 37;
+----
+20	0
+
+# FULL OUTER JOIN and RIGHT JOIN with ARRAY of STRUCT
+query III
+SELECT count(*), count(a.i), count(b.s) FROM a FULL OUTER JOIN b ON a.i >= b.i AND a.i * b.i = 37;
+----
+25	20	5
+
+query III
+SELECT count(*), count(a.i), count(b.s) FROM b RIGHT JOIN a ON a.i >= b.i AND a.i * b.i = 37;
+----
+20	20	0

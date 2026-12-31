@@ -51,11 +51,43 @@ static bool IsReusableBufferType(VectorBufferType buffer_type) {
 	}
 }
 
+//! Whether a flat child vector (inside an ARRAY) can have elements [0, required_capacity) nulled in place: it must
+//! be flat, uniquely owned, large enough, and any nested STRUCT/ARRAY children must satisfy the same invariants
+static bool CanSetFlatNullInPlace(const Vector &vector, idx_t required_capacity) {
+	if (vector.GetVectorType() != VectorType::FLAT_VECTOR) {
+		return false;
+	}
+	auto &buffer_ref = vector.GetBufferRef();
+	if (!buffer_ref || buffer_ref.use_count() > 1 || buffer_ref->Capacity() < required_capacity) {
+		return false;
+	}
+	switch (buffer_ref->GetBufferType()) {
+	case VectorBufferType::STANDARD_BUFFER:
+	case VectorBufferType::LIST_BUFFER:
+	case VectorBufferType::STRING_BUFFER:
+		return true;
+	case VectorBufferType::STRUCT_BUFFER:
+		for (auto &entry : StructVector::GetEntries(vector)) {
+			if (!CanSetFlatNullInPlace(entry, required_capacity)) {
+				return false;
+			}
+		}
+		return true;
+	case VectorBufferType::ARRAY_BUFFER: {
+		auto array_size = ArrayType::GetSize(vector.GetType());
+		return CanSetFlatNullInPlace(ArrayVector::GetChild(vector), required_capacity * array_size);
+	}
+	default:
+		return false;
+	}
+}
+
 //! Whether the buffer of the vector can be turned into a NULL constant in place: it must not be shared with other
-//! vectors (e.g. a referenced payload), and the children that are nulled as well must be flat or constant
+//! vectors (e.g. a referenced payload), must have capacity for the constant entry, and the children that are nulled
+//! as well must be safe to null in place
 static bool CanSetNullInPlace(const Vector &vector) {
 	auto &buffer_ref = vector.GetBufferRef();
-	if (!buffer_ref || buffer_ref.use_count() > 1) {
+	if (!buffer_ref || buffer_ref.use_count() > 1 || buffer_ref->Capacity() < 1) {
 		return false;
 	}
 	switch (buffer_ref->GetBufferType()) {
@@ -71,8 +103,12 @@ static bool CanSetNullInPlace(const Vector &vector) {
 		}
 		return true;
 	case VectorBufferType::ARRAY_BUFFER: {
-		auto child_type = ArrayVector::GetChild(vector).GetVectorType();
-		return child_type == VectorType::FLAT_VECTOR || child_type == VectorType::CONSTANT_VECTOR;
+		auto &child = ArrayVector::GetChild(vector);
+		auto array_size = ArrayType::GetSize(vector.GetType());
+		if (child.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+			return array_size == 1 && CanSetNullInPlace(child);
+		}
+		return CanSetFlatNullInPlace(child, array_size);
 	}
 	default:
 		return false;
