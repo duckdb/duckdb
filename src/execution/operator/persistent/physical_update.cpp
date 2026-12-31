@@ -3,16 +3,18 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
-#include "duckdb/common/sorting/sort.hpp"
-#include "duckdb/parallel/task_scheduler.hpp"
-#include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/types/row/tuple_data_collection.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
@@ -20,6 +22,7 @@
 #include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "ska_sort.hpp"
 
 namespace duckdb {
 
@@ -38,6 +41,137 @@ PhysicalUpdate::PhysicalUpdate(PhysicalPlan &physical_plan, vector<LogicalType> 
 //===--------------------------------------------------------------------===//
 // Sink
 //===--------------------------------------------------------------------===//
+struct StagedUpdateRow {
+	row_t row_id;
+	data_ptr_t row_ptr;
+
+	bool operator<(const StagedUpdateRow &other) const {
+		return row_id < other.row_id;
+	}
+};
+
+struct StagedUpdateRowExtractKey {
+	using result_type = uint64_t;
+	static constexpr bool requires_next_sort = false;
+
+	StagedUpdateRowExtractKey(uint64_t varying_bits_p, idx_t ska_sort_width_p,
+	                          atomic<ClientInterruptState> &interrupt_state_p)
+	    : varying_bits(varying_bits_p), ska_sort_width(ska_sort_width_p), interrupt_state(interrupt_state_p) {
+	}
+
+	static bool ByteIsConstant(uint64_t varying_bits, idx_t offset) {
+		D_ASSERT(offset < sizeof(uint64_t));
+		return ((varying_bits >> ((sizeof(uint64_t) - 1 - offset) * 8)) & 0xFF) == 0;
+	}
+
+	uint64_t operator()(const StagedUpdateRow &row) const {
+		// Flip the sign bit so signed row_t compares in unsigned radix order.
+		return static_cast<uint64_t>(row.row_id) ^ (uint64_t(1) << 63);
+	}
+
+	bool ByteIsSkippable(idx_t offset) const {
+		return ByteIsConstant(varying_bits, offset);
+	}
+
+	bool Interrupted() const {
+		return interrupt_state.load(std::memory_order_relaxed) == ClientInterruptState::INTERRUPTED;
+	}
+
+	uint64_t varying_bits;
+	idx_t ska_sort_width;
+	atomic<ClientInterruptState> &interrupt_state;
+};
+
+static void SortStagedRows(ClientContext &context, StagedUpdateRow *rows, idx_t count, uint64_t varying_bits) {
+	if (count <= 1 || varying_bits == 0) {
+		return;
+	}
+	// Trim trailing constant bytes: ska_sort must not skip past byte 7 when requires_next_sort is false.
+	idx_t ska_sort_width = sizeof(uint64_t);
+	while (ska_sort_width > 0 && StagedUpdateRowExtractKey::ByteIsConstant(varying_bits, ska_sort_width - 1)) {
+		ska_sort_width--;
+	}
+	D_ASSERT(ska_sort_width > 0);
+	StagedUpdateRowExtractKey extract_key(varying_bits, ska_sort_width, context.interrupt_state);
+	duckdb_ska_sort::ska_sort(rows, rows + count, extract_key);
+	context.InterruptCheck();
+	D_ASSERT(std::is_sorted(rows, rows + count));
+}
+
+struct UpdateStagingState {
+	UpdateStagingState(ClientContext &context, shared_ptr<TupleDataLayout> layout_p)
+	    : layout(std::move(layout_p)), sorted_row_ids(LogicalType::ROW_TYPE) {
+		sorted_updates.Initialize(context, layout->GetTypes());
+	}
+
+	StagedUpdateRow *Rows() {
+		return reinterpret_cast<StagedUpdateRow *>(rows_data.get());
+	}
+
+	idx_t Capacity() const {
+		return rows_data.GetSize() / sizeof(StagedUpdateRow);
+	}
+
+	idx_t PayloadBytes() const {
+		return payload ? payload->GetBlockAllocationSize() : 0;
+	}
+
+	idx_t AllocatedBytes() const {
+		return PayloadBytes() + rows_data.GetSize();
+	}
+
+	static idx_t RowsCapacity(idx_t required) {
+		return MaxValue<idx_t>(STANDARD_VECTOR_SIZE, NextPowerOfTwo(required));
+	}
+
+	idx_t ProjectedBytes(idx_t additional_rows) const {
+		auto needed = count + additional_rows;
+		auto rows_bytes = rows_data.GetSize();
+		if (needed > Capacity()) {
+			// EnsureCapacity holds the old and new allocations simultaneously while copying.
+			rows_bytes += RowsCapacity(needed) * sizeof(StagedUpdateRow);
+		}
+		return PayloadBytes() + rows_bytes;
+	}
+
+	void EnsureCapacity(ClientContext &context, idx_t required) {
+		if (required <= Capacity()) {
+			return;
+		}
+		auto new_data = BufferAllocator::Get(context).Allocate(RowsCapacity(required) * sizeof(StagedUpdateRow));
+		if (count > 0) {
+			memcpy(new_data.get(), rows_data.get(), count * sizeof(StagedUpdateRow));
+		}
+		rows_data = std::move(new_data);
+	}
+
+	void EnsurePayload(ClientContext &context) {
+		if (payload) {
+			return;
+		}
+		payload = make_uniq<TupleDataCollection>(context, layout, MemoryTag::ORDER_BY);
+		payload->InitializeAppend(append_state, TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
+	}
+
+	void ResetPayload() {
+		append_state.pin_state.Reset();
+		append_state.chunk_state.chunk_parts.clear();
+		payload.reset();
+		count = 0;
+		varying_bits = 0;
+	}
+
+	shared_ptr<TupleDataLayout> layout;
+	unique_ptr<TupleDataCollection> payload;
+	TupleDataAppendState append_state;
+	AllocatedData rows_data;
+	idx_t count = 0;
+	row_t first_row_id = 0;
+	uint64_t varying_bits = 0;
+	DataChunk sorted_updates;
+	Vector sorted_row_ids;
+};
+
 class UpdateGlobalState : public GlobalSinkState {
 public:
 	explicit UpdateGlobalState(ClientContext &context, const vector<LogicalType> &return_types,
@@ -47,35 +181,29 @@ public:
 			updated_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
 			return;
 		}
-		// in-place updates are staged (followed by their row ids) and applied sorted by row id
+		// in-place updates are staged and applied sorted by row id
+		vector<LogicalType> staged_types;
+		staged_types.reserve(expressions.size());
 		for (auto &expr : expressions) {
 			staged_types.push_back(expr->GetReturnType());
 		}
-		staged_types.push_back(LogicalType::ROW_TYPE);
-		vector<BoundOrderByNode> orders;
-		orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
-		                    make_uniq<BoundReferenceExpression>(LogicalType::ROW_TYPE, staged_types.size() - 1));
-		vector<idx_t> projection_map;
-		for (idx_t i = 0; i < staged_types.size(); i++) {
-			projection_map.push_back(i);
-		}
-		staged_sort = make_uniq<Sort>(context, orders, staged_types, std::move(projection_map));
+		staged_layout = make_shared_ptr<TupleDataLayout>();
+		staged_layout->Initialize(std::move(staged_types), TupleDataValidityType::CAN_HAVE_NULL_VALUES);
 		// every thread stages at most an equal share of a fraction of the memory limit
-		auto max_memory = BufferManager::GetBufferManager(context).GetMaxMemory();
+		auto max_memory = BufferManager::GetBufferManager(context).GetOperatorMemoryLimit();
 		auto threads = MaxValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads(), 1);
 		staged_memory_budget = MinValue(max_memory / PhysicalUpdate::STAGED_UPDATE_MEMORY_FRACTION / threads,
 		                                PhysicalUpdate::STAGED_UPDATE_MAX_MEMORY);
-		staged_memory_budget = MaxValue(staged_memory_budget, PhysicalUpdate::STAGED_UPDATE_MIN_MEMORY);
+		staged_memory_budget = MaxValue(staged_memory_budget,
+		                                MinValue(max_memory / 2 / threads, PhysicalUpdate::STAGED_UPDATE_MIN_MEMORY));
 	}
 
 	mutex lock;
 	atomic<idx_t> updated_count;
 	unique_ptr<RowIdDeduplicator> updated_rows;
 	ColumnDataCollection return_collection;
-	//! The types of the staged in-place updates: the updated columns followed by the row ids
-	vector<LogicalType> staged_types;
-	//! Sorts the staged in-place updates of each thread by row id
-	unique_ptr<Sort> staged_sort;
+	//! The payload layout of the staged in-place updates (the updated columns only)
+	shared_ptr<TupleDataLayout> staged_layout;
 	//! The memory a thread stages before it applies its staged updates
 	idx_t staged_memory_budget = 0;
 };
@@ -116,15 +244,8 @@ public:
 	unique_ptr<TableDeleteState> delete_state;
 	unique_ptr<TableUpdateState> update_state;
 	const vector<unique_ptr<BoundConstraint>> &bound_constraints;
-	//! The sort of the in-place updates this thread staged since its last flush
-	unique_ptr<GlobalSinkState> staged_sort_gstate;
-	unique_ptr<LocalSinkState> staged_sort_lstate;
-	idx_t staged_count = 0;
-	//! References the update chunk and its row ids, to sink them into the staged sort
-	DataChunk staging_input;
-	//! A chunk of the sorted staged updates and the references to its update columns
-	DataChunk sorted_chunk;
-	DataChunk sorted_updates;
+	//! Lazily initialized staging state for out-of-order in-place updates
+	unique_ptr<UpdateStagingState> staging;
 
 	DataChunk &GetMockChunk(DataTable &table) {
 		if (mock_chunk.ColumnCount() == 0) {
@@ -211,7 +332,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 			}
 			mock_chunk.CheckCardinality(update_chunk.size());
 		}
-		StageUpdates(context, g_state, l_state, update_chunk, row_ids, input.interrupt_state);
+		StageUpdates(context.client, g_state, l_state, update_chunk, row_ids);
 
 		if (return_chunk) {
 			auto &mock_chunk = l_state.GetMockChunk(table);
@@ -295,91 +416,100 @@ static bool RowIdsAreSorted(Vector &row_ids, idx_t count) {
 	return true;
 }
 
-void PhysicalUpdate::StageUpdates(ExecutionContext &context, GlobalSinkState &gstate, LocalSinkState &lstate,
-                                  DataChunk &updates, Vector &row_ids, InterruptState &interrupt_state) const {
-	auto &g_state = gstate.Cast<UpdateGlobalState>();
-	auto &l_state = lstate.Cast<UpdateLocalState>();
-	if (l_state.staged_count == 0 && RowIdsAreSorted(row_ids, updates.size())) {
-		// already clustered (e.g. updates driven by a scan of the table) - staging would not help
-		auto &update_state = l_state.GetUpdateState(table, tableref, context.client);
-		table.Update(update_state, context.client, tableref, row_ids, columns, updates);
+void PhysicalUpdate::StageUpdates(ClientContext &context, GlobalSinkState &gstate, LocalSinkState &lstate,
+                                  DataChunk &updates, Vector &row_ids) const {
+	const auto count = updates.size();
+	if (count == 0) {
 		return;
 	}
-	auto &sort = *g_state.staged_sort;
-	if (!l_state.staged_sort_gstate) {
-		l_state.staged_sort_gstate = sort.GetGlobalSinkState(context.client);
-		l_state.staged_sort_lstate = sort.GetLocalSinkState(context);
+	auto &g_state = gstate.Cast<UpdateGlobalState>();
+	auto &l_state = lstate.Cast<UpdateLocalState>();
+	if ((!l_state.staging || l_state.staging->count == 0) && RowIdsAreSorted(row_ids, count)) {
+		// already clustered (e.g. updates driven by a scan of the table) - staging would not help
+		auto &update_state = l_state.GetUpdateState(table, tableref, context);
+		table.Update(update_state, context, tableref, row_ids, columns, updates);
+		return;
 	}
-	auto &input = l_state.staging_input;
-	if (input.ColumnCount() == 0) {
-		input.InitializeEmpty(g_state.staged_types);
+	if (!l_state.staging) {
+		l_state.staging = make_uniq<UpdateStagingState>(context, g_state.staged_layout);
 	}
-	for (idx_t c = 0; c < updates.ColumnCount(); c++) {
-		input.data[c].Reference(updates.data[c]);
+	auto &staging = *l_state.staging;
+	if (staging.count > 0 && staging.ProjectedBytes(count) > g_state.staged_memory_budget) {
+		FlushStagedUpdates(context, lstate);
 	}
-	input.data.back().Reference(row_ids);
-	input.CheckCardinality(updates.size());
-	OperatorSinkInput sink_input {*l_state.staged_sort_gstate, *l_state.staged_sort_lstate, interrupt_state};
-	sort.Sink(context, input, sink_input);
-	l_state.staged_count += updates.size();
-	// a completed run leaves the local state, so flush then too: staged runs would otherwise pile up until Combine
-	if (sort.GetSortedCount(*l_state.staged_sort_gstate) > 0 ||
-	    sort.GetLocalSizeInBytes(*l_state.staged_sort_lstate) >= g_state.staged_memory_budget) {
-		FlushStagedUpdates(context, gstate, lstate, interrupt_state);
+	staging.EnsureCapacity(context, staging.count + count);
+	staging.EnsurePayload(context);
+	staging.payload->Append(staging.append_state, updates);
+
+	auto ids = row_ids.Values<row_t>();
+	auto row_locations = staging.append_state.chunk_state.row_locations.Values<data_ptr_t>();
+	auto *rows = staging.Rows() + staging.count;
+	if (staging.count == 0) {
+		staging.first_row_id = ids[0].GetValue();
+		staging.varying_bits = 0;
+	}
+	const auto first_row_id = staging.first_row_id;
+	auto varying_bits = staging.varying_bits;
+	for (idx_t i = 0; i < count; i++) {
+		const auto id = ids[i].GetValue();
+		rows[i] = {id, row_locations[i].GetValue()};
+		varying_bits |= static_cast<uint64_t>(id) ^ static_cast<uint64_t>(first_row_id);
+	}
+	staging.varying_bits = varying_bits;
+	staging.count += count;
+	D_ASSERT(staging.count == staging.payload->Count());
+
+	if (staging.AllocatedBytes() >= g_state.staged_memory_budget) {
+		FlushStagedUpdates(context, lstate);
 	}
 }
 
-void PhysicalUpdate::FlushStagedUpdates(ExecutionContext &context, GlobalSinkState &gstate, LocalSinkState &lstate,
-                                        InterruptState &interrupt_state) const {
-	auto &g_state = gstate.Cast<UpdateGlobalState>();
+void PhysicalUpdate::FlushStagedUpdates(ClientContext &context, LocalSinkState &lstate) const {
 	auto &l_state = lstate.Cast<UpdateLocalState>();
-	if (l_state.staged_count == 0) {
+	if (!l_state.staging || l_state.staging->count == 0) {
 		return;
 	}
-	// sort by row id, so that every update chunk touches as few vectors of the table as possible
-	auto &sort = *g_state.staged_sort;
-	auto &sort_gstate = *l_state.staged_sort_gstate;
-	OperatorSinkCombineInput combine_input {sort_gstate, *l_state.staged_sort_lstate, interrupt_state};
-	sort.Combine(context, combine_input);
-	OperatorSinkFinalizeInput finalize_input {sort_gstate, interrupt_state};
-	sort.Finalize(context.client, finalize_input);
-	auto source_gstate = sort.GetGlobalSourceState(context.client, sort_gstate);
-	auto source_lstate = sort.GetLocalSourceState(context, *source_gstate);
-	OperatorSourceInput source_input {*source_gstate, *source_lstate, interrupt_state};
+	auto &staging = *l_state.staging;
+	const auto count = staging.count;
+	D_ASSERT(staging.payload);
+	D_ASSERT(count == staging.payload->Count());
+	staging.payload->FinalizePinState(staging.append_state.pin_state);
+	staging.payload->VerifyEverythingPinned();
 
-	auto &sorted_chunk = l_state.sorted_chunk;
-	auto &sorted_updates = l_state.sorted_updates;
-	if (sorted_chunk.ColumnCount() == 0) {
-		sorted_chunk.Initialize(context.client, g_state.staged_types);
-		vector<LogicalType> update_types(g_state.staged_types.begin(), g_state.staged_types.end() - 1);
-		sorted_updates.InitializeEmpty(update_types);
-	}
-	auto &update_state = l_state.GetUpdateState(table, tableref, context.client);
-	while (true) {
-		context.client.InterruptCheck();
-		sorted_chunk.Reset();
-		auto result = sort.GetData(context, sorted_chunk, source_input);
-		if (result == SourceResultType::BLOCKED) {
-			throw InternalException("Sorting the staged updates of an UPDATE unexpectedly blocked");
-		}
-		if (sorted_chunk.size() > 0) {
-			for (idx_t c = 0; c < sorted_updates.ColumnCount(); c++) {
-				sorted_updates.data[c].Reference(sorted_chunk.data[c]);
+	// sort by row id, so that every update chunk touches as few vectors of the table as possible
+	auto *rows = staging.Rows();
+	SortStagedRows(context, rows, count, staging.varying_bits);
+
+	auto &chunk_state = staging.append_state.chunk_state;
+	auto &row_locations = chunk_state.row_locations;
+	auto &sorted_updates = staging.sorted_updates;
+	auto &sorted_row_ids = staging.sorted_row_ids;
+	auto &update_state = l_state.GetUpdateState(table, tableref, context);
+	for (idx_t offset = 0; offset < count; offset += STANDARD_VECTOR_SIZE) {
+		context.InterruptCheck();
+		const auto window_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, count - offset);
+		{
+			auto row_id_writer = FlatVector::Writer<row_t>(sorted_row_ids, window_count);
+			auto loc_writer = FlatVector::Writer<data_ptr_t>(row_locations, window_count);
+			for (idx_t i = 0; i < window_count; i++) {
+				row_id_writer.WriteValue(rows[offset + i].row_id);
+				loc_writer.WriteValue(rows[offset + i].row_ptr);
 			}
-			sorted_updates.CheckCardinality(sorted_chunk.size());
-			table.Update(update_state, context.client, tableref, sorted_chunk.data.back(), columns, sorted_updates);
 		}
-		if (result == SourceResultType::FINISHED) {
-			break;
-		}
+		sorted_updates.Reset();
+		TupleDataCollection::ResetCachedCastVectors(chunk_state, chunk_state.column_ids);
+		staging.payload->Gather(row_locations, *FlatVector::IncrementalSelectionVector(), window_count,
+		                        chunk_state.column_ids, sorted_updates, *FlatVector::IncrementalSelectionVector(),
+		                        chunk_state.cached_cast_vectors);
+		sorted_updates.SetChildCardinality(window_count);
+		table.Update(update_state, context, tableref, sorted_row_ids, columns, sorted_updates);
 	}
-	l_state.staged_sort_lstate.reset();
-	l_state.staged_sort_gstate.reset();
-	l_state.staged_count = 0;
+	staging.ResetPayload();
 }
 
 SinkCombineResultType PhysicalUpdate::Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const {
-	FlushStagedUpdates(context, input.global_state, input.local_state, input.interrupt_state);
+	FlushStagedUpdates(context.client, input.local_state);
+	input.local_state.Cast<UpdateLocalState>().staging.reset();
 	auto &client_profiler = QueryProfiler::Get(context.client);
 	context.thread.profiler.Flush(*this);
 	client_profiler.Flush(context.thread.profiler);
