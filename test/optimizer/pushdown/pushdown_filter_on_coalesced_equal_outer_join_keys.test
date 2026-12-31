@@ -179,3 +179,127 @@ EXPLAIN SELECT * FROM
 FULL OUTER JOIN (SELECT id, a FROM t5 WHERE [id, a][0] < 4) AS t5
 ON [t4.id, t4.a] = [t5.id, t5.a]
 ----
+
+# Floating point equality treats -0.0 and +0.0 as equal, but filters can distinguish them
+statement ok
+CREATE TABLE l_double AS SELECT '-0.0'::DOUBLE AS k, 'left' AS a;
+
+statement ok
+CREATE TABLE r_double AS SELECT 0.0::DOUBLE AS k, 'right' AS b;
+
+query TT
+SELECT a, b
+FROM l_double FULL OUTER JOIN r_double ON l_double.k = r_double.k
+WHERE 1 / COALESCE(l_double.k, r_double.k) > 0
+ORDER BY 1, 2
+----
+
+query TT
+SELECT a, b
+FROM l_double FULL OUTER JOIN r_double ON l_double.k = r_double.k
+WHERE 1 / COALESCE(l_double.k, r_double.k) < 0
+ORDER BY 1, 2
+----
+left	right
+
+statement ok
+CREATE TABLE l_float AS SELECT '-0.0'::FLOAT AS k, 'left' AS a;
+
+statement ok
+CREATE TABLE r_float AS SELECT 0.0::FLOAT AS k, 'right' AS b;
+
+query TT
+SELECT a, b
+FROM l_float FULL OUTER JOIN r_float ON l_float.k = r_float.k
+WHERE 1 / COALESCE(l_float.k, r_float.k) > 0
+ORDER BY 1, 2
+----
+
+query TT
+SELECT a, b
+FROM l_float FULL OUTER JOIN r_float ON l_float.k = r_float.k
+WHERE 1 / COALESCE(l_float.k, r_float.k) < 0
+ORDER BY 1, 2
+----
+left	right
+
+# Nested keys containing floating point values must not be treated as substitutable
+statement ok
+CREATE TABLE l_struct AS SELECT {'x': '-0.0'::DOUBLE} AS k, 'left' AS a;
+
+statement ok
+CREATE TABLE r_struct AS SELECT {'x': 0.0::DOUBLE} AS k, 'right' AS b;
+
+query TT
+SELECT a, b
+FROM l_struct FULL OUTER JOIN r_struct USING (k)
+WHERE 1 / k.x > 0
+ORDER BY 1, 2
+----
+
+query TT
+SELECT a, b
+FROM l_struct FULL OUTER JOIN r_struct USING (k)
+WHERE 1 / k.x < 0
+ORDER BY 1, 2
+----
+left	right
+
+statement ok
+CREATE TABLE l_list AS SELECT ['-0.0'::DOUBLE] AS k, 'left' AS a;
+
+statement ok
+CREATE TABLE r_list AS SELECT [0.0::DOUBLE] AS k, 'right' AS b;
+
+query TT
+SELECT a, b
+FROM l_list FULL OUTER JOIN r_list USING (k)
+WHERE 1 / k[1] > 0
+ORDER BY 1, 2
+----
+
+query TT
+SELECT a, b
+FROM l_list FULL OUTER JOIN r_list USING (k)
+WHERE 1 / k[1] < 0
+ORDER BY 1, 2
+----
+left	right
+
+# Comparisons cannot distinguish -0.0 and +0.0, so they are still pushed down for floating point keys
+statement ok
+CREATE TABLE t1_double AS SELECT id::DOUBLE AS id FROM t1;
+
+statement ok
+CREATE TABLE t2_double AS SELECT id::DOUBLE AS id FROM t2;
+
+query II nosort single_join_double
+EXPLAIN SELECT id
+FROM (SELECT id FROM t1_double) FULL OUTER JOIN (SELECT id FROM t2_double) USING (id)
+WHERE id >= 2
+----
+
+query II nosort single_join_double
+EXPLAIN SELECT id
+FROM (SELECT id FROM t1_double WHERE id >= 2) FULL OUTER JOIN (SELECT id FROM t2_double WHERE id >= 2) USING (id)
+----
+
+# IN lists and OR conditions cannot distinguish them either
+query II nosort single_join_double_in_or
+EXPLAIN SELECT id
+FROM (SELECT id FROM t1_double) FULL OUTER JOIN (SELECT id FROM t2_double) USING (id)
+WHERE id > 3 OR id IN (1, 2) OR id IS NULL
+----
+
+query II nosort single_join_double_in_or
+EXPLAIN SELECT id
+FROM (SELECT id FROM t1_double WHERE id > 3 OR id IN (1, 2) OR id IS NULL)
+FULL OUTER JOIN (SELECT id FROM t2_double WHERE id > 3 OR id IN (1, 2) OR id IS NULL) USING (id)
+----
+
+# SEMI joins do not duplicate such a filter in a scan
+query II
+EXPLAIN (FORMAT JSON) SELECT id FROM t1_double
+WHERE id IN (SELECT id FROM t2_double) AND id IN (SELECT id FROM t2_double) AND id IN (1, 2)
+----
+logical_opt	<!REGEX>:.*"Filters": [^}]*id IN [^}]*id IN .*

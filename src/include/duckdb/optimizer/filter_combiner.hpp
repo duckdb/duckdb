@@ -56,6 +56,8 @@ public:
 	static bool CanMatchExpression(const Expression &expr);
 	//! A predicate that can be copied without changing evaluation effects or conflating matched operands.
 	static bool CanCopyFilter(const Expression &filter);
+	//! A safe predicate over only the given keys.
+	static bool IsKeyPredicate(const Expression &filter, const vector<reference<const Expression>> &keys);
 	//! A safe predicate with the same truth value for keys equal under NOT DISTINCT FROM.
 	static bool IsKeyConstraint(const Expression &filter, const vector<reference<const Expression>> &keys);
 	//! Append a linear set of equalities and key constraints in projection output bindings.
