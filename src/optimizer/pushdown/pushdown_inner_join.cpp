@@ -38,16 +38,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 		op = PushFiltersIntoDelimJoin(std::move(op));
 		return FinishPushdown(std::move(op));
 	}
-	// Preserve the evaluation boundary of computed keys before collecting their input predicates.
-	vector<unique_ptr<Expression>> deferred_filters;
-	if (HasComputedEqualityKey(*op)) {
-		for (idx_t i = 0; i < filters.size(); i++) {
-			if (filters[i]->filter->CanThrow()) {
-				deferred_filters.push_back(std::move(filters[i]->filter));
-				filters.erase_at(i--);
-			}
-		}
-	}
+	auto deferred_filters = ExtractJoinFilters(op, left_bindings, right_bindings, HasComputedEqualityKey(*op));
 	// inner join: gather all the conditions of the inner join and add to the filter list
 	if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
 		auto &any_join = join.Cast<LogicalAnyJoin>();
@@ -82,7 +73,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 	}
 
 	// then push down cross product
-	auto result = PushdownCrossProduct(std::move(cross_product));
+	auto result = PushdownCrossProduct(std::move(cross_product), left_bindings, right_bindings);
 	result = AddLogicalFilter(std::move(result), std::move(deferred_filters));
 
 	// Carry the projection maps over when the join is re-created.

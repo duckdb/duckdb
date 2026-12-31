@@ -47,18 +47,18 @@ SET disabled_optimizers='join_filter_pushdown'
 
 # without the barrier the cast is pushed past the join and is evaluated on the row the join removes
 statement error
-SELECT sec.s FROM secrets sec JOIN allowed a ON (sec.id = a.id) WHERE sec.s::INT = 42
+SELECT sec.s FROM secrets sec SEMI JOIN allowed a ON (sec.id = a.id) WHERE sec.s::INT = 42
 ----
 <REGEX>:.*Conversion Error.*top_secret.*
 
 # with the barrier it is not
 query I
-SELECT sec.s FROM secrets sec JOIN allowed a ON (sec.id = a.id) WHERE __internal_barrier(sec.s::INT = 42)
+SELECT sec.s FROM secrets sec SEMI JOIN allowed a ON (sec.id = a.id) WHERE __internal_barrier(sec.s::INT = 42)
 ----
 42
 
 query II
-EXPLAIN SELECT sec.s FROM secrets sec JOIN allowed a ON (sec.id = a.id) WHERE __internal_barrier(sec.s::INT = 42)
+EXPLAIN SELECT sec.s FROM secrets sec SEMI JOIN allowed a ON (sec.id = a.id) WHERE __internal_barrier(sec.s::INT = 42)
 ----
 physical_plan	<REGEX>:[\s\S]*FILTER[\s\S]*__internal_barrier[\s\S]*HASH_JOIN[\s\S]*
 

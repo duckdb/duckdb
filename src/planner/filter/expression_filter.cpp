@@ -887,6 +887,24 @@ static FilterPropagateResult CheckBoolStatistics(const BaseStatistics &stats, bo
 	return stats.CanHaveNull() ? FilterPropagateResult::FILTER_TRUE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_TRUE;
 }
 
+bool ExpressionFilter::CanPruneWithCallback(const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || BoundComparisonExpression::IsComparison(expr) ||
+	    expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
+		return false;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	if (!function.Function().HasFilterPruneCallback() || expr.HasParameter() ||
+	    ContainsInternalTableFilterFunction(expr)) {
+		return false;
+	}
+	for (auto &child : function.GetChildren()) {
+		if (child->CanThrow()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static FilterPropagateResult CheckFunctionStatistics(optional_ptr<ClientContext> context_p,
                                                      const BoundFunctionExpression &func_expr,
                                                      const FilterStatisticsView &input_stats) {

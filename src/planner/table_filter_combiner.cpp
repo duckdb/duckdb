@@ -199,6 +199,28 @@ static bool RewriteScanConjuncts(unique_ptr<Expression> &expr, reference_set_t<c
 	return changed;
 }
 
+static bool CanMatchScanPredicate(const Expression &expr) {
+	// A comparison cannot distinguish signed zero bounds, but a function inside its input can.
+	if (BoundComparisonExpression::IsComparison(expr)) {
+		const auto &comparison = expr.Cast<BoundFunctionExpression>();
+		const auto &bound = BoundComparisonExpression::Right(comparison);
+		if (bound.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+		    (bound.GetReturnType().id() == LogicalTypeId::FLOAT ||
+		     bound.GetReturnType().id() == LogicalTypeId::DOUBLE)) {
+			return FilterCombiner::CanMatchExpression(BoundComparisonExpression::Left(comparison));
+		}
+	}
+	if (expr.GetExpressionType() != ExpressionType::CONJUNCTION_OR &&
+	    expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND &&
+	    expr.GetExpressionType() != ExpressionType::OPERATOR_COALESCE) {
+		return FilterCombiner::CanMatchExpression(expr);
+	}
+	bool can_match = true;
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { can_match = can_match && CanMatchScanPredicate(child); });
+	return can_match;
+}
+
 FilterResult TableFilterSet::Finalize() {
 	for (auto &entry : ColumnFilters()) {
 		auto &filter = entry.Filter().Cast<ExpressionFilter>();
@@ -234,8 +256,8 @@ FilterResult TableFilterSet::Finalize() {
 				continue;
 			}
 			// Expression equality can conflate constants that a function distinguishes, such as signed zeros.
-			const bool can_match = FilterCombiner::CanMatchExpression(expr) &&
-			                       (!optional_child || FilterCombiner::CanMatchExpression(*optional_child));
+			const bool can_match =
+			    CanMatchScanPredicate(expr) && (!optional_child || FilterCombiner::CanMatchExpression(*optional_child));
 			if (can_match && optional_child && required.find(*optional_child) != required.end()) {
 				removed.insert(expr);
 				continue;

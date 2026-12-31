@@ -445,29 +445,18 @@ StatisticsPropagator::AnalyzeScanFilter(LogicalGet &get, const ExpressionFilter 
 	}
 	// An explicit pruning callback proves whether this predicate can match on these whole-table inputs.
 	// Its proof can discharge the root operation, but never a throwing argument or another scan filter.
-	if (logical->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION && !logical->HasParameter() &&
-	    !BoundComparisonExpression::IsComparison(*logical) &&
-	    logical->GetExpressionType() != ExpressionType::COMPARE_BETWEEN &&
-	    !ExpressionFilter::ContainsInternalTableFilterFunction(*logical)) {
-		const auto &function = logical->Cast<BoundFunctionExpression>();
-		bool safe_arguments = true;
-		for (const auto &child : function.GetChildren()) {
-			safe_arguments &= !child->CanThrow();
+	if (ExpressionFilter::CanPruneWithCallback(*logical)) {
+		vector<optional_ptr<const BaseStatistics>> input_stats;
+		for (auto column : columns) {
+			auto entry = statistics_map.find(ColumnBinding(get.table_index, column));
+			input_stats.push_back(entry == statistics_map.end() ? nullptr : entry->second.get());
 		}
-		if (safe_arguments && function.Function().HasFilterPruneCallback()) {
-			vector<optional_ptr<const BaseStatistics>> input_stats;
-			for (auto column : columns) {
-				auto entry = statistics_map.find(ColumnBinding(get.table_index, column));
-				input_stats.push_back(entry == statistics_map.end() ? nullptr : entry->second.get());
-			}
-			auto truth = ExpressionFilter::CheckRowStatistics(context, *filter.expr, input_stats);
-			if (truth == FilterPropagateResult::FILTER_ALWAYS_TRUE ||
-			    truth == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-			    truth == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
-				result.truth = truth;
-				result.can_skip_evaluation = true;
-				return result;
-			}
+		auto truth = ExpressionFilter::CheckRowStatistics(context, *filter.expr, input_stats);
+		if (truth == FilterPropagateResult::FILTER_ALWAYS_TRUE || truth == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		    truth == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+			result.truth = truth;
+			result.can_skip_evaluation = true;
+			return result;
 		}
 	}
 	if (!BoundComparisonExpression::IsComparison(*logical)) {

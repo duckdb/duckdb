@@ -1,0 +1,126 @@
+# name: test/sql/optimizer/guarded_computed_join.test
+# description: Push guards below computed join keys while retaining hash joins
+# group: [optimizer]
+
+statement ok
+CREATE TABLE a(x VARCHAR);
+
+statement ok
+INSERT INTO a VALUES ('0'), ('2'), ('-1'), (NULL);
+
+statement ok
+CREATE TABLE b(k BIGINT);
+
+statement ok
+INSERT INTO b VALUES (500000), (500000), (NULL);
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output='physical_only';
+
+query II
+EXPLAIN SELECT count(*) FROM a CROSS JOIN b
+WHERE a.x::BIGINT > 0 AND CAST(1000000 / a.x::BIGINT AS BIGINT) = b.k;
+----
+physical_plan	<REGEX>:.*HASH_JOIN.*
+
+query TI
+SELECT a.x, b.k FROM a CROSS JOIN b
+WHERE a.x::BIGINT > 0 AND b.k = CAST(1000000 / a.x::BIGINT AS BIGINT);
+----
+2	500000
+2	500000
+
+# Reject NULL keys even when the guard itself evaluates to NULL.
+query I
+SELECT count(*) FROM a CROSS JOIN b
+WHERE a.x::BIGINT > 0 AND CAST(1000000 / a.x::BIGINT AS BIGINT) = b.k;
+----
+2
+
+# These guards require filter pushdown before evaluating ON or a preceding WHERE key.
+statement ok
+SET debug_disable_optimizer = false;
+
+# The input filter protects the key in either predicate order.
+statement ok
+CREATE TABLE divisors(x VARCHAR);
+
+statement ok
+INSERT INTO divisors VALUES ('0'), ('2'), (NULL);
+
+statement ok
+CREATE TABLE factors(k BIGINT);
+
+statement ok
+INSERT INTO factors VALUES (7);
+
+query I
+SELECT count(*) FROM divisors d JOIN factors f ON 14 // d.x::BIGINT = f.k WHERE d.x::BIGINT > 0;
+----
+1
+
+query I
+SELECT count(*) FROM divisors d, factors f WHERE 14 // d.x::BIGINT = f.k AND d.x::BIGINT > 0;
+----
+1
+
+query I
+SELECT count(*) FROM divisors d JOIN factors f ON 14 // d.x::BIGINT = f.k WHERE trim(d.x)::DOUBLE > 0;
+----
+1
+
+# Both keys are computed and the guard is on the second input.
+query II
+EXPLAIN SELECT count(*) FROM factors f, divisors d
+WHERE 14 // d.x::BIGINT = f.k::INTEGER AND d.x::BIGINT > 0 AND f.k > 0;
+----
+physical_plan	<REGEX>:.*HASH_JOIN.*
+
+# Reject rows before evaluating a volatile conjunct, without duplicating it.
+statement ok
+CREATE TABLE quantities(id INTEGER, qty VARCHAR);
+
+statement ok
+INSERT INTO quantities VALUES (1, '0'), (2, '5'), (3, '0'), (4, '7');
+
+statement ok
+CREATE SEQUENCE seq;
+
+query I rowsort
+SELECT id FROM quantities, factors WHERE qty::INTEGER > 0 AND nextval('seq') <= 2;
+----
+2
+4
+
+query I
+SELECT currval('seq');
+----
+2
+
+# The scan must evaluate the guard before the throwing ON filter on another column.
+statement ok
+CREATE TABLE guarded_input(k INTEGER, x VARCHAR, y INTEGER);
+
+statement ok
+INSERT INTO guarded_input VALUES (1, '0', 0), (2, '2', 2), (3, NULL, 0);
+
+statement ok
+CREATE TABLE matches(k INTEGER);
+
+statement ok
+INSERT INTO matches VALUES (1), (2), (3);
+
+query I
+SELECT g.k FROM guarded_input g JOIN matches m ON g.k = m.k AND 14 // g.y = 7
+WHERE g.x::INTEGER > 0;
+----
+2
+
+statement error
+SELECT g.k FROM guarded_input g JOIN matches m ON g.k = m.k AND 14 // g.y = 7
+WHERE g.x::INTEGER >= 0;
+----
+Division by zero

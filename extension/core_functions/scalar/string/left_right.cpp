@@ -7,6 +7,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
 
 #include <ctype.h>
 #include <algorithm>
@@ -118,8 +119,20 @@ static void RightFunction(DataChunk &args, ExpressionState &state, Vector &resul
 	    str_vec, pos_vec, result, [&](string_t str, int64_t pos) { return RightScalarFunction<OP>(result, str, pos); });
 }
 
+static unique_ptr<BaseStatistics> RightPropagateStats(ClientContext &, FunctionStatisticsInput &input) {
+	auto &stats = input.child_stats[0];
+	if (StringStats::HasMaxStringLength(stats)) {
+		// The slice is at most the input length. An empty suffix can start one past the end.
+		const int64_t max_length = StringStats::MaxStringLength(stats);
+		if (SubstringInSupportedRange(max_length + 1, max_length)) {
+			input.expr.FunctionMutable().SetErrorMode(FunctionErrors::CANNOT_ERROR);
+		}
+	}
+	return nullptr;
+}
+
 ScalarFunction RightFun::GetFunction() {
-	ScalarFunction function({}, LogicalType::VARCHAR, RightFunction<LeftRightUnicode>);
+	ScalarFunction function({}, LogicalType::VARCHAR, RightFunction<LeftRightUnicode>, nullptr, RightPropagateStats);
 	function.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("count", LogicalType::BIGINT);
 	// throws if the resulting substring is out of the supported range
 	function.SetFallible();

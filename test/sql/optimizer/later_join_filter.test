@@ -1,0 +1,112 @@
+# name: test/sql/optimizer/later_join_filter.test
+# description: Push safe restrictions from later joins through filters that project away columns
+# group: [optimizer]
+
+statement ok
+CREATE TABLE t AS SELECT i AS k, i + 2 AS j FROM range(1, 5) r(i);
+
+statement ok
+CREATE TABLE d AS SELECT 4::BIGINT AS k;
+
+statement ok
+CREATE SEQUENCE seq;
+
+# The join must not reduce the number of calls to the volatile filter.
+statement ok
+CREATE VIEW counted AS SELECT k FROM t WHERE nextval('seq') < j + 100;
+
+query I
+SELECT count(*) FROM counted JOIN d USING (k);
+----
+1
+
+query I
+SELECT currval('seq');
+----
+4
+
+# The restriction must not cross LIMIT.
+query I
+SELECT k FROM (SELECT k FROM t WHERE j > 0 ORDER BY k LIMIT 1) p JOIN d USING (k);
+----
+
+statement ok
+CREATE TABLE a AS SELECT * FROM (VALUES (1, 'text'), (2, '7')) v(k, s);
+
+statement ok
+CREATE TABLE b AS SELECT * FROM (VALUES (1), (2)) v(k);
+
+statement ok
+CREATE TABLE c AS SELECT 2 AS k;
+
+statement ok
+CREATE VIEW ab AS SELECT a.k FROM a JOIN b USING (k) WHERE s::INTEGER > 5;
+
+# A preserved row still evaluates the cast.
+statement error
+SELECT k FROM ab LEFT JOIN c USING (k);
+----
+Could not convert string
+
+# These queries rely on the optimizer deriving k >= 2 from c.
+statement ok
+SET debug_disable_optimizer = false;
+
+query I
+SELECT k FROM ab JOIN c USING (k);
+----
+2
+
+query I
+SELECT a.k FROM a JOIN b USING (k) WHERE s::INTEGER > 5 AND a.k IN (SELECT k FROM c);
+----
+2
+
+query I
+SELECT a.k FROM a JOIN b USING (k) WHERE s::INTEGER > 5 AND EXISTS (FROM c WHERE c.k = a.k);
+----
+2
+
+query I
+SELECT k FROM c INTERSECT SELECT k FROM ab;
+----
+2
+
+query II
+SELECT payload, k FROM (SELECT a.k + 20 AS payload, a.k FROM a JOIN b USING (k) WHERE s::INTEGER > 5) p
+JOIN c USING (k);
+----
+22	2
+
+# Redundant bounds must not widen the range inferred from c.
+query I
+SELECT k FROM ab JOIN c USING (k) WHERE k >= 1;
+----
+2
+
+statement ok
+PREPARE bounded AS SELECT k FROM ab JOIN c USING (k) WHERE k >= $1;
+
+query I
+EXECUTE bounded(1);
+----
+2
+
+statement ok
+INSERT INTO a VALUES (3, 'text');
+
+statement ok
+INSERT INTO b VALUES (3);
+
+query I
+SELECT k FROM ab JOIN c USING (k) WHERE k <= 3;
+----
+2
+
+statement ok
+INSERT INTO c VALUES (1);
+
+statement error
+SELECT k FROM ab JOIN c USING (k);
+----
+Could not convert string

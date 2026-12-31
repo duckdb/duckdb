@@ -1,0 +1,29 @@
+# name: test/sql/optimizer/filter_signed_zero.test
+# description: Distinguish signed zero arguments when combining filters
+# group: [optimizer]
+
+statement ok
+CREATE TABLE z AS SELECT i::DOUBLE AS x FROM range(-3, 4) t(i);
+
+# atan2 returns -pi or +pi for a negative x, depending on the sign of zero.
+query I
+SELECT count(*) FROM z
+WHERE atan2('-0.0'::DOUBLE, x) < 1 AND atan2('0.0'::DOUBLE, x) < 1;
+----
+4
+
+query I
+SELECT count(*) FROM z
+WHERE atan2('-0.0'::DOUBLE, x) BETWEEN -4 AND 1 AND atan2('0.0'::DOUBLE, x) BETWEEN -4 AND 1;
+----
+4
+
+# Repeat pushdown with two distinct disjunctions on the same scan column.
+query I
+WITH c AS MATERIALIZED (SELECT -10 AS lo)
+SELECT count(*) FROM z
+WHERE (signbit(atan2('-0.0'::DOUBLE, x)) OR x >= 0)
+  AND (signbit(atan2('0.0'::DOUBLE, x)) OR x >= 0)
+  AND x > (SELECT lo FROM c);
+----
+4

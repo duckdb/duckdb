@@ -1,0 +1,76 @@
+# name: test/sql/optimizer/join_cast_guard.test
+# description: Preserve cast guards before volatile filters and computed join keys
+# group: [optimizer]
+
+statement ok
+CREATE TABLE quantities(id INTEGER, qty VARCHAR);
+
+statement ok
+INSERT INTO quantities VALUES (1, '0'), (2, '-6'), (3, NULL), (4, '9');
+
+statement ok
+CREATE TABLE single_row(k INTEGER);
+
+statement ok
+INSERT INTO single_row VALUES (1);
+
+foreach type DOUBLE FLOAT
+
+statement ok
+CREATE SEQUENCE seq_${type};
+
+# Zero and NULL quantities must not consume either of the first two sequence values.
+query I rowsort
+SELECT id FROM quantities, single_row
+WHERE abs(qty::${type}) > 0 AND nextval('seq_${type}') <= 2;
+----
+2
+4
+
+endloop
+
+statement ok
+INSERT INTO quantities VALUES (5, 'bad');
+
+query I
+SELECT q.id FROM quantities q JOIN single_row r ON q.id = r.k + 1
+WHERE abs(q.qty::DOUBLE) > 0;
+----
+2
+
+statement error
+SELECT q.id FROM quantities q JOIN single_row r ON q.id = r.k + 4
+WHERE abs(q.qty::DOUBLE) > 0;
+----
+Could not convert string
+
+statement error
+SELECT abs('-2147483648'::INTEGER);
+----
+Overflow on abs
+
+# A second pushdown pass must not wrap the scan guard again.
+statement ok
+CREATE TABLE inputs AS SELECT i AS k, i::VARCHAR AS s FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE keys AS SELECT i AS k FROM range(1000) t(i);
+
+query II
+EXPLAIN (FORMAT JSON) WITH c AS MATERIALIZED (SELECT 5 AS x)
+SELECT count(*) FROM inputs JOIN keys USING (k) WHERE s::INTEGER > 10 AND k > (SELECT x FROM c);
+----
+physical_plan	<!REGEX>:(?s).*TRY(_CAST)?[(].*TRY(_CAST)?[(].*
+
+# The floating-point bound belongs to a comparison inside the scan guard's disjunction.
+query II
+EXPLAIN (FORMAT JSON) WITH c AS MATERIALIZED (SELECT 5 AS x)
+SELECT count(*) FROM inputs JOIN keys USING (k) WHERE abs(s::DOUBLE) > 10 AND k > (SELECT x FROM c);
+----
+physical_plan	<!REGEX>:(?is).*abs[(]TRY_CAST.*abs[(]TRY_CAST.*
+
+query I
+WITH c AS MATERIALIZED (SELECT 5 AS x)
+SELECT count(*) FROM inputs JOIN keys USING (k) WHERE abs(s::DOUBLE) > 10 AND k > (SELECT x FROM c);
+----
+989

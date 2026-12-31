@@ -15,6 +15,7 @@
 
 namespace duckdb {
 
+class CTEWriteTargets;
 class LogicalComparisonJoin;
 class LogicalGet;
 class LogicalWindow;
@@ -80,6 +81,8 @@ private:
 	ProjectionMode projection_mode;
 	//! Owned by the named later entrypoint; child workers inherit it automatically.
 	optional_ptr<CTEFilterState> cte_state;
+	//! Child workers need the write targets of the entire statement, including sibling CTEs.
+	shared_ptr<const CTEWriteTargets> write_targets;
 	//! Whether the parameters hold the values of the one execution this plan serves, child workers inherit it
 	bool use_parameter_values = false;
 
@@ -97,7 +100,9 @@ private:
 	//! Restrict the seed of a recursive UNION ALL on a column preserved by each step.
 	unique_ptr<LogicalOperator> PushdownRecursiveCTE(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalCrossProduct op
-	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op);
+	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op,
+	                                                 const unordered_set<TableIndex> &left_bindings,
+	                                                 const unordered_set<TableIndex> &right_bindings);
 	//! Push down a join operator
 	unique_ptr<LogicalOperator> PushdownJoin(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalProjection op
@@ -121,8 +126,12 @@ private:
 	unique_ptr<LogicalOperator> PushdownSecureView(unique_ptr<LogicalOperator> op);
 	//! Push down into the statement of a LogicalPrepare
 	unique_ptr<LogicalOperator> PushdownPrepare(unique_ptr<LogicalOperator> op);
-	//! Remove the filters carrying a barrier from the current filter set and return them
 	vector<unique_ptr<Expression>> ExtractBarrierFilters();
+	//! Hold back fallible WHERE predicates before mixing in ON conditions.
+	vector<unique_ptr<Expression>> ExtractJoinFilters(unique_ptr<LogicalOperator> &op,
+	                                                  const unordered_set<TableIndex> &left_bindings,
+	                                                  const unordered_set<TableIndex> &right_bindings,
+	                                                  bool has_computed_key);
 	// Pushdown an inner join
 	unique_ptr<LogicalOperator> PushdownInnerJoin(unique_ptr<LogicalOperator> op,
 	                                              unordered_set<TableIndex> &left_bindings,

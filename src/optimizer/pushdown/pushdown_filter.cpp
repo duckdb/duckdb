@@ -23,8 +23,11 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOpe
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_FILTER);
 	auto &filter = op->Cast<LogicalFilter>();
 	if (filter.HasProjectionMap()) {
-		if (!filter.expressions.empty()) {
-			return FinishPushdown(std::move(op));
+		// Pushing a restriction below a volatile predicate would change how often it runs.
+		for (const auto &expr : filter.expressions) {
+			if (expr->IsVolatile()) {
+				return FinishPushdown(std::move(op));
+			}
 		}
 		vector<unique_ptr<Expression>> remain_expressions;
 		for (idx_t i = 0; i < filters.size(); i++) {

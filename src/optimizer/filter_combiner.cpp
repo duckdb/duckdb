@@ -1369,7 +1369,11 @@ FilterResult FilterCombiner::AddBoundComparisonFilter(Expression &expr) {
 	bool right_is_scalar = right->IsFoldable();
 	if (left_is_scalar || right_is_scalar) {
 		// comparison with scalar
-		auto &node = GetNode(left_is_scalar ? *right : *left);
+		auto &subject = left_is_scalar ? *right : *left;
+		if (!CanMatchExpression(subject)) {
+			return FilterResult::UNSUPPORTED;
+		}
+		auto &node = GetNode(subject);
 		idx_t equivalence_set = GetEquivalenceSet(node);
 		auto &scalar = left_is_scalar ? left : right;
 		Value constant_value;
@@ -1396,8 +1400,7 @@ FilterResult FilterCombiner::AddBoundComparisonFilter(Expression &expr) {
 		// check the existing constant comparisons to see if we can do any pruning
 		auto ret = ConstantFilterCombiner::AddComparison(info_list, info);
 
-		auto &non_scalar = left_is_scalar ? *right : *left;
-		auto transitive_filter = FindTransitiveFilter(non_scalar);
+		auto transitive_filter = FindTransitiveFilter(subject);
 		if (transitive_filter != nullptr) {
 			// try to add transitive filters
 			auto &transitive_cast = transitive_filter->Cast<BoundFunctionExpression>();
@@ -1490,6 +1493,9 @@ FilterResult FilterCombiner::AddFilter(Expression &expr) {
 		bool lower_is_scalar = lower_bound.IsFoldable();
 		bool upper_is_scalar = upper_bound.IsFoldable();
 		if (lower_is_scalar || upper_is_scalar) {
+			if (!CanMatchExpression(input)) {
+				return FilterResult::UNSUPPORTED;
+			}
 			//! comparison with scalar - break apart
 			auto &node = GetNode(*BoundBetweenExpression::InputMutable(between));
 			idx_t equivalence_set = GetEquivalenceSet(node);

@@ -4,6 +4,7 @@
 #include "duckdb/main/settings/debug.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/planner/cte_write_targets.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator.hpp"
@@ -37,6 +38,80 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpressionStatistics(
     unique_ptr<Expression> &expr, column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics) {
 	statistics_map = std::move(column_statistics);
 	return PropagateExpression(expr);
+}
+
+static bool OwnsTableIndex(const LogicalOperator &op, TableIndex table_index) {
+	for (auto &index : op.GetTableIndex()) {
+		if (index == table_index) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The statistics of the base table column behind a binding, found through the operators that pass it on unchanged
+unique_ptr<BaseStatistics>
+StatisticsPropagator::GetBaseColumnStatistics(ClientContext &context, LogicalOperator &op, ColumnBinding binding,
+                                              optional_ptr<const CTEWriteTargets> write_targets) {
+	if (!OwnsTableIndex(op, binding.table_index)) {
+		for (auto &child : op.children) {
+			auto stats = GetBaseColumnStatistics(context, *child, binding, write_targets);
+			if (stats) {
+				return stats;
+			}
+		}
+		return nullptr;
+	}
+	const auto column_index = binding.column_index.GetIndex();
+	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto &expr = *op.Cast<LogicalProjection>().expressions[column_index];
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return nullptr;
+		}
+		return GetBaseColumnStatistics(context, *op.children[0], expr.Cast<BoundColumnRefExpression>().Binding(),
+		                               write_targets);
+	}
+	if (op.type != LogicalOperatorType::LOGICAL_GET) {
+		return nullptr;
+	}
+	auto &get = op.Cast<LogicalGet>();
+	if (write_targets && !write_targets->CanUseStatistics(get)) {
+		return nullptr;
+	}
+	auto &column_ids = get.GetColumnIds();
+	if (column_index >= column_ids.size()) {
+		return nullptr;
+	}
+	auto stats = GetColumnStatistics(context, get, column_ids[column_index]);
+	if (stats) {
+		// an outer join above the scan can add NULL values
+		stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+	}
+	return stats;
+}
+
+bool StatisticsPropagator::CanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &input, const Expression &expr,
+                                    const CTEWriteTargets &write_targets) {
+	if (!expr.CanThrow()) {
+		return false;
+	}
+	column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &ref) {
+		if (column_statistics.find(ref.Binding()) != column_statistics.end()) {
+			return;
+		}
+		auto stats = GetBaseColumnStatistics(optimizer.context, *input, ref.Binding(), write_targets);
+		if (stats) {
+			column_statistics[ref.Binding()] = std::move(stats);
+		}
+	});
+	if (column_statistics.empty()) {
+		return true;
+	}
+	auto copy = expr.Copy();
+	StatisticsPropagator propagator(optimizer, input);
+	propagator.PropagateExpressionStatistics(copy, std::move(column_statistics));
+	return copy->CanThrow();
 }
 
 void StatisticsPropagator::ReplaceWithEmptyResult(unique_ptr<LogicalOperator> &node) {

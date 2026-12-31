@@ -455,9 +455,9 @@ static bool OperatorNeedsRelation(LogicalOperatorType op_type) {
 static bool OperatorIsNonReorderable(const LogicalOperator &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_FILTER:
-		// Preserve the input rows on which volatile predicates are evaluated.
+		// Optimize below observable filters independently to preserve their original input.
 		for (auto &expression : op.expressions) {
-			if (expression->IsVolatile()) {
+			if (expression->IsVolatile() || expression->CanThrow()) {
 				return true;
 			}
 		}
@@ -758,9 +758,6 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 				    });
 			}
 			unary_filters.push_back(*op);
-			for (auto &expression : op->expressions) {
-				has_throwing_predicate |= expression->CanThrow();
-			}
 		}
 		op = op->children[0].get();
 	}

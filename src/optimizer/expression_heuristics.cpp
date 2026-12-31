@@ -295,11 +295,17 @@ vector<idx_t> ExpressionHeuristics::GetInitialOrder(const TableFilterSet &table_
 	struct FilterCost {
 		idx_t index;
 		idx_t cost;
+		bool can_throw;
 
 		bool operator==(const FilterCost &p) const {
-			return cost == p.cost;
+			return can_throw == p.can_throw && cost == p.cost;
 		}
 		bool operator<(const FilterCost &p) const {
+			// Evaluate guards before throwing filters, keeping barriers last.
+			if (can_throw != p.can_throw && cost != NumericLimits<idx_t>::Maximum() &&
+			    p.cost != NumericLimits<idx_t>::Maximum()) {
+				return !can_throw;
+			}
 			return cost < p.cost;
 		}
 	};
@@ -308,7 +314,9 @@ vector<idx_t> ExpressionHeuristics::GetInitialOrder(const TableFilterSet &table_
 	for (auto &entry : table_filters.ColumnFilters()) {
 		FilterCost cost;
 		cost.index = filter_index;
-		cost.cost = Cost(entry.Filter());
+		auto &expr = *ExpressionFilter::GetExpressionFilter(entry.Filter(), "GetInitialOrder").expr;
+		cost.cost = TableFilterExpressionCost(expr);
+		cost.can_throw = expr.CanThrow();
 		filter_costs.push_back(cost);
 		filter_index++;
 	}

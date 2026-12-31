@@ -84,14 +84,16 @@ void StatisticsPropagator::UpdateFilterStatistics(BaseStatistics &stats, Express
 	case ExpressionType::COMPARE_LESSTHAN:
 	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
 		// X < constant OR X <= constant
-		// max becomes the constant
-		SetNumericMax(stats, constant);
+		if (constant < NumericMax(stats)) {
+			SetNumericMax(stats, constant);
+		}
 		break;
 	case ExpressionType::COMPARE_GREATERTHAN:
 	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
 		// X > constant OR X >= constant
-		// min becomes the constant
-		SetNumericMin(stats, constant);
+		if (constant > NumericMin(stats)) {
+			SetNumericMin(stats, constant);
+		}
 		break;
 	case ExpressionType::COMPARE_EQUAL:
 		// X = constant
