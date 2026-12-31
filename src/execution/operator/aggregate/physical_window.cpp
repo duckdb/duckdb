@@ -401,6 +401,15 @@ SinkCombineResultType PhysicalWindow::Combine(ExecutionContext &context, Operato
 	return gstate.sort_strategy->Combine(context, hcombine);
 }
 
+bool PhysicalWindow::SupportsSharedLocalSinkStates() const {
+	return !is_order_dependent;
+}
+
+bool PhysicalWindow::ShouldShareLocalSinkState(LocalSinkState &state) const {
+	auto &gstate = sink_state->Cast<WindowGlobalSinkState>();
+	return gstate.sort_strategy->ShouldShareLocalState(state.sunk_rows);
+}
+
 unique_ptr<LocalSinkState> PhysicalWindow::GetLocalSinkState(ExecutionContext &context) const {
 	auto &gstate = sink_state->Cast<WindowGlobalSinkState>();
 	return make_uniq<WindowLocalSinkState>(context, gstate);

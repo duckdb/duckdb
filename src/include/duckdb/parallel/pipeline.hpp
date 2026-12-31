@@ -16,6 +16,7 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/parallel/executor_task.hpp"
+#include "duckdb/parallel/local_sink_state_pool.hpp"
 // Complete type required: the unique_ptr<PipelineSchedule> in ResolveExternalInputs' signature instantiates the
 // deleter in sanitizer builds of every includer, which rejects a forward declaration.
 #include "duckdb/parallel/pipeline_schedule.hpp"
@@ -189,6 +190,19 @@ public:
 	void Schedule(shared_ptr<Event> &event);
 	void PrepareFinalize();
 
+	//! Sets the pool that this pipeline shares with the pipelines that finish together with it on the same sink
+	void SetLocalSinkStatePool(shared_ptr<LocalSinkStatePool> pool);
+	//! Whether the executors of this pipeline park their LocalSinkState for other pipelines instead of combining it
+	bool SharesLocalSinkStates() const;
+	//! Parks a LocalSinkState for the next pipeline that writes to the sink
+	void ParkLocalSinkState(unique_ptr<LocalSinkState> state);
+	//! Takes a parked LocalSinkState (nullptr if there is none)
+	unique_ptr<LocalSinkState> TakeParkedLocalSinkState();
+	//! The number of parked LocalSinkStates
+	idx_t ParkedLocalSinkStateCount();
+	//! Combines one parked LocalSinkState; returns false if there was none left
+	bool CombineParkedLocalSinkState();
+
 	//! Compute the maximum number of threads for parallel execution of this pipeline
 	//! Returns 1 if the pipeline cannot be parallelized
 	idx_t GetMaxThreads();
@@ -255,6 +269,8 @@ private:
 private:
 	//! Whether or not the pipeline has been readied
 	bool ready;
+	//! LocalSinkStates shared with the pipelines that finish together with this one on the same sink (if any)
+	shared_ptr<LocalSinkStatePool> local_sink_state_pool;
 	//! Whether or not the pipeline has been initialized
 	atomic<bool> initialized;
 	//! The source of this pipeline

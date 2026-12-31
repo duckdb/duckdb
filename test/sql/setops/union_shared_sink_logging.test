@@ -1,0 +1,43 @@
+# name: test/sql/setops/union_shared_sink_logging.test
+# description: A hash join build over many UNION ALL branches is as large as the build over one table
+# group: [setops]
+
+loop i 0 40
+
+statement ok
+CREATE TABLE t{i} AS SELECT {i} * 1000 + j AS id, (j % 97)::DOUBLE AS num FROM range(500 + {i}) r(j);
+
+endloop
+
+statement ok
+CREATE VIEW vu AS SELECT id, num FROM t0 UNION ALL SELECT id, num FROM t1 UNION ALL SELECT id, num FROM t2 UNION ALL SELECT id, num FROM t3 UNION ALL SELECT id, num FROM t4 UNION ALL SELECT id, num FROM t5 UNION ALL SELECT id, num FROM t6 UNION ALL SELECT id, num FROM t7 UNION ALL SELECT id, num FROM t8 UNION ALL SELECT id, num FROM t9 UNION ALL SELECT id, num FROM t10 UNION ALL SELECT id, num FROM t11 UNION ALL SELECT id, num FROM t12 UNION ALL SELECT id, num FROM t13 UNION ALL SELECT id, num FROM t14 UNION ALL SELECT id, num FROM t15 UNION ALL SELECT id, num FROM t16 UNION ALL SELECT id, num FROM t17 UNION ALL SELECT id, num FROM t18 UNION ALL SELECT id, num FROM t19 UNION ALL SELECT id, num FROM t20 UNION ALL SELECT id, num FROM t21 UNION ALL SELECT id, num FROM t22 UNION ALL SELECT id, num FROM t23 UNION ALL SELECT id, num FROM t24 UNION ALL SELECT id, num FROM t25 UNION ALL SELECT id, num FROM t26 UNION ALL SELECT id, num FROM t27 UNION ALL SELECT id, num FROM t28 UNION ALL SELECT id, num FROM t29 UNION ALL SELECT id, num FROM t30 UNION ALL SELECT id, num FROM t31 UNION ALL SELECT id, num FROM t32 UNION ALL SELECT id, num FROM t33 UNION ALL SELECT id, num FROM t34 UNION ALL SELECT id, num FROM t35 UNION ALL SELECT id, num FROM t36 UNION ALL SELECT id, num FROM t37 UNION ALL SELECT id, num FROM t38 UNION ALL SELECT id, num FROM t39;
+
+statement ok
+CREATE TABLE flat AS SELECT * FROM vu;
+
+statement ok
+CREATE TABLE probe AS SELECT id * 3 AS id FROM range(20000) r(id);
+
+statement ok
+SET threads=1;
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
+
+statement ok
+CALL enable_logging('PhysicalOperator', storage='memory');
+
+statement ok
+SELECT count(*) FROM probe p JOIN vu n ON n.id = p.id;
+
+statement ok
+SELECT count(*) FROM probe p JOIN flat n ON n.id = p.id;
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT count(DISTINCT info.build_size) FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class = 'PhysicalHashJoin' AND event = 'Finalize';
+----
+1

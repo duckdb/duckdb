@@ -254,6 +254,21 @@ public:
 		return false;
 	}
 
+	//! Whether pipelines that write to this sink can hand their LocalSinkState to one another instead of each
+	//! combining its own: the state is then combined once, after all of these pipelines have finished executing.
+	//! A sink that returns true promises that:
+	//! * Combine never blocks
+	//! * Combine can run on another thread than Sink, with another ExecutionContext
+	//! * the LocalSinkState does not refer to the executor or the pipeline that created it
+	virtual bool SupportsSharedLocalSinkStates() const {
+		return false;
+	}
+	//! Whether a pipeline that has finished hands "state" to the next pipeline instead of combining it: sinks
+	//! that keep the rows of a state together (sorted runs, the groups of a hash table) only hand on a small state
+	virtual bool ShouldShareLocalSinkState(LocalSinkState &state) const {
+		return true;
+	}
+
 	virtual OperatorPartitionInfo RequiredPartitionInfo() const {
 		return OperatorPartitionInfo::NoPartitionInfo();
 	}

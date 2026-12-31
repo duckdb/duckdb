@@ -1,0 +1,19 @@
+# name: test/sql/sort/sort_union_memory_limit.test_slow
+# description: A sort over a few large UNION ALL branches goes external instead of running out of memory
+# group: [sort]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET memory_limit='60MB';
+
+query II
+SELECT i, length(s) FROM (
+  SELECT i, repeat('x', 100) AS s FROM range(130000) r(i) UNION ALL
+  SELECT i, repeat('x', 100) AS s FROM range(130000, 260000) r(i) UNION ALL
+  SELECT i, repeat('x', 100) AS s FROM range(260000, 390000) r(i) UNION ALL
+  SELECT i, repeat('x', 100) AS s FROM range(390000, 520000) r(i)
+  ORDER BY i LIMIT 1 OFFSET 519990);
+----
+519990	100

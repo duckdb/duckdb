@@ -168,7 +168,9 @@ public:
 
 public:
 	void UpdateLocalState(SortLocalSinkState &lstate) const {
-		lstate.maximum_run_size = temporary_memory_state->GetReservation() / num_threads;
+		// A new run can only use what the finished runs leave of the reservation
+		const auto reservation = temporary_memory_state->GetReservation();
+		lstate.maximum_run_size = (reservation - MinValue<idx_t>(finished_size, reservation)) / num_threads;
 		lstate.external = external;
 	}
 
@@ -183,7 +185,7 @@ public:
 		}
 
 		// Double until it fits
-		auto required = num_threads * lstate.sorted_run->SizeInBytesForSorting();
+		auto required = finished_size + num_threads * lstate.sorted_run->SizeInBytesForSorting();
 		if (is_index_sort) {
 			required *= 4; // Index creation is pretty intense, so we are very conservative here
 		}
@@ -204,6 +206,7 @@ public:
 	//! Go external, reordering in parallel the runs that threads that finished early sorted in memory
 	void GoExternal(ClientContext &context) {
 		external = true;
+		finished_size = 0;
 		if (sorted_runs.empty()) {
 			return;
 		}
@@ -225,6 +228,9 @@ public:
 			lstate.sorted_run->MakeExternal();
 			guard.lock();
 		}
+		if (!external) {
+			finished_size += lstate.sorted_run->SizeInBytes();
+		}
 		sorted_runs.push_back(std::move(lstate.sorted_run));
 		sorted_tuples += sorted_runs.back()->Count();
 	}
@@ -236,6 +242,8 @@ public:
 	unique_ptr<TemporaryMemoryState> temporary_memory_state;
 	//! Runs that have been sorted locally before being appended to this global state
 	vector<unique_ptr<SortedRun>> sorted_runs;
+	//! Size of the finished runs that are kept in memory (0 once the sort is external)
+	atomic<idx_t> finished_size {0};
 	//! Sorted tuple count (for progress)
 	atomic<idx_t> sorted_tuples;
 	//! Sunk tuple count (for progress)

@@ -91,6 +91,8 @@ public:
 	bool ParallelSink() const override {
 		return !is_order_dependent;
 	}
+	bool SupportsSharedLocalSinkStates() const override;
+	bool ShouldShareLocalSinkState(LocalSinkState &state) const override;
 
 	bool SinkOrderDependent() const override {
 		return is_order_dependent;

@@ -127,6 +127,8 @@ private:
 	unique_ptr<LocalSourceState> local_source_state;
 	//! The local sink state (if any)
 	unique_ptr<LocalSinkState> local_sink_state;
+	//! Whether the local sink state is handed to the other pipelines of the sink instead of being combined
+	bool shared_local_sink_state = false;
 	//! The interrupt state, holding required information for sink/source operators to block
 	InterruptState interrupt_state;
 

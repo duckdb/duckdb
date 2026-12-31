@@ -27,6 +27,9 @@ public:
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &client) const override;
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override;
 	SinkCombineResultType Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const override;
+	bool ShouldShareLocalState(idx_t sunk_rows) const override {
+		return Sort::ShouldShareLocalState(sunk_rows);
+	}
 	SinkFinalizeType Finalize(ClientContext &client, OperatorSinkFinalizeInput &finalize) const override;
 	ProgressData GetSinkProgress(ClientContext &context, GlobalSinkState &gstate,
 	                             const ProgressData source_progress) const override;

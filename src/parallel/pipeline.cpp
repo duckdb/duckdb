@@ -19,6 +19,7 @@
 #include "duckdb/parallel/pipeline_schedule.hpp"
 #include "duckdb/parallel/progress_verifier.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/main/settings/debug.hpp"
 #include "duckdb/main/settings/execution.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -153,7 +154,9 @@ void Pipeline::GetDetailedProgress(PipelineProgress &progress) {
 			progress.pipeline = op.GetOperatorProgress(client, *op.op_state, progress.pipeline);
 		}
 	}
-	if (sink) {
+	// Skip the progress of a sink whose local states are shared: rows of a state that waits for the next
+	// pipeline are not sorted yet, so the progress of that pipeline would stand still
+	if (sink && !SharesLocalSinkStates()) {
 		lock_guard<mutex> guard(sink->lock);
 		if (sink->sink_state) {
 			progress.pipeline = sink->GetSinkProgress(client, *sink->sink_state, progress.pipeline);
@@ -416,6 +419,8 @@ void Pipeline::ResetSinkForReschedule(idx_t scheduled_workers, bool single_produ
 		throw InternalException("Sink of pipeline does not have IsSink set");
 	}
 	NotifyProgressReset();
+	// Parked LocalSinkStates belong to the previous execution, which has combined them all
+	D_ASSERT(ParkedLocalSinkStateCount() == 0);
 	lock_guard<mutex> guard(sink->lock);
 	auto &client = GetClientContext();
 	auto allow_reuse = Settings::Get<EnableCachingOperatorsSetting>(client);
@@ -441,6 +446,48 @@ void Pipeline::PrepareFinalize() {
 		}
 		sink->PrepareFinalize(GetClientContext(), *sink->sink_state);
 	}
+}
+
+void Pipeline::SetLocalSinkStatePool(shared_ptr<LocalSinkStatePool> pool) {
+	local_sink_state_pool = std::move(pool);
+}
+
+bool Pipeline::SharesLocalSinkStates() const {
+	return local_sink_state_pool && sink && sink->SupportsSharedLocalSinkStates() &&
+	       !sink->RequiredPartitionInfo().AnyRequired();
+}
+
+void Pipeline::ParkLocalSinkState(unique_ptr<LocalSinkState> state) {
+	D_ASSERT(SharesLocalSinkStates());
+	local_sink_state_pool->Park(std::move(state));
+}
+
+unique_ptr<LocalSinkState> Pipeline::TakeParkedLocalSinkState() {
+	return local_sink_state_pool ? local_sink_state_pool->Take() : nullptr;
+}
+
+idx_t Pipeline::ParkedLocalSinkStateCount() {
+	return local_sink_state_pool ? local_sink_state_pool->Count() : 0;
+}
+
+bool Pipeline::CombineParkedLocalSinkState() {
+	if (!sink || !sink->sink_state) {
+		return false;
+	}
+	auto local_state = TakeParkedLocalSinkState();
+	if (!local_state) {
+		return false;
+	}
+	auto &client = GetClientContext();
+	ThreadContext thread(client);
+	ExecutionContext context(client, thread, this);
+	InterruptState interrupt_state;
+	OperatorSinkCombineInput combine_input {*sink->sink_state, *local_state, interrupt_state};
+	if (sink->Combine(context, combine_input) == SinkCombineResultType::BLOCKED) {
+		throw InternalException("Combine of a shared LocalSinkState cannot block");
+	}
+	executor.Flush(thread);
+	return true;
 }
 
 void Pipeline::ResetSinkAndOperators() {

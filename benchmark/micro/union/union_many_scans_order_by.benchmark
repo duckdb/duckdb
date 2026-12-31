@@ -1,0 +1,30 @@
+# name: benchmark/micro/union/union_many_scans_order_by.benchmark
+# description: Order By over a union of many scans: every scan is its own pipeline that writes to the same sink
+# group: [union]
+
+# common_subplan is disabled so that the nested views expand to separate scans instead of materialized CTEs
+
+name Order By over a union of many scans
+group micro
+subgroup union
+
+load
+CREATE TABLE t AS SELECT range AS id, (range % 1000 + 1)::DOUBLE AS num FROM range(1000);
+CREATE VIEW v0 AS SELECT id, num FROM t;
+CREATE VIEW v1 AS SELECT id, num FROM v0 UNION ALL SELECT id + 1000, num FROM v0;
+CREATE VIEW v2 AS SELECT id, num FROM v1 UNION ALL SELECT id + 2000, num FROM v1;
+CREATE VIEW v3 AS SELECT id, num FROM v2 UNION ALL SELECT id + 4000, num FROM v2;
+CREATE VIEW v4 AS SELECT id, num FROM v3 UNION ALL SELECT id + 8000, num FROM v3;
+CREATE VIEW v5 AS SELECT id, num FROM v4 UNION ALL SELECT id + 16000, num FROM v4;
+CREATE VIEW v6 AS SELECT id, num FROM v5 UNION ALL SELECT id + 32000, num FROM v5;
+CREATE VIEW v7 AS SELECT id, num FROM v6 UNION ALL SELECT id + 64000, num FROM v6;
+CREATE VIEW v8 AS SELECT id, num FROM v7 UNION ALL SELECT id + 128000, num FROM v7;
+CREATE VIEW v9 AS SELECT id, num FROM v8 UNION ALL SELECT id + 256000, num FROM v8;
+CREATE VIEW v10 AS SELECT id, num FROM v9 UNION ALL SELECT id + 512000, num FROM v9;
+
+run
+SET disabled_optimizers='common_subplan';
+SELECT sum(id) FROM (SELECT id FROM v10 ORDER BY num, id LIMIT 1000 OFFSET 512000)
+
+result I
+500000000
