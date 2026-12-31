@@ -177,14 +177,19 @@ void StandardColumnData::Update(TransactionData transaction, DuckTableEntry &tab
 		                         row_group_start);
 		return;
 	}
+	const bool skip_validity = validity->CanSkipUpdate(update_vector, update_count, row_ids, row_group_start);
 	Vector base_vector(type, update_count);
 	FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
-	validity->FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
+	if (!skip_validity) {
+		validity->FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
+	}
 
 	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
 	               row_group_start);
-	validity->UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
-	                         row_group_start);
+	if (!skip_validity) {
+		validity->UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count,
+		                         &base_vector, row_group_start);
+	}
 }
 
 void StandardColumnData::UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry,

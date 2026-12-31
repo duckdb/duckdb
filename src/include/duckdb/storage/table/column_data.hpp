@@ -138,6 +138,8 @@ public:
 
 	//! Whether or not the column has any updates
 	bool HasUpdates() const;
+	//! Whether or not the column has any updates for the given vector
+	bool HasUpdates(idx_t vector_index) const;
 	bool HasChanges(idx_t start_row, idx_t end_row) const;
 	//! Whether or not the column has changes at this level
 	bool HasChanges() const;

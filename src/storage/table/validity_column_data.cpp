@@ -71,6 +71,79 @@ void ValidityColumnData::SelectValidity(ColumnSegment &segment, ColumnScanState 
 	});
 }
 
+static bool UpdateVectorAllValid(const Vector &update_vector, idx_t update_count) {
+	switch (update_vector.GetVectorType()) {
+	case VectorType::FLAT_VECTOR:
+		return FlatVector::Validity(update_vector).CheckAllValid(update_count);
+	case VectorType::CONSTANT_VECTOR:
+		return !ConstantVector::IsNull(update_vector);
+	default: {
+		auto validity = update_vector.Validity();
+		if (validity.CannotHaveNull()) {
+			return true;
+		}
+		for (idx_t i = 0; i < update_count; i++) {
+			if (!validity.IsValid(i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	}
+}
+
+static idx_t GetUpdateVectorIndex(const row_t *row_ids, idx_t row_group_start) {
+	if (row_ids[0] < UnsafeNumericCast<row_t>(row_group_start)) {
+		throw InternalException("ValidityColumnData update - row id out of range");
+	}
+	return (UnsafeNumericCast<idx_t>(row_ids[0]) - row_group_start) / STANDARD_VECTOR_SIZE;
+}
+
+bool ValidityColumnData::BaseVectorAllValid(idx_t vector_index) const {
+	const idx_t vector_start = vector_index * STANDARD_VECTOR_SIZE;
+	auto seg_lock = data.Lock();
+	const idx_t vector_end = MinValue<idx_t>(vector_start + STANDARD_VECTOR_SIZE, count.load());
+	auto segment = data.GetSegment(seg_lock, vector_start);
+	lock_guard<mutex> stats_guard(stats_lock);
+	while (segment) {
+		if (segment->GetNode().GetStats().CanHaveNull()) {
+			return false;
+		}
+		if (segment->GetRowEnd() >= vector_end) {
+			break;
+		}
+		segment = data.GetNextSegment(seg_lock, *segment);
+	}
+	return true;
+}
+
+bool ValidityColumnData::CanSkipUpdate(const Vector &update_vector, idx_t update_count, const row_t *row_ids,
+                                       idx_t row_group_start) const {
+	D_ASSERT(update_count > 0);
+	if (!UpdateVectorAllValid(update_vector, update_count)) {
+		return false;
+	}
+	const idx_t vector_index = GetUpdateVectorIndex(row_ids, row_group_start);
+	return !HasUpdates(vector_index) && BaseVectorAllValid(vector_index);
+}
+
+void ValidityColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
+                                Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
+	if (UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, nullptr,
+	                   row_group_start)) {
+		return;
+	}
+	D_ASSERT(update_count > 0);
+	const idx_t vector_index = GetUpdateVectorIndex(row_ids, row_group_start);
+	if (UpdateVectorAllValid(update_vector, update_count) && BaseVectorAllValid(vector_index)) {
+		return;
+	}
+	Vector base_vector(type, update_count);
+	FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
+	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
+	               row_group_start);
+}
+
 void ValidityColumnData::UpdateWithBase(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
                                         Vector &update_vector, row_t *row_ids, idx_t update_count, ColumnData &base,
                                         idx_t row_group_start) {
@@ -79,8 +152,9 @@ void ValidityColumnData::UpdateWithBase(TransactionData transaction, DuckTableEn
 		return;
 	}
 	D_ASSERT(update_count > 0);
-	if (row_ids[0] < UnsafeNumericCast<row_t>(row_group_start)) {
-		throw InternalException("ValidityColumnData::UpdateWithBase - row id out of range");
+	const idx_t vector_index = GetUpdateVectorIndex(row_ids, row_group_start);
+	if (UpdateVectorAllValid(update_vector, update_count) && BaseVectorAllValid(vector_index)) {
+		return;
 	}
 	Vector base_vector(base.type, update_count);
 	auto compression = GetCompressionFunction();

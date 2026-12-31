@@ -1,0 +1,29 @@
+# name: benchmark/micro/update/repeated_update_other_vector_null.benchmark
+# description: Repeated non-NULL updates with a NULL update in the first vector of each row group
+# group: [update]
+
+name Repeated Non-NULL Updates
+group update
+storage persistent
+
+load
+CREATE TABLE t (id INTEGER, s VARCHAR USING COMPRESSION DICT_FSST);
+INSERT INTO t SELECT i, 'payload_value_' || (i % 200) || '_' || repeat('x', 40) FROM range(1_000_000) r(i);
+CHECKPOINT;
+
+run
+BEGIN;
+UPDATE t SET s = NULL WHERE id % 122880 = 0;
+UPDATE t SET s = 'first' WHERE id % 122880 >= 2048;
+UPDATE t SET s = 'second' WHERE id % 122880 >= 2048;
+UPDATE t SET s = 'third' WHERE id % 122880 >= 2048;
+UPDATE t SET s = 'fourth' WHERE id % 122880 >= 2048;
+UPDATE t SET s = 'fifth' WHERE id % 122880 >= 2048;
+
+cleanup
+ROLLBACK;
+
+result_query III
+SELECT count(*), count(*) FILTER (s IS NULL), count(*) FILTER (s = 'fifth') FROM t
+----
+1000000	9	981568
