@@ -1,0 +1,34 @@
+# name: test/sql/aggregate/group/group_by_all_subquery.test
+# description: Test that a subquery with GROUP BY ALL is not taken for the same subquery without it
+# group: [group]
+
+statement ok
+CREATE TABLE tbl(i INTEGER);
+
+statement ok
+INSERT INTO tbl VALUES (1), (1);
+
+query II
+SELECT ARRAY(SELECT i FROM tbl), count(*) FROM range(3) GROUP BY ARRAY(SELECT i FROM tbl GROUP BY ALL)
+----
+[1, 1]	3
+
+query II
+SELECT ARRAY(SELECT i FROM tbl GROUP BY ALL), count(*) FROM range(3) GROUP BY ARRAY(SELECT i FROM tbl)
+----
+[1]	3
+
+query II
+SELECT ARRAY(SELECT * FROM tbl), ARRAY(SELECT * FROM tbl GROUP BY ALL) FROM range(1) GROUP BY ALL
+----
+[1, 1]	[1]
+
+statement error
+SELECT (SELECT i FROM tbl), count(*) FROM range(3) GROUP BY (SELECT i FROM tbl GROUP BY ALL)
+----
+More than one row returned by a subquery
+
+query II
+SELECT ARRAY(SELECT i FROM tbl GROUP BY ALL), count(*) FROM range(3) GROUP BY ARRAY(SELECT i FROM tbl GROUP BY ALL)
+----
+[1]	3
