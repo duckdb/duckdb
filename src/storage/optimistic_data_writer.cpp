@@ -185,6 +185,11 @@ void OptimisticWriteCollection::MergeStorage(OptimisticWriteCollection &merge_co
 	unflushed_data_size += merge_collection.unflushed_data_size;
 	// finally perform the actual merge
 	collection->MergeStorage(merge_row_groups, nullptr, nullptr);
+	const auto total_row_groups = collection->GetRowGroupCount();
+	if (total_row_groups > 0 && flushed_row_groups.find(total_row_groups - 1) != flushed_row_groups.end()) {
+		// if the merged tail row group was already flushed, subsequent appends must start a new row group
+		collection->SetRowGroupAppendMode(RowGroupAppendMode::REQUIRE_NEW);
+	}
 }
 
 void OptimisticDataWriter::FlushToDisk(Context &context, OptimisticWriteCollection &collection,
