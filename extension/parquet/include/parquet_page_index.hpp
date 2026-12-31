@@ -74,6 +74,9 @@ struct ParquetPageIndexUtils {
 	//! The number of rows of a page, from the first row index of the page and of its successor
 	static idx_t PageRowCount(const duckdb_parquet::OffsetIndex &offset_index, idx_t page_idx,
 	                          idx_t row_group_num_rows);
+	//! Whether the null counts of the null pages, if present, cover all rows of these pages (non-repeated columns only)
+	static bool NullPagesAreValid(const duckdb_parquet::ColumnIndex &column_index,
+	                              const duckdb_parquet::OffsetIndex &offset_index, idx_t row_group_num_rows);
 	//! Evaluates the filter against the bounds of every page: result[page] is false when the page cannot match
 	static void FilterPages(ClientContext &context, const ParquetColumnSchema &schema,
 	                        const duckdb_parquet::ColumnIndex &column_index, const TableFilter &filter,
