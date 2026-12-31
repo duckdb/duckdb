@@ -8,6 +8,8 @@
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/planner.hpp"
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
@@ -324,6 +326,45 @@ TEST_CASE("Test the empty member name STRUCT marker is only written for v2.1.0 r
 		deserializer.End();
 		auto expected = version >= StorageVersion::V2_1_0 ? LogicalTypeId::STRUCT : LogicalTypeId::TUPLE;
 		REQUIRE(copy.id() == expected);
+	}
+}
+
+TEST_CASE("Test the bound names of a scan are only written for v2.1.0 readers", "[serialization]") {
+	// no SQL function writes a plan for an older storage target, and readers before v2.1.0 fail on the unknown fields
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT x FROM range(3) t(x)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto plan = std::move(planner.plan);
+	reference<LogicalOperator> op = *plan;
+	while (op.get().type != LogicalOperatorType::LOGICAL_GET) {
+		REQUIRE(op.get().children.size() == 1);
+		op = *op.get().children[0];
+	}
+	auto &get = op.get().Cast<LogicalGet>();
+	REQUIRE(!get.bound_names.empty());
+	REQUIRE(!get.bound_aliases.empty());
+	auto bound_names = get.bound_names;
+	auto bound_aliases = get.bound_aliases;
+	for (auto version : {StorageVersion::V1_5_0, StorageVersion::V2_0_0, StorageVersion::V2_1_0}) {
+		INFO(GetStorageVersionName(version, false));
+		SerializationOptions options;
+		options.storage_compatibility.storage_version = version;
+		Allocator allocator;
+		MemoryStream with_names(allocator);
+		BinarySerializer::Serialize(get, with_names, options);
+		get.bound_names.clear();
+		get.bound_aliases.clear();
+		MemoryStream without_names(allocator);
+		BinarySerializer::Serialize(get, without_names, options);
+		get.bound_names = bound_names;
+		get.bound_aliases = bound_aliases;
+		string written(const_char_ptr_cast(with_names.GetData()), with_names.GetPosition());
+		string expected(const_char_ptr_cast(without_names.GetData()), without_names.GetPosition());
+		REQUIRE((written == expected) == (version < StorageVersion::V2_1_0));
 	}
 }
 

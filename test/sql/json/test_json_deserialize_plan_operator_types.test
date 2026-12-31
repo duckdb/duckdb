@@ -1,0 +1,172 @@
+# name: test/sql/json/test_json_deserialize_plan_operator_types.test
+# description: json_deserialize_plan refuses utility statements before reading them, the exporter refuses what it does not render
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE t AS SELECT i AS a, i % 7 AS g FROM range(100) r(i);
+
+# utility statements whose deserializer uses the info it reads without a check are refused by their operator type
+statement ok
+CREATE TABLE refused AS SELECT * FROM (VALUES ('LOAD json'), ('DROP TABLE t'), ('BEGIN'), ('CREATE INDEX i ON t(a)'), ('ALTER TABLE t ADD COLUMN b INTEGER'), ('ATTACH '':memory:'' AS x'), ('DETACH x'), ('VACUUM'), ('EXPORT DATABASE ''{TEST_DIR}/plan_export'''), ('CREATE VIEW w AS SELECT 1'), ('CREATE SCHEMA s'), ('CREATE SEQUENCE s'), ('CREATE MACRO m(x) AS x'), ('CREATE TYPE e AS ENUM (''a'')')) v(statement);
+
+# binding EXPORT needs the local file system, without it the document holds that error
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('EXPORT DATABASE ''{TEST_DIR}/plan_export''', resolve_bindings := false));
+----
+Invalid Input Error: json_deserialize_plan: operator type LOGICAL_EXPORT has no SQL form
+
+query III
+SELECT count(*), count(DISTINCT json_extract_string(json_serialize_plan(statement, resolve_bindings := false), '$.plans[0].type')), count(TRY(json_deserialize_plan(json_serialize_plan(statement, resolve_bindings := false)))) FROM refused;
+----
+14	14	0
+
+# every refused type, including the ones json_serialize_plan does not produce
+foreach type LOGICAL_ALTER LOGICAL_ATTACH LOGICAL_CONNECT LOGICAL_COPY_DATABASE LOGICAL_CREATE_INDEX LOGICAL_CREATE_MACRO LOGICAL_CREATE_SCHEMA LOGICAL_CREATE_SEQUENCE LOGICAL_CREATE_TRIGGER LOGICAL_CREATE_TYPE LOGICAL_CREATE_VIEW LOGICAL_DETACH LOGICAL_DISCONNECT LOGICAL_DROP LOGICAL_EXPORT LOGICAL_LOAD LOGICAL_TRANSACTION LOGICAL_VACUUM
+
+statement error
+SELECT json_deserialize_plan('{"error":false,"plans":[{"type":"{type}"}]}');
+----
+Invalid Input Error: json_deserialize_plan: operator type LOGICAL_
+
+endloop
+
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('LOAD json', resolve_bindings := false));
+----
+Invalid Input Error: json_deserialize_plan: operator type LOGICAL_LOAD has no SQL form
+
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('CREATE INDEX i ON t(a)', resolve_bindings := false));
+----
+Invalid Input Error: json_deserialize_plan: operator type LOGICAL_CREATE_INDEX has no SQL form
+
+# the type is checked before the operator is read: these properties belong to another statement
+statement error
+SELECT json_deserialize_plan(json_object('error', false, 'plans', json_array(json_merge_patch(json_extract(json_serialize_plan('DROP TABLE t', resolve_bindings := false), '$.plans[0]'), '{"type":"LOGICAL_LOAD"}'::JSON))));
+----
+Invalid Input Error: json_deserialize_plan: operator type LOGICAL_LOAD has no SQL form
+
+statement error
+SELECT json_deserialize_plan(json_object('error', false, 'plans', json_array(json_merge_patch(json_extract(json_serialize_plan('LOAD json', resolve_bindings := false), '$.plans[0]'), '{"type":"LOGICAL_TRANSACTION"}'::JSON))));
+----
+Invalid Input Error: json_deserialize_plan: operator type LOGICAL_TRANSACTION has no SQL form
+
+# a type that does not exist is left to the deserializer
+statement error
+SELECT json_deserialize_plan('{"error":false,"plans":[{"type":"LOGICAL_NOPE"}]}');
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Enum value: unrecognized value "LOGICAL_NOPE" for enum "LogicalOperatorType"
+
+# the other statements without a SQL form are read, the exporter refuses them
+statement ok
+CREATE TABLE unrendered AS SELECT * FROM (VALUES ('SET threads = 2'), ('RESET threads')) v(statement);
+
+query III
+SELECT count(*), count(DISTINCT json_extract_string(json_serialize_plan(statement, resolve_bindings := false), '$.plans[0].type')), count(TRY(json_deserialize_plan(json_serialize_plan(statement, resolve_bindings := false)))) FROM unrendered;
+----
+2	2	0
+
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('SET threads = 2', resolve_bindings := false));
+----
+Invalid Input Error: json_deserialize_plan: The logical operator does not have a SQL AST representation in this exporter
+
+# children are checked at every depth
+statement error
+SELECT json_deserialize_plan(json_object('error', false, 'plans', json_array(json_merge_patch(json_extract(json_serialize_plan('SELECT a + 1 FROM t', resolve_bindings := false), '$.plans[0]'), json_object('children', json_array(json_extract(json_serialize_plan('DROP TABLE t', resolve_bindings := false), '$.plans[0]')))))));
+----
+Invalid Input Error: json_deserialize_plan: operator type LOGICAL_DROP has no SQL form
+
+statement error
+SELECT json_deserialize_plan(json_object('error', false, 'plans', json_array(json_merge_patch(json_extract(json_serialize_plan('SELECT g, count(*) FROM (SELECT * FROM t WHERE a > 3) GROUP BY g ORDER BY g', resolve_bindings := false), '$.plans[0]'), '{"children":[{"children":[{"children":[{"type":"LOGICAL_VACUUM"}]}]}]}'::JSON))));
+----
+Invalid Input Error: json_deserialize_plan: operator type LOGICAL_VACUUM has no SQL form
+
+# the refusal is caught by TRY, per document, and leaves the database usable
+statement ok
+CREATE TABLE docs AS SELECT * FROM (VALUES (1, json_serialize_plan('SELECT g FROM t WHERE a > 3', resolve_bindings := false)), (2, json_serialize_plan('DROP TABLE t', resolve_bindings := false)), (3, json_serialize_plan('LOAD json', resolve_bindings := false))) v(i, plan);
+
+query II
+SELECT i, TRY(json_deserialize_plan(plan)) IS NULL FROM docs ORDER BY i;
+----
+1	false
+2	true
+3	true
+
+statement error
+SELECT json_deserialize_plan(plan) FROM docs;
+----
+has no SQL form
+
+query I
+SELECT count(*) FROM t;
+----
+100
+
+# a CREATE VIEW document without its info is refused per row and leaves the database usable
+statement ok
+CREATE TABLE no_info AS SELECT json_object('error', false, 'plans', json_array(json_merge_patch(json_extract(json_serialize_plan('CREATE VIEW w AS SELECT 1', resolve_bindings := false), '$.plans[0]'), '{"info":null}'::JSON))) AS plan;
+
+query I
+SELECT TRY(json_deserialize_plan(plan)) IS NULL FROM no_info;
+----
+true
+
+query I
+SELECT count(*) FROM t;
+----
+100
+
+# statements with a SQL form export as before
+statement ok
+CREATE TABLE u AS SELECT i AS g, 'n' || i AS name FROM range(7) r(i);
+
+statement ok
+CREATE TABLE rendered AS SELECT * FROM (VALUES ('SELECT g, count(*), sum(a) FROM t WHERE a > 3 GROUP BY g HAVING count(*) > 2 ORDER BY g LIMIT 3'), ('SELECT DISTINCT name FROM t JOIN u USING (g) ORDER BY name'), ('SELECT a, row_number() OVER (PARTITION BY g ORDER BY a) FROM t'), ('SELECT a FROM t UNION ALL SELECT g FROM u EXCEPT SELECT 1 INTERSECT SELECT 2'), ('SELECT * FROM t, u'), ('SELECT * FROM t POSITIONAL JOIN u'), ('SELECT * FROM t ASOF JOIN u ON t.g >= u.g'), ('SELECT * FROM t JOIN u ON t.a + u.g > 5 OR t.g = u.g'), ('SELECT unnest([a, g]) FROM t'), ('SELECT * FROM (VALUES (1, 2), (3, 4)) v(x, y) WHERE x > 1'), ('WITH c AS MATERIALIZED (SELECT g FROM t) SELECT * FROM c, c AS d'), ('SELECT * FROM t USING SAMPLE 10 ROWS'), ('SELECT a FROM t ORDER BY a DESC LIMIT 5'), ('SELECT 1 WHERE false'), ('INSERT INTO t VALUES (1, 1)'), ('UPDATE t SET g = 0 WHERE a = 1'), ('DELETE FROM t WHERE a = 1'), ('CREATE TABLE z AS SELECT a FROM t')) v(statement);
+
+foreach optimize false true
+
+query I
+SELECT statement FROM rendered WHERE json_deserialize_plan(json_serialize_plan(statement, optimize := {optimize}, resolve_bindings := false)).sql IS NULL;
+----
+
+endloop
+
+# the check stops at the nesting depth the deserializer accepts
+statement error
+SELECT json_deserialize_plan(('{"error":false,"plans":[' || repeat('{"type":"LOGICAL_FILTER","children":[', 300) || '{"type":"LOGICAL_DUMMY_SCAN","table_index":0}' || repeat(']}', 300) || ']}')::JSON) AS result;
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Serialized JSON exceeds the maximum nesting depth of 256
+
+# stored in a table, so that statement verification does not format the document as a constant
+statement ok
+CREATE TABLE deep AS SELECT ('{"error":false,"plans":[' || repeat('{"type":"LOGICAL_FILTER","children":[', 200000) || '{"type":"LOGICAL_DUMMY_SCAN","table_index":0}' || repeat(']}', 200000) || ']}')::JSON AS plan;
+
+statement error
+SELECT json_deserialize_plan(plan) AS result FROM deep;
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Serialized JSON exceeds the maximum nesting depth of 256
+
+# a refused type below that depth is still found first
+statement error
+SELECT json_deserialize_plan(('{"error":false,"plans":[' || repeat('{"type":"LOGICAL_FILTER","children":[', 100) || '{"type":"LOGICAL_LOAD"}' || repeat(']}', 100) || ']}')::JSON) AS result;
+----
+Invalid Input Error: json_deserialize_plan: operator type LOGICAL_LOAD has no SQL form
+
+query I
+SELECT count(*) FROM t;
+----
+100
+
+# the deserializer reads type names without case, so does the check
+query I
+SELECT json_deserialize_plan('{"error":false,"plans":[{"type":"logical_dummy_scan","table_index":0}]}').sql IS NOT NULL;
+----
+true
+
+statement error
+SELECT json_deserialize_plan('{"error":false,"plans":[{"type":"logical_load"}]}');
+----
+Invalid Input Error: json_deserialize_plan: operator type logical_load has no SQL form

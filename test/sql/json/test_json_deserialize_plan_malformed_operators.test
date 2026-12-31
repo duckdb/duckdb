@@ -1,0 +1,177 @@
+# name: test/sql/json/test_json_deserialize_plan_malformed_operators.test
+# description: json_deserialize_plan reports the internal errors of operator readers over a malformed document as Invalid Input
+# group: [json]
+
+require json
+
+# a build that aborts on an internal error ends the process before the error can be reported
+require no_crash_on_assert
+
+statement ok
+CREATE TABLE t AS SELECT i AS a, i % 7 AS g, 's' || i AS s FROM range(100) r(i);
+
+# operators without their children or their info
+statement ok
+CREATE TABLE types AS SELECT * FROM (VALUES ('LOGICAL_PROJECTION'), ('LOGICAL_FILTER'), ('LOGICAL_WINDOW'), ('LOGICAL_UNNEST'), ('LOGICAL_ORDER_BY'), ('LOGICAL_TOP_N'), ('LOGICAL_SAMPLE'), ('LOGICAL_SECURE_VIEW'), ('LOGICAL_TOP_KEY_FILTER'), ('LOGICAL_CHUNK_GET'), ('LOGICAL_DELIM_GET'), ('LOGICAL_EXPRESSION_GET'), ('LOGICAL_CTE_REF'), ('LOGICAL_CROSS_PRODUCT'), ('LOGICAL_POSITIONAL_JOIN'), ('LOGICAL_UNION'), ('LOGICAL_EXCEPT'), ('LOGICAL_INTERSECT'), ('LOGICAL_RECURSIVE_CTE'), ('LOGICAL_MATERIALIZED_CTE'), ('LOGICAL_INSERT'), ('LOGICAL_DELETE'), ('LOGICAL_UPDATE'), ('LOGICAL_MERGE_INTO'), ('LOGICAL_CREATE_TABLE')) v(type);
+
+statement ok
+CREATE TABLE bare AS SELECT type, '{"error":false,"plans":[{"type":"' || type || '"}]}' AS plan FROM types UNION ALL SELECT type, '{"error":false,"plans":[{"type":"' || type || '","info":null}]}' FROM types;
+
+query II
+SELECT count(*), count(TRY(json_deserialize_plan(plan))) FROM bare;
+----
+50	0
+
+foreach type LOGICAL_PROJECTION LOGICAL_FILTER LOGICAL_WINDOW LOGICAL_UNNEST LOGICAL_ORDER_BY LOGICAL_TOP_N LOGICAL_SAMPLE LOGICAL_SECURE_VIEW LOGICAL_TOP_KEY_FILTER LOGICAL_CHUNK_GET LOGICAL_DELIM_GET LOGICAL_EXPRESSION_GET LOGICAL_CTE_REF LOGICAL_CROSS_PRODUCT LOGICAL_POSITIONAL_JOIN LOGICAL_UNION LOGICAL_EXCEPT LOGICAL_INTERSECT LOGICAL_RECURSIVE_CTE LOGICAL_MATERIALIZED_CTE LOGICAL_INSERT LOGICAL_DELETE LOGICAL_UPDATE LOGICAL_MERGE_INTO LOGICAL_CREATE_TABLE
+
+# a build without assertions reads some of them and the exporter refuses the plan
+statement error
+SELECT json_deserialize_plan(plan) FROM bare WHERE type = '{type}';
+----
+Invalid Input Error: json_deserialize_plan:
+
+endloop
+
+query I
+SELECT count(*) FROM t;
+----
+100
+
+# a set operation and a recursive CTE with more columns than their children, and function arguments of another type than the function states
+statement ok
+CREATE TABLE docs AS SELECT * FROM (VALUES
+	('columns', replace(json_serialize_plan('SELECT a FROM t UNION ALL SELECT g FROM t', resolve_bindings := false)::VARCHAR, '"column_count":1', '"column_count":2147483648')),
+	('recursive', replace(json_serialize_plan('WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3) SELECT i FROM r', resolve_bindings := false)::VARCHAR, '"column_count":1,"key_targets"', '"column_count":2147483648,"key_targets"')),
+	('argument', replace(json_serialize_plan('SELECT regexp_matches(''abc'', 1::VARCHAR)', resolve_bindings := false)::VARCHAR, '"arguments":[{"id":"INTEGER","type_info":null}]', '"arguments":[{"id":"STRUCT","type_info":{"type":"STRUCT_TYPE_INFO","child_types":[{"first":"a","second":{"id":"INTEGER"}}]}}]')),
+	('conjunction', replace(json_serialize_plan('SELECT regexp_matches(s, true::VARCHAR) FROM t', resolve_bindings := false)::VARCHAR, '"expression_class":"BOUND_CONSTANT"', '"expression_class":"BOUND_CONJUNCTION"')),
+	('coalesce', replace(json_serialize_plan('SELECT substring(s, 2) FROM t', resolve_bindings := false)::VARCHAR, '"expression_class":"BOUND_CONSTANT","type":"VALUE_CONSTANT"', '"expression_class":"BOUND_OPERATOR","type":"OPERATOR_COALESCE","return_type":{"id":"INTEGER","type_info":null},"children":[]'))
+) v(name, plan);
+
+query IT
+SELECT name, TRY(json_deserialize_plan(plan)) IS NULL FROM docs ORDER BY name;
+----
+argument	true
+coalesce	true
+columns	true
+conjunction	true
+recursive	true
+
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'columns';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Set operation with 2147483648 columns over a child with 1 columns
+
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'recursive';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Recursive CTE with 2147483648 columns over a child with 1 columns
+
+# a function is bound again with the argument types the document states
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'argument';
+----
+states type STRUCT(a INTEGER) for argument 1, which has type INTEGER
+
+# an alias or a coordinate system does not make an argument another type: compressed materialization passes both
+statement ok
+CREATE TABLE aliased AS SELECT i AS k, (i % 10)::VARCHAR::JSON AS j, ('POINT (' || i || ' ' || i || ')')::GEOMETRY('OGC:CRS84') AS p FROM range(100) r(i);
+
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT k, j, p FROM aliased ORDER BY k', optimize := true, resolve_bindings := false)).sql IS NOT NULL;
+----
+true
+
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT j FROM aliased ORDER BY j', optimize := true, resolve_bindings := false)).sql IS NOT NULL;
+----
+true
+
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT p FROM aliased ORDER BY p', optimize := true, resolve_bindings := false)).sql IS NOT NULL;
+----
+true
+
+# a conjunction and a COALESCE of the type of the constant they replace, without children
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'conjunction';
+----
+Conjunction without children
+
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'coalesce';
+----
+COALESCE without children
+
+query I
+SELECT count(*) FROM t;
+----
+100
+
+# bind data read from a document is not checked against the arguments: regexp_matches does not run the struct_pack that states VARCHAR
+statement error
+SELECT json_deserialize_plan(regexp_replace(json_serialize_plan('SELECT regexp_matches(''abc'', struct_pack(a := 1)::VARCHAR)', resolve_bindings := false)::VARCHAR, '\{"id":"STRUCT","type_info":\{[^\]]*\]\}\}', '{"id":"VARCHAR","type_info":null}', 'g'));
+----
+invalid plan document
+
+# the document as written is read, its pattern stays an expression
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT regexp_matches(''abc'', struct_pack(a := 1)::VARCHAR)', resolve_bindings := false)).sql LIKE '%regexp_matches%struct_pack%';
+----
+true
+
+# a COALESCE, a CASE and an error test that state another type than their operands give
+statement ok
+CREATE TABLE typed_docs AS SELECT * FROM (VALUES
+	('coalesce', regexp_replace(json_serialize_plan('SELECT approx_quantile(a, coalesce(NULL, 0.5)) FROM t', resolve_bindings := false)::VARCHAR, '("return_type":|"arguments":\[)\{"id":"DECIMAL","type_info":\{[^}]*\}\}', '\1{"id":"LIST","type_info":{"type":"LIST_TYPE_INFO","alias":"","extension_info":null,"child_type":{"id":"INTEGER","type_info":null}}}', 'g')),
+	('case', regexp_replace(json_serialize_plan('SELECT regexp_matches(s, CASE WHEN 1 > 0 THEN ''a'' ELSE ''b'' END) FROM t', resolve_bindings := false)::VARCHAR, '("type":"CASE_EXPR"[^{]*"return_type":\{"id":)"VARCHAR"', '\1"BIGINT"')),
+	('has_error', replace(json_serialize_plan('SELECT substring(''a'', -1), strptime(''a'', coalesce(''%Y'', ''%m''))', resolve_bindings := false)::VARCHAR, '"type":"OPERATOR_COALESCE"', '"type":"OPERATOR_HAS_ERROR"'))
+) v(name, plan);
+
+statement error
+SELECT json_deserialize_plan(plan) FROM typed_docs WHERE name = 'coalesce';
+----
+The operand of an operator has type DECIMAL(2,1), expected INTEGER[]
+
+statement error
+SELECT json_deserialize_plan(plan) FROM typed_docs WHERE name = 'case';
+----
+The result of a CASE has type VARCHAR, expected BIGINT
+
+statement error
+SELECT json_deserialize_plan(plan) FROM typed_docs WHERE name = 'has_error';
+----
+The operator has type VARCHAR, expected BOOLEAN
+
+# the documents as written are read
+query I
+SELECT bool_and(json_deserialize_plan(json_serialize_plan(query, resolve_bindings := false)).sql IS NOT NULL) FROM (VALUES
+	('SELECT approx_quantile(a, coalesce(NULL, 0.5)) FROM t'),
+	('SELECT regexp_matches(s, CASE WHEN 1 > 0 THEN ''a'' ELSE ''b'' END) FROM t'),
+	('SELECT CASE a WHEN 1 THEN ''x'' WHEN 2 THEN ''y'' ELSE s END, a IN (1, 2), NOT (a > 1), s IS NULL, TRY(a + 1) FROM t'),
+	('SELECT substring(''a'', -1), strptime(''a'', coalesce(''%Y'', ''%m''))')
+) v(query);
+----
+true
+
+# a lambda in the place of a constant argument has no value: the bind of regexp_matches does not read one
+statement error
+SELECT json_deserialize_plan(replace(json_serialize_plan('SELECT regexp_matches(''a'', coalesce(''b'', ''c''))', resolve_bindings := false)::VARCHAR, '"expression_class":"BOUND_OPERATOR"', '"expression_class":"BOUND_LAMBDA"'));
+----
+invalid plan document
+
+# a lambda where a function takes one is read
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT list_transform([a, 2], lambda x: x + a) FROM t', resolve_bindings := false)).sql IS NOT NULL;
+----
+true
+
+# an integer literal type without its constant
+statement error
+SELECT json_deserialize_plan(replace(json_serialize_plan('SELECT * FROM range(3)', resolve_bindings := false)::VARCHAR, '"arguments":[{"id":"BIGINT",', '"arguments":[{"id":"INTEGER_LITERAL",'));
+----
+INTEGER_LITERAL type without its constant
+
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT * FROM range(3)', resolve_bindings := false)).sql IS NOT NULL;
+----
+true

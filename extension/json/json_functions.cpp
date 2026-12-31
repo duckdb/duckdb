@@ -204,6 +204,7 @@ vector<ScalarFunctionSet> JSONFunctions::GetScalarFunctions() {
 	functions.push_back(GetValidFunction());
 	functions.push_back(GetValueFunction());
 	functions.push_back(GetSerializePlanFunction());
+	functions.push_back(GetDeserializePlanFunction());
 	functions.push_back(GetSerializeSqlFunction());
 	functions.push_back(GetDeserializeSqlFunction());
 

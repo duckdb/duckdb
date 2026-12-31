@@ -588,6 +588,14 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 #endif
 	}
 
+	if (param == "no_crash_on_assert") {
+#ifdef DUCKDB_CRASH_ON_ASSERT
+		return RequireResult::MISSING;
+#else
+		return RequireResult::PRESENT;
+#endif
+	}
+
 	if (param == "strinline") {
 #ifdef DUCKDB_DEBUG_NO_INLINE
 		return RequireResult::MISSING;

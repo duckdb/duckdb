@@ -382,6 +382,11 @@ private:
 				// Source ordinality is represented by the bound operators.
 				source_ordinality = get.source_ordinality;
 				get.source_ordinality = OrdinalityType::WITHOUT_ORDINALITY;
+				// The names and aliases of the first binding do not change what the scan returns.
+				bound_names = std::move(get.bound_names);
+				bound_aliases = std::move(get.bound_aliases);
+				get.bound_names.clear();
+				get.bound_aliases.clear();
 				D_ASSERT(column_ids.empty());
 				// Grab selected GET columns and populate with all possible columns
 				column_ids = std::move(get.GetMutableColumnIds());
@@ -439,6 +444,8 @@ private:
 			}
 			case ConversionType::RESTORE_ORIGINAL:
 				get.source_ordinality = source_ordinality;
+				get.bound_names = std::move(bound_names);
+				get.bound_aliases = std::move(bound_aliases);
 				D_ASSERT(!column_ids.empty());
 				get.GetMutableColumnIds() = std::move(column_ids);
 				D_ASSERT(get.projection_ids.empty());
@@ -601,6 +608,8 @@ private:
 
 	//! Utility to temporarily store column ids, projection_ids, table indices, expression info and children
 	OrdinalityType source_ordinality = OrdinalityType::WITHOUT_ORDINALITY;
+	vector<Identifier> bound_names;
+	vector<Identifier> bound_aliases;
 	vector<ColumnIndex> column_ids;
 	vector<column_t> chunk_column_ids;
 	vector<ProjectionIndex> projection_ids;

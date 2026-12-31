@@ -1,0 +1,57 @@
+# name: test/sql/copy/csv/csv_scan_plan_copy.test
+# description: Optimizers that copy a plan do not bind a CSV scan a second time
+# group: [csv]
+
+require skip_reload
+
+statement ok
+COPY (SELECT * FROM (VALUES ('1', 1), ('2', 1), ('x', 2), ('4', 2), ('y', 1)) t(k, g)) TO '{TEST_DIR}/csv_scan_plan_copy.csv' (HEADER false);
+
+# the window self-join rewrite reads the partition column a second time, a scan of g alone does not reject a row
+query II
+SELECT k, count(*) OVER (PARTITION BY g) AS n
+FROM read_csv('{TEST_DIR}/csv_scan_plan_copy.csv', columns = {'k': 'INTEGER', 'g': 'INTEGER'}, ignore_errors = true)
+ORDER BY k;
+----
+1	2
+2	2
+4	1
+
+query III
+SELECT k, count(*) OVER (PARTITION BY g) AS n, sum(k) OVER (PARTITION BY g) AS s
+FROM read_csv('{TEST_DIR}/csv_scan_plan_copy.csv', columns = {'k': 'INTEGER', 'g': 'INTEGER'}, ignore_errors = true)
+ORDER BY k;
+----
+1	2	3
+2	2	3
+4	1	4
+
+# a CTE that is referenced twice
+query II
+WITH c AS (
+	SELECT * FROM read_csv('{TEST_DIR}/csv_scan_plan_copy.csv', columns = {'k': 'INTEGER', 'g': 'INTEGER'}, ignore_errors = true)
+)
+SELECT x.k, count(*) FROM c x JOIN c y ON x.k = y.g GROUP BY ALL ORDER BY 1;
+----
+1	2
+2	1
+
+# an inlined CTE would scan the file twice and store its rejects twice
+query I
+WITH c AS (
+	SELECT * FROM read_csv('{TEST_DIR}/csv_scan_plan_copy.csv', columns = {'k': 'INTEGER', 'g': 'INTEGER'}, store_rejects = true)
+)
+SELECT x.k FROM c x JOIN c y USING (k) ORDER BY 1 LIMIT 2;
+----
+1
+2
+
+query I
+SELECT count(*) FROM reject_scans;
+----
+1
+
+query I
+SELECT count(*) FROM reject_errors;
+----
+2

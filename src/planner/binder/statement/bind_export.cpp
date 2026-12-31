@@ -349,7 +349,9 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 
 		export_nodes.push_back(std::move(plan));
 	}
-	auto child_operator = UnionOperators(std::move(export_nodes));
+	// every COPY returns the same columns: more than one with an option such as RETURN_FILES
+	const idx_t column_count = export_nodes.empty() ? 1 : export_nodes[0]->GetColumnBindings().size();
+	auto child_operator = UnionOperators(std::move(export_nodes), column_count);
 
 	// try to create the directory, if it doesn't exist yet
 	// a bit hacky to do it here, but we need to create the directory BEFORE the copy statements run

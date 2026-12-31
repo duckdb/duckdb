@@ -206,3 +206,33 @@ query II
 EXPLAIN SELECT a.g, count(*) AS c, sum(count(*)) OVER () FROM t a JOIN t b ON a.x = b.k GROUP BY a.g;
 ----
 physical_plan	<REGEX>:.*WINDOW.*
+
+# a table function with a column alias list is bound again in the copy: the copy is still a common subplan
+query II
+EXPLAIN SELECT k, n, sum(n) OVER (PARTITION BY k % 10) AS s FROM (SELECT i % 100 AS k, count(*) AS n FROM range(10000) r(i) GROUP BY k);
+----
+physical_plan	<REGEX>:.*CTE.*Join Type: INNER.*CTE_SCAN.*CTE_SCAN.*
+
+query II
+EXPLAIN SELECT k, n, sum(n) OVER (PARTITION BY k % 10) AS s FROM (SELECT i % 100 AS k, count(*) AS n FROM range(10000) r(i) GROUP BY k);
+----
+physical_plan	<!REGEX>:.*Function: RANGE.*Function: RANGE.*
+
+query III
+SELECT * FROM (SELECT k, n, sum(n) OVER (PARTITION BY k % 10) AS s FROM (SELECT i % 100 AS k, count(*) AS n FROM range(10000) r(i) GROUP BY k)) WHERE k < 3 ORDER BY k;
+----
+0	100	1000
+1	100	1000
+2	100	1000
+
+# the same call with and without a column alias list is one common subplan
+query II
+EXPLAIN SELECT a.k, a.n, b.n FROM (SELECT i % 100 AS k, count(*) AS n FROM range(100000) i GROUP BY k) a JOIN (SELECT i % 100 AS k, count(*) AS n FROM range(100000) t(i) GROUP BY k) b USING (k);
+----
+physical_plan	<!REGEX>:.*Function: RANGE.*Function: RANGE.*
+
+query III
+SELECT a.k, a.n, b.n FROM (SELECT i % 100 AS k, count(*) AS n FROM range(100000) i GROUP BY k) a JOIN (SELECT i % 100 AS k, count(*) AS n FROM range(100000) t(i) GROUP BY k) b USING (k) WHERE a.k < 2 ORDER BY a.k;
+----
+0	1000	1000
+1	1000	1000

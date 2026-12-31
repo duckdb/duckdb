@@ -10,6 +10,18 @@
       ]
     },
     {
+      "reason": "The ORDER BY expression is cast to VARIANT, so compressed materialization does not narrow the sort key whose optimizer type the test reads.",
+      "paths": [
+        "test/sql/json/test_json_deserialize_plan_optimizer_type.test"
+      ]
+    },
+    {
+      "reason": "The ORDER BY expression is cast to VARIANT, so the plan holds no top key filter for the view to hide.",
+      "paths": [
+        "test/sql/json/test_json_deserialize_plan_secure_view.test"
+      ]
+    },
+    {
       "reason": "VARIANT does not carry the VARCHAR collation, so ORDER BY on collated strings orders by the raw (binary) value instead of the collation.",
       "paths": [
         "test/sql/attach/attach_icu_collation.test",

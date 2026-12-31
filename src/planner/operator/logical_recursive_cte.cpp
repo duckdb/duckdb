@@ -38,6 +38,10 @@ string LogicalRecursiveCTE::GetName() const {
 
 void LogicalRecursiveCTE::ResolveTypes() {
 	types = children[0]->types;
+	if (types.size() != column_count) {
+		throw InternalException("Recursive CTE with %llu columns over a child with %llu columns", column_count,
+		                        types.size());
+	}
 
 	if (payload_aggregates.empty()) {
 		return;

@@ -64,6 +64,9 @@ public:
 	unique_ptr<Expression> Copy() const override;
 	void Verify() const override;
 
+	//! Whether the expression holds a function whose bind data was read from a plan document
+	static bool HasDocumentBindData(const Expression &expr);
+
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<Expression> Deserialize(Deserializer &deserializer);
 
@@ -81,6 +84,8 @@ private:
 	cow_ptr<FunctionData> bind_info;
 	//! Whether or not the function is an operator, only used for rendering
 	bool is_operator;
+	//! Whether the bind data was read from a plan document, which can state data that does not fit the arguments
+	bool document_bind_data = false;
 };
 
 } // namespace duckdb

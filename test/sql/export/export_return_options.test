@@ -1,0 +1,38 @@
+# name: test/sql/export/export_return_options.test
+# description: EXPORT DATABASE of several tables with COPY options that add result columns
+# group: [export]
+
+require parquet
+
+statement ok
+CREATE TABLE t1 AS SELECT 1 AS x;
+
+statement ok
+CREATE TABLE t2 AS SELECT 2 AS y;
+
+statement ok
+CREATE TABLE t3 AS SELECT 3 AS z;
+
+foreach option RETURN_FILES RETURN_STATS RETURN_COLUMN_TYPES
+
+statement ok
+EXPORT DATABASE '{TEMP_DIR}/export_{option}' (FORMAT parquet, {option} true);
+
+query III
+SELECT * FROM read_parquet('{TEMP_DIR}/export_{option}/*.parquet', union_by_name = true) ORDER BY ALL;
+----
+1	NULL	NULL
+NULL	2	NULL
+NULL	NULL	3
+
+endloop
+
+# a single table has no union
+statement ok
+DROP TABLE t2;
+
+statement ok
+DROP TABLE t3;
+
+statement ok
+EXPORT DATABASE '{TEMP_DIR}/export_single' (FORMAT parquet, RETURN_FILES true);

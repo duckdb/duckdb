@@ -2184,11 +2184,18 @@ idx_t AnyType::GetCastScore(const LogicalType &type) {
 //===--------------------------------------------------------------------===//
 // Integer Literal Type
 //===--------------------------------------------------------------------===//
-LogicalType IntegerLiteral::GetType(const LogicalType &type) {
+//! The constant of an integer literal type: a serialized type can state the id without it
+static const Value &IntegerLiteralConstant(const LogicalType &type) {
 	D_ASSERT(type.id() == LogicalTypeId::INTEGER_LITERAL);
 	auto &info = type.GetTypeInfo();
-	D_ASSERT(info.type == LogicalTypeInfoType::INTEGER_LITERAL_TYPE_INFO);
-	return info.Cast<IntegerLiteralTypeInfo>().constant_value.type();
+	if (info.type != LogicalTypeInfoType::INTEGER_LITERAL_TYPE_INFO) {
+		throw InternalException("INTEGER_LITERAL type without its constant");
+	}
+	return info.Cast<IntegerLiteralTypeInfo>().constant_value;
+}
+
+LogicalType IntegerLiteral::GetType(const LogicalType &type) {
+	return IntegerLiteralConstant(type).type();
 }
 
 bool IntegerLiteral::FitsInType(const LogicalType &type, const LogicalType &target) {
@@ -2201,10 +2208,7 @@ bool IntegerLiteral::FitsInType(const LogicalType &type, const LogicalType &targ
 		return false;
 	}
 	// we can cast to integral types if the constant value fits within that type
-	auto &info = type.GetTypeInfo();
-	D_ASSERT(info.type == LogicalTypeInfoType::INTEGER_LITERAL_TYPE_INFO);
-	auto &value = info.Cast<IntegerLiteralTypeInfo>().constant_value;
-	return value.FitsInIntegralType(target);
+	return IntegerLiteralConstant(type).FitsInIntegralType(target);
 }
 
 LogicalType LogicalType::INTEGER_LITERAL(const Value &constant) { // NOLINT
