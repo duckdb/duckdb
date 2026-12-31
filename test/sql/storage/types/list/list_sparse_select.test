@@ -1,0 +1,393 @@
+# name: test/sql/storage/types/list/list_sparse_select.test
+# description: Test selective scans on persistent LIST columns
+# group: [list]
+
+load {TEST_DIR}/list_sparse_select.db
+
+# 5000 rows span two full 2048-row vectors and a partial 904-row tail vector.
+# Compute expected values from a view over range(5000) so the reference never invokes ListColumnData::Select.
+statement ok
+CREATE VIEW expected_list_select AS
+SELECT
+    i AS id,
+    i % 128 AS k,
+    CASE
+        WHEN i % 13 = 0 THEN NULL
+        WHEN i % 13 = 1 THEN []::UINTEGER[]
+        WHEN i % 13 = 2 THEN list_transform(range(64), lambda x: CASE WHEN x % 7 = 0 THEN NULL ELSE (i * 1000 + x)::UINTEGER END)
+        ELSE list_transform(range(128 + (i % 64)), lambda x: (i * 1000 + x)::UINTEGER)
+    END AS u_list,
+    CASE
+        WHEN i % 17 = 0 THEN NULL
+        WHEN i % 17 = 1 THEN []::DOUBLE[]
+        ELSE list_transform(range(96), lambda x: CASE WHEN x % 11 = 0 THEN NULL ELSE (i + x * 0.25)::DOUBLE END)
+    END AS d_list,
+    CASE
+        WHEN i % 19 = 0 THEN NULL
+        WHEN i % 19 = 1 THEN []::BOOLEAN[]
+        ELSE list_transform(range(80), lambda x: CASE WHEN x % 9 = 0 THEN NULL ELSE ((i + x) % 2 = 0) END)
+    END AS b_list,
+    CASE
+        WHEN i % 11 = 0 THEN NULL
+        ELSE list_transform(range(4), lambda x: 's_' || i::VARCHAR || '_' || x::VARCHAR)
+    END AS s_list,
+    CASE
+        WHEN i % 11 = 1 THEN NULL
+        ELSE [[i, i + 1], [i + 2]]
+    END AS nested_list,
+    CASE
+        WHEN i % 11 = 2 THEN NULL
+        ELSE MAP([i, i + 1], [i * 2, i * 3])
+    END AS map_col
+FROM range(5000) t(i);
+
+statement ok
+CREATE TABLE list_select AS SELECT * FROM expected_list_select;
+
+# 0. Sparse selection on transient (un-checkpointed) segments
+query I
+SELECT count(*) FROM (
+    (SELECT id, u_list, d_list, b_list, s_list, nested_list, map_col FROM list_select WHERE k = 0
+     EXCEPT
+     SELECT id, u_list, d_list, b_list, s_list, nested_list, map_col FROM expected_list_select WHERE k = 0)
+    UNION ALL
+    (SELECT id, u_list, d_list, b_list, s_list, nested_list, map_col FROM expected_list_select WHERE k = 0
+     EXCEPT
+     SELECT id, u_list, d_list, b_list, s_list, nested_list, map_col FROM list_select WHERE k = 0)
+);
+----
+0
+
+statement ok
+CHECKPOINT;
+
+restart
+
+# 1. Sparse selection across all vectors and tail vector (1/128 rows)
+query I
+SELECT count(*) FROM (
+    (SELECT id, u_list, d_list, b_list, s_list, nested_list, map_col FROM list_select WHERE k = 0
+     EXCEPT
+     SELECT id, u_list, d_list, b_list, s_list, nested_list, map_col FROM expected_list_select WHERE k = 0)
+    UNION ALL
+    (SELECT id, u_list, d_list, b_list, s_list, nested_list, map_col FROM expected_list_select WHERE k = 0
+     EXCEPT
+     SELECT id, u_list, d_list, b_list, s_list, nested_list, map_col FROM list_select WHERE k = 0)
+);
+----
+0
+
+# 2. Boundary rows: first and last row of each vector and the partial tail vector
+query I
+SELECT count(*) FROM (
+    (SELECT id, u_list, d_list, b_list FROM list_select WHERE id IN (0, 2047, 2048, 4095, 4096, 4999)
+     EXCEPT
+     SELECT id, u_list, d_list, b_list FROM expected_list_select WHERE id IN (0, 2047, 2048, 4095, 4096, 4999))
+    UNION ALL
+    (SELECT id, u_list, d_list, b_list FROM expected_list_select WHERE id IN (0, 2047, 2048, 4095, 4096, 4999)
+     EXCEPT
+     SELECT id, u_list, d_list, b_list FROM list_select WHERE id IN (0, 2047, 2048, 4095, 4096, 4999))
+);
+----
+0
+
+query I
+SELECT count(*) FROM list_select WHERE id IN (0, 2047, 2048, 4095, 4096, 4999);
+----
+6
+
+# 3. Skip entire initial batches before first hit (non-zero starting offset)
+query I
+SELECT count(*) FROM (
+    (SELECT id, u_list, d_list, b_list FROM list_select WHERE id >= 4500 AND id % 50 = 0
+     EXCEPT
+     SELECT id, u_list, d_list, b_list FROM expected_list_select WHERE id >= 4500 AND id % 50 = 0)
+    UNION ALL
+    (SELECT id, u_list, d_list, b_list FROM expected_list_select WHERE id >= 4500 AND id % 50 = 0
+     EXCEPT
+     SELECT id, u_list, d_list, b_list FROM list_select WHERE id >= 4500 AND id % 50 = 0)
+);
+----
+0
+
+# 4. Selected rows are ALL NULL or empty (K = 0, N > 0)
+query III
+SELECT count(*), count(u_list), sum(len(u_list))
+FROM list_select
+WHERE id % 13 IN (0, 1) AND id % 7 = 0;
+----
+110	55	0
+
+query I
+SELECT count(*) FROM (
+    (SELECT id, u_list FROM list_select WHERE id % 13 IN (0, 1) AND id % 7 = 0
+     EXCEPT
+     SELECT id, u_list FROM expected_list_select WHERE id % 13 IN (0, 1) AND id % 7 = 0)
+    UNION ALL
+    (SELECT id, u_list FROM expected_list_select WHERE id % 13 IN (0, 1) AND id % 7 = 0
+     EXCEPT
+     SELECT id, u_list FROM list_select WHERE id % 13 IN (0, 1) AND id % 7 = 0)
+);
+----
+0
+
+# 5. Physical range merging across adjacent selected rows and unselected empty/NULL rows
+query I
+SELECT count(*) FROM (
+    (SELECT id, u_list FROM list_select WHERE id IN (3, 4, 5, 12, 15, 25, 28, 1003, 1004, 1005, 2050, 2051, 2053, 2056)
+     EXCEPT
+     SELECT id, u_list FROM expected_list_select WHERE id IN (3, 4, 5, 12, 15, 25, 28, 1003, 1004, 1005, 2050, 2051, 2053, 2056))
+    UNION ALL
+    (SELECT id, u_list FROM expected_list_select WHERE id IN (3, 4, 5, 12, 15, 25, 28, 1003, 1004, 1005, 2050, 2051, 2053, 2056)
+     EXCEPT
+     SELECT id, u_list FROM list_select WHERE id IN (3, 4, 5, 12, 15, 25, 28, 1003, 1004, 1005, 2050, 2051, 2053, 2056))
+);
+----
+0
+
+# 6. Alternating sparse, dense, 100%-selected, and sparse batches in the same scan
+query I
+SELECT count(*) FROM (
+    (SELECT id, u_list, d_list, b_list
+     FROM list_select
+     WHERE (id < 2048 AND id IN (5, 1000))
+        OR (id >= 2048 AND id < 4096 AND id % 2 = 0)
+        OR (id >= 4096 AND id IN (4100, 4999))
+     EXCEPT
+     SELECT id, u_list, d_list, b_list
+     FROM expected_list_select
+     WHERE (id < 2048 AND id IN (5, 1000))
+        OR (id >= 2048 AND id < 4096 AND id % 2 = 0)
+        OR (id >= 4096 AND id IN (4100, 4999)))
+    UNION ALL
+    (SELECT id, u_list, d_list, b_list
+     FROM expected_list_select
+     WHERE (id < 2048 AND id IN (5, 1000))
+        OR (id >= 2048 AND id < 4096 AND id % 2 = 0)
+        OR (id >= 4096 AND id IN (4100, 4999))
+     EXCEPT
+     SELECT id, u_list, d_list, b_list
+     FROM list_select
+     WHERE (id < 2048 AND id IN (5, 1000))
+        OR (id >= 2048 AND id < 4096 AND id % 2 = 0)
+        OR (id >= 4096 AND id IN (4100, 4999)))
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+    (SELECT id, u_list, d_list, b_list
+     FROM list_select
+     WHERE (id < 2048 AND id IN (5, 1000))
+        OR (id >= 2048 AND id < 4096)
+        OR (id >= 4096 AND id IN (4100, 4999))
+     EXCEPT
+     SELECT id, u_list, d_list, b_list
+     FROM expected_list_select
+     WHERE (id < 2048 AND id IN (5, 1000))
+        OR (id >= 2048 AND id < 4096)
+        OR (id >= 4096 AND id IN (4100, 4999)))
+    UNION ALL
+    (SELECT id, u_list, d_list, b_list
+     FROM expected_list_select
+     WHERE (id < 2048 AND id IN (5, 1000))
+        OR (id >= 2048 AND id < 4096)
+        OR (id >= 4096 AND id IN (4100, 4999))
+     EXCEPT
+     SELECT id, u_list, d_list, b_list
+     FROM list_select
+     WHERE (id < 2048 AND id IN (5, 1000))
+        OR (id >= 2048 AND id < 4096)
+        OR (id >= 4096 AND id IN (4100, 4999)))
+);
+----
+0
+
+# 7. Multi-column row filter over gathered compact LIST vectors
+query I
+SELECT count(*) FROM (
+    (SELECT id, u_list FROM list_select WHERE k = 0 AND coalesce(u_list[1], 0) > id * 1000 - 1
+     EXCEPT
+     SELECT id, u_list FROM expected_list_select WHERE k = 0 AND coalesce(u_list[1], 0) > id * 1000 - 1)
+    UNION ALL
+    (SELECT id, u_list FROM expected_list_select WHERE k = 0 AND coalesce(u_list[1], 0) > id * 1000 - 1
+     EXCEPT
+     SELECT id, u_list FROM list_select WHERE k = 0 AND coalesce(u_list[1], 0) > id * 1000 - 1)
+);
+----
+0
+
+# 8. Entire vector with zero child elements (all NULL or empty)
+statement ok
+CREATE VIEW expected_empty_lists AS
+SELECT
+    i AS id,
+    i % 16 AS k,
+    CASE WHEN i % 2 = 0 THEN NULL ELSE []::INTEGER[] END AS l
+FROM range(2500) t(i);
+
+statement ok
+CREATE TABLE empty_lists AS SELECT * FROM expected_empty_lists;
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query I
+SELECT count(*) FROM (
+    (SELECT id, l FROM empty_lists WHERE k IN (0, 1)
+     EXCEPT
+     SELECT id, l FROM expected_empty_lists WHERE k IN (0, 1))
+    UNION ALL
+    (SELECT id, l FROM expected_empty_lists WHERE k IN (0, 1)
+     EXCEPT
+     SELECT id, l FROM empty_lists WHERE k IN (0, 1))
+);
+----
+0
+
+# 9. Skewed list lengths (one huge list + many tiny lists)
+statement ok
+CREATE VIEW expected_skewed_list AS
+SELECT
+    i AS id,
+    CASE
+        WHEN i = 500 THEN list_transform(range(10000), lambda x: x::INTEGER)
+        WHEN i % 20 = 0 THEN NULL
+        WHEN i % 20 = 1 THEN []::INTEGER[]
+        ELSE [i::INTEGER, (i + 1)::INTEGER]
+    END AS l
+FROM range(3000) t(i);
+
+statement ok
+CREATE TABLE skewed_list AS SELECT * FROM expected_skewed_list;
+
+statement ok
+CHECKPOINT;
+
+restart
+
+# Dense fallback: huge list + many alternating tiny lists
+query I
+SELECT count(*) FROM (
+    (SELECT id, l FROM skewed_list WHERE id = 500 OR id % 2 = 0
+     EXCEPT
+     SELECT id, l FROM expected_skewed_list WHERE id = 500 OR id % 2 = 0)
+    UNION ALL
+    (SELECT id, l FROM expected_skewed_list WHERE id = 500 OR id % 2 = 0
+     EXCEPT
+     SELECT id, l FROM skewed_list WHERE id = 500 OR id % 2 = 0)
+);
+----
+0
+
+# Sparse: only a few tiny lists (skips the 10,000-element list)
+query I
+SELECT count(*) FROM (
+    (SELECT id, l FROM skewed_list WHERE id IN (10, 499, 501, 2500)
+     EXCEPT
+     SELECT id, l FROM expected_skewed_list WHERE id IN (10, 499, 501, 2500))
+    UNION ALL
+    (SELECT id, l FROM expected_skewed_list WHERE id IN (10, 499, 501, 2500)
+     EXCEPT
+     SELECT id, l FROM skewed_list WHERE id IN (10, 499, 501, 2500))
+);
+----
+0
+
+# Sparse: only the huge list
+query II
+SELECT id, len(l) FROM skewed_list WHERE id = 500;
+----
+500	10000
+
+# 10. Deletes combined with selective scans (both before and after checkpoint)
+statement ok
+DELETE FROM list_select WHERE id % 3 = 0;
+
+query I
+SELECT count(*) FROM (
+    (SELECT id, u_list, d_list, b_list FROM list_select WHERE k IN (1, 5)
+     EXCEPT
+     SELECT id, u_list, d_list, b_list FROM expected_list_select WHERE id % 3 != 0 AND k IN (1, 5))
+    UNION ALL
+    (SELECT id, u_list, d_list, b_list FROM expected_list_select WHERE id % 3 != 0 AND k IN (1, 5)
+     EXCEPT
+     SELECT id, u_list, d_list, b_list FROM list_select WHERE k IN (1, 5))
+);
+----
+0
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query I
+SELECT count(*) FROM (
+    (SELECT id, u_list, d_list, b_list FROM list_select WHERE k IN (1, 5)
+     EXCEPT
+     SELECT id, u_list, d_list, b_list FROM expected_list_select WHERE id % 3 != 0 AND k IN (1, 5))
+    UNION ALL
+    (SELECT id, u_list, d_list, b_list FROM expected_list_select WHERE id % 3 != 0 AND k IN (1, 5)
+     EXCEPT
+     SELECT id, u_list, d_list, b_list FROM list_select WHERE k IN (1, 5))
+);
+----
+0
+
+# 11. Single-vector skip across multiple child segments (>256KB per skipped gap)
+statement ok
+CREATE VIEW expected_multi_segment_list AS
+SELECT
+    i AS id,
+    list_transform(range(512), lambda x: ((i * 131 + x * 17) % 1000003)::UINTEGER) AS l
+FROM range(2048) t(i);
+
+statement ok
+CREATE TABLE multi_segment_list AS SELECT * FROM expected_multi_segment_list;
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query I
+SELECT count(*) FROM (
+    (SELECT id, l FROM multi_segment_list WHERE id IN (0, 1024, 2047)
+     EXCEPT
+     SELECT id, l FROM expected_multi_segment_list WHERE id IN (0, 1024, 2047))
+    UNION ALL
+    (SELECT id, l FROM expected_multi_segment_list WHERE id IN (0, 1024, 2047)
+     EXCEPT
+     SELECT id, l FROM multi_segment_list WHERE id IN (0, 1024, 2047))
+);
+----
+0
+
+# 12. Selective scan with debug_force_fetch_row enabled
+statement ok
+SET debug_force_fetch_row=true;
+
+query I
+SELECT count(*) FROM (
+    (SELECT id, u_list, d_list, b_list FROM list_select WHERE k = 1
+     EXCEPT
+     SELECT id, u_list, d_list, b_list FROM expected_list_select WHERE id % 3 != 0 AND k = 1)
+    UNION ALL
+    (SELECT id, u_list, d_list, b_list FROM expected_list_select WHERE id % 3 != 0 AND k = 1
+     EXCEPT
+     SELECT id, u_list, d_list, b_list FROM list_select WHERE k = 1)
+);
+----
+0
+
+query II
+SELECT id, len(l) FROM skewed_list WHERE id = 500;
+----
+500	10000
+
+statement ok
+SET debug_force_fetch_row=false;

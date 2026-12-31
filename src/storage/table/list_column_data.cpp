@@ -38,6 +38,140 @@ static idx_t GetListLength(idx_t start_offset, idx_t end_offset, idx_t child_cou
 	return end_offset - start_offset;
 }
 
+static bool IsSupportedSparseSelectChild(const LogicalType &child_type) {
+	// Fixed-width non-nested children support multi-range ScanCount(result_offset) without pinning segment buffers.
+	return !child_type.IsNested() && child_type.InternalType() != PhysicalType::VARCHAR;
+}
+
+static idx_t GetListStartOffset(const VectorIterator<uint64_t> &offsets, idx_t initial_offset, idx_t row_idx) {
+	return row_idx == 0 ? initial_offset : offsets.GetValueUnsafe(row_idx - 1);
+}
+
+static bool PlanSparseChildScan(const VectorIterator<uint64_t> &offsets, idx_t initial_offset, idx_t total_child_count,
+                                const SelectionVector &sel, idx_t sel_count, idx_t &selected_child_count) {
+	// Require enough skipped elements per range, and at least half the batch when splitting across multiple ranges.
+	static constexpr idx_t MIN_SKIPPED_ELEMENTS_PER_RANGE = 512;
+	selected_child_count = 0;
+	idx_t range_count = 0;
+	idx_t active_end = 0;
+	idx_t prev_row_idx = 0;
+	for (idx_t i = 0; i < sel_count; i++) {
+		const idx_t row_idx = sel.get_index(i);
+		D_ASSERT(row_idx < offsets.size());
+		if (i > 0 && row_idx <= prev_row_idx) {
+			return false;
+		}
+		prev_row_idx = row_idx;
+		const auto entry = offsets[row_idx];
+		if (!entry.IsValid()) {
+			continue;
+		}
+		const idx_t start = GetListStartOffset(offsets, initial_offset, row_idx);
+		const idx_t end = entry.GetValueUnsafe();
+		if (end == start) {
+			continue;
+		}
+		selected_child_count += end - start;
+		D_ASSERT(selected_child_count <= total_child_count);
+		if (range_count == 0 || start > active_end) {
+			range_count++;
+		}
+		active_end = end;
+		const idx_t max_skipped = total_child_count - selected_child_count;
+		if (max_skipped < range_count * MIN_SKIPPED_ELEMENTS_PER_RANGE ||
+		    (range_count > 1 && max_skipped < total_child_count / 2)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void SelectDenseChild(ColumnData &child_column, ColumnScanState &child_state,
+                             const VectorIterator<uint64_t> &offsets, idx_t initial_offset, idx_t total_child_count,
+                             const SelectionVector &sel, idx_t sel_count, Vector &result) {
+	auto result_writer = FlatVector::Writer<list_entry_t>(result, sel_count);
+	for (idx_t i = 0; i < sel_count; i++) {
+		const idx_t row_idx = sel.get_index(i);
+		D_ASSERT(row_idx < offsets.size());
+		const auto entry = offsets[row_idx];
+		if (!entry.IsValid()) {
+			result_writer.WriteNull(list_entry_t(0, 0));
+			continue;
+		}
+		const idx_t start = GetListStartOffset(offsets, initial_offset, row_idx);
+		const idx_t end = entry.GetValueUnsafe();
+		result_writer.WriteValue(list_entry_t(start - initial_offset, end - start));
+	}
+	ListVector::Reserve(result, total_child_count);
+	if (total_child_count > 0) {
+		auto &child_entry = ListVector::GetChildMutable(result);
+		child_column.ScanCount(child_state, child_entry, total_child_count);
+	}
+	ListVector::SetListSize(result, total_child_count);
+}
+
+static void SelectSparseChild(ColumnData &child_column, ColumnScanState &child_state,
+                              const VectorIterator<uint64_t> &offsets, idx_t initial_offset, idx_t last_offset,
+                              idx_t selected_child_count, const SelectionVector &sel, idx_t sel_count, Vector &result) {
+	auto result_writer = FlatVector::Writer<list_entry_t>(result, sel_count);
+	ListVector::Reserve(result, selected_child_count);
+	auto &child_entry = ListVector::GetChildMutable(result);
+
+	idx_t child_cursor = initial_offset;
+	idx_t child_result_offset = 0;
+	idx_t pending_start = 0;
+	idx_t pending_end = 0;
+	auto flush_pending = [&]() {
+		if (pending_end == pending_start) {
+			return;
+		}
+		if (pending_start > child_cursor) {
+			child_column.Skip(child_state, pending_start - child_cursor);
+		}
+		const idx_t range_len = pending_end - pending_start;
+		child_column.ScanCount(child_state, child_entry, range_len, child_result_offset);
+		child_result_offset += range_len;
+		child_cursor = pending_end;
+		pending_start = 0;
+		pending_end = 0;
+	};
+
+	idx_t list_entry_offset = 0;
+	for (idx_t i = 0; i < sel_count; i++) {
+		const idx_t row_idx = sel.get_index(i);
+		D_ASSERT(row_idx < offsets.size());
+		const auto entry = offsets[row_idx];
+		if (!entry.IsValid()) {
+			result_writer.WriteNull(list_entry_t(0, 0));
+			continue;
+		}
+		const idx_t start = GetListStartOffset(offsets, initial_offset, row_idx);
+		const idx_t end = entry.GetValueUnsafe();
+		const idx_t length = end - start;
+		result_writer.WriteValue(list_entry_t(list_entry_offset, length));
+		list_entry_offset += length;
+		if (length == 0) {
+			continue;
+		}
+		if (pending_end > pending_start && start != pending_end) {
+			flush_pending();
+		}
+		if (pending_end == pending_start) {
+			pending_start = start;
+		}
+		pending_end = end;
+	}
+	flush_pending();
+	D_ASSERT(child_cursor <= last_offset);
+	if (child_cursor < last_offset) {
+		child_column.Skip(child_state, last_offset - child_cursor);
+	}
+	D_ASSERT(list_entry_offset == selected_child_count);
+	D_ASSERT(child_result_offset == selected_child_count);
+
+	ListVector::SetListSize(result, selected_child_count);
+}
+
 ListColumnData::ListColumnData(BlockManager &block_manager, DataTableInfo &info, idx_t column_index, LogicalType type_p,
                                ColumnDataType data_type, optional_ptr<ColumnData> parent)
     : ColumnData(block_manager, info, column_index, std::move(type_p), data_type, parent) {
@@ -182,6 +316,48 @@ idx_t ListColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t co
 
 	ListVector::SetListSize(result, child_scan_count);
 	return scan_count;
+}
+
+void ListColumnData::Select(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
+                            SelectionVector &sel, idx_t sel_count) {
+	const auto target_count = GetVectorCount(vector_index);
+	if (!IsSupportedSparseSelectChild(child_column->type) || target_count == 0 || sel_count >= target_count) {
+		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
+		return;
+	}
+	// updates not supported for lists
+	D_ASSERT(!HasUpdates());
+
+	Vector offset_vector(LogicalType::UBIGINT, target_count);
+	const idx_t scan_count = ScanVector(state, offset_vector, target_count, ScanVectorType::SCAN_FLAT_VECTOR);
+	D_ASSERT(scan_count == target_count);
+	validity->ScanCount(state.child_states[0], offset_vector, scan_count);
+	FlatVector::SetSize(offset_vector, scan_count);
+
+	const auto offset_data = offset_vector.Values<uint64_t>();
+	const idx_t initial_offset = state.last_offset;
+	const idx_t child_count = child_column->GetMaxEntry();
+	idx_t last_offset = initial_offset;
+	for (idx_t i = 0; i < scan_count; i++) {
+		const idx_t end = offset_data.GetValueUnsafe(i);
+		GetListLength(last_offset, end, child_count);
+		last_offset = end;
+	}
+	const idx_t total_child_count = last_offset - initial_offset;
+	if (total_child_count > 0 && state.child_states[1].offset_in_column + total_child_count > child_count) {
+		throw InternalException("ListColumnData::Select - internal list scan offset is out of range");
+	}
+
+	idx_t selected_child_count = 0;
+	if (total_child_count > 0 &&
+	    PlanSparseChildScan(offset_data, initial_offset, total_child_count, sel, sel_count, selected_child_count)) {
+		SelectSparseChild(*child_column, state.child_states[1], offset_data, initial_offset, last_offset,
+		                  selected_child_count, sel, sel_count, result);
+	} else {
+		SelectDenseChild(*child_column, state.child_states[1], offset_data, initial_offset, total_child_count, sel,
+		                 sel_count, result);
+	}
+	state.last_offset = last_offset;
 }
 
 void ListColumnData::Skip(ColumnScanState &state, idx_t count) {
