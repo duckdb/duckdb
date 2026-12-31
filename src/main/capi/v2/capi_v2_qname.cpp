@@ -4,8 +4,8 @@
 
 namespace duckdb::capiv2 {
 
-// The handle invariant: between one and three parts, none of them empty. Partial qualification is fewer parts, never
-// an empty placeholder, so this also rejects the placeholder spelling the engine's own constructors accept.
+// What a caller can construct: between one and three parts, none of them empty. Partial qualification is fewer parts,
+// never an empty placeholder, so this also rejects the placeholder spelling the engine's own constructors accept.
 static void CheckQNameParts(const QualifiedName &name, const char *function_name) {
 	auto &path = name.Path();
 	if (path.empty() || path.size() > 3) {

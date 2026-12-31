@@ -2,6 +2,7 @@ add_library_unity(
   test_appender
   OBJECT
   test_appender_abort.cpp
+  test_appender_nested_schema.cpp
   test_appender.cpp
   test_appender_query.cpp
   test_concurrent_append.cpp

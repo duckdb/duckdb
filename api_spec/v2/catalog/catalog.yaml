@@ -72,9 +72,10 @@ functions:
     description: |
       Returns the resolved qualified name of the described table.
 
-      Returns an owned copy of the fully resolved name: the catalog, schema, and table the lookup landed on, with the
-      casing the table was created with, never an echo of the requested name. Rendering it produces SQL that pins the
-      described table regardless of search path.
+      Returns an owned copy of the fully resolved name: the catalog, every schema level, and the table the lookup landed
+      on, with the casing the table was created with, never an echo of the requested name. It has three parts, or more
+      when the table is in a nested schema. Rendering it produces SQL that pins the described table regardless of search
+      path.
     role: getter
     belongs_to: table_description
     parameters:

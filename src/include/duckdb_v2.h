@@ -7785,9 +7785,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_destroy(duckdb_v2_operator_handl
 /* --- Types for qname --- */
 
 /*!
- * An owned qualified name: an ordered path of one to three non-empty identifier parts whose last element is the object
- * name. Construct with `duckdb_v2_qname_parse()` or `duckdb_v2_qname_create()`, read with
- * `duckdb_v2_qname_get_part_count()` and `duckdb_v2_qname_get_part()`, render back to SQL with
+ * An owned qualified name: an ordered path of non-empty identifier parts whose last element is the object name.
+ * Construct with `duckdb_v2_qname_parse()` or `duckdb_v2_qname_create()`, which take one to three parts. A name that
+ * the engine returns has a part for every schema level, so it is longer when the object is in a nested schema. Read
+ * with `duckdb_v2_qname_get_part_count()` and `duckdb_v2_qname_get_part()`, render back to SQL with
  * `duckdb_v2_qname_render()`, compare with `duckdb_v2_qname_equals()`, and destroy with `duckdb_v2_qname_destroy()`.
  * Two handles are compared with `duckdb_v2_qname_equals()`, never by pointer.
  */
@@ -7829,10 +7830,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_qname_parse(const char *text, idx_t text_
 /*!
  * Creates a qualified name from its parts.
  *
- * The parts are ordered outermost first, so the last one is the object name. Between one and three parts are accepted
- * -- the engine qualifies at most `catalog.schema.name` today -- and every part must be non-empty: partial
- * qualification is expressed by passing fewer parts, never by empty placeholders. Zero parts, more than three, and an
- * empty part are all rejected with `ERROR_INPUT_INVALID`. The parts are borrowed and copied.
+ * The parts are ordered outermost first, so the last one is the object name. Between one and three parts are accepted,
+ * and every part must be non-empty: partial qualification is expressed by passing fewer parts, never by empty
+ * placeholders. Zero parts, more than three, and an empty part are all rejected with `ERROR_INPUT_INVALID`. The parts
+ * are borrowed and copied.
  *
  * history:
  * - unstable: v2.0.0
@@ -7899,7 +7900,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_qname_get_part(duckdb_v2_qname_handle nam
  * Renders the qualified name as SQL text.
  *
  * Joins the parts with dots, quoting and escaping each one only where the identifier requires it, so the result parses
- * back through `duckdb_v2_qname_parse()` to an equal name.
+ * back through `duckdb_v2_qname_parse()` to an equal name, unless it has more parts than that accepts.
  *
  * Writes into a caller-supplied buffer, so nothing is allocated on the caller's behalf and nothing has to be freed.
  * Pass `out_text = NULL` to size the buffer without rendering into it: out_length then receives the length, and
@@ -11550,9 +11551,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_describe_table(duckdb_v2_conne
 /*!
  * Returns the resolved qualified name of the described table.
  *
- * Returns an owned copy of the fully resolved name: the catalog, schema, and table the lookup landed on, with the
- * casing the table was created with, never an echo of the requested name. Rendering it produces SQL that pins the
- * described table regardless of search path.
+ * Returns an owned copy of the fully resolved name: the catalog, every schema level, and the table the lookup landed
+ * on, with the casing the table was created with, never an echo of the requested name. It has three parts, or more when
+ * the table is in a nested schema. Rendering it produces SQL that pins the described table regardless of search path.
  *
  * history:
  * - unstable: v2.0.0
