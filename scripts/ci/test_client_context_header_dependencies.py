@@ -18,6 +18,11 @@ class TestClientContextHeaderDependencies(HeaderDependencyTestCase):
             with self.subTest(header=header):
                 self.assert_header_excluded(header, dependencies)
 
+    def test_client_context_excludes_client_config(self):
+        dependencies = self.dependencies('#include "duckdb/main/client_context.hpp"\n')
+        self.assert_header_excluded('duckdb/main/client_config.hpp', dependencies)
+        self.assert_header_excluded('duckdb/common/progress_bar/progress_bar.hpp', dependencies)
+
     def test_create_index_owns_incomplete_alter_info_in_cpp23(self):
         dependencies = self.dependencies(
             '#include "duckdb/planner/operator/logical_create_index.hpp"\n'

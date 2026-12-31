@@ -1,4 +1,5 @@
 #include "duckdb/common/sorting/sort.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include "duckdb/main/settings/debug.hpp"

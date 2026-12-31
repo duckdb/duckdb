@@ -1,4 +1,5 @@
 #include "duckdb/function/pragma/pragma_functions.hpp"
+#include "duckdb/main/client_config.hpp"
 
 #include "duckdb/common/enums/output_type.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
