@@ -72,6 +72,8 @@ public:
 
 	//! Acquire a shared checkpoint lock for a statement, or return an empty key if this transaction already holds one.
 	StorageLockKey GetCheckpointLockForStatement();
+	//! Acquire a shared vacuum lock for a statement, or return an empty key if this transaction excludes vacuum.
+	StorageLockKey GetVacuumLockForStatement();
 	void SetModifications(DatabaseModificationType type) override;
 
 	bool ShouldWriteToWAL(AttachedDatabase &db);

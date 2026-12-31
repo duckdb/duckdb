@@ -13,6 +13,7 @@
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/query_result_stream.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "test_helpers.hpp"
@@ -978,4 +979,41 @@ TEST_CASE("Index build of an index without deltas replays the commits made durin
 	REQUIRE(CHECK_COLUMN(result, 0, {86}));
 	result = con.Query("SELECT v FROM tbl WHERE k = 42 OR k = 43");
 	REQUIRE(CHECK_COLUMN(result, 0, {}));
+}
+
+TEST_CASE("A checkpoint does not move the rows of an open index scan", "[api][transaction]") {
+	auto path = TestCreatePath("index_scan_vacuum_lock.db");
+	DeleteDatabase(path);
+	DuckDB db(nullptr);
+	Connection reader(db), checkpointer(db);
+	// One thread and a small buffer leave the scan open after its first chunk.
+	for (auto sql : {"SET threads=1", "SET max_streaming_buffer_size='1KB'", "SET checkpoint_threshold='1TB'",
+	                 "SET index_scan_percentage=1.0", "SET index_scan_max_count=100000"}) {
+		REQUIRE_NO_FAIL(reader.Query(sql));
+	}
+	REQUIRE_NO_FAIL(reader.Query("ATTACH '" + path + "' AS data (ROW_GROUP_SIZE 2048)"));
+	for (auto sql : {"CREATE TABLE data.t(i INTEGER PRIMARY KEY)", "INSERT INTO data.t FROM range(40960)",
+	                 "CREATE TABLE data.log(i INTEGER)", "INSERT INTO data.log VALUES (0)", "CHECKPOINT data",
+	                 "DELETE FROM data.t WHERE i % 2 = 0"}) {
+		REQUIRE_NO_FAIL(reader.Query(sql));
+	}
+
+	// The first two transactions hold no lock when they scan; the other two hold the vacuum lock.
+	auto write = GENERATE(as<string>(), "", "CREATE TABLE data.fresh(i INTEGER)", "INSERT INTO data.log VALUES (1)",
+	                      "DELETE FROM data.log");
+	REQUIRE_NO_FAIL(reader.Query("BEGIN"));
+	if (!write.empty()) {
+		REQUIRE_NO_FAIL(reader.Query(write));
+	}
+	{
+		QueryResultStream<> stream(reader.Submit("SELECT i FROM data.t WHERE i < 32768"));
+		idx_t rows = stream.Fetch()->size();
+		REQUIRE_NO_FAIL(checkpointer.Query("CHECKPOINT data"));
+		while (auto chunk = stream.Fetch()) {
+			rows += chunk->size();
+		}
+		REQUIRE(!stream.HasError());
+		REQUIRE(rows == 16384);
+	}
+	REQUIRE_NO_FAIL(reader.Query("COMMIT"));
 }
