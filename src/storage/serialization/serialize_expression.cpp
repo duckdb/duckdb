@@ -185,7 +185,7 @@ void BoundLambdaExpression::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<idx_t>(203, "parameter_count", parameter_count);
 	serializer.WritePropertyWithDefault<vector<Identifier>>(204, "parameter_names", parameter_names);
 	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
-		serializer.WritePropertyWithDefault<vector<unique_ptr<Expression>>>(205, "captures", captures);
+		serializer.WriteProperty<vector<unique_ptr<Expression>>>(205, "captures", captures);
 	}
 }
 
@@ -196,7 +196,7 @@ unique_ptr<Expression> BoundLambdaExpression::Deserialize(Deserializer &deserial
 	auto parameter_count = deserializer.ReadPropertyWithDefault<idx_t>(203, "parameter_count");
 	auto result = duckdb::unique_ptr<BoundLambdaExpression>(new BoundLambdaExpression(deserializer.Get<ExpressionType>(), std::move(return_type), std::move(lambda_expr), parameter_count));
 	deserializer.ReadPropertyWithDefault<vector<Identifier>>(204, "parameter_names", result->parameter_names);
-	deserializer.ReadPropertyWithDefault<vector<unique_ptr<Expression>>>(205, "captures", result->captures);
+	deserializer.ReadPropertyWithExplicitDefault<vector<unique_ptr<Expression>>>(205, "captures", result->captures, vector<unique_ptr<Expression>>());
 	return std::move(result);
 }
 

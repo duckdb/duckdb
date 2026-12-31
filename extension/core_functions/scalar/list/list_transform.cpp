@@ -64,14 +64,14 @@ static unique_ptr<BaseStatistics> ListTransformStats(ClientContext &context, Fun
 	if (!input.bind_data || input.child_stats.size() != 2) {
 		return nullptr;
 	}
-	auto &lambda_child = *input.expr.GetChildren()[LambdaFunctions::LIST_LAMBDA_INDEX];
-	if (lambda_child.GetExpressionClass() != ExpressionClass::BOUND_LAMBDA ||
-	    !lambda_child.Cast<BoundLambdaExpression>().Captures().empty()) {
+	auto lambda = LambdaFunctions::GetLambda(input.expr);
+	if (!lambda || !lambda->Captures().empty()) {
 		return nullptr;
 	}
+	auto &lambda_expr = *lambda->LambdaExpr();
 	auto &bind_data = input.bind_data->Cast<ListLambdaBindData>();
 	auto &list_stats = input.child_stats[0];
-	if (!bind_data.lambda_expr || bind_data.has_index || list_stats.GetStatsType() != StatisticsType::LIST_STATS) {
+	if (bind_data.has_index || list_stats.GetStatsType() != StatisticsType::LIST_STATS) {
 		return nullptr;
 	}
 	// statistics can let the optimizer skip the call, which must not hide errors or side effects of the list or lambda
@@ -81,18 +81,17 @@ static unique_ptr<BaseStatistics> ListTransformStats(ClientContext &context, Fun
 	if (list_expr.GetExpressionClass() != ExpressionClass::BOUND_REF) {
 		return nullptr;
 	}
-	if (list_expr.IsVolatile() || list_expr.CanThrow() || bind_data.lambda_expr->IsVolatile() ||
-	    bind_data.lambda_expr->CanThrow()) {
+	if (list_expr.IsVolatile() || list_expr.CanThrow() || lambda_expr.IsVolatile() || lambda_expr.CanThrow()) {
 		return nullptr;
 	}
 	// the statistics of the list argument may not show that its producer has side effects or can throw, so derive
 	// nothing that does not follow from the statistics of the elements
-	if (!IsMonotoneInElement(*bind_data.lambda_expr)) {
+	if (!IsMonotoneInElement(lambda_expr)) {
 		return nullptr;
 	}
 	auto &element_stats = ListStats::GetChildStats(list_stats);
 	auto lambda_stats = ExpressionFilter::TryGetExpressionStatistics(
-	    context, *bind_data.lambda_expr, array_ptr<const BaseStatistics>(&element_stats, 1));
+	    context, lambda_expr, array_ptr<const BaseStatistics>(&element_stats, 1));
 	if (!lambda_stats) {
 		return nullptr;
 	}

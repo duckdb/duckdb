@@ -18,13 +18,10 @@ static bool ContainsThrowingVariantCast(const Expression &expr) {
 		}
 	}
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
-		// the body of a lambda is not a child of its function
-		auto &function = expr.Cast<BoundFunctionExpression>();
-		if (function.Function().HasBindLambdaCallback() && function.BindInfo()) {
-			auto body = function.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
-			if (body && ContainsThrowingVariantCast(*body)) {
-				return true;
-			}
+		// the body of a lambda is not enumerated with the children of its function
+		auto lambda = LambdaFunctions::GetLambda(expr.Cast<BoundFunctionExpression>());
+		if (lambda && ContainsThrowingVariantCast(*lambda->LambdaExpr())) {
+			return true;
 		}
 	}
 	bool result = false;

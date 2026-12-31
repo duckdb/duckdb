@@ -275,8 +275,7 @@ unique_ptr<FunctionData> ListReduceBind(BindScalarFunctionInput &input) {
 	if (bound_lambda_expr.LambdaExpr()->IsVolatile()) {
 		bound_function.SetVolatile();
 	}
-	return make_uniq<ListLambdaBindData>(bound_function.GetReturnType(), bound_lambda_expr.LambdaExpr()->Copy(),
-	                                     has_index, has_initial);
+	return make_uniq<ListLambdaBindData>(bound_function.GetReturnType(), has_index, has_initial);
 }
 
 LogicalType BindReduceChildren(ClientContext &context, const vector<LogicalType> &function_child_types,
