@@ -5,15 +5,19 @@
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_idx.hpp"
-#include "duckdb/common/string_map_set.hpp"
+#include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/variant/variant_builder.hpp"
 #include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
+#include "duckdb/function/variant/variant_structure.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 
 namespace duckdb {
 
-namespace {
+//! Named, not anonymous, because the externally linked VariantStructure refers to StructureNode and StructureStacks
+namespace variant_structure {
 //! The union of the domains of the numeric types merged at one position of a structure
 struct VariantNumericDomain {
 	//! The widest signed and unsigned integer types, in bits (0 if there are none)
@@ -34,126 +38,103 @@ struct VariantNumericDomain {
 	bool TryGetType(LogicalTypeId &type, uint32_t &width, uint32_t &scale) const;
 };
 
-//! The kind of a position in a VariantStructure
+//! The kind of a position in a structure
 enum class VariantStructureKind : uint8_t { NULL_VALUE, PRIMITIVE, NUMERIC, OBJECT, ARRAY, INCOMPATIBLE };
 
-//! Accumulates the structure of VARIANT values, as returned by variant_structure.
-//! Merging is commutative and associative, so the result does not depend on the order of the merged values. Both
-//! merging and emitting use an explicit stack, so the nesting depth is not bounded by the thread stack.
-class VariantStructure {
+struct StructureNode;
+
+//! A field of an OBJECT structure node
+struct StructureField {
+	string_t key;
+	reference<StructureNode> node;
+};
+
+//! A structure node represents a subtree of the structure. Nodes and their fields are allocated in an arena, so they
+//! are never destroyed.
+struct StructureNode {
 public:
-	//! Clears the structure, keeping its allocations
-	void Reset();
-	//! Whether nothing has been merged since the last reset
-	bool IsEmpty() const {
-		return node_count == 0;
+	VariantStructureKind kind = VariantStructureKind::NULL_VALUE;
+	//! PRIMITIVE: the type (never DECIMAL)
+	LogicalTypeId type = LogicalTypeId::SQLNULL;
+	//! OBJECT: the number of fields, and the number that fit in 'fields'
+	uint32_t field_count = 0;
+	uint32_t field_capacity = 0;
+	//! OBJECT: the number of fields in 'field_index'
+	uint32_t mapped_fields = 0;
+	//! NUMERIC: the union of the merged numeric domains
+	VariantNumericDomain numeric;
+	//! ARRAY: the structure shared by all elements
+	optional_ptr<StructureNode> array_child;
+	//! OBJECT: the structure of each field, in the order the fields were first merged
+	StructureField *fields = nullptr;
+	//! OBJECT: a linear probing hash table of IndexCapacity() slots, which maps the keys of the first 'mapped_fields'
+	//! fields to their position plus one (0 is an empty slot). It is only built once a field is looked up.
+	uint32_t *field_index = nullptr;
+
+public:
+	//! Returns whether the children of the container must be merged
+	bool MergeContainer(VariantStructureKind kind_p);
+	//! Merges a non-container type other than DECIMAL, numeric types are widened to one that holds all values
+	void MergePrimitive(LogicalTypeId type_p);
+	void MergeDecimal(uint32_t width, uint32_t scale);
+	//! Merges the kind and type of a node of another structure, returns whether the children must be merged
+	bool Combine(const StructureNode &other);
+	//! At most half of the slots of the field index are used
+	idx_t IndexCapacity() const {
+		return NextPowerOfTwo(2 * idx_t(field_capacity));
 	}
-	//! Merges the structure of 'value', its object keys must outlive the structure
-	void Merge(const VariantNode &value);
-	//! Emits the structure as a VARIANT value, the structure must not be empty
-	void Emit(VariantBuilder &builder);
 
 private:
-	//! A field of an OBJECT structure node
-	struct StructureChild {
-		string_t key;
-		idx_t node_idx;
-	};
+	void MergeNumeric(const VariantNumericDomain &domain);
+	void MarkIncompatible();
+};
 
-	//! A structure node represents a subtree of the structure
-	struct StructureNode {
-	public:
-		VariantStructureKind kind = VariantStructureKind::NULL_VALUE;
-		//! PRIMITIVE: the type (never DECIMAL)
-		LogicalTypeId type = LogicalTypeId::SQLNULL;
-		//! NUMERIC: the union of the merged numeric domains
-		VariantNumericDomain numeric;
-		//! ARRAY: the structure shared by all elements
-		optional_idx array_child;
-		//! OBJECT: the structure of each field, in the order the fields were first merged
-		vector<StructureChild> object_children;
+//! Tracks one input container (OBJECT or ARRAY) whose children are merged into a structure node
+struct MergeFrame {
+	void Initialize(const VariantNode &value, StructureNode &node_p);
 
-	public:
-		void Reset();
-		//! Returns whether the children of the container must be merged
-		bool MergeContainer(VariantStructureKind kind_p);
-		//! Merges a non-container type other than DECIMAL, numeric types are widened to one that holds all values
-		void MergePrimitive(LogicalTypeId type_p);
-		void MergeDecimal(uint32_t width, uint32_t scale);
-		//! Returns the position of the field in 'object_children', if it exists
-		optional_idx FindField(const string_t &key);
+	optional_ptr<StructureNode> node;
+	idx_t child_idx = 0;
+	//! OBJECT: the position in the fields of the structure node after the last merged key
+	idx_t cursor = 0;
+	//! OBJECT: the number of fields the structure node had before this object
+	idx_t known_fields = 0;
+	optional<VariantObjectIterator> object_children;
+	optional<VariantArrayIterator> array_children;
+};
 
-	private:
-		void MergeNumeric(const VariantNumericDomain &domain);
-		void MarkIncompatible();
-		void ResetChildren();
+//! A node and the node of the other structure that Combine still has to merge into it
+struct CombineFrame {
+	reference<StructureNode> node;
+	reference<const StructureNode> other_node;
+};
 
-	private:
-		//! Maps a key to its position in 'object_children', for the first 'mapped_fields' fields. It is only built
-		//! once a field is looked up, and kept across resets to reuse its allocation.
-		unique_ptr<string_map_t<idx_t>> field_map;
-		idx_t mapped_fields = 0;
-	};
+//! Tracks one output container whose children are being emitted
+struct EmitFrame {
+	idx_t block;
+	idx_t child_idx;
+	reference<const StructureNode> node;
+};
 
-	//! Tracks one input container (OBJECT or ARRAY) whose children are merged into a structure node
-	struct MergeFrame {
-		void Initialize(const VariantNode &value, idx_t node_idx_p, idx_t known_fields_p);
-
-		idx_t node_idx = 0;
-		idx_t child_idx = 0;
-		//! OBJECT: the position in the fields of the structure node after the last merged key
-		idx_t cursor = 0;
-		//! OBJECT: the number of fields the structure node had before this object
-		idx_t known_fields = 0;
-		optional<VariantObjectIterator> object_children;
-		optional<VariantArrayIterator> array_children;
-	};
-	//! Tracks one output container whose children are being emitted
-	struct EmitFrame {
-		idx_t block;
-		idx_t child_idx;
-		idx_t node_idx;
-		bool is_array;
-	};
-
-private:
-	//! The returned reference is invalidated by CreateNode
-	StructureNode &Node(idx_t node_idx) {
-		D_ASSERT(node_idx < node_count);
-		return nodes[node_idx];
-	}
-	//! May reallocate 'nodes', invalidating references into it
-	idx_t CreateNode();
-	idx_t GetOrCreateRoot();
-	idx_t GetOrCreateArrayChild(idx_t node_idx);
-	//! Returns the structure node of 'key' in the object node of the frame
-	idx_t GetOrCreateField(MergeFrame &frame, const string_t &key);
-	MergeFrame &TopMergeFrame() {
-		D_ASSERT(merge_depth > 0);
-		return merge_stack[merge_depth - 1];
-	}
-	void PushMergeFrame(const VariantNode &value, idx_t node_idx);
-	void PopMergeFrame() {
-		D_ASSERT(merge_depth > 0);
-		merge_depth--;
-	}
-	bool MergeValue(idx_t node_idx, const VariantNode &value);
-	//! Merges a value of a known type, 'value' is only read for containers and DECIMALs
-	bool MergeValue(idx_t node_idx, LogicalTypeId type, const VariantNode &value);
-	bool NextChild(MergeFrame &frame, VariantNode &child_value, idx_t &child_idx);
-	void EmitNode(idx_t node_idx, VariantBuilder &builder);
-
-private:
-	//! The nodes [0, node_count) hold the structure, the root is node 0
-	vector<StructureNode> nodes;
-	idx_t node_count = 0;
-	//! The frames [0, merge_depth) are the containers being traversed
+//! The stacks of the structure operations, which are explicit so the nesting depth is not bounded by the thread stack
+struct StructureStacks {
+	//! The frames [0, merge_depth) are the containers being traversed, the others are kept to reuse their iterators
 	vector<MergeFrame> merge_stack;
 	idx_t merge_depth = 0;
+	vector<CombineFrame> combine_stack;
 	vector<EmitFrame> emit_stack;
 };
 
-} // namespace
+} // namespace variant_structure
+
+using variant_structure::CombineFrame;
+using variant_structure::EmitFrame;
+using variant_structure::MergeFrame;
+using variant_structure::StructureField;
+using variant_structure::StructureNode;
+using variant_structure::StructureStacks;
+using variant_structure::VariantNumericDomain;
+using variant_structure::VariantStructureKind;
 
 //===--------------------------------------------------------------------===//
 // Numeric domains
@@ -330,28 +311,14 @@ bool VariantNumericDomain::TryGetType(LogicalTypeId &type, uint32_t &width, uint
 //===--------------------------------------------------------------------===//
 // Structure nodes
 //===--------------------------------------------------------------------===//
-void VariantStructure::StructureNode::Reset() {
-	kind = VariantStructureKind::NULL_VALUE;
-	type = LogicalTypeId::SQLNULL;
-	numeric = VariantNumericDomain();
-	ResetChildren();
-}
-
-void VariantStructure::StructureNode::ResetChildren() {
-	array_child = optional_idx();
-	object_children.clear();
-	mapped_fields = 0;
-	if (field_map) {
-		field_map->clear();
-	}
-}
-
-void VariantStructure::StructureNode::MarkIncompatible() {
+void StructureNode::MarkIncompatible() {
 	kind = VariantStructureKind::INCOMPATIBLE;
-	ResetChildren();
+	array_child = nullptr;
+	field_count = 0;
+	mapped_fields = 0;
 }
 
-bool VariantStructure::StructureNode::MergeContainer(VariantStructureKind kind_p) {
+bool StructureNode::MergeContainer(VariantStructureKind kind_p) {
 	if (kind == VariantStructureKind::NULL_VALUE) {
 		kind = kind_p;
 		return true;
@@ -363,7 +330,7 @@ bool VariantStructure::StructureNode::MergeContainer(VariantStructureKind kind_p
 	return false;
 }
 
-void VariantStructure::StructureNode::MergePrimitive(LogicalTypeId type_p) {
+void StructureNode::MergePrimitive(LogicalTypeId type_p) {
 	D_ASSERT(type_p != LogicalTypeId::DECIMAL);
 	// one type is kept as is, numeric domains are only merged once different numeric types (or DECIMALs) meet
 	if (kind == VariantStructureKind::NULL_VALUE) {
@@ -382,13 +349,13 @@ void VariantStructure::StructureNode::MergePrimitive(LogicalTypeId type_p) {
 	MergeNumeric(domain);
 }
 
-void VariantStructure::StructureNode::MergeDecimal(uint32_t width, uint32_t scale) {
+void StructureNode::MergeDecimal(uint32_t width, uint32_t scale) {
 	VariantNumericDomain domain;
 	domain.AddDecimal(width, scale);
 	MergeNumeric(domain);
 }
 
-void VariantStructure::StructureNode::MergeNumeric(const VariantNumericDomain &domain) {
+void StructureNode::MergeNumeric(const VariantNumericDomain &domain) {
 	if (kind == VariantStructureKind::PRIMITIVE) {
 		// a PRIMITIVE is never a DECIMAL, so its domain does not depend on its values
 		if (!numeric.TryAddType(type)) {
@@ -405,22 +372,34 @@ void VariantStructure::StructureNode::MergeNumeric(const VariantNumericDomain &d
 	numeric.Merge(domain);
 }
 
-optional_idx VariantStructure::StructureNode::FindField(const string_t &key) {
-	if (!field_map) {
-		field_map = make_uniq<string_map_t<idx_t>>();
+bool StructureNode::Combine(const StructureNode &other) {
+	if (kind == VariantStructureKind::INCOMPATIBLE) {
+		return false;
 	}
-	for (; mapped_fields < object_children.size(); mapped_fields++) {
-		field_map->emplace(object_children[mapped_fields].key, mapped_fields);
+	switch (other.kind) {
+	case VariantStructureKind::NULL_VALUE:
+		return false;
+	case VariantStructureKind::PRIMITIVE:
+		MergePrimitive(other.type);
+		return false;
+	case VariantStructureKind::NUMERIC:
+		MergeNumeric(other.numeric);
+		return false;
+	case VariantStructureKind::INCOMPATIBLE:
+		MarkIncompatible();
+		return false;
+	case VariantStructureKind::OBJECT:
+	case VariantStructureKind::ARRAY:
+		return MergeContainer(other.kind);
 	}
-	const auto entry = field_map->find(key);
-	return entry == field_map->end() ? optional_idx() : optional_idx(entry->second);
+	throw InternalException("Unexpected structure kind in StructureNode::Combine");
 }
 
-void VariantStructure::MergeFrame::Initialize(const VariantNode &value, idx_t node_idx_p, idx_t known_fields_p) {
-	node_idx = node_idx_p;
+void MergeFrame::Initialize(const VariantNode &value, StructureNode &node_p) {
+	node = node_p;
 	child_idx = 0;
 	cursor = 0;
-	known_fields = known_fields_p;
+	known_fields = node_p.field_count;
 	if (value.GetTypeId() == LogicalTypeId::STRUCT) {
 		array_children.reset();
 		object_children.emplace(value.GetObjectChildren());
@@ -501,72 +480,162 @@ void EmitDecimalTypeName(VariantBuilder &builder, uint32_t width, uint32_t scale
 //===--------------------------------------------------------------------===//
 // Merging
 //===--------------------------------------------------------------------===//
-void VariantStructure::Reset() {
-	node_count = 0;
-	merge_depth = 0;
-}
+namespace {
 
-idx_t VariantStructure::CreateNode() {
-	if (node_count == nodes.size()) {
-		nodes.emplace_back();
+//! Merges values and other structures into a structure, allocating its nodes, fields and keys in an arena
+class StructureMerger {
+public:
+	StructureMerger(ArenaAllocator &allocator, StructureStacks &stacks, bool copy_keys)
+	    : allocator(allocator), stacks(stacks), copy_keys(copy_keys) {
 	}
-	nodes[node_count].Reset();
-	return node_count++;
+
+public:
+	StructureNode &CreateNode();
+	void Merge(StructureNode &root, const VariantNode &value);
+	void Combine(StructureNode &root, const StructureNode &other_root);
+
+private:
+	StructureNode &GetOrCreateArrayChild(StructureNode &node);
+	//! Returns the structure node of 'key' in the object node. 'known_fields' is the number of fields the node had
+	//! before the object that holds 'key', 'cursor' is the position after the last field of that object.
+	StructureNode &GetOrCreateField(StructureNode &node, idx_t known_fields, idx_t &cursor, const string_t &key);
+	//! Returns the position of the field in the fields of the node, if it exists
+	optional_idx FindField(StructureNode &node, const string_t &key);
+	//! Makes room for at least 'count' fields in the node
+	void ReserveFields(StructureNode &node, idx_t count);
+	string_t CopyKey(const string_t &key);
+	void PushMergeFrame(const VariantNode &value, StructureNode &node);
+	bool MergeValue(StructureNode &node, const VariantNode &value);
+	//! Merges a value of a known type, 'value' is only read for containers and DECIMALs
+	bool MergeValue(StructureNode &node, LogicalTypeId type, const VariantNode &value);
+	//! Merges the children of the frame until one is found that must be traversed, and returns its structure node
+	optional_ptr<StructureNode> NextChild(MergeFrame &frame, VariantNode &child_value);
+
+private:
+	ArenaAllocator &allocator;
+	StructureStacks &stacks;
+	//! Whether object keys are copied into 'allocator', otherwise they must outlive the structure
+	bool copy_keys;
+};
+
+hash_t HashKey(const string_t &key) {
+	return Hash(key.GetData(), key.GetSize());
 }
 
-idx_t VariantStructure::GetOrCreateRoot() {
-	if (IsEmpty()) {
-		return CreateNode();
-	}
-	return 0;
+StructureNode &StructureMerger::CreateNode() {
+	static_assert(std::is_trivially_destructible<StructureNode>::value, "arena memory is not destroyed");
+	return *new (allocator.AllocateAligned(sizeof(StructureNode))) StructureNode();
 }
 
-idx_t VariantStructure::GetOrCreateArrayChild(idx_t node_idx) {
+StructureNode &StructureMerger::GetOrCreateArrayChild(StructureNode &node) {
 	// all elements share one structure node, which is "NULL" for an empty array
-	if (!Node(node_idx).array_child.IsValid()) {
-		const auto child_idx = CreateNode();
-		Node(node_idx).array_child = child_idx;
+	if (!node.array_child) {
+		node.array_child = CreateNode();
 	}
-	return Node(node_idx).array_child.GetIndex();
+	return *node.array_child;
 }
 
-idx_t VariantStructure::GetOrCreateField(MergeFrame &frame, const string_t &key) {
-	auto &node = Node(frame.node_idx);
-	// objects with the same layout merge their keys in the same order
-	if (frame.cursor < node.object_children.size() && node.object_children[frame.cursor].key == key) {
-		return node.object_children[frame.cursor++].node_idx;
+string_t StructureMerger::CopyKey(const string_t &key) {
+	if (!copy_keys || key.IsInlined()) {
+		return key;
 	}
-	// the keys of an object are unique, so only the fields from before this object can hold the key
-	if (frame.known_fields > 0) {
-		const auto pos = node.FindField(key);
-		if (pos.IsValid()) {
-			frame.cursor = pos.GetIndex() + 1;
-			return node.object_children[pos.GetIndex()].node_idx;
+	const auto size = key.GetSize();
+	const auto data = allocator.Allocate(size);
+	memcpy(data, key.GetData(), size);
+	return string_t(char_ptr_cast(data), NumericCast<uint32_t>(size));
+}
+
+void StructureMerger::ReserveFields(StructureNode &node, idx_t count) {
+	if (count <= node.field_capacity) {
+		return;
+	}
+	const auto capacity = MaxValue<idx_t>(count, 2 * idx_t(node.field_capacity));
+	if (capacity > NumericLimits<uint32_t>::Maximum()) {
+		throw OutOfRangeException("The structure of a VARIANT object can have at most %llu fields",
+		                          NumericLimits<uint32_t>::Maximum());
+	}
+	const auto size = capacity * sizeof(StructureField);
+	if (!node.fields) {
+		node.fields = reinterpret_cast<StructureField *>(allocator.AllocateAligned(size));
+	} else {
+		const auto old_size = node.field_capacity * sizeof(StructureField);
+		node.fields =
+		    reinterpret_cast<StructureField *>(allocator.ReallocateAligned(data_ptr_cast(node.fields), old_size, size));
+	}
+	node.field_capacity = NumericCast<uint32_t>(capacity);
+	// the index is rebuilt for the new capacity once a field is looked up
+	node.field_index = nullptr;
+	node.mapped_fields = 0;
+}
+
+optional_idx StructureMerger::FindField(StructureNode &node, const string_t &key) {
+	D_ASSERT(node.field_count > 0);
+	const auto mask = node.IndexCapacity() - 1;
+	if (!node.field_index) {
+		const auto size = node.IndexCapacity() * sizeof(uint32_t);
+		node.field_index = reinterpret_cast<uint32_t *>(allocator.AllocateAligned(size));
+		memset(node.field_index, 0, size);
+		node.mapped_fields = 0;
+	}
+	for (; node.mapped_fields < node.field_count; node.mapped_fields++) {
+		auto slot = HashKey(node.fields[node.mapped_fields].key) & mask;
+		while (node.field_index[slot] != 0) {
+			slot = (slot + 1) & mask;
+		}
+		node.field_index[slot] = node.mapped_fields + 1;
+	}
+	for (auto slot = HashKey(key) & mask; node.field_index[slot] != 0; slot = (slot + 1) & mask) {
+		const auto pos = node.field_index[slot] - 1;
+		if (node.fields[pos].key == key) {
+			return pos;
 		}
 	}
-	// may reallocate 'nodes', invalidating 'node'
-	const auto child_idx = CreateNode();
-	Node(frame.node_idx).object_children.push_back(StructureChild {key, child_idx});
-	return child_idx;
+	return optional_idx();
 }
 
-void VariantStructure::PushMergeFrame(const VariantNode &value, idx_t node_idx) {
-	if (merge_depth == merge_stack.size()) {
+StructureNode &StructureMerger::GetOrCreateField(StructureNode &node, idx_t known_fields, idx_t &cursor,
+                                                 const string_t &key) {
+	// objects with the same layout merge their keys in the same order
+	if (cursor < node.field_count && node.fields[cursor].key == key) {
+		return node.fields[cursor++].node;
+	}
+	// the keys of an object are unique, so only the fields from before this object can hold the key
+	if (known_fields > 0) {
+		const auto pos = FindField(node, key);
+		if (pos.IsValid()) {
+			cursor = pos.GetIndex() + 1;
+			return node.fields[pos.GetIndex()].node;
+		}
+	}
+	ReserveFields(node, idx_t(node.field_count) + 1);
+	auto &child = CreateNode();
+	new (node.fields + node.field_count) StructureField {CopyKey(key), child};
+	node.field_count++;
+	return child;
+}
+
+void StructureMerger::PushMergeFrame(const VariantNode &value, StructureNode &node) {
+	auto &merge_stack = stacks.merge_stack;
+	if (stacks.merge_depth == merge_stack.size()) {
 		merge_stack.emplace_back();
 	}
-	merge_stack[merge_depth++].Initialize(value, node_idx, Node(node_idx).object_children.size());
+	auto &frame = merge_stack[stacks.merge_depth++];
+	frame.Initialize(value, node);
+	if (frame.object_children && node.field_count == 0) {
+		// the first object of a structure node has all of its fields (a shredded object may miss some of them)
+		ReserveFields(node, frame.object_children->GetRawCount());
+	}
 }
 
 //! Merges 'value' into the structure node, returns whether 'value' is a container that must be traversed
-bool VariantStructure::MergeValue(idx_t node_idx, const VariantNode &value) {
+bool StructureMerger::MergeValue(StructureNode &node, const VariantNode &value) {
 	if (value.IsNull() || value.IsMissing()) {
 		return false;
 	}
-	return MergeValue(node_idx, value.GetTypeId(), value);
+	return MergeValue(node, value.GetTypeId(), value);
 }
 
-bool VariantStructure::MergeValue(idx_t node_idx, LogicalTypeId type, const VariantNode &value) {
-	auto &node = Node(node_idx);
+bool StructureMerger::MergeValue(StructureNode &node, LogicalTypeId type, const VariantNode &value) {
 	if (node.kind == VariantStructureKind::INCOMPATIBLE) {
 		return false;
 	}
@@ -579,7 +648,7 @@ bool VariantStructure::MergeValue(idx_t node_idx, LogicalTypeId type, const Vari
 		if (!node.MergeContainer(VariantStructureKind::ARRAY)) {
 			return false;
 		}
-		GetOrCreateArrayChild(node_idx);
+		GetOrCreateArrayChild(node);
 		return true;
 	case LogicalTypeId::DECIMAL: {
 		const auto properties = value.GetDecimalProperties();
@@ -592,13 +661,12 @@ bool VariantStructure::MergeValue(idx_t node_idx, LogicalTypeId type, const Vari
 	}
 }
 
-//! Merges the children of the frame until one is found that must be traversed
-bool VariantStructure::NextChild(MergeFrame &frame, VariantNode &child_value, idx_t &child_idx) {
+optional_ptr<StructureNode> StructureMerger::NextChild(MergeFrame &frame, VariantNode &child_value) {
 	if (frame.array_children) {
-		child_idx = Node(frame.node_idx).array_child.GetIndex();
+		auto &child = *frame.node->array_child;
 		while (frame.child_idx < frame.array_children->size()) {
-			if (Node(child_idx).kind == VariantStructureKind::INCOMPATIBLE) {
-				return false;
+			if (child.kind == VariantStructureKind::INCOMPATIBLE) {
+				return nullptr;
 			}
 			const auto i = frame.child_idx++;
 			// only containers and DECIMALs need a cursor for the element
@@ -607,18 +675,18 @@ bool VariantStructure::NextChild(MergeFrame &frame, VariantNode &child_value, id
 				continue;
 			}
 			if (type != LogicalTypeId::STRUCT && type != LogicalTypeId::LIST && type != LogicalTypeId::DECIMAL) {
-				Node(child_idx).MergePrimitive(type);
+				child.MergePrimitive(type);
 				continue;
 			}
 			child_value = (*frame.array_children)[i];
-			if (MergeValue(child_idx, type, child_value)) {
-				return true;
+			if (MergeValue(child, type, child_value)) {
+				return child;
 			}
 		}
-		return false;
+		return nullptr;
 	}
 	if (!frame.object_children) {
-		return false;
+		return nullptr;
 	}
 	const auto &object_children = *frame.object_children;
 	while (frame.child_idx < object_children.GetRawCount()) {
@@ -627,65 +695,68 @@ bool VariantStructure::NextChild(MergeFrame &frame, VariantNode &child_value, id
 		if (entry.value.IsMissing()) {
 			continue;
 		}
-		child_idx = GetOrCreateField(frame, entry.key);
+		auto &child = GetOrCreateField(*frame.node, frame.known_fields, frame.cursor, entry.key);
 		child_value = entry.value;
-		if (MergeValue(child_idx, child_value)) {
-			return true;
+		if (MergeValue(child, child_value)) {
+			return child;
 		}
 	}
-	return false;
+	return nullptr;
 }
 
-void VariantStructure::Merge(const VariantNode &value) {
-	merge_depth = 0;
-	const auto root_idx = GetOrCreateRoot();
-	if (MergeValue(root_idx, value)) {
-		PushMergeFrame(value, root_idx);
+void StructureMerger::Merge(StructureNode &root, const VariantNode &value) {
+	stacks.merge_depth = 0;
+	if (MergeValue(root, value)) {
+		PushMergeFrame(value, root);
 	}
-	while (merge_depth > 0) {
+	while (stacks.merge_depth > 0) {
 		VariantNode child_value;
-		idx_t child_idx = 0;
-		if (!NextChild(TopMergeFrame(), child_value, child_idx)) {
-			PopMergeFrame();
+		auto child = NextChild(stacks.merge_stack[stacks.merge_depth - 1], child_value);
+		if (!child) {
+			stacks.merge_depth--;
 			continue;
 		}
-		PushMergeFrame(child_value, child_idx);
+		PushMergeFrame(child_value, *child);
 	}
 }
+
+void StructureMerger::Combine(StructureNode &root, const StructureNode &other_root) {
+	auto &combine_stack = stacks.combine_stack;
+	combine_stack.clear();
+	combine_stack.push_back(CombineFrame {root, other_root});
+	while (!combine_stack.empty()) {
+		auto &node = combine_stack.back().node.get();
+		const auto &other_node = combine_stack.back().other_node.get();
+		combine_stack.pop_back();
+		if (!node.Combine(other_node)) {
+			continue;
+		}
+		if (other_node.kind == VariantStructureKind::ARRAY) {
+			combine_stack.push_back(CombineFrame {GetOrCreateArrayChild(node), *other_node.array_child});
+			continue;
+		}
+		// the fields of a node have unique keys, like the keys of an object
+		const auto known_fields = node.field_count;
+		if (known_fields == 0) {
+			ReserveFields(node, other_node.field_count);
+		}
+		idx_t cursor = 0;
+		for (idx_t i = 0; i < other_node.field_count; i++) {
+			const auto &other_field = other_node.fields[i];
+			auto &child = GetOrCreateField(node, known_fields, cursor, other_field.key);
+			combine_stack.push_back(CombineFrame {child, other_field.node});
+		}
+	}
+}
+
+} // namespace
 
 //===--------------------------------------------------------------------===//
 // Emitting
 //===--------------------------------------------------------------------===//
-void VariantStructure::Emit(VariantBuilder &builder) {
-	D_ASSERT(!IsEmpty());
-	emit_stack.clear();
-	EmitNode(0, builder);
-	while (!emit_stack.empty()) {
-		auto &frame = emit_stack.back();
-		const auto &node = Node(frame.node_idx);
-		const auto child_count = frame.is_array ? 1 : node.object_children.size();
-		if (frame.child_idx >= child_count) {
-			emit_stack.pop_back();
-			continue;
-		}
-		const auto block = frame.block;
-		const auto i = frame.child_idx++;
-		idx_t child_idx;
-		if (frame.is_array) {
-			child_idx = node.array_child.GetIndex();
-			builder.AssignArrayChild(block, i);
-		} else {
-			const auto &child = node.object_children[i];
-			child_idx = child.node_idx;
-			builder.AssignObjectChild(block, i, child.key);
-		}
-		// may push a frame, invalidating 'frame'
-		EmitNode(child_idx, builder);
-	}
-}
+namespace {
 
-void VariantStructure::EmitNode(idx_t node_idx, VariantBuilder &builder) {
-	auto &node = Node(node_idx);
+void EmitNode(const StructureNode &node, VariantBuilder &builder, vector<EmitFrame> &emit_stack) {
 	switch (node.kind) {
 	case VariantStructureKind::NULL_VALUE:
 		builder.EmitString(NullTypeName());
@@ -710,20 +781,81 @@ void VariantStructure::EmitNode(idx_t node_idx, VariantBuilder &builder) {
 		builder.EmitString(VariantTypeName());
 		return;
 	case VariantStructureKind::OBJECT: {
-		if (node.object_children.empty()) {
+		if (node.field_count == 0) {
 			builder.EmitString(VariantTypeName());
 			return;
 		}
-		const auto block = builder.BeginContainer(VariantLogicalType::OBJECT, node.object_children.size());
-		emit_stack.push_back(EmitFrame {block.GetIndex(), 0, node_idx, false});
+		const auto block = builder.BeginContainer(VariantLogicalType::OBJECT, node.field_count);
+		emit_stack.push_back(EmitFrame {block.GetIndex(), 0, node});
 		return;
 	}
 	case VariantStructureKind::ARRAY: {
 		const auto block = builder.BeginContainer(VariantLogicalType::ARRAY, 1);
-		emit_stack.push_back(EmitFrame {block.GetIndex(), 0, node_idx, true});
+		emit_stack.push_back(EmitFrame {block.GetIndex(), 0, node});
 		return;
 	}
 	}
+}
+
+void EmitStructure(const StructureNode &root, VariantBuilder &builder, vector<EmitFrame> &emit_stack) {
+	emit_stack.clear();
+	EmitNode(root, builder, emit_stack);
+	while (!emit_stack.empty()) {
+		auto &frame = emit_stack.back();
+		const auto &node = frame.node.get();
+		const auto is_array = node.kind == VariantStructureKind::ARRAY;
+		const idx_t child_count = is_array ? 1 : node.field_count;
+		if (frame.child_idx >= child_count) {
+			emit_stack.pop_back();
+			continue;
+		}
+		const auto i = frame.child_idx++;
+		// EmitNode may push a frame, invalidating 'frame'
+		if (is_array) {
+			builder.AssignArrayChild(frame.block, i);
+			EmitNode(*node.array_child, builder, emit_stack);
+		} else {
+			builder.AssignObjectChild(frame.block, i, node.fields[i].key);
+			EmitNode(node.fields[i].node, builder, emit_stack);
+		}
+	}
+}
+
+} // namespace
+
+//===--------------------------------------------------------------------===//
+// VariantStructure
+//===--------------------------------------------------------------------===//
+VariantStructureScratch::VariantStructureScratch() : stacks(make_uniq<StructureStacks>()) {
+}
+
+VariantStructureScratch::~VariantStructureScratch() = default;
+
+void VariantStructure::Merge(const VariantNode &value, ArenaAllocator &allocator, VariantStructureScratch &scratch,
+                             bool copy_keys) {
+	StructureMerger merger(allocator, *scratch.stacks, copy_keys);
+	if (!root) {
+		root = merger.CreateNode();
+	}
+	merger.Merge(*root, value);
+}
+
+void VariantStructure::Combine(const VariantStructure &other, ArenaAllocator &allocator,
+                               VariantStructureScratch &scratch) {
+	D_ASSERT(&other != this);
+	if (other.IsEmpty()) {
+		return;
+	}
+	StructureMerger merger(allocator, *scratch.stacks, true);
+	if (!root) {
+		root = merger.CreateNode();
+	}
+	merger.Combine(*root, *other.root);
+}
+
+void VariantStructure::Emit(VariantBuilder &builder, VariantStructureScratch &scratch) const {
+	D_ASSERT(!IsEmpty());
+	EmitStructure(*root, builder, scratch.stacks->emit_stack);
 }
 
 //===--------------------------------------------------------------------===//
@@ -733,24 +865,39 @@ namespace {
 
 class VariantStructureSource {
 public:
-	explicit VariantStructureSource(const Vector &input) : variants(input) {
+	explicit VariantStructureSource(const Vector &input) : variants(input), allocator(Allocator::DefaultAllocator()) {
 	}
 
 	//! Returns whether the row is a SQL NULL
 	bool Emit(idx_t row, VariantBuilder &builder) {
 		const auto root = variants[row];
-		if (root.IsNull() || root.GetTypeId() == LogicalTypeId::SQLNULL) {
+		const auto type = root.IsNull() ? LogicalTypeId::SQLNULL : root.GetTypeId();
+		if (type == LogicalTypeId::SQLNULL) {
 			return true;
 		}
-		structure.Reset();
-		structure.Merge(root);
-		structure.Emit(builder);
+		// the structure of a non-container value is its type
+		if (type == LogicalTypeId::DECIMAL) {
+			const auto properties = root.GetDecimalProperties();
+			EmitDecimalTypeName(builder, properties.width, properties.scale);
+			return false;
+		}
+		if (type != LogicalTypeId::STRUCT && type != LogicalTypeId::LIST) {
+			builder.EmitString(GetTypeName(type));
+			return false;
+		}
+		// the structure of the previous row has been emitted
+		allocator.Reset();
+		VariantStructure structure;
+		// the keys are in the input vector, which outlives the structure
+		structure.Merge(root, allocator, scratch, false);
+		structure.Emit(builder, scratch);
 		return false;
 	}
 
 private:
 	const VectorIterator<VectorVariantType> variants;
-	VariantStructure structure;
+	ArenaAllocator allocator;
+	VariantStructureScratch scratch;
 };
 
 void VariantStructureFunction(DataChunk &input, ExpressionState &state, Vector &result) {
