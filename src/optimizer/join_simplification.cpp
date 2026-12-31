@@ -494,6 +494,7 @@ void JoinSimplification::VisitProjection(LogicalProjection &projection, LogicalO
 	info.ignores_duplicates = parent.ignores_duplicates && !JoinToSemiJoin::HasVolatileExpression(op);
 	info.reads_known = true;
 	JoinToSemiJoin::AddReadTables(op, info.read_tables);
+	info.below_limit_one = parent.below_limit_one && info.read_tables.empty();
 	VisitChild(op, 0, std::move(info));
 
 	for (const auto &entry : direct_projection_map) {
@@ -581,7 +582,8 @@ void JoinSimplification::VisitOperator(unique_ptr<LogicalOperator> &op_ptr) {
 		// the root of a region of filters, cross products and INNER joins (or an unreferenced operator when repeats
 		// do not matter)
 		while ((JoinToSemiJoin::IsRegionNode(*op_ptr) || parent.ignores_duplicates) &&
-		       join_to_semi_join->RewriteRegion(op_ptr, parent.ignores_duplicates, parent.read_tables)) {
+		       join_to_semi_join->RewriteRegion(op_ptr, parent.ignores_duplicates, parent.read_tables,
+		                                        !parent.below_limit_one)) {
 		}
 	}
 	auto &op = *op_ptr;
@@ -646,6 +648,17 @@ void JoinSimplification::VisitOperator(unique_ptr<LogicalOperator> &op_ptr) {
 		return;
 	}
 	case LogicalOperatorType::LOGICAL_LIMIT: {
+		auto &limit = op.Cast<LogicalLimit>();
+		if (limit.limit_val.Type() == LimitNodeType::CONSTANT_VALUE && limit.limit_val.GetConstantValue() == 1 &&
+		    limit.offset_val.Type() == LimitNodeType::UNSET) {
+			ParentInfo info;
+			info.ignores_duplicates = true;
+			info.reads_known = parent.reads_known;
+			info.read_tables = parent.read_tables;
+			info.below_limit_one = true;
+			VisitChildInNewContext(op, 0, required_columns, std::move(info));
+			return;
+		}
 		VisitChildInNewContext(op, 0, required_columns, UnknownInfo());
 		return;
 	}

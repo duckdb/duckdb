@@ -37,7 +37,7 @@ public:
 	//! same result over the rows of the region with or without repeats; `read_tables`: the tables they read through
 	//! expressions
 	bool RewriteRegion(unique_ptr<LogicalOperator> &op, bool ignores_duplicates,
-	                   const unordered_set<TableIndex> &read_tables);
+	                   const unordered_set<TableIndex> &read_tables, bool allow_root_limit_one = true);
 	//! To be called for a materialized CTE before its references are visited
 	void VisitMaterializedCTE(const LogicalOperator &op);
 

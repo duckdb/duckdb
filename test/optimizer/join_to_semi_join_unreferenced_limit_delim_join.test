@@ -1,0 +1,33 @@
+# name: test/optimizer/join_to_semi_join_unreferenced_limit_delim_join.test
+# description: Verify unreferenced LIMIT 1 works with deprecated delim_join_as_cte = false
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE main AS SELECT * FROM (VALUES (1, 10), (2, 20), (2, 20), (3, 30), (NULL, 40), (4, NULL), (NULL, NULL)) t(xid, b);
+
+statement ok
+CREATE TABLE links AS SELECT * FROM (VALUES (1), (2), (3), (NULL), (100), (200)) t(yid);
+
+statement ok
+SET delim_join_as_cte = false;
+
+query II
+EXPLAIN SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links);
+----
+physical_plan	<REGEX>:.*LIMIT.*
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links);
+----
+0
+
+query I
+SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links WHERE yid = main.xid);
+----
+1
+
+statement ok
+RESET delim_join_as_cte;

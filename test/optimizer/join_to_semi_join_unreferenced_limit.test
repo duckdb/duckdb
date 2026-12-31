@@ -296,11 +296,12 @@ SELECT DISTINCT nc_a.x FROM (nc_b JOIN nc_c ON nc_b.i = nc_c.i AND 1 = 0), nc_a,
 ----
 
 # Unreferenced relation containing a SINGLE join (directly or via materialized CTE) must still error on >1 row
+# Use 200000 rows with the duplicate at row 199999 so a misplaced LIMIT 1 would actually hide the error
 statement ok
-CREATE TABLE single_keys AS SELECT i AS k FROM range(2000) t(i);
+CREATE TABLE single_keys AS SELECT i AS k FROM range(200000) t(i);
 
 statement ok
-CREATE TABLE single_vals AS SELECT i AS k, i AS v FROM range(2000) t(i) UNION ALL SELECT 1999, -1;
+CREATE TABLE single_vals AS SELECT i AS k, i AS v FROM range(200000) t(i) UNION ALL SELECT 199999, -1;
 
 statement error
 SELECT DISTINCT nc_a.x
@@ -316,32 +317,75 @@ SELECT DISTINCT nc_a.x FROM nc_a, q;
 ----
 More than one row returned by a subquery
 
-# Negative dynamic window frame bound in a late row of an unreferenced relation must still throw
+# Negative dynamic ROWS window frame bound in a late row (199999) of an unreferenced relation must still throw
 statement ok
-CREATE TABLE win_bad AS SELECT i, CASE WHEN i = 1999 THEN -1 ELSE 1 END AS bound FROM range(2000) t(i);
+CREATE TABLE win_bad AS SELECT i, CASE WHEN i = 199999 THEN -1 ELSE 1 END AS bound FROM range(200000) t(i);
 
 statement error
 SELECT DISTINCT nc_a.x
-FROM nc_a, (SELECT sum(i) OVER (ORDER BY i RANGE BETWEEN bound PRECEDING AND CURRENT ROW) AS s FROM win_bad QUALIFY s >= 0) w;
+FROM nc_a, (SELECT sum(i) OVER (ORDER BY i ROWS BETWEEN bound PRECEDING AND CURRENT ROW) AS s FROM win_bad QUALIFY s >= 0) w;
 ----
-Invalid RANGE PRECEDING value
+Window ROWS PRECEDING expression cannot be negative
 
-# Contradictory filter in unreferenced relation pulls EMPTY_RESULT past LIMIT 1 so outer throwing cast does not run
+# Safe constant non-negative ROWS frame bound must NOT block the SEMI join rewrite
 statement ok
-CREATE TABLE empty_a AS SELECT 1 AS x;
-
-statement ok
-CREATE TABLE empty_q AS SELECT i AS z FROM range(1000) t(i);
+CREATE TABLE win_f AS SELECT i AS k, i % 10 AS dk FROM range(100) t(i);
 
 statement ok
-CREATE TABLE empty_bad AS SELECT 'bad' AS s;
+CREATE TABLE win_d AS SELECT i AS dk, i AS x FROM range(10) t(i);
 
-query I
-SELECT count(*)
-FROM (SELECT s::INT AS i FROM empty_bad GROUP BY 1) g
-WHERE i IN (SELECT empty_a.x FROM empty_a, empty_q WHERE empty_q.z BETWEEN 5 AND 3);
+statement ok
+CREATE TABLE win_p AS SELECT i AS id, i % 10 AS lo FROM range(50) t(i);
+
+query II
+EXPLAIN SELECT DISTINCT win_f.k
+FROM win_f, win_d, (
+    SELECT lo, sum(id) OVER (ORDER BY id ROWS BETWEEN 3 PRECEDING AND CURRENT ROW) AS s FROM win_p
+) w
+WHERE win_f.dk = win_d.dk AND win_d.x > w.lo AND w.s >= 0;
 ----
-0
+physical_plan	<REGEX>:.*SEMI.*
+
+# Constant negative or NULL ROWS frame bound in an unreferenced relation must still throw
+statement error
+SELECT DISTINCT nc_a.x
+FROM nc_a, (SELECT sum(id) OVER (ORDER BY id ROWS BETWEEN -1 PRECEDING AND CURRENT ROW) AS s FROM win_p QUALIFY s >= 0) w;
+----
+Window ROWS PRECEDING expression cannot be negative
+
+statement error
+SELECT DISTINCT nc_a.x
+FROM nc_a, (SELECT sum(id) OVER (ORDER BY id ROWS BETWEEN NULL::BIGINT PRECEDING AND CURRENT ROW) AS s FROM win_p QUALIFY s >= 0) w;
+----
+Window ROWS PRECEDING expression cannot be NULL
+
+# Below LIMIT 1 without offset, JoinElimination still removes redundant LEFT JOINs and JoinSimplification still applies SEMI joins
+statement ok
+CREATE TABLE lim_events AS SELECT i AS id, i AS ts FROM range(100) t(i);
+
+statement ok
+CREATE TABLE lim_periods AS SELECT i AS id, i * 10 AS s, i * 10 + 9 AS e FROM range(10) t(i);
+
+query II
+EXPLAIN SELECT DISTINCT nc_a.x
+FROM nc_a, (SELECT lim_events.id FROM lim_events LEFT JOIN lim_periods ON lim_events.ts BETWEEN lim_periods.s AND lim_periods.e) q;
+----
+physical_plan	<!REGEX>:.*LEFT.*
+
+statement ok
+CREATE TABLE lim_f AS SELECT i AS k, i % 5 AS dk FROM range(50) t(i);
+
+statement ok
+CREATE TABLE lim_d AS SELECT i AS dk, 'tag' || i AS tag FROM range(5) t(i);
+
+statement ok
+CREATE TABLE lim_p AS SELECT 'none' || i AS tag FROM range(20) t(i);
+
+query II
+EXPLAIN SELECT DISTINCT nc_a.x
+FROM nc_a, (SELECT lim_f.k FROM lim_f, lim_d, lim_p WHERE lim_f.dk = lim_d.dk AND starts_with(lim_p.tag, lim_d.tag)) q;
+----
+physical_plan	<REGEX>:.*SEMI.*
 
 # Sampled table must NOT disable existing SEMI join rewrite, and must NOT be wrapped in LIMIT 1
 statement ok
@@ -364,25 +408,3 @@ query II
 EXPLAIN SELECT DISTINCT nc_a.x FROM nc_a, (SELECT * FROM samp_p USING SAMPLE 10 ROWS) p;
 ----
 physical_plan	<!REGEX>:.*LIMIT.*
-
-# Deprecated delim_join_as_cte = false: LOGICAL_DELIM_JOIN propagates ignores_duplicates and protects DELIM_GET
-statement ok
-SET delim_join_as_cte = false;
-
-query II
-EXPLAIN SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links);
-----
-physical_plan	<REGEX>:.*LIMIT.*
-
-query I
-SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links);
-----
-0
-
-query I
-SELECT count(xid) FROM main WHERE xid NOT IN (SELECT xid FROM links WHERE yid = main.xid);
-----
-1
-
-statement ok
-RESET delim_join_as_cte;

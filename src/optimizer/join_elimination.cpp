@@ -10,6 +10,7 @@
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
 #include <utility>
 
 namespace duckdb {
@@ -127,8 +128,16 @@ void JoinElimination::OptimizeOperator(unique_ptr<LogicalOperator> &op_ptr, bool
 		// repeated row
 		pipe_info.ignores_duplicates = pipe_info.ignores_duplicates && !AnyVolatile(op);
 		break;
+	case LogicalOperatorType::LOGICAL_LIMIT: {
+		auto &limit = op.Cast<LogicalLimit>();
+		// an unordered LIMIT 1 without an offset returns one arbitrary row, so repeating input rows does not matter
+		pipe_info.ignores_duplicates = limit.limit_val.Type() == LimitNodeType::CONSTANT_VALUE &&
+		                               limit.limit_val.GetConstantValue() == 1 &&
+		                               limit.offset_val.Type() == LimitNodeType::UNSET;
+		break;
+	}
 	default:
-		// e.g. LIMIT, SAMPLE and windows count the repeated rows
+		// e.g. LIMIT > 1, SAMPLE and windows count the repeated rows
 		pipe_info.ignores_duplicates = false;
 		break;
 	}

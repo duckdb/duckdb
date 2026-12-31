@@ -160,6 +160,12 @@
         "test/sql/pragma/profiling/test_default_profiling_settings.test",
         "test/sql/pragma/profiling/test_duckdb_profiling_settings_function.test"
       ]
+    },
+    {
+      "reason": "Tests deprecated delim_join_as_cte = false setting, which emits a deprecation warning.",
+      "paths": [
+        "test/optimizer/join_to_semi_join_unreferenced_limit_delim_join.test"
+      ]
     }
   ]
 }

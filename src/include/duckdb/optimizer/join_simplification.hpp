@@ -65,6 +65,8 @@ private:
 		unordered_set<TableIndex> read_tables;
 		//! Whether the parent is a node of the same region of filters, cross products and INNER joins
 		bool in_region = false;
+		//! Whether the operator is already directly capped by a LIMIT 1 above (avoids wrapping the whole root again)
+		bool below_limit_one = false;
 	};
 
 	//! A context below an operator that does not pass the column sets on

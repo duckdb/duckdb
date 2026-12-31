@@ -2,6 +2,7 @@
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parser/expression_map.hpp"
 
 #include "duckdb/function/aggregate_function.hpp"
@@ -26,8 +27,32 @@ bool BoundWindowExpression::IsVolatile() const {
 	return stability == FunctionStability::VOLATILE || Expression::IsVolatile();
 }
 
+static bool FrameBoundCanThrow(WindowBoundary boundary, const unique_ptr<Expression> &expr) {
+	if (!expr) {
+		return false;
+	}
+	switch (boundary) {
+	case WindowBoundary::EXPR_PRECEDING_ROWS:
+	case WindowBoundary::EXPR_FOLLOWING_ROWS:
+	case WindowBoundary::EXPR_PRECEDING_GROUPS:
+	case WindowBoundary::EXPR_FOLLOWING_GROUPS:
+		if (expr->GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
+			const auto &val = expr->Cast<BoundConstantExpression>().GetValue();
+			if (!val.IsNull() && val.type().IsIntegral() && val.type().id() != LogicalTypeId::HUGEINT &&
+			    val.type().id() != LogicalTypeId::UHUGEINT) {
+				if (!val.type().IsSigned() || val.GetValue<int64_t>() >= 0) {
+					return false;
+				}
+			}
+		}
+		return true;
+	default:
+		return true;
+	}
+}
+
 bool BoundWindowExpression::CanThrow() const {
-	if (start_expr || end_expr) {
+	if (FrameBoundCanThrow(start, start_expr) || FrameBoundCanThrow(end, end_expr)) {
 		return true;
 	}
 	auto errors = aggregate ? aggregate->GetErrorMode() : window->GetErrorMode();

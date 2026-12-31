@@ -702,7 +702,8 @@ public:
 	//! not matter. Rebuilds both sides from the collected leaves and predicates so table-less predicates stay outside
 	//! the LIMIT 1.
 	bool TryLimitUnreferencedComponent(unique_ptr<LogicalOperator> &op, const table_set_t &used,
-	                                   const vector<Leaf> &leaves, const vector<Predicate> &predicates) const {
+	                                   const vector<Leaf> &leaves, const vector<Predicate> &predicates,
+	                                   bool allow_root_limit_one) const {
 		if (leaves.empty()) {
 			return false;
 		}
@@ -774,7 +775,8 @@ public:
 				all_at_most_one = all_at_most_one && leaves[idx].at_most_one_row;
 				comp_tables.insert(leaves[idx].tables.begin(), leaves[idx].tables.end());
 			}
-			if (blocked || all_at_most_one || comp_tables.empty()) {
+			if (blocked || all_at_most_one || comp_tables.empty() ||
+			    (!allow_root_limit_one && comp.size() == leaves.size())) {
 				continue;
 			}
 			vector<bool> in_comp(leaves.size(), false);
@@ -833,14 +835,15 @@ public:
 	}
 
 	//! Applies one rewrite to the region rooted at `op`; returns whether it did
-	bool RewriteRegion(unique_ptr<LogicalOperator> &op, bool ignores, const table_set_t &used) {
+	bool RewriteRegion(unique_ptr<LogicalOperator> &op, bool ignores, const table_set_t &used,
+	                   bool allow_root_limit_one) {
 		vector<Leaf> leaves;
 		vector<Predicate> predicates;
 		vector<idx_t> path;
 		CollectRegion(*op, path, leaves, predicates);
 		Rewrite rewrite;
 		if (!FindRewrite(op, ignores, used, leaves, predicates, rewrite)) {
-			return ignores && TryLimitUnreferencedComponent(op, used, leaves, predicates);
+			return ignores && TryLimitUnreferencedComponent(op, used, leaves, predicates, allow_root_limit_one);
 		}
 		auto expressions = ExtractPredicates(op, predicates, rewrite.predicates);
 		// L SEMI JOIN R takes the place of L
@@ -888,8 +891,8 @@ bool JoinToSemiJoin::IsRegionNode(const LogicalOperator &op) {
 }
 
 bool JoinToSemiJoin::RewriteRegion(unique_ptr<LogicalOperator> &op, bool ignores_duplicates,
-                                   const unordered_set<TableIndex> &read_tables) {
-	return rewriter->RewriteRegion(op, ignores_duplicates, read_tables);
+                                   const unordered_set<TableIndex> &read_tables, bool allow_root_limit_one) {
+	return rewriter->RewriteRegion(op, ignores_duplicates, read_tables, allow_root_limit_one);
 }
 
 void JoinToSemiJoin::VisitMaterializedCTE(const LogicalOperator &op) {

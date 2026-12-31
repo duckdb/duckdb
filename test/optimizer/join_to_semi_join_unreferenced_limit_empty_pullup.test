@@ -1,0 +1,19 @@
+# name: test/optimizer/join_to_semi_join_unreferenced_limit_empty_pullup.test
+# description: Contradictory filter in unreferenced relation pulls EMPTY_RESULT past LIMIT 1
+# group: [optimizer]
+
+statement ok
+CREATE TABLE empty_a AS SELECT 1 AS x;
+
+statement ok
+CREATE TABLE empty_q AS SELECT i AS z FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE empty_bad AS SELECT 'bad' AS s;
+
+query I
+SELECT count(*)
+FROM (SELECT s::INT AS i FROM empty_bad GROUP BY 1) g
+WHERE i IN (SELECT empty_a.x FROM empty_a, empty_q WHERE empty_q.z BETWEEN 5 AND 3);
+----
+0

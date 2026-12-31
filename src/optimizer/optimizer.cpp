@@ -207,8 +207,9 @@ void Optimizer::RunBuiltInOptimizers() {
 	});
 
 	// An INNER join against a relation that only predicates read, and that they compare with one other relation
-	// only, becomes a SEMI join on that relation when repeated rows do not matter. Runs before filter pushdown,
-	// which then pushes the remaining filters below the SEMI join
+	// only, becomes a SEMI join on that relation when repeated rows do not matter, and unreferenced cross-product
+	// components are capped at LIMIT 1. Runs before filter pushdown, which then pushes the remaining filters below
+	// the SEMI join
 	RunOptimizer(OptimizerType::JOIN_TO_SEMI_JOIN, [&]() {
 		JoinSimplification join_simplification(context, JoinSimplificationPhase::BEFORE_FILTER_PUSHDOWN);
 		join_simplification.Optimize(plan);
