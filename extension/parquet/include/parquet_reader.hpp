@@ -419,6 +419,8 @@ public:
 	bool can_use_metadata_statistics = false;
 	//! How many rows have been read from this file
 	atomic<idx_t> rows_read {0};
+	//! The number of rows in the file before each row group
+	vector<idx_t> row_group_offsets;
 	ParquetIntervalBloomFilterVersion interval_bloom_filter_version {};
 	//! Storage indices of columns where expressions like strlen/octet_length are pushed down
 	unordered_map<idx_t, ParquetReaderProjectionExpression> projection_expressions;
@@ -455,6 +457,8 @@ public:
 	idx_t NumRowGroups() const;
 	idx_t GetFileSize() const;
 	idx_t GetDataSize() const;
+	//! The number of rows in the file before the row group
+	idx_t GetRowGroupOffset(idx_t group_idx) const;
 
 	const duckdb_parquet::FileMetaData *GetFileMetadata() const;
 	ParquetIntervalBloomFilterVersion GetIntervalBloomFilterVersion() const {
@@ -524,6 +528,7 @@ private:
 	const duckdb_parquet::RowGroup &GetGroup(ParquetReaderScanState &state);
 	uint64_t GetGroupCompressedSize(ParquetReaderScanState &state);
 	idx_t GetGroupOffset(ParquetReaderScanState &state);
+	void InitializeRowGroupOffsets();
 	//! Group span is the distance between the min page offset and the max page offset plus the max page compressed size
 	uint64_t GetGroupSpan(ParquetReaderScanState &state);
 	FilterPropagateResult CheckRowGroupFilterStatistics(ClientContext &context, ParquetReaderScanState &state,

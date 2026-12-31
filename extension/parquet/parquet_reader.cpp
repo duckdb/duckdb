@@ -1602,6 +1602,7 @@ ParquetReader::ParquetReader(ClientContext &context_p, OpenFileInfo file_p, Parq
 		                            file_handle->GetPath());
 	}
 	interval_bloom_filter_version = ParquetStatisticsUtils::GetIntervalBloomFilterVersion(*GetFileMetadata());
+	InitializeRowGroupOffsets();
 	InitializeSchema(context_p);
 	// Length-pushdown rewrites these columns to BIGINT, update the local schema
 	for (const auto &[idx, expr] : projection_expressions) {
@@ -1655,6 +1656,7 @@ ParquetReader::ParquetReader(ClientContext &context_p, ParquetOptions parquet_op
       parquet_options(std::move(parquet_options_p)), rows_read(0) {
 	can_use_metadata_statistics = CanUseParquetMetadataStatistics(context_p, metadata, parquet_options);
 	interval_bloom_filter_version = ParquetStatisticsUtils::GetIntervalBloomFilterVersion(*GetFileMetadata());
+	InitializeRowGroupOffsets();
 	InitializeSchema(context_p);
 }
 
@@ -1700,13 +1702,18 @@ uint32_t ParquetReader::ReadDataEncrypted(duckdb_apache::thrift::protocol::TProt
 	                               *encryption_util, aad_crypto_metadata);
 }
 
-static idx_t GetRowGroupOffset(const ParquetReader &reader, idx_t group_idx) {
+void ParquetReader::InitializeRowGroupOffsets() {
+	auto &row_groups = GetFileMetadata()->row_groups;
+	row_group_offsets.reserve(row_groups.size());
 	idx_t row_group_offset = 0;
-	auto &row_groups = reader.GetFileMetadata()->row_groups;
-	for (idx_t i = 0; i < group_idx; i++) {
-		row_group_offset += row_groups[i].num_rows;
+	for (auto &row_group : row_groups) {
+		row_group_offsets.push_back(row_group_offset);
+		row_group_offset += row_group.num_rows;
 	}
-	return row_group_offset;
+}
+
+idx_t ParquetReader::GetRowGroupOffset(idx_t group_idx) const {
+	return row_group_offsets[group_idx];
 }
 
 const ParquetRowGroup &ParquetReader::GetGroup(ParquetReaderScanState &state) {
@@ -2964,7 +2971,7 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	}
 
 	// TODO: only need this if we have a deletion vector?
-	state.group_offset = GetRowGroupOffset(*this, state.group_index);
+	state.group_offset = GetRowGroupOffset(state.group_index);
 
 	auto &group = GetGroup(state);
 	// the schema is checked against the column chunks of the first row group: the others must have the same chunks
