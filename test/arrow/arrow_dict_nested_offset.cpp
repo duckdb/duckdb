@@ -26,7 +26,6 @@ const int32_t DICT_VALUES[3] = {10, 20, 30};
 // Dict-encoded int32 child: slot j holds 10 * (j % 3 + 1), NULL at the given slots.
 struct DictChild {
 	DictChild(idx_t len, const std::vector<idx_t> &null_slots)
-	    // padded so GetValidityMask's realignment branch (reads one extra byte) stays in bounds
 	    : indices(len), validity((len + 7) / 8 + 2, 0xFF) {
 		for (idx_t j = 0; j < len; j++) {
 			indices[j] = int32_t(j % 3);
