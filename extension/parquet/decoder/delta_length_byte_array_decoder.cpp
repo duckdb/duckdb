@@ -1,4 +1,5 @@
 #include "decoder/delta_length_byte_array_decoder.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include <cstring>
 #include <memory>

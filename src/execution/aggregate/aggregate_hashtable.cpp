@@ -1,4 +1,6 @@
 #include "duckdb/execution/aggregate_hashtable.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/planner/expression/bound_hash_expression.hpp"
 

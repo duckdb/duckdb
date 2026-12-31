@@ -1,4 +1,6 @@
 #include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/aggregate_function_helpers.hpp"
 #include "duckdb/function/aggregate_state_layout.hpp"
 #include "core_functions/aggregate/distributive_functions.hpp"

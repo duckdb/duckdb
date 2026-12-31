@@ -1,0 +1,8 @@
+diff --git a/src/spatial/index/rtree/rtree_index.cpp b/src/spatial/index/rtree/rtree_index.cpp
+index 4d6273e..459402d 100644
+--- a/src/spatial/index/rtree/rtree_index.cpp
++++ b/src/spatial/index/rtree/rtree_index.cpp
+@@ -2,2 +2,3 @@
+ #include "duckdb/common/vector/struct_vector.hpp"
++#include "duckdb/common/vector/vector_iterator.hpp"
+ #include "spatial/index/rtree/rtree_index.hpp"

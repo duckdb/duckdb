@@ -16,11 +16,11 @@
 
 namespace duckdb {
 
-//! Returns StructVector::GetEntries(vector) (mutable) without requiring struct_vector.hpp
-//! to be complete in this header. Defined in struct_vector.cpp.
+//! Returns StructVector::GetEntries(vector) (mutable) without including struct_vector.hpp here.
+//! Defined in struct_vector.cpp.
 DUCKDB_API vector<Vector> &VectorWriterGetStructEntries(Vector &vector);
 
-//! List-vector helpers that avoid a circular include with list_vector.hpp.
+//! List-vector helpers that keep list_vector.hpp out of this header's dependencies.
 //! Defined in list_vector.cpp.
 DUCKDB_API Vector &VectorWriterGetListChild(Vector &vector);
 DUCKDB_API idx_t VectorWriterGetListSize(const Vector &vector);

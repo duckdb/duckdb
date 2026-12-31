@@ -1,4 +1,6 @@
 #include <algorithm>
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include <new>
 
 #include "duckdb/execution/join_hashtable.hpp"

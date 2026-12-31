@@ -1,4 +1,5 @@
 #include "duckdb/storage/statistics/distinct_statistics.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/no_destructor.hpp"
 
 #include "duckdb/common/random_engine.hpp"

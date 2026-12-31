@@ -1,4 +1,5 @@
 #include "duckdb/storage/table/update_segment.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/printer.hpp"
 #include "duckdb/storage/table/column_data.hpp"

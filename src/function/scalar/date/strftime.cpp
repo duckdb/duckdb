@@ -1,4 +1,5 @@
 #include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
 
 #include "duckdb/common/vector_operations/unary_executor.hpp"

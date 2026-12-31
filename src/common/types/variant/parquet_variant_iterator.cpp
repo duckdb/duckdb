@@ -1,4 +1,5 @@
 #include "duckdb/common/types/variant/parquet_variant_iterator.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 #include "duckdb/common/types/variant/variant_builder.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
