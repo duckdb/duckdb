@@ -269,17 +269,22 @@ bool ColumnQualifier::IsActiveLambdaParameter(const Identifier &name) {
 	return LambdaRefExpression::FindMatchingBinding(lambda_bindings, name) != nullptr;
 }
 
-optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpression &function,
-                                                            FunctionQualification &result) {
+optional_ptr<CatalogEntry>
+ColumnQualifier::ResolveFunction(const FunctionExpression &function, FunctionQualification &result,
+                                 optional_ptr<const vector<identifier_set_t>> lambda_params) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
 	// lookup the function in the catalog
 	QueryErrorContext error_context(function.GetQueryLocation());
 	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function.FunctionName()),
 	                                error_context);
 
+	auto is_lambda_parameter = [&](const Identifier &name) {
+		return (lambda_params && LambdaExpression::IsLambdaParameter(*lambda_params, name)) ||
+		       IsActiveLambdaParameter(name);
+	};
 	// a lone qualifier that names a lambda parameter and a search-path function is a dot call on that parameter
 	if (function.GetQualifiedName().Catalog().empty() && !function.GetQualifiedName().Schema().empty() &&
-	    IsActiveLambdaParameter(function.GetQualifiedName().Schema())) {
+	    is_lambda_parameter(function.GetQualifiedName().Schema())) {
 		auto func = binder.GetCatalogEntry(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), function_lookup,
 		                                   OnEntryNotFound::RETURN_NULL);
 		if (func) {
@@ -324,23 +329,27 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 		return nullptr;
 	}
 	// the function exists in the system catalog - turn this into a dot call
-	ErrorData error;
-	unique_ptr<ColumnRefExpression> colref;
-	if (qualified_name.Catalog().empty()) {
-		colref = make_uniq<ColumnRefExpression>(qualified_name.Schema());
-	} else {
-		colref = make_uniq<ColumnRefExpression>(qualified_name.Schema(), qualified_name.Catalog());
-	}
-	auto new_colref = QualifyColumnName(*colref, error);
-	if (!new_colref) {
-		new_colref = std::move(colref);
-	}
-	new_colref->ClearAlias();
-	// we can! transform this into a function call on the column
-	// i.e. "x.lower()" becomes "lower(x)"
 	result.rewritten = true;
 	result.name = QualifiedName(qualified_name.Name());
-	result.receiver = std::move(new_colref);
+	ErrorData error;
+	const auto &path = qualified_name.Path();
+	// The entire path before the method name is the receiver.
+	auto colref = make_uniq<ColumnRefExpression>(vector<Identifier>(path.begin(), path.end() - 1));
+	auto parameter = LambdaRefExpression::FindMatchingBinding(lambda_bindings, path[0]);
+	if (path.size() >= 3 &&
+	    (parameter || (lambda_params && LambdaExpression::IsLambdaParameter(*lambda_params, path[0])))) {
+		// Only scalar calls during binding can use the active lambda reference directly.
+		if (lambda_params || func->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+			parameter = make_uniq<ColumnRefExpression>(path[0]);
+		}
+		result.receiver = QualifyColumnNameWithManyDots(*colref, error, std::move(parameter));
+	} else {
+		result.receiver = QualifyColumnName(*colref, error);
+	}
+	if (!result.receiver) {
+		result.receiver = std::move(colref);
+	}
+	result.receiver->ClearAlias();
 	return func;
 }
 
@@ -423,10 +432,15 @@ void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function,
 	}
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref,
-                                                                                    ErrorData &error,
-                                                                                    idx_t &struct_extract_start) {
-	// two or more dots (i.e. "part1.part2.part3.part4...")
+bool ColumnQualifier::HasTableColumn(const ColumnRefExpression &col_ref) {
+	idx_t start;
+	return FindTableColumn(col_ref, start, nullptr) != nullptr;
+}
+
+optional_ptr<Binding> ColumnQualifier::FindTableColumn(const ColumnRefExpression &col_ref, idx_t &struct_extract_start,
+                                                       optional_ptr<ErrorData> best_error) {
+	D_ASSERT(col_ref.IsQualified());
+	// Qualified columns and fields, e.g. "part1.part2.part3.part4..."
 	// the reference can be qualified with an arbitrarily deep catalog/schema path, e.g.:
 	// -> catalog.schema1.schema2...table.column.field...
 	// -> schema1.schema2...table.column.field...
@@ -442,7 +456,6 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 	//  2. the table qualification matched a binding, but it has no such column
 	//  1. the table name matches a binding, but the catalog/schema qualification does not
 	//  0. the shallowest "table.column" error (nothing matched)
-	ErrorData best_error;
 	idx_t best_error_priority = 0;
 	// try each possible table position, from the most-qualified (table furthest to the right) to the least
 	for (idx_t table_index = names.size() - 2;; table_index--) {
@@ -455,7 +468,10 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 				auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
 				if (binding) {
 					struct_extract_start = table_index + 2;
-					return binder.bind_context.CreateColumnReference(*binding, column_name);
+					return binding;
+				}
+				if (!best_error) {
+					continue;
 				}
 				idx_t priority = 0;
 				if (TableBindingExists(alias)) {
@@ -466,8 +482,8 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 					priority = 1;
 				}
 				// prefer the first (most-qualified) error of the highest priority we have seen
-				if (priority > best_error_priority || (priority == best_error_priority && !best_error.HasError())) {
-					best_error = std::move(attempt_error);
+				if (priority > best_error_priority || (priority == best_error_priority && !best_error->HasError())) {
+					*best_error = std::move(attempt_error);
 					best_error_priority = priority;
 				}
 			}
@@ -475,6 +491,24 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 		if (table_index == 0) {
 			break;
 		}
+	}
+	return nullptr;
+}
+
+unique_ptr<ParsedExpression>
+ColumnQualifier::QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref, ErrorData &error,
+                                                       idx_t &struct_extract_start,
+                                                       unique_ptr<ParsedExpression> lambda_parameter) {
+	auto &names = col_ref.ColumnNames();
+	ErrorData best_error;
+	auto binding = FindTableColumn(col_ref, struct_extract_start, best_error);
+	if (binding) {
+		return binder.bind_context.CreateColumnReference(*binding, names[struct_extract_start - 1]);
+	}
+	// Only fall back to the lambda parameter after trying all table qualifications.
+	if (lambda_parameter) {
+		struct_extract_start = 1;
+		return lambda_parameter;
 	}
 	// part1 could be a column
 	ErrorData unused_error;
@@ -513,10 +547,12 @@ bool ColumnQualifier::TableBindingExists(const BindingAlias &alias) {
 	}
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDots(const ColumnRefExpression &col_ref,
-                                                                            ErrorData &error) {
+unique_ptr<ParsedExpression>
+ColumnQualifier::QualifyColumnNameWithManyDots(const ColumnRefExpression &col_ref, ErrorData &error,
+                                               unique_ptr<ParsedExpression> lambda_parameter) {
 	idx_t struct_extract_start = col_ref.ColumnNames().size();
-	auto result_expr = QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start);
+	auto result_expr =
+	    QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start, std::move(lambda_parameter));
 	if (!result_expr) {
 		return nullptr;
 	}
