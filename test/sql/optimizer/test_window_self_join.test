@@ -467,6 +467,46 @@ ORDER BY i LIMIT 2;
 0	[0, 0, 1, 1, 2, 2, 3, 3]
 1	[0, 0, 1, 1, 2, 2, 3, 3]
 
+# -0.0 and 0.0 tie on the argument ORDER BY, so the window ORDER BY decides
+
+statement ok
+CREATE TABLE zero_ties AS FROM (VALUES (1, '0.0'::DOUBLE), (2, '-0.0'::DOUBLE)) t(i, x);
+
+query II
+SELECT
+	list(1.0 / x ORDER BY x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	list(1.0 / x ORDER BY x) OVER (ORDER BY i DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM zero_ties LIMIT 1;
+----
+[inf, -inf]	[-inf, inf]
+
+# ORDER BY on the single DISTINCT argument determines the values, even for DOUBLE
+
+query II
+EXPLAIN SELECT list(DISTINCT x::DOUBLE ORDER BY x::DOUBLE) OVER (
+	PARTITION BY p ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) FROM frame_ties;
+----
+physical_plan	<REGEX>:.*Join Type: INNER.*
+
+# An ordered DISTINCT over DOUBLE must not disable the rewrite for other aggregates in the SELECT
+
+query II
+EXPLAIN SELECT list(DISTINCT x::DOUBLE ORDER BY x::DOUBLE) OVER w, list(i ORDER BY x) OVER w
+FROM frame_ties
+WINDOW w AS (PARTITION BY p ORDER BY i DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING);
+----
+physical_plan	<REGEX>:.*Join Type: INNER.*
+
+# DISTINCT leaves no ties when every argument is a key
+
+query II
+EXPLAIN SELECT arg_max(DISTINCT x::DOUBLE, i::DOUBLE ORDER BY x::DOUBLE, i::DOUBLE) OVER (
+	PARTITION BY p ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+) FROM frame_ties;
+----
+physical_plan	<REGEX>:.*Join Type: INNER.*
+
 # Distinct values tie on the argument ordering, so the frame ordering still matters
 
 query II
