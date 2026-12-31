@@ -1,0 +1,53 @@
+# name: test/sql/types/numeric/numeric_constant_list_stats.test
+# description: Statistics of constant NUMERIC lists and arrays carry the range of their elements
+# group: [numeric]
+
+# the representation holds every element of the constant list
+query III
+SELECT stats(n)['representation'], stats(n)['exact_min'], stats(n)['exact_max']
+FROM (SELECT unnest([1, 2, 100000000000000000000]::NUMERIC[]) n) LIMIT 1;
+----
+HUGEINT	1	100000000000000000000
+
+# compressed materialization sorts and groups in that representation
+query II
+SELECT n, p FROM (SELECT unnest([1, 2, 100000000000000000000]::NUMERIC[]) n, 'x' p) ORDER BY n;
+----
+1	x
+2	x
+100000000000000000000	x
+
+query II
+SELECT n, count(*) FROM (SELECT unnest([1, 2, 100000000000000000000]::NUMERIC[]) n) GROUP BY n ORDER BY n;
+----
+1	1
+2	1
+100000000000000000000	1
+
+# arrays take the same path
+query III
+SELECT stats(n)['representation'], stats(n)['exact_min'], stats(n)['exact_max']
+FROM (SELECT unnest([1, 2, 100000000000000000000]::NUMERIC[3]) n) LIMIT 1;
+----
+HUGEINT	1	100000000000000000000
+
+query II
+SELECT n, p FROM (SELECT unnest([1, 2, 100000000000000000000]::NUMERIC[3]) n, 'x' p) ORDER BY n DESC;
+----
+100000000000000000000	x
+2	x
+1	x
+
+# fractional digits and NULL elements
+query III
+SELECT stats(n)['representation'], stats(n)['exact_min'], stats(n)['exact_max']
+FROM (SELECT unnest([-1.5, NULL, 300]::NUMERIC[]) n) LIMIT 1;
+----
+DECIMAL(4,1)	-1.5	300
+
+query I
+SELECT n FROM (SELECT unnest([-1.5, NULL, 300]::NUMERIC[]) n, 'x' p) ORDER BY n;
+----
+-1.5
+300
+NULL

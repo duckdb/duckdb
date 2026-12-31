@@ -95,6 +95,11 @@ static bool IsJoinFilterPushdownIntegralCast(const LogicalType &src, const Logic
 	return IsJoinFilterPushdownIntegralType(src) && IsJoinFilterPushdownIntegralType(tgt);
 }
 
+//! A NUMERIC column compared in an integral representation: the filter is rebuilt on top of the cast
+static bool IsJoinFilterPushdownNumericIntegralCast(const LogicalType &src, const LogicalType &tgt) {
+	return src.id() == LogicalTypeId::NUMERIC && IsJoinFilterPushdownIntegralType(tgt);
+}
+
 static bool IsJoinFilterPushdownVariantIntegralCast(const LogicalType &src, const LogicalType &tgt) {
 	if (src.id() == LogicalTypeId::VARIANT) {
 		return IsJoinFilterPushdownIntegralType(tgt);
@@ -149,6 +154,7 @@ static optional_ptr<const Expression> TraceJoinFilterInput(const Expression &exp
 	auto &input = *children[0];
 	if (BoundCastExpression::IsCast(expr)) {
 		if (!IsJoinFilterPushdownIntegralCast(input.GetReturnType(), type) &&
+		    !IsJoinFilterPushdownNumericIntegralCast(input.GetReturnType(), type) &&
 		    !IsJoinFilterPushdownVariantIntegralCast(input.GetReturnType(), type)) {
 			return nullptr;
 		}
