@@ -1,0 +1,25 @@
+diff --git a/test/sql/result_ttl_releases_query.test b/test/sql/result_ttl_releases_query.test
+--- a/test/sql/result_ttl_releases_query.test
++++ b/test/sql/result_ttl_releases_query.test
+@@ -16,9 +16,6 @@ SET GLOBAL quack_enable_reconnects = true;
+ statement ok quack_db:quack_server_con
+ SET GLOBAL quack_cache_max_rows = 0;
+ 
+-statement ok quack_db:quack_server_con
+-SET GLOBAL quack_result_ttl = 1;
+-
+ # Small batches and a small producer buffer, so the producer parks while the sort is still live.
+ # At the default sizes the whole result fits in the buffer. The query then completes during
+ # PREPARE, and no abandoned query remains to release.
+@@ -42,6 +39,11 @@ SELECT memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ORDER_BY';
+ ----
+ true
+ 
++# Expire the cache only now. A request that reached the server earlier, such as a heartbeat,
++# would otherwise run the sweep before the check above on a slow runner.
++statement ok quack_db:quack_server_con
++SET GLOBAL quack_result_ttl = 1;
++
+ sleep 2 seconds
+ 
+ # Any inbound traffic runs the sweep.
