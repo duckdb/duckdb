@@ -1,0 +1,21 @@
+# name: test/sql/catalog/comment_on_struct_field_wal.test
+# description: Test WAL replay of comments on fields of user-defined STRUCT types
+# group: [catalog]
+
+load {TEST_DIR}/comment_on_struct_field_wal.db readwrite v2.1.0
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+CREATE TYPE destiny AS STRUCT(id INTEGER);
+
+statement ok
+COMMENT ON COLUMN destiny.id IS 'a comment written to the WAL';
+
+restart
+
+query T
+SELECT field_comments['id'] FROM duckdb_types() WHERE type_name = 'destiny';
+----
+a comment written to the WAL

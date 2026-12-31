@@ -29,6 +29,7 @@ unique_ptr<CreateInfo> CreateTypeInfo::Copy() const {
 		result->query = query->Copy();
 	}
 	result->constructors = constructors;
+	result->field_comments_map = field_comments_map;
 	return std::move(result);
 }
 

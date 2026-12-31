@@ -244,7 +244,9 @@ void CreateTypeInfo::Serialize(Serializer &serializer) const {
 	CreateInfo::Serialize(serializer);
 	serializer.WritePropertyWithDefault<Identifier>(200, "name", qualified_name.Name());
 	serializer.WriteProperty<LogicalType>(201, "logical_type", type);
-	serializer.WritePropertyWithDefault<identifier_map_t<Value>>(202, "field_comments_map", field_comments_map, identifier_map_t<Value>());
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<identifier_map_t<Value>>(202, "field_comments_map", field_comments_map, identifier_map_t<Value>());
+	}
 }
 
 unique_ptr<CreateInfo> CreateTypeInfo::Deserialize(Deserializer &deserializer) {

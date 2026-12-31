@@ -2,7 +2,7 @@
 # description: Test COMMENT ON COLUMN for fields of user-defined STRUCT types
 # group: [catalog]
 
-load {TEST_DIR}/comment_on_struct_field.db
+load {TEST_DIR}/comment_on_struct_field.db readwrite v2.1.0
 
 statement ok
 CREATE TYPE destiny AS STRUCT(id INTEGER, some_text TEXT);
@@ -68,3 +68,57 @@ DROP TYPE plain_int;
 
 statement ok
 DROP TYPE destiny;
+
+# Field comments require storage version v2.1.0: a v2.0.0 database rejects them
+statement ok
+ATTACH '{TEST_DIR}/struct_field_v200.db' AS v200_db (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TYPE v200_db.old_struct AS STRUCT(id INTEGER);
+
+statement error
+COMMENT ON COLUMN v200_db.old_struct.id IS 'not replayable by older storage';
+----
+<REGEX>:.*only supported for storage versions v2.1.0 and higher.*
+
+statement ok
+DETACH v200_db;
+
+# COPY FROM DATABASE carries field comments to a v2.1.0 target...
+statement ok
+ATTACH '{TEST_DIR}/struct_field_src210.db' AS src210 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TYPE src210.copied_struct AS STRUCT(id INTEGER);
+
+statement ok
+COMMENT ON COLUMN src210.copied_struct.id IS 'copied comment';
+
+statement ok
+ATTACH '{TEST_DIR}/struct_field_dst210.db' AS dst210 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+COPY FROM DATABASE src210 TO dst210;
+
+query T
+SELECT field_comments['id'] FROM duckdb_types() WHERE database_name = 'dst210' AND type_name = 'copied_struct';
+----
+copied comment
+
+# ...and rejects copying them into an older target instead of silently dropping them
+statement ok
+ATTACH '{TEST_DIR}/struct_field_dst200.db' AS dst200 (STORAGE_VERSION 'v2.0.0');
+
+statement error
+COPY FROM DATABASE src210 TO dst200;
+----
+<REGEX>:.*only supported for storage versions v2.1.0 and higher.*
+
+statement ok
+DETACH dst200;
+
+statement ok
+DETACH dst210;
+
+statement ok
+DETACH src210;

@@ -3,9 +3,11 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parsed_data/comment_on_column_info.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 #include <algorithm>
 #include <sstream>
 
@@ -62,6 +64,21 @@ unique_ptr<CatalogEntry> TypeCatalogEntry::AlterEntry(ClientContext &context, Al
 	}
 
 	auto &comment_info = info.Cast<SetColumnCommentInfo>();
+
+	// Field comments are only serialized (catalog property and WAL alter record) as of v2.1.0,
+	// so an older storage version cannot replay them.
+	auto &attached = ParentCatalog().GetAttached();
+	if (!temporary && attached.HasStorageManager() && !attached.IsTemporary()) {
+		auto &storage_manager = attached.GetStorageManager();
+		const auto since = StorageCompatibility::FromString("v2.1.0").storage_version;
+		if (storage_manager.IsLoaded() && !storage_manager.InMemory() &&
+		    storage_manager.GetStorageVersion() < since) {
+			string msg = "Comments on fields of a STRUCT type are only supported for storage versions v2.1.0 and higher.\n";
+			msg += "Use an in-memory database, ATTACH with (STORAGE_VERSION v2.1.0), or a TEMP type";
+			throw CatalogException(msg);
+		}
+	}
+
 	if (user_type.id() != LogicalTypeId::STRUCT) {
 		throw CatalogException("Type %s is not a STRUCT type, cannot comment on its fields", name);
 	}

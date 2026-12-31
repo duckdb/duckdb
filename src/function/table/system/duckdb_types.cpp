@@ -263,7 +263,9 @@ void DuckDBTypesFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 		varargs.Append(variadic ? Value(variadic->GetType().ToString()) : Value());
 
 		InsertionOrderPreservingMap<string> field_comment_map;
-		if (type.id() == LogicalTypeId::STRUCT) {
+		// The built-in parameterless STRUCT and ROW types carry no child parameters, so only
+		// resolved user STRUCT types can be iterated here.
+		if (type.id() == LogicalTypeId::STRUCT && type.HasParameters()) {
 			for (const auto &child : StructType::GetChildTypes(type)) {
 				auto comment_val = type_entry.GetFieldComment(child.first);
 				if (!comment_val.IsNull()) {

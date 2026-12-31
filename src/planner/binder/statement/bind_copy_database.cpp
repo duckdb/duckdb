@@ -1,6 +1,8 @@
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
@@ -45,6 +47,19 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 			CheckMacroStorageVersion(target_catalog, create_info->Cast<CreateMacroInfo>());
 		}
 		auto &target_attached = target_catalog.GetAttached();
+		if (create_info->type == CatalogType::TYPE_ENTRY) {
+			auto &type_info = create_info->Cast<CreateTypeInfo>();
+			if (!type_info.field_comments_map.empty() && !type_info.temporary &&
+			    target_attached.HasStorageManager() && !target_attached.IsTemporary()) {
+				auto &storage_manager = target_attached.GetStorageManager();
+				const auto since = StorageCompatibility::FromString("v2.1.0").storage_version;
+				if (!storage_manager.InMemory() && storage_manager.GetStorageVersion() < since) {
+					throw BinderException(
+					    "Comments on fields of a STRUCT type are only supported for storage versions v2.1.0 and "
+					    "higher; the target database uses an older storage version");
+				}
+			}
+		}
 		if (!target_attached.IsTemporary() && target_attached.HasStorageManager() &&
 		    target_attached.GetStorageManager().GetStorageVersion() <
 		        StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED) {
