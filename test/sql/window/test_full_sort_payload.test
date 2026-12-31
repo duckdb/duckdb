@@ -1,0 +1,125 @@
+# name: test/sql/window/test_full_sort_payload.test
+# description: Test FullSort direct input passthrough and empty payload_chunk paths across multiple chunks
+# group: [window]
+
+statement ok
+CREATE TABLE full_sort_t AS
+SELECT
+	(4999 - i)::BIGINT AS k,
+	'prefix_longer_than_twelve_' || i::VARCHAR AS s,
+	[i::INT, (i + 1)::INT] AS l,
+	{'a': i::INT, 'b': 'v_' || i::VARCHAR} AS st
+FROM range(5000) r(i);
+
+# Direct passthrough (sort_exprs empty, force_payload false) across multiple chunks with nested payloads
+query IIIIT
+SELECT
+	count(*),
+	sum(rn),
+	min(CASE WHEN rn = 1 THEN st.a END),
+	min(CASE WHEN rn = 5000 THEN l[1] END),
+	min(CASE WHEN rn = 1 THEN s END)
+FROM (
+	SELECT
+		row_number() OVER (ORDER BY k) AS rn,
+		s, l, st
+	FROM full_sort_t
+);
+----
+5000	12502500	4999	0	prefix_longer_than_twelve_4999
+
+# Direct passthrough with filtered dictionary vectors and constant columns
+query IIII
+SELECT
+	count(*),
+	sum(rn),
+	min(CASE WHEN rn = 1 THEN st.a END),
+	min(c)
+FROM (
+	SELECT
+		row_number() OVER (ORDER BY k) AS rn,
+		st,
+		42::BIGINT AS c
+	FROM full_sort_t
+	WHERE k % 2 = 1
+);
+----
+2500	3126250	4998	42
+
+# Direct passthrough on empty input
+query II
+SELECT count(*), sum(rn)
+FROM (
+	SELECT row_number() OVER (ORDER BY k) AS rn
+	FROM full_sort_t
+	WHERE false
+);
+----
+0	NULL
+
+# Computed sort expression (sort_exprs non-empty, force_payload false) across multiple chunks
+query IIII
+SELECT
+	count(*),
+	sum(rn),
+	min(CASE WHEN rn = 1 THEN k END),
+	min(CASE WHEN rn = 5000 THEN k END)
+FROM (
+	SELECT
+		k,
+		row_number() OVER (ORDER BY (4999 - k) * 2) AS rn
+	FROM full_sort_t
+);
+----
+5000	12502500	4999	0
+
+# Computed non-inlined VARCHAR + NULL sort expression across multiple chunks
+query III
+SELECT
+	count(*),
+	min(CASE WHEN rn = 1 THEN k END),
+	min(CASE WHEN rn = 5000 THEN k END)
+FROM (
+	SELECT
+		k,
+		row_number() OVER (
+			ORDER BY
+				CASE WHEN k < 10 THEN NULL ELSE 'sort_key_longer_than_twelve_' || lpad(k::VARCHAR, 4, '0') END NULLS FIRST,
+				k
+		) AS rn
+	FROM full_sort_t
+);
+----
+5000	0	4999
+
+# Computed sort expression on empty input
+query I
+SELECT count(*)
+FROM (
+	SELECT row_number() OVER (ORDER BY k + 1) AS rn
+	FROM full_sort_t
+	WHERE false
+);
+----
+0
+
+statement ok
+SET asof_loop_join_threshold=0;
+
+# Forced payload column without computed sort expressions (sort_exprs empty, force_payload true) across multiple chunks
+query III
+SELECT count(*), sum(l.t), sum(r.t)
+FROM (SELECT i::BIGINT AS t FROM range(5000) a(i)) l
+ASOF JOIN (SELECT (i * 2)::BIGINT AS t FROM range(2500) b(i)) r
+ON l.t >= r.t;
+----
+5000	12497500	12495000
+
+# ASOF JOIN with computed inequality expression across multiple chunks
+query III
+SELECT count(*), sum(l.t), sum(r.t)
+FROM (SELECT i::BIGINT AS t FROM range(5000) a(i)) l
+ASOF JOIN (SELECT (i * 2)::BIGINT AS t FROM range(2500) b(i)) r
+ON l.t + 1 >= r.t;
+----
+5000	12497500	12499998
