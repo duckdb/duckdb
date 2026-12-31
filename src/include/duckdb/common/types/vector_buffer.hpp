@@ -12,13 +12,11 @@
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/common/types/string_type.hpp"
-#include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "duckdb/common/enums/vector_type.hpp"
 #include "duckdb/common/types/size.hpp"
 
 namespace duckdb {
 
-class BufferHandle;
 struct LogicalType;
 struct ResizeInfo;
 struct UnifiedVectorFormat;
@@ -62,15 +60,6 @@ struct AuxiliaryDataHolder {
 
 struct AuxiliaryDataSet {
 	vector<unique_ptr<AuxiliaryDataHolder>> data;
-};
-
-class PinnedBufferHolder : public AuxiliaryDataHolder {
-public:
-	explicit PinnedBufferHolder(BufferHandle handle);
-	~PinnedBufferHolder() override;
-
-private:
-	BufferHandle handle;
 };
 
 class AuxiliaryDataSetHolder : public AuxiliaryDataHolder {

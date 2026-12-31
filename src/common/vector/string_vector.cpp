@@ -3,9 +3,21 @@
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/bit.hpp"
+#include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
+
+namespace {
+class PinnedBufferHolder : public AuxiliaryDataHolder {
+public:
+	explicit PinnedBufferHolder(BufferHandle handle_p) : handle(std::move(handle_p)) {
+	}
+
+private:
+	BufferHandle handle;
+};
+} // namespace
 
 void VectorWriter<string_t>::InitializeHeap() {
 	heap = StringVector::GetStringHeap(vector);

@@ -15,7 +15,6 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
-#include "duckdb/storage/buffer/buffer_handle.hpp"
 
 namespace duckdb {
 
@@ -405,12 +404,6 @@ Value VectorBuffer::GetValue(const LogicalType &type, idx_t index) const {
 
 void VectorBuffer::ReserveInternal(idx_t new_size) {
 	throw InternalException("VectorBuffer::ReserveInternal not supported for this vector type");
-}
-
-PinnedBufferHolder::PinnedBufferHolder(BufferHandle handle) : handle(std::move(handle)) {
-}
-
-PinnedBufferHolder::~PinnedBufferHolder() {
 }
 
 } // namespace duckdb

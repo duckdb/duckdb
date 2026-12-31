@@ -13,6 +13,8 @@
 
 namespace duckdb {
 
+class BufferHandle;
+
 struct StringHeapHolder : AuxiliaryDataHolder {
 	explicit StringHeapHolder(Allocator &allocator) : heap(allocator) {
 	}
