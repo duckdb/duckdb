@@ -818,7 +818,7 @@ private:
 				// Writes have moved the file on from what the open knew.
 				info.data.file_size = -1;
 				info.data.last_modification_time = timestamp_t::ninfinity();
-				info.data.version_tag.clear();
+				info.ClearVersionTag();
 			}
 		}
 		if (info.data.file_type != FileType::FILE_TYPE_FIFO) {

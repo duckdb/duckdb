@@ -210,6 +210,15 @@ TEST_CASE("Stable C++API: owned metadata and listings, and their views", "[cpp_a
 	REQUIRE(view.GetSize() == idx_t(7));
 	REQUIRE(view_copy.GetVersionTag() == std::string("v1"));
 
+	// An empty version tag is known: it says that there is no version to check, which differs from not knowing one.
+	auto unversioned = FileMetadata::Create();
+	REQUIRE(!unversioned.AsView().GetVersionTag().has_value());
+	unversioned.SetVersionTag("");
+	REQUIRE(unversioned.AsView().GetVersionTag() == std::string());
+	auto unversioned_copy = FileMetadata::Create();
+	unversioned_copy.CopyFrom(unversioned.AsView());
+	REQUIRE(unversioned_copy.AsView().GetVersionTag() == std::string());
+
 	// An entry copies its metadata, and its type is the one it is added with.
 	auto listing = FileListing::Create();
 	listing.AddEntry("a.bin", FileType::REGULAR, view);

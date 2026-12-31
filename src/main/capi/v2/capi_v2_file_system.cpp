@@ -674,7 +674,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_version_tag(duckdb_v2_file_metadata_
 	DUCKDB_CHECK_ARG(metadata);
 	DUCKDB_CHECK_STR_ARG(version_tag, version_tag_length);
 	return WithErrorHandler(
-	    err, [&]() { Convert(metadata)->data.version_tag = duckdb::string(Convert(version_tag, version_tag_length)); });
+	    err, [&]() { Convert(metadata)->SetVersionTag(duckdb::string(Convert(version_tag, version_tag_length))); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_file_metadata_destroy(duckdb_v2_file_metadata_handle *metadata) {

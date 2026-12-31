@@ -7592,7 +7592,8 @@ public:
 	auto GetSize() const -> std::optional<idx_t>;
 	/// When the file was last modified, when known.
 	auto GetLastModified() const -> std::optional<timestamp_t>;
-	/// The tag identifying this version of the file's contents, such as an ETag, when known.
+	/// The tag identifying this version of the file's contents, such as an ETag, when known. A known tag can be
+	/// empty, which means that there is no version to check. `Stat` returns an empty tag as not known.
 	auto GetVersionTag() const -> std::optional<std::string>;
 	/// A named value: what a file system reported or attached to a listing entry, or a hint set for an open.
 	auto GetValue(std::string_view name) const -> std::optional<Value>;
@@ -7625,7 +7626,8 @@ public:
 	auto GetSize() const -> std::optional<idx_t>;
 	/// When the file was last modified, when known.
 	auto GetLastModified() const -> std::optional<timestamp_t>;
-	/// The tag identifying this version of the file's contents, such as an ETag, when known.
+	/// The tag identifying this version of the file's contents, such as an ETag, when known. A known tag can be
+	/// empty, which means that there is no version to check. `Stat` returns an empty tag as not known.
 	auto GetVersionTag() const -> std::optional<std::string>;
 	/// A named value, or nothing when there is none under that name.
 	auto GetValue(std::string_view name) const -> std::optional<Value>;
@@ -7636,7 +7638,8 @@ public:
 	auto SetSize(idx_t size) -> FileMetadata &;
 	/// Reports when the file was last modified.
 	auto SetLastModified(timestamp_t time) -> FileMetadata &;
-	/// Reports the tag identifying this version of the file's contents.
+	/// Reports the tag identifying this version of the file's contents. An empty tag means that there is no version
+	/// to check; omit the tag to have the file system look up the current version.
 	auto SetVersionTag(std::string_view tag) -> FileMetadata &;
 	/// Attaches a named value, replacing any under the same name. What a name means is up to the file system that
 	/// handles the file.
