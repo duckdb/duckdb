@@ -39,7 +39,7 @@ SELECT count(*) FROM (SELECT DISTINCT l.x FROM l, many WHERE l.x > many.x);
 1
 
 statement ok
-SET disabled_optimizers = 'mark_join_simplifier';
+SET disabled_optimizers = '';
 
 # the SEMI join swaps its sides: a RIGHT SEMI merge join that builds l and keeps the runtime filter on many
 query II

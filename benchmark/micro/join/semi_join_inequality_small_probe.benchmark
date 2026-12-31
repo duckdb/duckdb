@@ -1,0 +1,16 @@
+# name: benchmark/micro/join/semi_join_inequality_small_probe.benchmark
+# description: SEMI join on a single inequality with a small left side
+# group: [join]
+
+name SEMI join inequality, small probe
+group join
+
+load
+CREATE TABLE events AS SELECT i AS ts, (hash(i) % 10)::INTEGER AS kind FROM range(10000000) t(i);
+CREATE TABLE probe AS SELECT 9999000 + i * 10 AS a FROM range(100) t(i);
+
+run
+SELECT count(*) FROM probe l SEMI JOIN (SELECT ts FROM events WHERE kind = 3) r ON l.a < r.ts;
+
+result I
+100

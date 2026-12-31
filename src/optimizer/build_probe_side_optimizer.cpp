@@ -7,6 +7,11 @@
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
+#include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cte.hpp"
@@ -19,7 +24,10 @@
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/main/settings/optimizer.hpp"
 
@@ -54,8 +62,9 @@ static void GetRowidBindings(LogicalOperator &op, vector<ColumnBinding> &binding
 	}
 }
 
-BuildProbeSideOptimizer::BuildProbeSideOptimizer(ClientContext &context, LogicalOperator &op)
-    : context(context),
+BuildProbeSideOptimizer::BuildProbeSideOptimizer(ClientContext &context, LogicalOperator &op,
+                                                 optional_ptr<Binder> binder)
+    : context(context), binder(binder),
       statistics(context, [this](TableIndex index) { return cte_scope ? cte_scope->Find(index) : nullptr; }) {
 	// If any column bindings are a row_id, there is a good chance the statement is an insert/delete/update statement.
 	// As an initialization step, we travers the plan and find which bindings are row_id bindings.
@@ -454,6 +463,100 @@ static optional_ptr<LogicalOperator> FindCorrelatedDomainAttachment(LogicalCTE &
 	return current;
 }
 
+//! A SEMI / ANTI join on one inequality only needs the MAX (for < and <=) or MIN (for > and >=) of its right side
+static bool CanReduceInequalityBuildSide(const LogicalComparisonJoin &join) {
+	if (join.conditions.size() != 1 || !join.conditions[0].IsComparison()) {
+		return false;
+	}
+	auto &condition = join.conditions[0];
+	switch (condition.GetComparisonType()) {
+	case ExpressionType::COMPARE_LESSTHAN:
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+	case ExpressionType::COMPARE_GREATERTHAN:
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		break;
+	default:
+		return false;
+	}
+	// other types can order differently in MIN/MAX than in a comparison (collations, nested NULLs)
+	const auto &type = condition.GetRHS().GetReturnType();
+	if (!type.IsNumeric() && type.id() != LogicalTypeId::DATE && type.id() != LogicalTypeId::TIMESTAMP &&
+	    type.id() != LogicalTypeId::TIMESTAMP_TZ) {
+		return false;
+	}
+	// the right side is already a single row
+	if (join.children[1]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+	    join.children[1]->Cast<LogicalAggregate>().groups.empty()) {
+		return false;
+	}
+	return !condition.GetRHS().IsVolatile() && !condition.GetRHS().CanThrow();
+}
+
+static void ReduceInequalityBuildSide(ClientContext &context, Binder &binder, LogicalComparisonJoin &join) {
+	auto &condition = join.conditions[0];
+	const auto comparison = condition.GetComparisonType();
+	const bool is_max =
+	    comparison == ExpressionType::COMPARE_LESSTHAN || comparison == ExpressionType::COMPARE_LESSTHANOREQUALTO;
+	const auto type = condition.GetRHS().GetReturnType();
+
+	vector<unique_ptr<Expression>> arguments;
+	arguments.push_back(condition.GetRHS().Copy());
+	FunctionBinder function_binder(context);
+	auto extremum = function_binder.BindAggregateFunction(
+	    GetBuiltinAggregateFunction(context, is_max ? MaxFun::Name : MinFun::Name, {type}), std::move(arguments));
+
+	vector<unique_ptr<Expression>> aggregates;
+	aggregates.push_back(std::move(extremum));
+	const auto group_index = binder.GenerateTableIndex();
+	const auto aggregate_index = binder.GenerateTableIndex();
+	auto aggregate = make_uniq<LogicalAggregate>(group_index, aggregate_index, std::move(aggregates));
+	aggregate->AddChild(std::move(join.children[1]));
+	aggregate->SetEstimatedCardinality(1);
+
+	// an empty input yields one NULL row: drop it, so an empty right side stays empty and the left side is not run
+	auto is_not_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN);
+	is_not_null->GetChildrenMutable().push_back(
+	    make_uniq<BoundColumnRefExpression>(type, ColumnBinding(aggregate_index, ProjectionIndex(0))));
+	auto filter = make_uniq<LogicalFilter>();
+	filter->expressions.push_back(std::move(is_not_null));
+	filter->AddChild(std::move(aggregate));
+	filter->SetEstimatedCardinality(1);
+	filter->ResolveOperatorTypes();
+
+	join.children[1] = std::move(filter);
+	join.right_projection_map.clear();
+	condition.RightReference() =
+	    make_uniq<BoundColumnRefExpression>(type, ColumnBinding(aggregate_index, ProjectionIndex(0)));
+}
+
+void BuildProbeSideOptimizer::OptimizeSemiAntiJoin(LogicalComparisonJoin &join) {
+	// flip only where a physical operator implements the flipped join: the hash join on an equality, and the
+	// piecewise merge join for a RIGHT SEMI join on a single range condition
+	idx_t has_range = 0;
+	bool prefer_range_joins = Settings::Get<PreferRangeJoinsSetting>(context);
+	const bool has_equality = join.HasEquality(has_range);
+	const bool single_range = join.join_type == JoinType::SEMI && join.conditions.size() == 1 && has_range == 1;
+	const bool flipped = ((has_equality && !prefer_range_joins) || single_range) && TryFlipJoinChildren(join);
+
+	if (flipped) {
+		// the LHS is now the build side: a small one skips most of the RHS through runtime filters
+		auto &build = *join.children[1];
+		const auto build_cardinality =
+		    build.has_estimated_cardinality ? build.estimated_cardinality : build.EstimateCardinality(context);
+		if (has_equality || build_cardinality <= MAX_RANGE_SEMI_BUILD_CARDINALITY) {
+			return;
+		}
+		FlipChildren(join);
+		if (!binder || !CanReduceInequalityBuildSide(join)) {
+			FlipChildren(join);
+			return;
+		}
+	} else if (!binder || !CanReduceInequalityBuildSide(join)) {
+		return;
+	}
+	ReduceInequalityBuildSide(context, *binder, join);
+}
+
 void BuildProbeSideOptimizer::VisitOperator(LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 		auto &cte = op.Cast<LogicalMaterializedCTE>();
@@ -498,18 +601,9 @@ void BuildProbeSideOptimizer::VisitOperator(LogicalOperator &op) {
 		auto &join = op.Cast<LogicalComparisonJoin>();
 		switch (join.join_type) {
 		case JoinType::SEMI:
-		case JoinType::ANTI: {
-			// flip only where a physical operator implements the flipped join: the hash join on an equality, and the
-			// piecewise merge join for a RIGHT SEMI join on a single range condition
-			idx_t has_range = 0;
-			bool prefer_range_joins = Settings::Get<PreferRangeJoinsSetting>(context);
-			const bool has_equality = join.HasEquality(has_range);
-			const bool single_range = join.join_type == JoinType::SEMI && join.conditions.size() == 1 && has_range == 1;
-			if ((has_equality && !prefer_range_joins) || single_range) {
-				TryFlipJoinChildren(join);
-			}
+		case JoinType::ANTI:
+			OptimizeSemiAntiJoin(join);
 			break;
-		}
 		default:
 			if (HasInverseJoinType(join.join_type)) {
 				TryFlipJoinChildren(op);

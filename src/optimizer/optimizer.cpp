@@ -478,7 +478,7 @@ void Optimizer::RunBuiltInOptimizers() {
 	// Once we know the column lifetime, we have more information regarding
 	// what relations should be the build side/probe side.
 	RunOptimizer(OptimizerType::BUILD_SIDE_PROBE_SIDE, [&]() {
-		BuildProbeSideOptimizer build_probe_side_optimizer(context, *plan);
+		BuildProbeSideOptimizer build_probe_side_optimizer(context, *plan, binder);
 		build_probe_side_optimizer.VisitOperator(*plan);
 	});
 
