@@ -1,0 +1,176 @@
+# name: test/sql/storage/types/list/list_skip.test
+# description: Test skipping LIST and nested LIST columns across segments, tail vectors, and compressions
+# group: [list]
+
+load {TEST_DIR}/list_skip.db
+
+foreach compression uncompressed bitpacking rle
+
+statement ok
+SET force_compression='{compression}'
+
+statement ok
+CREATE TABLE t AS
+SELECT
+	i::INTEGER AS i,
+	CASE
+		WHEN (i // 2048) IN (1, 5, 15, 16) THEN 1
+		WHEN (i // 2048) = 24 THEN 3
+		ELSE (i % 2) * 4
+	END::INTEGER AS k,
+	CASE
+		WHEN (i // 2048) = 2 THEN NULL
+		WHEN (i // 2048) = 3 THEN []::INTEGER[]
+		WHEN i % 7 = 0 THEN NULL
+		WHEN i % 7 = 1 THEN []::INTEGER[]
+		WHEN i % 7 = 2 THEN [NULL::INTEGER, i::INTEGER]
+		ELSE range(i::INTEGER, (i + (i % 5))::INTEGER)
+	END AS xs,
+	CASE
+		WHEN (i // 2048) = 2 THEN NULL
+		WHEN (i // 2048) = 3 THEN []::INTEGER[][]
+		WHEN (i // 2048) = 4 THEN CASE WHEN i = 8192 THEN [[i::INTEGER]] ELSE []::INTEGER[][] END
+		WHEN i % 11 = 0 THEN NULL
+		WHEN i % 11 = 1 THEN []::INTEGER[][]
+		WHEN i % 11 = 2 THEN [NULL::INTEGER[], []::INTEGER[], [i::INTEGER, NULL::INTEGER]]
+		ELSE list_transform(range(0, 1 + (i % 4)), lambda x: [(i + x)::INTEGER, (i + x + 1)::INTEGER])
+	END AS nested
+FROM range(50000) tbl(i);
+
+# Transient multi-segment skip (before CHECKPOINT)
+query III
+SELECT
+	count(*),
+	count(*) FILTER (WHERE xs IS DISTINCT FROM
+		CASE
+			WHEN (i // 2048) = 2 THEN NULL
+			WHEN (i // 2048) = 3 THEN []::INTEGER[]
+			WHEN i % 7 = 0 THEN NULL
+			WHEN i % 7 = 1 THEN []::INTEGER[]
+			WHEN i % 7 = 2 THEN [NULL::INTEGER, i]
+			ELSE range(i, i + (i % 5))
+		END),
+	count(*) FILTER (WHERE nested IS DISTINCT FROM
+		CASE
+			WHEN (i // 2048) = 2 THEN NULL
+			WHEN (i // 2048) = 3 THEN []::INTEGER[][]
+			WHEN i % 11 = 0 THEN NULL
+			WHEN i % 11 = 1 THEN []::INTEGER[][]
+			WHEN i % 11 = 2 THEN [NULL::INTEGER[], []::INTEGER[], [i, NULL::INTEGER]]
+			ELSE list_transform(range(0, 1 + (i % 4)), lambda x: [i + x::INTEGER, i + x::INTEGER + 1])
+		END)
+FROM t
+WHERE k = 1;
+----
+8192	0	0
+
+# Skip all full vectors and scan only the partial tail vector
+query III
+SELECT
+	count(*),
+	count(*) FILTER (WHERE xs IS DISTINCT FROM
+		CASE
+			WHEN i % 7 = 0 THEN NULL
+			WHEN i % 7 = 1 THEN []::INTEGER[]
+			WHEN i % 7 = 2 THEN [NULL::INTEGER, i]
+			ELSE range(i, i + (i % 5))
+		END),
+	count(*) FILTER (WHERE nested IS DISTINCT FROM
+		CASE
+			WHEN i % 11 = 0 THEN NULL
+			WHEN i % 11 = 1 THEN []::INTEGER[][]
+			WHEN i % 11 = 2 THEN [NULL::INTEGER[], []::INTEGER[], [i, NULL::INTEGER]]
+			ELSE list_transform(range(0, 1 + (i % 4)), lambda x: [i + x::INTEGER, i + x::INTEGER + 1])
+		END)
+FROM t
+WHERE k = 3;
+----
+848	0	0
+
+# Skip every vector including the partial tail vector
+query III
+SELECT count(*), count(xs), count(nested)
+FROM t
+WHERE k = 2;
+----
+0	0	0
+
+statement ok
+CHECKPOINT;
+
+restart
+
+# Persistent compressed skip (after CHECKPOINT and restart)
+query III
+SELECT
+	count(*),
+	count(*) FILTER (WHERE xs IS DISTINCT FROM
+		CASE
+			WHEN (i // 2048) = 2 THEN NULL
+			WHEN (i // 2048) = 3 THEN []::INTEGER[]
+			WHEN i % 7 = 0 THEN NULL
+			WHEN i % 7 = 1 THEN []::INTEGER[]
+			WHEN i % 7 = 2 THEN [NULL::INTEGER, i]
+			ELSE range(i, i + (i % 5))
+		END),
+	count(*) FILTER (WHERE nested IS DISTINCT FROM
+		CASE
+			WHEN (i // 2048) = 2 THEN NULL
+			WHEN (i // 2048) = 3 THEN []::INTEGER[][]
+			WHEN i % 11 = 0 THEN NULL
+			WHEN i % 11 = 1 THEN []::INTEGER[][]
+			WHEN i % 11 = 2 THEN [NULL::INTEGER[], []::INTEGER[], [i, NULL::INTEGER]]
+			ELSE list_transform(range(0, 1 + (i % 4)), lambda x: [i + x::INTEGER, i + x::INTEGER + 1])
+		END)
+FROM t
+WHERE k = 1;
+----
+8192	0	0
+
+query III
+SELECT
+	count(*),
+	count(*) FILTER (WHERE xs IS DISTINCT FROM
+		CASE
+			WHEN i % 7 = 0 THEN NULL
+			WHEN i % 7 = 1 THEN []::INTEGER[]
+			WHEN i % 7 = 2 THEN [NULL::INTEGER, i]
+			ELSE range(i, i + (i % 5))
+		END),
+	count(*) FILTER (WHERE nested IS DISTINCT FROM
+		CASE
+			WHEN i % 11 = 0 THEN NULL
+			WHEN i % 11 = 1 THEN []::INTEGER[][]
+			WHEN i % 11 = 2 THEN [NULL::INTEGER[], []::INTEGER[], [i, NULL::INTEGER]]
+			ELSE list_transform(range(0, 1 + (i % 4)), lambda x: [i + x::INTEGER, i + x::INTEGER + 1])
+		END)
+FROM t
+WHERE k = 3;
+----
+848	0	0
+
+query III
+SELECT count(*), count(xs), count(nested)
+FROM t
+WHERE k = 2;
+----
+0	0	0
+
+# Boundary rows across vector and segment boundaries
+query III
+SELECT i, xs, nested
+FROM t
+WHERE i IN (0, 2047, 2048, 32767, 32768, 49999)
+ORDER BY i;
+----
+0	NULL	NULL
+2047	[2047, 2048]	[]
+2048	[2048, 2049, 2050]	[NULL, [], [2048, NULL]]
+32767	NULL	[[32767, 32768], [32768, 32769], [32769, 32770], [32770, 32771]]
+32768	[]	[[32768, 32769]]
+49999	[49999, 50000, 50001, 50002]	[[49999, 50000], [50000, 50001], [50001, 50002], [50002, 50003]]
+
+statement ok
+DROP TABLE t;
+
+endloop

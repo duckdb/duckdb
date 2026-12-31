@@ -185,24 +185,30 @@ idx_t ListColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t co
 }
 
 void ListColumnData::Skip(ColumnScanState &state, idx_t count) {
+	if (count == 0) {
+		return;
+	}
 	// skip inside the validity segment
 	validity->Skip(state.child_states[0], count);
 
-	// we need to read the list entries/offsets to figure out how much to skip
-	// note that we only need to read the first and last entry
-	// however, let's just read all "count" entries for now
-	Vector offset_vector(LogicalType::UBIGINT, count);
-	idx_t scan_count = ScanVector(state, offset_vector, count, ScanVectorType::SCAN_FLAT_VECTOR);
-	if (scan_count == 0) {
-		// no offsets were scanned - there is nothing to skip in the child, and reading offset[-1] below would be
-		// an out-of-bounds read
+	const idx_t max_entry = GetMaxEntry();
+	if (!state.current || state.offset_in_column >= max_entry) {
 		return;
 	}
 
-	UnifiedVectorFormat offsets;
-	offset_vector.ToUnifiedFormat(offsets);
-	auto data = UnifiedVectorFormat::GetData<uint64_t>(offsets);
-	auto last_entry = data[offsets.sel->get_index(scan_count - 1)];
+	// only the final offset in the skipped range is needed to determine how many child elements to skip
+	const idx_t skip_count = MinValue<idx_t>(count, max_entry - state.offset_in_column);
+	state.NextInternal(skip_count - 1);
+	if (!state.current) {
+		return;
+	}
+
+	uint64_t last_entry = 0;
+	Vector offset_vector(LogicalType::UBIGINT, data_ptr_cast(&last_entry), 1);
+	if (ScanVector(state, offset_vector, 1, ScanVectorType::SCAN_FLAT_VECTOR) == 0) {
+		return;
+	}
+
 	idx_t child_scan_count = GetListLength(state.last_offset, last_entry, child_column->GetMaxEntry());
 	if (child_scan_count == 0) {
 		return;

@@ -662,7 +662,7 @@ static T DeltaDecode(unsafe_array_ptr<T> values, T previous_value) {
 	    AutoVec::PrefixSum(reinterpret_cast<T_U *>(values.data()), values.size(), static_cast<T_U>(previous_value)));
 }
 
-template <class T, class T_S = typename MakeSigned<T>::type>
+template <class T, class T_S = typename MakeSigned<T>::type, class T_U = typename MakeUnsigned<T>::type>
 struct BitpackingScanState : public SegmentScanState {
 private:
 	//! Alignment type for UnPackGroup<T>, 64-bit and hugeint payloads are read through a uint32_t pointer.
@@ -997,29 +997,47 @@ public:
 			// DELTA_FOR must decode skipped values to retain the preceding delta.
 			D_ASSERT(current_group.metadata.mode == BitpackingMode::DELTA_FOR);
 
-			T decompression_buffer[BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE];
-			while (skipped < skip_count) {
-				idx_t offset_in_compression_group =
-				    current_group.offset % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
-				idx_t skipping_this_algorithm_group =
-				    MinValue(skip_count - skipped,
-				             BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE - offset_in_compression_group);
+			if (remaining_to_skip > 0) {
+				T_U delta_sum = 0;
+				if (current_group.width > 0) {
+					constexpr idx_t SKIP_BATCH_SIZE = BITPACKING_DELTA_BATCH_SIZE * 2;
+					T decompression_buffer[SKIP_BATCH_SIZE];
+					while (skipped < skip_count) {
+						idx_t offset_in_compression_group =
+						    current_group.offset % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+						idx_t remaining = skip_count - skipped;
+						idx_t skipping_this_batch;
+						if (offset_in_compression_group == 0 &&
+						    remaining >= BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE) {
+							skipping_this_batch = MinValue<idx_t>(remaining, SKIP_BATCH_SIZE);
+							skipping_this_batch -=
+							    skipping_this_batch % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+							current_group.UnpackAlgorithmGroups(
+							    unsafe_array_ptr<T>(decompression_buffer, skipping_this_batch));
+						} else {
+							skipping_this_batch = MinValue<idx_t>(
+							    remaining,
+							    BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE - offset_in_compression_group);
+							current_group.UnpackAlgorithmGroups(unsafe_array_ptr<T>(
+							    decompression_buffer, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE));
+						}
 
-				current_group.UnpackAlgorithmGroups(
-				    unsafe_array_ptr<T>(decompression_buffer, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE));
+						const auto *residuals =
+						    reinterpret_cast<const T_U *>(decompression_buffer) + offset_in_compression_group;
+						for (idx_t i = 0; i < skipping_this_batch; i++) {
+							delta_sum += residuals[i];
+						}
 
-				unsafe_array_ptr<T_S> decompression_values(reinterpret_cast<T_S *>(decompression_buffer),
-				                                           BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE);
-				auto skipped_values =
-				    decompression_values.SubArray(offset_in_compression_group, skipping_this_algorithm_group);
-				BitpackingPrimitives::ApplyFrameOfReference(
-				    skipped_values.data(), static_cast<T_S>(current_group.frame_of_reference), skipped_values.size());
-				// The last skipped value becomes the preceding value for the next delta decode.
+						current_group.Advance(skipping_this_batch);
+						skipped += skipping_this_batch;
+					}
+				} else {
+					current_group.Advance(remaining_to_skip);
+					skipped += remaining_to_skip;
+				}
 				current_group.delta_offset =
-				    static_cast<T>(DeltaDecode<T_S>(skipped_values, static_cast<T_S>(current_group.delta_offset)));
-
-				current_group.Advance(skipping_this_algorithm_group);
-				skipped += skipping_this_algorithm_group;
+				    static_cast<T>(static_cast<T_U>(current_group.delta_offset) + delta_sum +
+				                   static_cast<T_U>(current_group.frame_of_reference) * remaining_to_skip);
 			}
 		}
 
