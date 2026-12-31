@@ -28,6 +28,23 @@ SELECT count(*) FROM (
 ----
 8
 
+# Keys computed from k take at most k's four values within their set.
+query II
+EXPLAIN (FORMAT compact)
+SELECT k + 1, k * 2, m FROM grouping_input GROUP BY GROUPING SETS ((k + 1, k * 2), (m));
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=8\).*
+
+# A computed key keeps its own count within its set, 53 real rows.
+statement ok
+CREATE TABLE shared_codes AS SELECT (i % 50000)::INTEGER AS k, (i % 3)::INTEGER AS m FROM range(100000) t(i);
+
+query II
+EXPLAIN (FORMAT compact)
+SELECT k // 1000, m FROM shared_codes GROUP BY GROUPING SETS ((k // 1000), (m));
+----
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=53\).*
+
 # The empty set emits an additional row.
 query II
 EXPLAIN (FORMAT compact)

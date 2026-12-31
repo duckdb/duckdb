@@ -18,6 +18,7 @@
 
 namespace duckdb {
 
+class BoundFunctionExpression;
 class ClientContext;
 class Expression;
 class LogicalAggregate;
@@ -93,6 +94,9 @@ public:
 	//! Each comparison operand belongs to its corresponding input, as in a normalized comparison join.
 	//! Whether each row of the other input matches at most one row of this input.
 	bool HasAtMostOneMatch(LogicalOperator &input, const vector<JoinCondition> &conditions, idx_t input_index);
+	//! Whether a successful cast maps distinct values to distinct values (a built-in, non-TRY cast that is integral or
+	//! invertible for equality)
+	static bool CastKeepsValuesApart(const BoundFunctionExpression &cast, ClientContext &context);
 
 private:
 	bool IsDistinctOnProjectedKeys(LogicalOperator &op, column_binding_set_t keys);

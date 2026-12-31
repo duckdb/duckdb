@@ -52,6 +52,20 @@ struct TupleDomainRestrictionEstimate {
 	double groups;
 };
 
+struct ExpressionDomain {
+	//! The key's values, which joins compare
+	DistinctCount total_domain;
+	DistinctCount current_domain;
+	SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
+	//! The key's groups, one for a constant, whose single value is no join domain
+	DistinctCount group_count;
+	optional_ptr<const RelationColumnStats> input_column;
+	//! Whether group_count is evidence for the estimate, from the input column or a constant
+	bool has_known_domain;
+	//! Whether the key maps distinct input values to distinct values, so its count is more than an upper bound
+	bool keeps_input_values;
+};
+
 //! Row-local evidence for zip-and-pad UNNEST. Total input elements are used only for costing.
 struct UnnestWidth {
 	idx_t minimum;
@@ -85,6 +99,10 @@ public:
 	                                                    const vector<ColumnBinding> &bindings);
 	static optional<RelationStats> ExtractProjectionStats(LogicalProjection &projection,
 	                                                      const RelationStats &child_stats, ClientContext &context);
+	//! Value domain and group count of a GROUP BY key over the child columns, empty when its column is unknown
+	static optional<ExpressionDomain> ExtractGroupKeyDomain(Expression &expression,
+	                                                        const RelationColumnStatsLookup &child_columns,
+	                                                        CardinalityValue cardinality, ClientContext &context);
 	static optional<RelationStats> ExtractAggregationStats(LogicalAggregate &aggregate,
 	                                                       const RelationStats &child_stats, ClientContext &context);
 	//! Reuse the caller snapshot for aggregate input refinements.
