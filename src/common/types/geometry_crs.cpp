@@ -6,6 +6,7 @@
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/stack_checker.hpp"
 #include "duckdb/catalog/catalog.hpp"
 
 #include "duckdb/common/json_document.hpp"
@@ -126,28 +127,23 @@ public:
 	}
 
 private:
-	static constexpr uint32_t MAX_DEPTH = 1000;
-
-	struct DepthGuard {
-		uint32_t &depth;
-		explicit DepthGuard(uint32_t &depth_p) : depth(depth_p) {
-			if (depth >= MAX_DEPTH) {
-				throw InvalidInputException("WKT input is too deeply nested to parse");
-			}
-			depth++;
-		}
-		~DepthGuard() {
-			depth--;
-		}
-	};
+	friend class StackChecker<WKTParser>;
+	static constexpr idx_t MAX_DEPTH = 1000;
 
 	const char *beg;
 	const char *end;
 	const char *pos;
-	uint32_t depth;
+	idx_t stack_depth = 0;
 
 private:
-	WKTParser(const char *text, size_t size) : beg(text), end(text + size), pos(text), depth(0) {
+	WKTParser(const char *text, size_t size) : beg(text), end(text + size), pos(text) {
+	}
+
+	StackChecker<WKTParser> StackCheck() {
+		if (stack_depth >= MAX_DEPTH) {
+			throw InvalidInputException("WKT input is too deeply nested to parse");
+		}
+		return StackChecker<WKTParser>(*this, 1);
 	}
 
 	bool TryMatch(char c) {
@@ -276,7 +272,7 @@ private:
 
 	unique_ptr<WKTValue> ParseNode() {
 		// Track nesting depth to avoid stack overflow on malicious input
-		DepthGuard depth_guard(depth);
+		auto stack_checker = StackCheck();
 
 		unique_ptr<WKTValue> node = nullptr;
 
