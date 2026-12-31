@@ -261,6 +261,27 @@ void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &s
 	auto &child_type = ArrayType::GetChildType(type);
 	auto array_size = ArrayType::GetSize(type);
 
+	if (FetchesRowsInBulk(child_type)) {
+		// fetch the elements of all arrays at once
+		if (state.child_states.size() < 2) {
+			state.child_states.push_back(make_uniq<ColumnFetchState>(state.context));
+		}
+		vector<idx_t> child_offsets;
+		child_offsets.reserve(fetch_count * array_size);
+		for (idx_t idx = 0; idx < fetch_count; idx++) {
+			const auto child_offset = offsets[sel.get_index(idx)] * array_size;
+			for (idx_t i = 0; i < array_size; i++) {
+				child_offsets.push_back(child_offset + i);
+			}
+		}
+		const auto child_count = child_offsets.size();
+		Vector child_fetch(child_type, child_count);
+		child_column->FetchRows(transaction, *state.child_states[1], StorageIndex(0), child_offsets.data(),
+		                        *FlatVector::IncrementalSelectionVector(), child_count, child_fetch, 0);
+		VectorOperations::Copy(child_fetch, child_vec, child_count, 0, result_offset * array_size);
+		return;
+	}
+
 	for (idx_t idx = 0; idx < fetch_count; idx++) {
 		// We need to fetch between [row_id * array_size, (row_id + 1) * array_size)
 		ColumnScanState child_state(nullptr, state.context);

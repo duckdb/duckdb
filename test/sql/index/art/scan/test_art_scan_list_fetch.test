@@ -1,0 +1,97 @@
+# name: test/sql/index/art/scan/test_art_scan_list_fetch.test
+# description: Fetching nested LIST columns through an index scan matches a sequential scan
+# group: [scan]
+
+load __TEST_DIR__/art_scan_list_fetch.db
+
+statement ok
+CREATE TABLE tbl (
+	id BIGINT PRIMARY KEY,
+	strings VARCHAR[],
+	structs STRUCT(a VARCHAR, b BIGINT[])[],
+	nested VARCHAR[][],
+	arrays VARCHAR[2][],
+	fixed VARCHAR[][2],
+	variants VARIANT[]
+);
+
+statement ok
+INSERT INTO tbl
+SELECT i,
+	CASE WHEN i % 7 = 0 THEN NULL
+	     WHEN i % 11 = 0 THEN []
+	     ELSE ['a long repeated string number ' || (i % 100), NULL, 'short', 'a long unique string number ' || i] END,
+	CASE WHEN i % 5 = 0 THEN NULL
+	     ELSE [{'a': 'a long struct string number ' || (i % 50), 'b': [i, NULL, i + 1]}, NULL, {'a': NULL, 'b': []}] END,
+	CASE WHEN i % 3 = 0 THEN [NULL, []]
+	     ELSE [['a long nested string number ' || (i % 30)], ['x', 'a long nested string number ' || i]] END,
+	[['a long array string number ' || (i % 20), NULL], NULL],
+	[['a long fixed string number ' || (i % 20)], NULL],
+	[('a long variant string number ' || (i % 10))::VARIANT, i::VARIANT]
+FROM range(20000) t(i);
+
+statement ok
+CHECKPOINT;
+
+# uncommitted and committed updates on top of the checkpointed data
+statement ok
+UPDATE tbl SET strings = ['an updated string that is not inlined ' || id] WHERE id % 1000 = 3;
+
+statement ok
+CREATE TABLE lookup AS SELECT range * 41 AS id FROM range(400);
+
+statement ok
+SET index_scan_max_count=0;
+
+statement ok
+SET index_scan_percentage=0;
+
+statement ok
+CREATE TABLE expected AS FROM tbl WHERE id IN (SELECT id FROM lookup);
+
+statement ok
+CREATE TABLE expected_few AS FROM tbl WHERE id IN (0, 1, 3, 2047, 2048, 19999);
+
+statement ok
+SET index_scan_max_count=5000;
+
+statement ok
+CREATE TABLE actual AS FROM tbl WHERE id IN (SELECT id FROM lookup);
+
+statement ok
+CREATE TABLE actual_few AS FROM tbl WHERE id IN (0, 1, 3, 2047, 2048, 19999);
+
+query II
+EXPLAIN ANALYZE SELECT * FROM tbl WHERE id IN (0, 1, 3, 2047, 2048, 19999);
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+query I
+SELECT count(*) FROM expected;
+----
+400
+
+query I
+SELECT count(*) FROM (FROM actual EXCEPT ALL FROM expected);
+----
+0
+
+query I
+SELECT count(*) FROM (FROM expected EXCEPT ALL FROM actual);
+----
+0
+
+query I
+SELECT count(*) FROM (FROM actual_few EXCEPT ALL FROM expected_few);
+----
+0
+
+query I
+SELECT count(*) FROM actual_few;
+----
+6
+
+query II
+SELECT id, strings FROM tbl WHERE id = 1003;
+----
+1003	[an updated string that is not inlined 1003]

@@ -364,6 +364,9 @@ void ListColumnData::FetchRows(TransactionData transaction, ColumnFetchState &st
 
 	auto &validity_mask = FlatVector::ValidityMutable(result);
 	auto list_data = FlatVector::GetDataMutable<list_entry_t>(result);
+	auto &child_type = ListType::GetChildType(result.GetType());
+	const bool bulk_fetch = FetchesRowsInBulk(child_type);
+	vector<idx_t> child_offsets;
 	idx_t start_idx = 0;
 	for (idx_t idx = 0; idx < fetch_count; idx++) {
 		const auto row_id = offsets[sel.get_index(idx)];
@@ -372,31 +375,43 @@ void ListColumnData::FetchRows(TransactionData transaction, ColumnFetchState &st
 		auto length = GetListLength(start_offset, end_offset, child_column->GetMaxEntry());
 		auto result_idx = result_offset + idx;
 		auto &list_entry = list_data[result_idx];
-		// set the list entry offset to the size of the current list
-		list_entry.offset = ListVector::GetListSize(result);
-		list_entry.length = length;
+		list_entry.offset = ListVector::GetListSize(result) + child_offsets.size();
 		if (!validity_mask.RowIsValid(result_idx)) {
 			// the list is NULL! no need to fetch the child
 			list_entry.length = 0;
 			continue;
 		}
-
-		// now we need to read from the child all the elements between [offset...length]
-		auto child_scan_count = list_entry.length;
-		if (child_scan_count > 0) {
-			ColumnScanState child_state(nullptr, state.context);
-			auto &child_type = ListType::GetChildType(result.GetType());
-			Vector child_scan(child_type, child_scan_count);
-			// seek the scan towards the specified position and read [length] entries
-			child_state.Initialize(state.context, child_type, nullptr);
-			child_column->InitializeScanWithOffset(child_state, start_offset);
-			D_ASSERT(child_type.InternalType() == PhysicalType::STRUCT ||
-			         child_state.offset_in_column + child_scan_count <= child_column->GetMaxEntry());
-			child_column->ScanCount(child_state, child_scan, child_scan_count);
-
-			ListVector::Append(result, child_scan, child_scan_count);
+		list_entry.length = length;
+		if (length == 0) {
+			continue;
 		}
+		if (bulk_fetch) {
+			for (idx_t child_offset = start_offset; child_offset < end_offset; child_offset++) {
+				child_offsets.push_back(child_offset);
+			}
+			continue;
+		}
+		// seek the scan towards the specified position and read [length] entries
+		ColumnScanState child_state(nullptr, state.context);
+		Vector child_scan(child_type, length);
+		child_state.Initialize(state.context, child_type, nullptr);
+		child_column->InitializeScanWithOffset(child_state, start_offset);
+		child_column->ScanCount(child_state, child_scan, length);
+		ListVector::Append(result, child_scan, length);
 	}
+	if (child_offsets.empty()) {
+		return;
+	}
+
+	// fetch the elements of all lists at once
+	if (state.child_states.size() < 2) {
+		state.child_states.push_back(make_uniq<ColumnFetchState>(state.context));
+	}
+	const auto child_count = child_offsets.size();
+	Vector child_fetch(child_type, child_count);
+	child_column->FetchRows(transaction, *state.child_states[1], StorageIndex(0), child_offsets.data(),
+	                        *FlatVector::IncrementalSelectionVector(), child_count, child_fetch, 0);
+	ListVector::Append(result, child_fetch, child_count);
 }
 
 void ListColumnData::VisitBlockIds(BlockIdVisitor &visitor) const {

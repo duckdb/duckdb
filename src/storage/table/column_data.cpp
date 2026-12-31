@@ -3,6 +3,7 @@
 #include "duckdb/main/attached_database.hpp"
 
 #include "duckdb/common/exception/transaction_exception.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/main/settings/storage.hpp"
@@ -843,6 +844,10 @@ void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetc
 	if (updates) {
 		updates->FetchRows(transaction, offsets, sel, fetch_count, result, result_offset);
 	}
+}
+
+bool ColumnData::FetchesRowsInBulk(const LogicalType &type) {
+	return !TypeVisitor::Contains(type, LogicalTypeId::VARIANT);
 }
 
 void ColumnData::FetchScannedRows(ColumnScanState &state, const SelectionVector &sel, idx_t count, Vector &result,
