@@ -146,6 +146,15 @@ SELECT last_day(TIMESTAMPTZ '69281-12-27 12:00:00+00');
 ----
 Conversion Error: Unable to extract calendar part
 
+# also west of UTC, where midnight UTC on the last day is the previous local day
+statement ok
+SET TimeZone='America/New_York';
+
+statement error
+SELECT last_day(TIMESTAMPTZ '69290-12-31 12:00:00+00');
+----
+Conversion Error: Unable to extract calendar part
+
 # the error is recoverable
 query I
 SELECT year(TIMESTAMPTZ '2024-01-10 04:00:00+00') > 0;
