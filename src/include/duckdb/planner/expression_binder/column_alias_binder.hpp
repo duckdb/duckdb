@@ -26,6 +26,10 @@ public:
 	               bool root_expression, BindResult &result);
 	// Check if the column reference is an SELECT item alias.
 	bool DoesColumnAliasExist(const ColumnRefExpression &colref);
+	optional_idx GetAliasIndex(const ColumnRefExpression &colref) const;
+	const SelectBindState &GetBindState() const {
+		return bind_state;
+	}
 
 private:
 	SelectBindState &bind_state;

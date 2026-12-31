@@ -38,4 +38,20 @@ bool QualifyBinder::ClaimsAlias(const ColumnRefExpression &colref) {
 	return column_alias_binder.DoesColumnAliasExist(colref);
 }
 
+bool QualifyBinder::TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth,
+                                               optional_idx &alias_index,
+                                               optional_ptr<const ParsedExpression> &alias_expr,
+                                               optional_ptr<const Expression> &bound_expr) const {
+	auto idx = column_alias_binder.GetAliasIndex(colref);
+	if (!idx.IsValid()) {
+		return false;
+	}
+	alias_index = idx;
+	if (idx.GetIndex() < node.bind_state.original_expressions.size()) {
+		alias_expr = node.bind_state.original_expressions[idx.GetIndex()].get();
+	}
+	bound_expr = TryGetBoundAliasExpression(idx.GetIndex());
+	return true;
+}
+
 } // namespace duckdb

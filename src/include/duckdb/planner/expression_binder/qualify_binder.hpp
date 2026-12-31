@@ -27,6 +27,12 @@ private:
 
 public:
 	bool ClaimsAlias(const ColumnRefExpression &colref) override;
+	bool TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth, optional_idx &alias_index,
+	                                optional_ptr<const ParsedExpression> &alias_expr,
+	                                optional_ptr<const Expression> &bound_expr) const override;
+	bool PreferEnclosingColumnOverAlias() const override {
+		return true;
+	}
 };
 
 } // namespace duckdb

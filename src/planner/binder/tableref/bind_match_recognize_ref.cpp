@@ -1122,9 +1122,12 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	// its own, which the projections below refer to it by - so a measure named after a column of the
 	// input does not make that column unreachable. The alias map is what lets a measure name an
 	// earlier one.
+	const auto input_col_count = measures.select_list.size();
+	measures.bound_column_count = input_col_count;
+	measures.bind_state.original_expressions.resize(input_col_count);
 	for (idx_t i = 0; i < ref.config->measures_expression_list.size(); i++) {
 		auto &expr = ref.config->measures_expression_list[i];
-		measures.bind_state.alias_map[expr->GetAlias()] = i;
+		measures.bind_state.alias_map[expr->GetAlias()] = input_col_count + i;
 		measures.bind_state.original_expressions.push_back(expr->Copy());
 	}
 

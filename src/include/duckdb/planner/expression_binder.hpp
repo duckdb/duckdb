@@ -103,6 +103,25 @@ public:
 		return false;
 	}
 
+	//! Speculatively resolve a SELECT-list alias for type inference (e.g. macro overload selection)
+	//! without mutating binder or SelectBindState state.
+	virtual bool TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth, optional_idx &alias_index,
+	                                        optional_ptr<const ParsedExpression> &alias_expr,
+	                                        optional_ptr<const Expression> &bound_expr) const {
+		return false;
+	}
+	//! Whether speculative alias resolution should precede FROM-clause column lookup (e.g. in HAVING).
+	virtual bool PreferSpeculativeAliasOverColumn(const ColumnRefExpression &colref, idx_t depth) const {
+		return false;
+	}
+	//! Whether enclosing-scope columns take precedence over SELECT-list aliases (e.g. in QUALIFY).
+	virtual bool PreferEnclosingColumnOverAlias() const {
+		return false;
+	}
+	//! Cache a speculatively bound alias expression so repeated lookups in the same clause stay linear.
+	virtual void CacheSpeculativeAlias(idx_t alias_index, unique_ptr<Expression> expr) const {
+	}
+
 	virtual bool IsLateralBinder() const {
 		return false;
 	}

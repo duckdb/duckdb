@@ -749,20 +749,8 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	}
 	result.groups.grouping_sets = std::move(statement.groups.grouping_sets);
 
-	// bind the QUALIFY clause, if any
-	vector<BoundColumnReferenceInfo> bound_qualify_columns;
-	if (statement.qualify) {
-		if (statement.aggregate_handling == AggregateHandling::FORCE_AGGREGATES) {
-			throw BinderException("Combining QUALIFY with GROUP BY ALL is not supported yet");
-		}
-		QualifyBinder qualify_binder(*this, context, result);
-		result.qualify = qualify_binder.Bind(*statement.qualify);
-		if (qualify_binder.HasBoundColumns()) {
-			if (qualify_binder.BoundAggregates()) {
-				throw BinderException("Cannot mix aggregates with non-aggregated columns!");
-			}
-			bound_qualify_columns = qualify_binder.GetBoundColumns();
-		}
+	if (statement.qualify && statement.aggregate_handling == AggregateHandling::FORCE_AGGREGATES) {
+		throw BinderException("Combining QUALIFY with GROUP BY ALL is not supported yet");
 	}
 
 	// after that, we bind to the SELECT list
@@ -900,6 +888,19 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		}
 		bind_state.RegisterCaseGroup(*group_copy, *result.groups.group_expressions[entry.second], entry.second);
 		bind_state.unbound_groups.push_back(std::move(group_copy));
+	}
+
+	// bind the QUALIFY clause, if any, after the SELECT list so window/aggregate aliases have bound types
+	vector<BoundColumnReferenceInfo> bound_qualify_columns;
+	if (statement.qualify) {
+		QualifyBinder qualify_binder(*this, context, result);
+		result.qualify = qualify_binder.Bind(*statement.qualify);
+		if (qualify_binder.HasBoundColumns()) {
+			if (qualify_binder.BoundAggregates()) {
+				throw BinderException("Cannot mix aggregates with non-aggregated columns!");
+			}
+			bound_qualify_columns = qualify_binder.GetBoundColumns();
+		}
 	}
 
 	// bind the HAVING clause, if any, after the SELECT list and its groups
