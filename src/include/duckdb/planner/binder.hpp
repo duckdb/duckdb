@@ -129,13 +129,7 @@ enum class BindingMode : uint8_t {
 	EXTRACT_REPLACEMENT_SCANS,
 	EXTRACT_QUALIFIED_NAMES
 };
-enum class BinderType : uint8_t {
-	REGULAR_BINDER,
-	VIEW_BINDER,
-	//! Binds an expression only to see if it binds, the result is discarded: it cannot change enclosing queries or
-	//! CTEs, has its own copy of the global binder state, and does not report catalog lookups
-	TRIAL_BINDER
-};
+enum class BinderType : uint8_t { REGULAR_BINDER, VIEW_BINDER };
 
 struct CorrelatedColumnInfo {
 	ColumnBinding binding;
@@ -254,13 +248,6 @@ struct GlobalBinderState {
 	Identifier trigger_creation_name;
 	//! Whether a STRUCT or UNION member was extracted by an empty name, which engines before v2.1.0 reject
 	bool extracts_empty_member_name = false;
-	//! Whether this is the state of a trial binder
-	bool is_trial = false;
-	//! The copy of the parameters that "parameters" refers to, in the state of a trial binder
-	unique_ptr<BoundParameterMap> trial_parameters;
-
-	//! Create the state of a trial binder: it starts from this state, and changes to it are discarded with the trial
-	shared_ptr<GlobalBinderState> CreateTrialState() const;
 };
 
 //! Bind the parsed query tree to the actual columns present in the catalog.
@@ -519,8 +506,6 @@ public:
 	TrySubqueryPlanIndexes &GetTrySubqueryPlanIndexesMutable();
 
 	StatementProperties &GetStatementProperties();
-	//! Whether everything this binder binds is discarded, see BinderType::TRIAL_BINDER
-	bool IsTrial() const;
 	static void ReplaceStarExpression(unique_ptr<ParsedExpression> &expr, unique_ptr<ParsedExpression> &replacement);
 	static string ReplaceColumnsAlias(const string &alias, const string &column_name,
 	                                  optional_ptr<duckdb_re2::RE2> regex);
@@ -719,6 +704,10 @@ private:
 	unique_ptr<LogicalOperator> CreatePlan(BoundQueryNode &node);
 
 	void BuildUnionByNameInfo(BoundSetOperationNode &result);
+	//! Whether an ORDER BY or LIMIT BY expression of a set operation that only a later SELECT contains is evaluated
+	//! over the result
+	bool SetOpExpressionBindsOverResult(const vector<Identifier> &names, const vector<LogicalType> &types,
+	                                    const ParsedExpression &expr);
 
 	BoundStatement BindJoin(Binder &parent, TableRef &ref);
 	BoundStatement Bind(BaseTableRef &ref);

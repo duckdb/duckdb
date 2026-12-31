@@ -38,9 +38,6 @@ public:
 
 	unique_ptr<BoundParameterExpression> BindParameterExpression(const ParameterExpression &expr);
 
-	//! Copy the map and the types bound so far, so that binding with the copy does not change this map
-	unique_ptr<BoundParameterMap> Copy() const;
-
 	//! Flag to indicate that we need to rebind this prepared statement before execution
 	bool rebind = false;
 

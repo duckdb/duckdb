@@ -13,14 +13,6 @@ BoundParameterMap::BoundParameterMap(identifier_map_t<BoundParameterData> &param
     : parameter_data(parameter_data), parameter_types(&parameter_types) {
 }
 
-unique_ptr<BoundParameterMap> BoundParameterMap::Copy() const {
-	auto result = make_uniq<BoundParameterMap>(*this);
-	for (auto &entry : result->parameters) {
-		entry.second = make_shared_ptr<BoundParameterData>(*entry.second);
-	}
-	return result;
-}
-
 LogicalType BoundParameterMap::GetReturnType(const Identifier &identifier) {
 	D_ASSERT(!identifier.empty());
 	auto it = parameter_data.find(identifier);

@@ -2,6 +2,7 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/collate_expression.hpp"
 #include "duckdb/parser/expression/positional_reference_expression.hpp"
@@ -9,6 +10,7 @@
 #include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/parser/tableref/bound_ref_wrapper.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression_binder/order_binder.hpp"
@@ -19,7 +21,6 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/expression_binder/where_binder.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/common/error_data.hpp"
 
 namespace duckdb {
@@ -271,10 +272,31 @@ static bool SetOpProvidesOrderExpression(const ParsedExpression &expr, const Que
 	return false;
 }
 
+// whether a select list contains an expression, regardless of the tables its columns are qualified with: "t.b + 1"
+// provides "b + 1". A struct field "s.b" also counts as "b", which only keeps the column of the later leaf
+static bool SelectListProvidesExpression(const ParsedExpression &expr,
+                                         const vector<unique_ptr<ParsedExpression>> &select_list) {
+	for (auto &select_expr : select_list) {
+		auto unqualified = select_expr->Copy();
+		ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(
+		    *unqualified, [&](ColumnRefExpression &colref) {
+			    auto column_name = colref.GetColumnName();
+			    colref.ColumnNamesMutable() = {std::move(column_name)};
+		    });
+		if (unqualified->Equals(expr)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // whether a leaf that names the result selects an expression: the first leaf, or any leaf of a UNION BY NAME
 static bool NamingLeafProvidesOrderExpression(const ParsedExpression &expr, const QueryNode &node) {
+	if (node.type == QueryNodeType::SELECT_NODE) {
+		return SelectListProvidesExpression(expr, node.Cast<SelectNode>().select_list);
+	}
 	if (node.type != QueryNodeType::SET_OPERATION_NODE) {
-		return SetOpProvidesOrderExpression(expr, node);
+		return true;
 	}
 	auto &setop = node.Cast<SetOperationNode>();
 	for (auto &child : setop.children) {
@@ -282,6 +304,53 @@ static bool NamingLeafProvidesOrderExpression(const ParsedExpression &expr, cons
 			return true;
 		}
 		if (setop.setop_type != SetOperationType::UNION_BY_NAME) {
+			break;
+		}
+	}
+	return false;
+}
+
+static bool ContainsExpression(const vector<unique_ptr<ParsedExpression>> &list, const ParsedExpression &expr) {
+	for (auto &entry : list) {
+		if (entry->Equals(expr)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// whether a bound leaf selects an expression when the leaf itself qualifies the column names
+static bool LeafProvidesExpression(Binder &leaf_binder, const ParsedExpression &expr,
+                                   const vector<unique_ptr<ParsedExpression>> &select_list) {
+	auto leaf_expr = expr.Copy();
+	try {
+		ExpressionBinder::QualifyColumnNames(leaf_binder, leaf_expr);
+	} catch (const BinderException &) {
+		// a column name is ambiguous in this leaf: the ORDER BY does not have to be valid there
+		return false;
+	}
+	return ContainsExpression(select_list, *leaf_expr);
+}
+
+// the same for the select lists after binding, which has expanded e.g. "COLUMNS('b') + 1" and has qualified the column
+// names. Qualifying can replace a column by an expression (a generated column, the column of a FULL JOIN ... USING), so
+// the ORDER BY expression is also compared as the OrderBinder qualifies it, and as the leaf itself qualifies it
+static bool NamingLeafProvidesOrderExpression(const ParsedExpression &expr, const ParsedExpression &qualified_expr,
+                                              SetOperationType setop_type, const vector<BoundStatement> &children,
+                                              const vector<shared_ptr<Binder>> &binders) {
+	for (idx_t i = 0; i < children.size(); i++) {
+		auto &info = children[i].extra_info;
+		if (info.setop_type != SetOperationType::NONE) {
+			if (NamingLeafProvidesOrderExpression(expr, qualified_expr, info.setop_type, info.bound_children,
+			                                      info.child_binders)) {
+				return true;
+			}
+		} else if (ContainsExpression(info.original_expressions, qualified_expr) ||
+		           SelectListProvidesExpression(expr, info.original_expressions) ||
+		           LeafProvidesExpression(*binders[i], expr, info.original_expressions)) {
+			return true;
+		}
+		if (setop_type != SetOperationType::UNION_BY_NAME) {
 			break;
 		}
 	}
@@ -313,7 +382,8 @@ static bool HasStar(const ParsedExpression &expr) {
 struct SetOpModifierResolution {
 	// some expression is evaluated over the result, by binding SELECT * FROM (set operation) ORDER BY ...
 	bool needs_result = false;
-	// expressions that a leaf selects verbatim: they stay that column when the modifiers move to the result
+	// expressions that a leaf that names the result selects, or that cannot be evaluated over the result: they stay
+	// that column when the modifiers move to the result
 	vector<reference<const ParsedExpression>> by_position;
 	// expressions that only a later leaf selects: evaluated over the result if they can be, else they stay that column
 	vector<reference<const ParsedExpression>> later_leaf_matches;
@@ -338,12 +408,12 @@ static SetOpModifierResolution ResolveSetOpModifiers(const SetOperationNode &sta
 		if (OrderExpressionIsSimple(expr)) {
 			return;
 		}
-		if (NamingLeafProvidesOrderExpression(expr, statement)) {
-			resolution.by_position.push_back(expr);
-		} else if (SetOpProvidesOrderExpression(expr, statement)) {
-			resolution.later_leaf_matches.push_back(expr);
-		} else {
+		if (!SetOpProvidesOrderExpression(expr, statement)) {
 			resolution.needs_result = true;
+		} else if (NamingLeafProvidesOrderExpression(expr, statement)) {
+			resolution.by_position.push_back(expr);
+		} else {
+			resolution.later_leaf_matches.push_back(expr);
 		}
 	};
 	for (auto &modifier : statement.modifiers) {
@@ -364,26 +434,94 @@ static SetOpModifierResolution ResolveSetOpModifiers(const SetOperationNode &sta
 	return resolution;
 }
 
-// whether an expression can be evaluated over the result of a set operation: it binds over the columns of the result
-// one row at a time, reads at least one of them and nothing else, and is not volatile
-static bool BindsOverResult(ClientContext &context, Binder &trial, const vector<Identifier> &names,
-                            const vector<LogicalType> &types, const ParsedExpression &expr) {
-	Identifier alias("unnamed_subquery");
-	auto column_names = BindContext::AliasColumnNames(alias, names, vector<Identifier>());
-	trial.bind_context.AddGenericBinding(trial.GenerateTableIndex(), alias, column_names, types);
-	unique_ptr<Expression> bound;
-	try {
-		auto copy = expr.Copy();
-		ExpressionBinder::QualifyColumnNames(trial, copy);
-		// aggregates, window functions and UNNEST are errors in a WHERE clause
-		WhereBinder row_binder(trial, context);
-		auto bind_result = row_binder.Bind(*copy, 0);
-		if (bind_result.HasError()) {
+// whether an expression only refers to columns of the result of the set operation, by their name
+static bool OnlyResultColumns(const ParsedExpression &expr, const vector<Identifier> &names) {
+	bool only_result_columns = true;
+	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(expr, [&](const ColumnRefExpression &colref) {
+		if (colref.IsQualified() || std::find(names.begin(), names.end(), colref.GetColumnName()) == names.end()) {
+			only_result_columns = false;
+		}
+	});
+	return only_result_columns;
+}
+
+// whether an expression consists only of columns, constants and built-in operators: binding it has no side effects,
+// while binding a function can already evaluate it, and binding a macro can bind any query
+static bool HasOnlyBuiltInOperators(Binder &binder, const ParsedExpression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF:
+	case ExpressionClass::CONSTANT:
+		return true;
+	case ExpressionClass::COMPARISON:
+	case ExpressionClass::CONJUNCTION:
+	case ExpressionClass::BETWEEN:
+		break;
+	case ExpressionClass::OPERATOR:
+		switch (expr.GetExpressionType()) {
+		case ExpressionType::OPERATOR_NOT:
+		case ExpressionType::OPERATOR_IS_NULL:
+		case ExpressionType::OPERATOR_IS_NOT_NULL:
+		case ExpressionType::COMPARE_IN:
+		case ExpressionType::COMPARE_NOT_IN:
+			break;
+		default:
+			// the others are functions, or bind as one
 			return false;
 		}
-		bound = std::move(bind_result.expression);
+		break;
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		if (!function.IsOperator()) {
+			return false;
+		}
+		// a macro can have the name of an operator
+		unique_ptr<FunctionExpression> qualified;
+		auto entry = ColumnQualifier(binder, nullptr).QualifyFunction(function, qualified);
+		if (!entry || qualified || entry->type != CatalogType::SCALAR_FUNCTION_ENTRY || !entry->internal) {
+			return false;
+		}
+		break;
+	}
+	default:
+		return false;
+	}
+	bool result = true;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { result = result && HasOnlyBuiltInOperators(binder, child); });
+	return result;
+}
+
+// whether an expression that only a later leaf selects is evaluated over the result of the set operation: it reads
+// columns of the result and nothing else, applies only built-in operators to them, and binds with their types
+bool Binder::SetOpExpressionBindsOverResult(const vector<Identifier> &names, const vector<LogicalType> &types,
+                                            const ParsedExpression &expr) {
+	bool has_column = false;
+	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
+	    expr, [&](const ColumnRefExpression &colref) { has_column = true; });
+	if (!has_column || !OnlyResultColumns(expr, names)) {
+		return false;
+	}
+	// what this binder binds is discarded: without a parent it shares no state with the binders of the statement, but
+	// it finds the same functions
+	auto trial = Binder::CreateBinder(context);
+	trial->entry_retriever.Inherit(entry_retriever);
+	trial->entry_retriever.SetCallback(nullptr);
+	trial->InheritScopedMacros(*this);
+	trial->macro_binding = macro_binding;
+	trial->lambda_bindings = lambda_bindings;
+	if (!HasOnlyBuiltInOperators(*trial, expr)) {
+		return false;
+	}
+	Identifier alias("unnamed_subquery");
+	auto column_names = BindContext::AliasColumnNames(alias, names, vector<Identifier>());
+	trial->bind_context.AddGenericBinding(trial->GenerateTableIndex(), alias, column_names, types);
+	try {
+		auto copy = expr.Copy();
+		ExpressionBinder::QualifyColumnNames(*trial, copy);
+		WhereBinder row_binder(*trial, context);
+		return !row_binder.Bind(*copy, 0).HasError();
 	} catch (const std::exception &ex) {
-		// e.g. a function that rejects the types of the result, or a macro only a leaf defines
+		// e.g. an operator that rejects the types of the result
 		ErrorData error(ex);
 		switch (error.Type()) {
 		case ExceptionType::FATAL:
@@ -397,21 +535,6 @@ static bool BindsOverResult(ClientContext &context, Binder &trial, const vector<
 			return false;
 		}
 	}
-	bool reads_result = false;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
-	    *bound, [&](const BoundColumnRefExpression &colref) { reads_result = true; });
-	return reads_result && !bound->IsVolatile();
-}
-
-// whether an expression only refers to columns of the result of the set operation, by their name
-static bool OnlyResultColumns(const ParsedExpression &expr, const vector<Identifier> &names) {
-	bool only_result_columns = true;
-	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(expr, [&](const ColumnRefExpression &colref) {
-		if (colref.IsQualified() || std::find(names.begin(), names.end(), colref.GetColumnName()) == names.end()) {
-			only_result_columns = false;
-		}
-	});
-	return only_result_columns;
 }
 
 // an expression that the set operation resolves to one of its columns becomes the position of that column, which
@@ -492,6 +615,27 @@ static unique_ptr<SelectNode> MoveSetOpModifiersToResult(OrderBinder &order_bind
 	return outer;
 }
 
+// extracting the table names binds every column as NULL, which can reject the other modifiers over the result: an
+// expression over the result names no table, so any column of the result can stand in for it
+static void ReplaceOverResultByColumn(const SetOpModifierResolution &resolution, SetOperationNode &statement) {
+	auto replace = [&](unique_ptr<ParsedExpression> &expr) {
+		if (Contains(resolution.over_result, *expr)) {
+			expr = make_uniq<PositionalReferenceExpression>(1ULL);
+		}
+	};
+	for (auto &modifier : statement.modifiers) {
+		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+			for (auto &order : modifier->Cast<OrderModifier>().orders) {
+				replace(order.expression);
+			}
+		} else if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+			for (auto &target : modifier->Cast<LimitByModifier>().targets) {
+				replace(target);
+			}
+		}
+	}
+}
+
 BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	// looks at the select lists as they are written: binding the children qualifies their column names
 	auto resolution = ResolveSetOpModifiers(statement);
@@ -559,25 +703,39 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		}
 	}
 
-	if (resolution.needs_result) {
+	// a set operation around this one only sees the select lists of the leaves if the modifiers move to the result just
+	// because of an expression that a later leaf selects
+	const bool hides_leaves = resolution.needs_result;
+	if (hides_leaves) {
 		// the modifiers move to the result regardless: every expression is resolved over the result as before
 		resolution.by_position.clear();
 		resolution.later_leaf_matches.clear();
 	}
 	// the result names come from the leaves that name the result, so an expression over them that only another leaf
 	// selects means its value over the result, if it can be computed there
+	vector<reference<Binder>> leaf_binders;
+	if (!resolution.later_leaf_matches.empty()) {
+		GatherSetOpBinders(result.bound_children, result.child_binders, leaf_binders);
+	}
 	for (auto &expr : resolution.later_leaf_matches) {
-		auto trial = Binder::CreateBinder(context, this, BinderType::TRIAL_BINDER);
-		const bool over_result = BindsOverResult(context, *trial, result.names, result.types, expr.get());
-		// extracting names binds columns as NULL, which can reject a trial that otherwise succeeds: keep its names
-		for (auto &table_name : trial->GetTableNames()) {
-			AddTableName(table_name);
+		auto qualified_expr = expr.get().Copy();
+		for (auto &binder : leaf_binders) {
+			ExpressionBinder::QualifyColumnNames(binder.get(), qualified_expr);
 		}
-		if (over_result) {
-			resolution.needs_result = true;
+		if (!NamingLeafProvidesOrderExpression(expr.get(), *qualified_expr, result.setop_type, result.bound_children,
+		                                       result.child_binders) &&
+		    SetOpExpressionBindsOverResult(result.names, result.types, expr.get())) {
 			resolution.over_result.push_back(expr);
 		} else {
 			resolution.by_position.push_back(expr);
+		}
+	}
+	if (!resolution.over_result.empty()) {
+		auto mode = GetBindingMode();
+		if (mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES) {
+			ReplaceOverResultByColumn(resolution, statement);
+		} else {
+			resolution.needs_result = true;
 		}
 	}
 
@@ -613,7 +771,6 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	// bind SELECT * FROM (set operation) ORDER BY ... over the set operation that is already bound
 	// the columns keep their names, a binding renames duplicates
 	auto names = result_statement.names;
-	// a set operation around this one still looks up the select lists of the leaves
 	auto extra_info = std::move(result_statement.extra_info);
 	auto result_binder = Binder::CreateBinder(context, this);
 	result_binder->bind_context.AddGenericBinding(
@@ -621,6 +778,11 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	    BindContext::AliasColumnNames(Identifier("unnamed_subquery"), names, vector<Identifier>()),
 	    result_statement.types);
 	result_select->from_table = make_uniq<BoundRefWrapper>(std::move(result_statement), std::move(result_binder));
+	if (hides_leaves) {
+		auto bound_select = BindNode(*result_select);
+		bound_select.names = std::move(names);
+		return bound_select;
+	}
 	auto select_binder = Binder::CreateBinder(context, this);
 	select_binder->SetCanContainNulls(CanContainNulls());
 	auto bound_select = select_binder->BindNode(*result_select);

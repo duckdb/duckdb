@@ -1559,15 +1559,6 @@ FunctionBinder::ResolveScalarFunction(const FunctionBinding &binding, vector<uni
 	}
 
 	if (bound_function.HasModifiedDatabasesCallback() && binder) {
-		if (binder->IsTrial()) {
-			// binding can already evaluate the function, but the write a trial registers is discarded with the trial
-			StatementProperties trial_properties;
-			FunctionModifiedDatabasesInput trial_input(bind_info.get(), trial_properties);
-			bound_function.GetModifiedDatabasesCallback()(context, trial_input);
-			if (!trial_properties.IsReadOnly()) {
-				throw BinderException("A trial cannot bind %s, which modifies a database", bound_function.GetName());
-			}
-		}
 		auto &properties = binder->GetStatementProperties();
 		FunctionModifiedDatabasesInput input(bind_info.get(), properties);
 		bound_function.GetModifiedDatabasesCallback()(context, input);

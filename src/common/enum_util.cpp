@@ -1026,12 +1026,11 @@ namespace {
 template <>
 struct EnumStringInfo<BinderType> {
 	static constexpr const char *NAME = "BinderType";
-	static constexpr uint32_t COUNT = 3;
+	static constexpr uint32_t COUNT = 2;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(BinderType::REGULAR_BINDER), "REGULAR_BINDER" },
-		{ static_cast<uint32_t>(BinderType::VIEW_BINDER), "VIEW_BINDER" },
-		{ static_cast<uint32_t>(BinderType::TRIAL_BINDER), "TRIAL_BINDER" }
+		{ static_cast<uint32_t>(BinderType::VIEW_BINDER), "VIEW_BINDER" }
 	};
 	return values;
 	}

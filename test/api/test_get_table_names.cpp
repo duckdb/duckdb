@@ -27,19 +27,32 @@ TEST_CASE("Test GetTableNames does not alter view columns", "[api]") {
 	}
 }
 
-TEST_CASE("Test GetTableNames with a set operation ORDER BY expression that reads a table", "[api]") {
+TEST_CASE("Test GetTableNames with a set operation ORDER BY expression over the result", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE hidden(y INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE used(a INTEGER, b INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE other(a INTEGER, b INTEGER)"));
+	// only the second SELECT contains the expression, and it does not have the columns of the first one
+	string query = "WITH x AS (SELECT a, b FROM used), y AS (SELECT a, b FROM other) "
+	               "SELECT a, b FROM x UNION ALL SELECT b + 1, a FROM y ORDER BY b + 1";
+	REQUIRE_NO_FAIL(con.Query(query));
 	for (bool qualified : {false, true}) {
-		// the expression is a column of the second SELECT, but over the result it reads the table
-		auto table_names =
-		    con.GetTableNames("WITH MACRO f(x) AS x + (SELECT count(*) FROM hidden) SELECT 100 AS a, 1 AS b UNION ALL "
-		                      "(WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b)",
-		                      qualified);
-		REQUIRE(table_names.size() == 1);
-		REQUIRE(table_names.count("hidden"));
+		auto table_names = con.GetTableNames(query, qualified);
+		REQUIRE(table_names.size() == 2);
+		REQUIRE(table_names.count("used"));
+		REQUIRE(table_names.count("other"));
+	}
+
+	// the other modifiers are still accepted when only the table names are extracted
+	for (string modifiers : {"ORDER BY b + 1, a COLLATE NOCASE", "ORDER BY a COLLATE NOCASE LIMIT 1 BY b + 1"}) {
+		query = "SELECT a::VARCHAR AS a, b FROM used UNION ALL SELECT 'X', b + 1 FROM used " + modifiers;
+		REQUIRE_NO_FAIL(con.Query(query));
+		for (bool qualified : {false, true}) {
+			auto table_names = con.GetTableNames(query, qualified);
+			REQUIRE(table_names.size() == 1);
+			REQUIRE(table_names.count("used"));
+		}
 	}
 }
 
