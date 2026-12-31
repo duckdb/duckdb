@@ -133,6 +133,56 @@ void StringSplitFunction(DataChunk &args, ExpressionState &state, Vector &result
 	StringSplitExecutor<RegularStringSplit>(args, state, result, [](const string_t &) -> void * { return nullptr; });
 }
 
+bool StringEquals(const char *data, idx_t size, const string_t &other) {
+	return size == other.GetSize() && memcmp(data, other.GetData(), size) == 0;
+}
+
+void PgStringToArrayFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto input_entries = args.data[0].Values<string_t>();
+	auto delim_entries = args.data[1].Values<string_t>();
+	const bool has_null_string = args.ColumnCount() > 2;
+	auto null_entries = args.data[has_null_string ? 2 : 1].Values<string_t>();
+
+	auto list_writer = FlatVector::Writer<VectorListType<string_t>>(result, args.size());
+	for (idx_t i = 0; i < args.size(); i++) {
+		auto input_entry = input_entries[i];
+		if (!input_entry.IsValid()) {
+			list_writer.WriteNull();
+			continue;
+		}
+		auto input = input_entry.GetValue();
+		auto list = list_writer.WriteDynamicList();
+		if (input.GetSize() == 0) {
+			continue;
+		}
+		auto null_entry = null_entries[i];
+		const bool match_null_string = has_null_string && null_entry.IsValid();
+		auto emit = [&](const char *split_data, idx_t split_size) {
+			auto &element = list.WriteElement();
+			if (match_null_string && StringEquals(split_data, split_size, null_entry.GetValue())) {
+				element.WriteNull();
+				return;
+			}
+			element.WriteStringRef(string_t(split_data, UnsafeNumericCast<uint32_t>(split_size)));
+		};
+		auto delim_entry = delim_entries[i];
+		if (!delim_entry.IsValid()) {
+			// a NULL delimiter splits into characters
+			StringSplitter::Split<RegularStringSplit>(input, string_t("", 0), nullptr, emit);
+			continue;
+		}
+		auto delim = delim_entry.GetValue();
+		if (delim.GetSize() == 0) {
+			// an empty delimiter keeps the whole string as one element
+			emit(input.GetData(), input.GetSize());
+			continue;
+		}
+		StringSplitter::Split<RegularStringSplit>(input, delim, nullptr, emit);
+	}
+
+	StringVector::AddHeapReference(ListVector::GetChildMutable(result), args.data[0]);
+}
+
 unique_ptr<FunctionData> StringSplitRegexBind(BindScalarFunctionInput &input) {
 	auto data = make_uniq<RegexpBaseBindData>();
 	data->constant_pattern = regexp_util::TryParseConstantPattern(input.TryGetConstant(1), data->constant_string);
@@ -179,6 +229,18 @@ ScalarFunction StringSplitFun::GetFunction() {
 	    .AddParameter("separator", LogicalType::VARCHAR);
 	string_split.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	return string_split;
+}
+
+ScalarFunctionSet InternalPgStringToArrayFun::GetFunctions() {
+	auto varchar_list_type = LogicalType::LIST(LogicalType::VARCHAR);
+	ScalarFunctionSet set;
+	ScalarFunction fun({}, varchar_list_type, PgStringToArrayFunction);
+	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("delimiter", LogicalType::VARCHAR);
+	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	set.AddFunction(fun);
+	fun.GetSignature().AddParameter("null_string", LogicalType::VARCHAR);
+	set.AddFunction(fun);
+	return set;
 }
 
 ScalarFunctionSet StringSplitRegexFun::GetFunctions() {

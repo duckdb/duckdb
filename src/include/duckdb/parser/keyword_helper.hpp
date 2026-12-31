@@ -27,6 +27,9 @@ public:
 	//! Returns true if the given string needs to be quoted when written as an identifier
 	static bool RequiresQuotes(const string &text, bool allow_caps = true);
 
+	//! Returns true if the given string must be quoted to be printed as an identifier that parses back to itself
+	static bool RequiresQuotesForPrinting(const string &text, bool allow_caps = true, bool quote_unreserved = true);
+
 	//! Writes a string that is quoted
 	[[deprecated("This function has been deprecated due to it having confusing syntax, use SQLString instead for "
 	             "literals, or SQLIdentifier/SQLQuotedIdentifier for identifiers")]] static string
