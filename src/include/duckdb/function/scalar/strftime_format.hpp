@@ -15,6 +15,8 @@
 
 namespace duckdb {
 
+class StringHeap;
+
 enum class StrTimeSpecifier : uint8_t {
 	ABBREVIATED_WEEKDAY_NAME = 0,    // %a - Abbreviated weekday name. (Sun, Mon, ...)
 	FULL_WEEKDAY_NAME = 1,           // %A Full weekday name. (Sunday, Monday, ...)
