@@ -1154,7 +1154,7 @@ functions:
       borrowed: valid as long as the view is, and until the version tag of the viewed metadata is next set.
 
       A known tag can be empty: an empty tag set with `[[file_metadata_set_version_tag]]` for an open says that there is
-      no version to check. An empty tag that a stat callback reports reads back as not known.
+      no version to check. `[[file_stat]]` and `[[file_system_stat]]` report an empty tag as not known.
     parameters:
       metadata:
         type: file_metadata_view
@@ -1357,7 +1357,7 @@ functions:
       cached from the file. The tag is borrowed and copied.
 
       An empty tag is known, and says that there is no version to check, for example for files that never change. Leave
-      a tag that is not known unset. An empty tag that a stat callback reports reads back as not known.
+      a tag that is not known unset. `[[file_stat]]` and `[[file_system_stat]]` report an empty tag as not known.
     parameters:
       metadata:
         type: file_metadata

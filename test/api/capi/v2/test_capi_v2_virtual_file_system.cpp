@@ -1430,6 +1430,21 @@ TEST_CASE("V2 virtual file system: an open that reports nothing leaves what it w
 	duckdb_v2_file_metadata_destroy(&metadata);
 	duckdb_v2_file_destroy(&handle);
 
+	// Opened with an empty version tag, a stat does not report one.
+	REQUIRE(duckdb_v2_file_metadata_create(&metadata, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_metadata_set_version_tag(metadata, "", 0, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_file_system_open(fs, a_csv_str.data(), a_csv_str.size(), &read_flag, 1, ViewOf(metadata), &handle,
+	                                   nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_file_metadata_destroy(&metadata);
+	REQUIRE(duckdb_v2_file_stat(handle, &metadata, nullptr) == DUCKDB_V2_ERROR_NONE);
+	const char *tag = nullptr;
+	idx_t tag_length = 0;
+	REQUIRE(duckdb_v2_file_metadata_view_get_version_tag(ViewOf(metadata), &tag, &tag_length, &known, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(!known);
+	duckdb_v2_file_metadata_destroy(&metadata);
+	duckdb_v2_file_destroy(&handle);
+
 	// Opened with nothing, nothing is known.
 	REQUIRE(duckdb_v2_file_system_open(fs, a_csv_str.data(), a_csv_str.size(), &read_flag, 1, nullptr, &handle,
 	                                   nullptr) == DUCKDB_V2_ERROR_NONE);

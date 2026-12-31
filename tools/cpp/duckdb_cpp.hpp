@@ -7593,7 +7593,8 @@ public:
 	/// When the file was last modified, when known.
 	auto GetLastModified() const -> std::optional<timestamp_t>;
 	/// The tag identifying this version of the file's contents, such as an ETag, when known. A known tag can be
-	/// empty, which says that there is no version to check; an empty tag a stat callback reports is not known.
+	/// empty, which says that there is no version to check; `FileHandle::Stat` and `FileSystem::Stat` report an
+	/// empty tag as not known.
 	auto GetVersionTag() const -> std::optional<std::string>;
 	/// A named value: what a file system reported or attached to a listing entry, or a hint set for an open.
 	auto GetValue(std::string_view name) const -> std::optional<Value>;
@@ -7627,7 +7628,8 @@ public:
 	/// When the file was last modified, when known.
 	auto GetLastModified() const -> std::optional<timestamp_t>;
 	/// The tag identifying this version of the file's contents, such as an ETag, when known. A known tag can be
-	/// empty, which says that there is no version to check; an empty tag a stat callback reports is not known.
+	/// empty, which says that there is no version to check; `FileHandle::Stat` and `FileSystem::Stat` report an
+	/// empty tag as not known.
 	auto GetVersionTag() const -> std::optional<std::string>;
 	/// A named value, or nothing when there is none under that name.
 	auto GetValue(std::string_view name) const -> std::optional<Value>;
