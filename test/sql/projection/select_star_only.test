@@ -1,0 +1,285 @@
+# name: test/sql/projection/select_star_only.test
+# description: Test SELECT * without other clauses over different relations
+# group: [projection]
+
+statement ok
+CREATE TABLE tbl(i INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO tbl VALUES (1, 'a'), (1, 'a'), (2, 'b');
+
+query II
+SELECT * FROM tbl
+----
+1	a
+1	a
+2	b
+
+# other clauses
+query II rowsort
+SELECT * FROM tbl GROUP BY ALL
+----
+1	a
+2	b
+
+query II rowsort
+SELECT DISTINCT * FROM tbl
+----
+1	a
+2	b
+
+query II rowsort
+SELECT DISTINCT ON (i) * FROM tbl
+----
+1	a
+2	b
+
+query II
+SELECT * FROM tbl WHERE i = 2
+----
+2	b
+
+query II
+SELECT * FROM tbl QUALIFY row_number() OVER (ORDER BY i DESC) = 1
+----
+2	b
+
+query II
+SELECT * FROM tbl ORDER BY i DESC LIMIT 1
+----
+2	b
+
+query II
+SELECT * FROM tbl LIMIT 1
+----
+1	a
+
+query II
+SELECT * FROM tbl OFFSET 2
+----
+2	b
+
+query II
+SELECT * FROM tbl USING SAMPLE 0 ROWS
+----
+
+query II
+SELECT * FROM tbl TABLESAMPLE 0%
+----
+
+query I
+SELECT * EXCLUDE (s) FROM tbl WHERE i = 2
+----
+2
+
+query I
+SELECT * EXCLUDE (s) FROM tbl
+----
+1
+1
+2
+
+statement error
+SELECT * FROM tbl HAVING true
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT * FROM tbl HAVING i > 1
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT * FROM tbl GROUP BY i
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT * FROM tbl GROUP BY ()
+----
+must appear in the GROUP BY clause
+
+query II
+SELECT * FROM tbl ORDER BY i, s LIMIT 1 BY i
+----
+1	a
+2	b
+
+# options of *
+query T
+SELECT column_name FROM (DESCRIBE SELECT * RENAME (i AS j) FROM tbl)
+----
+j
+s
+
+query I
+SELECT s.* FROM (SELECT {'x': 5} AS s)
+----
+5
+
+statement error
+SELECT nothing.* FROM tbl
+----
+Referenced table "nothing" not found
+
+query II
+SELECT tbl.* FROM tbl LIMIT 1
+----
+1	a
+
+query II
+SELECT COLUMNS(*) FROM tbl LIMIT 1
+----
+1	a
+
+query I
+SELECT COLUMNS('i') FROM tbl
+----
+1
+1
+2
+
+query II
+SELECT * REPLACE (i + 10 AS i) FROM tbl
+----
+11	a
+11	a
+12	b
+
+query II
+SELECT * AS c FROM (SELECT * AS c FROM tbl LIMIT 1)
+----
+1	a
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * AS c FROM (SELECT 1 AS i, 'a' AS s))
+----
+c	INTEGER
+c	VARCHAR
+
+# names, types and values
+query IT
+SELECT * FROM tbl AS alias(x)
+EXCEPT
+SELECT x, s FROM tbl AS alias(x)
+----
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM (VALUES (1, 'a'), (2.5, NULL)) AS "V"("X", y))
+----
+X	DECIMAL(11,1)
+y	VARCHAR
+
+# generated columns
+statement ok
+CREATE TABLE gen(g INTEGER GENERATED ALWAYS AS (i + 1), i INTEGER, h INTEGER GENERATED ALWAYS AS (i * 2));
+
+statement ok
+INSERT INTO gen(i) VALUES (1), (5);
+
+query III
+SELECT * FROM gen
+----
+2	1	2
+6	5	10
+
+query III
+SELECT * FROM gen AS q(x, y, z)
+----
+2	1	2
+6	5	10
+
+statement ok
+CREATE VIEW gen_view AS SELECT * FROM gen;
+
+query III
+SELECT * FROM gen_view
+----
+2	1	2
+6	5	10
+
+# joins
+query IIII
+SELECT * FROM (SELECT 1 AS i, 'a' AS s) JOIN gen USING (i)
+----
+1	a	2	2
+
+query III
+SELECT * FROM (SELECT 1 AS x, 2 AS y) JOIN (SELECT 3 AS z) ON true
+----
+1	2	3
+
+query II
+SELECT * FROM tbl SEMI JOIN (SELECT 2 AS i) USING (i)
+----
+2	b
+
+query II
+SELECT * FROM tbl ANTI JOIN (SELECT 1 AS i) USING (i)
+----
+2	b
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM (SELECT 1 AS "I") RIGHT JOIN (SELECT 1::BIGINT AS i) USING (i))
+----
+i	BIGINT
+
+statement error
+SELECT * FROM (SELECT 1 AS i) AS q, (SELECT 2 AS i) AS q
+----
+Ambiguous reference to table "q"
+
+# set operations
+query II
+SELECT * FROM tbl UNION ALL SELECT * FROM (VALUES (0, 'z')) v ORDER BY tbl.i DESC, v.col1
+----
+2	b
+1	a
+1	a
+0	z
+
+# NULL type
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM (SELECT NULL AS n, [NULL] AS l))
+----
+n	"NULL"
+l	"NULL"[]
+
+# subqueries
+query II
+SELECT i, (SELECT * FROM (SELECT tbl.i + 1)) FROM tbl
+----
+1	2
+1	2
+2	3
+
+query II
+SELECT i, TRY((SELECT * FROM (SELECT error('x') WHERE tbl.i = 2))) FROM tbl WHERE i = 1
+----
+1	NULL
+1	NULL
+
+query I
+SELECT TRY((SELECT * FROM (SELECT i FROM tbl WHERE i = 2)))
+----
+2
+
+query II
+SELECT * FROM (SELECT i FROM tbl WHERE i = 2) q, LATERAL (SELECT * FROM (VALUES (q.i + 1)))
+----
+2	3
+
+# parameters
+statement ok
+PREPARE q AS SELECT * FROM (VALUES ($1, $2::DATE))
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM (VALUES (5::BIGINT, '2020-01-01'::DATE)))
+----
+col0	BIGINT
+col1	DATE
+
+query II
+EXECUTE q('x', '2020-01-01')
+----
+x	2020-01-01

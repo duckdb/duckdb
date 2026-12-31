@@ -1,3 +1,4 @@
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -595,6 +596,64 @@ Identifier Binder::GetExpressionName(const ParsedExpression &expr) {
 	return expr.GetName();
 }
 
+static bool IsSelectStar(const SelectNode &statement) {
+	D_ASSERT(!statement.from_table);
+	auto &select_list = statement.select_list;
+	if (select_list.size() != 1 || !StarExpression::IsStar(*select_list[0]) || select_list[0]->HasAlias()) {
+		return false;
+	}
+	SelectNode select_star;
+	select_star.select_list.push_back(make_uniq<StarExpression>());
+	const bool is_select_star = statement.Equals(&select_star);
+	D_ASSERT(!is_select_star || statement.ToString() == select_star.ToString());
+	return is_select_star;
+}
+
+bool Binder::TryBindSelectStar(const SelectNode &statement, BoundSelectNode &result) {
+	auto &relations = bind_context.GetBindingsList();
+	if (relations.size() != 1 || relations[0]->GetColumnCount() == 0) {
+		return false;
+	}
+	auto &relation = *relations[0];
+	auto entry = relation.GetStandardEntry();
+	if (entry && entry->type == CatalogType::TABLE_ENTRY && entry->Cast<TableCatalogEntry>().HasGeneratedColumns()) {
+		return false;
+	}
+	if (!IsSelectStar(statement)) {
+		return false;
+	}
+	const auto mode = GetBindingMode();
+	if (mode != BindingMode::STANDARD_BINDING && mode != BindingMode::PREPARE) {
+		return false;
+	}
+	if (!CanContainNulls()) {
+		// the expression binder replaces the NULL type
+		return false;
+	}
+	for (auto &type : relation.GetColumnTypes()) {
+		if (ExpressionBinder::ContainsType(type, LogicalTypeId::UNKNOWN)) {
+			return false;
+		}
+	}
+	result.column_count = relation.GetColumnCount();
+	result.names.reserve(result.column_count);
+	result.types.reserve(result.column_count);
+	result.select_list.reserve(result.column_count);
+	result.bind_state.original_expressions.reserve(result.column_count);
+	for (auto &name : relation.GetColumnNames()) {
+		auto column = bind_context.CreateColumnReference(relation, name);
+		auto bound_column = relation.Bind(column->Cast<ColumnRefExpression>(), 0);
+		if (bound_column.HasError()) {
+			bound_column.error.Throw();
+		}
+		result.names.push_back(name);
+		result.types.push_back(bound_column.expression->GetReturnType());
+		result.select_list.push_back(std::move(bound_column.expression));
+		result.bind_state.original_expressions.push_back(std::move(column));
+	}
+	return true;
+}
+
 BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from_table) {
 	D_ASSERT(from_table.plan);
 	D_ASSERT(!statement.from_table);
@@ -608,6 +667,22 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	result.prune_index = GenerateTableIndex();
 
 	result.from_table = std::move(from_table);
+	if (!TryBindSelectStar(statement, result)) {
+		BindSelectClauses(statement, result);
+	}
+
+	BoundStatement result_statement;
+	result_statement.types = result.types;
+	result_statement.names = result.names;
+	result_statement.plan = CreatePlan(result);
+	for (idx_t i = 0; i < result.bind_state.original_expressions.size(); i++) {
+		result_statement.extra_info.original_expression_columns.push_back(result.bind_state.GetFinalIndex(i));
+	}
+	result_statement.extra_info.original_expressions = std::move(result.bind_state.original_expressions);
+	return result_statement;
+}
+
+void Binder::BindSelectClauses(SelectNode &statement, BoundSelectNode &result) {
 	// bind the sample clause
 	if (statement.sample) {
 		result.from_table.plan =
@@ -962,16 +1037,6 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 
 	// now that the SELECT list is bound, we set the types of DISTINCT/ORDER BY expressions
 	BindModifiers(result, result.projection_index, result.names, internal_sql_types, bind_state);
-
-	BoundStatement result_statement;
-	result_statement.types = result.types;
-	result_statement.names = result.names;
-	result_statement.plan = CreatePlan(result);
-	for (idx_t i = 0; i < result.bind_state.original_expressions.size(); i++) {
-		result_statement.extra_info.original_expression_columns.push_back(result.bind_state.GetFinalIndex(i));
-	}
-	result_statement.extra_info.original_expressions = std::move(result.bind_state.original_expressions);
-	return result_statement;
 }
 
 } // namespace duckdb

@@ -83,6 +83,10 @@ TEST_CASE("Test GetTableNames", "[api]") {
 	REQUIRE(table_names.count("my_table2"));
 	REQUIRE(table_names.count("my_table3"));
 
+	table_names = con.GetTableNames("VALUES ('a'::VARCHAR), ((SELECT * FROM my_table))");
+	REQUIRE(table_names.size() == 1);
+	REQUIRE(table_names.count("my_table"));
+
 	// window functions
 	table_names = con.GetTableNames("SELECT row_number() OVER (ORDER BY (SELECT i+j FROM my_table2)) FROM my_table");
 	REQUIRE(table_names.size() == 2);

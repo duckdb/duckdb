@@ -6,7 +6,11 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/scalar_function.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/tableref/expressionlistref.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include <atomic>
 
@@ -394,4 +398,19 @@ TEST_CASE("BindStatement describes a statement that only the planning after the 
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (3, 4)"));
 		REQUIRE(CountRows(con, "SELECT count(*) FROM t") == 2);
 	}
+}
+
+TEST_CASE("BindStatement rejects a SELECT * over rows without columns", "[api][bind_statement]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto rows = make_uniq<ExpressionListRef>();
+	rows->alias = "no_columns";
+	rows->values.emplace_back();
+	auto node = make_uniq<SelectNode>();
+	node->select_list.push_back(make_uniq<StarExpression>());
+	node->from_table = std::move(rows);
+	auto statement = make_uniq<SelectStatement>();
+	statement->node = std::move(node);
+	REQUIRE_THROWS_WITH(con.context->BindStatement(std::move(statement)), Catch::Contains("SELECT list is empty"));
 }

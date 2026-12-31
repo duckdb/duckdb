@@ -13,6 +13,12 @@ SELECT TYPEOF(c) FROM t
 ----
 INTEGER
 
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM (SELECT NULL AS n, [NULL] AS l))
+----
+n	INTEGER
+l	INTEGER[]
+
 # a NULL table function argument still matches a VARCHAR parameter
 statement error
 SELECT * FROM query(NULL);

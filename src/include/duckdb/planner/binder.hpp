@@ -809,6 +809,10 @@ private:
 	                                         bool default_schema_precedence = false);
 
 	BoundStatement BindSelectNode(SelectNode &statement, BoundStatement from_table);
+	//! Binds a plain SELECT * over one relation, returns false for all other statements
+	bool TryBindSelectStar(const SelectNode &statement, BoundSelectNode &result);
+	//! Binds the SELECT list and all clauses after the FROM clause
+	void BindSelectClauses(SelectNode &statement, BoundSelectNode &result);
 
 	unique_ptr<LogicalOperator> BindCopyDatabaseSchema(Catalog &source_catalog, const Identifier &target_database_name);
 	unique_ptr<LogicalOperator> BindCopyDatabaseData(Catalog &source_catalog, const Identifier &target_database_name);
