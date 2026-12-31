@@ -1,0 +1,80 @@
+# name: test/sql/sample/test_sample_options_equals.test
+# description: Issue #30849 - SampleOptions::Equals must compare all fields even when unseeded
+# group: [sample]
+
+# Exact #30849 repro: unseeded USING SAMPLE clauses with different row counts
+query I
+SELECT (SELECT count(*) FROM range(20) USING SAMPLE 3 ROWS) AS a
+FROM range(2)
+GROUP BY (SELECT count(*) FROM range(20) USING SAMPLE 7 ROWS);
+----
+3
+
+# Differing unit alone (10 ROWS vs 10 PERCENT) with same numeric sample size
+query I
+SELECT (SELECT count(*) FROM range(1000) USING SAMPLE 10 ROWS) AS a
+FROM range(2)
+GROUP BY (SELECT count(*) FROM range(1000) USING SAMPLE 10 PERCENT (reservoir));
+----
+10
+
+# Differing sample method alone (bernoulli vs reservoir) must not be conflated
+query II
+EXPLAIN SELECT (SELECT count(*) FROM range(100) USING SAMPLE bernoulli(50 PERCENT)) AS a
+FROM range(2)
+GROUP BY (SELECT count(*) FROM range(100) USING SAMPLE reservoir(50 PERCENT));
+----
+physical_plan	<REGEX>:.*Bernoulli.*
+
+# TABLESAMPLE (TableRef::Equals) with different unseeded row counts
+query I
+SELECT (SELECT count(*) FROM range(20) TABLESAMPLE reservoir(3 ROWS)) AS a
+FROM range(2)
+GROUP BY (SELECT count(*) FROM range(20) TABLESAMPLE reservoir(7 ROWS));
+----
+3
+
+# Seeded vs unseeded sample clauses
+query I
+SELECT (SELECT count(*) FROM range(20) USING SAMPLE reservoir(3 ROWS) REPEATABLE (1)) AS a
+FROM range(2)
+GROUP BY (SELECT count(*) FROM range(20) USING SAMPLE reservoir(7 ROWS));
+----
+3
+
+query I
+SELECT (SELECT count(*) FROM range(20) USING SAMPLE reservoir(3 ROWS)) AS a
+FROM range(2)
+GROUP BY (SELECT count(*) FROM range(20) USING SAMPLE reservoir(3 ROWS) REPEATABLE (1));
+----
+3
+
+# Different seeds on the same method and size must stay distinct
+query I
+SELECT a = (SELECT count(*) FROM range(100) USING SAMPLE bernoulli(50 PERCENT) REPEATABLE (1))
+       AND a != (SELECT count(*) FROM range(100) USING SAMPLE bernoulli(50 PERCENT) REPEATABLE (2))
+FROM (
+	SELECT (SELECT count(*) FROM range(100) USING SAMPLE bernoulli(50 PERCENT) REPEATABLE (1)) AS a
+	FROM range(2)
+	GROUP BY (SELECT count(*) FROM range(100) USING SAMPLE bernoulli(50 PERCENT) REPEATABLE (2))
+);
+----
+true
+
+# Identical unseeded and seeded USING SAMPLE in SELECT and GROUP BY
+query I
+SELECT (SELECT count(*) FROM range(20) USING SAMPLE 3 ROWS) AS a
+FROM range(2)
+GROUP BY (SELECT count(*) FROM range(20) USING SAMPLE 3 ROWS);
+----
+3
+
+query I
+SELECT a = (SELECT count(*) FROM range(100) USING SAMPLE bernoulli(50 PERCENT) REPEATABLE (42))
+FROM (
+	SELECT (SELECT count(*) FROM range(100) USING SAMPLE bernoulli(50 PERCENT) REPEATABLE (42)) AS a
+	FROM range(2)
+	GROUP BY (SELECT count(*) FROM range(100) USING SAMPLE bernoulli(50 PERCENT) REPEATABLE (42))
+);
+----
+true
