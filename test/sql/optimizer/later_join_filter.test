@@ -78,6 +78,31 @@ JOIN c USING (k);
 ----
 22	2
 
+# Redundant bounds must not widen the range inferred from c.
+query I
+SELECT k FROM ab JOIN c USING (k) WHERE k >= 1;
+----
+2
+
+statement ok
+PREPARE bounded AS SELECT k FROM ab JOIN c USING (k) WHERE k >= $1;
+
+query I
+EXECUTE bounded(1);
+----
+2
+
+statement ok
+INSERT INTO a VALUES (3, 'text');
+
+statement ok
+INSERT INTO b VALUES (3);
+
+query I
+SELECT k FROM ab JOIN c USING (k) WHERE k <= 3;
+----
+2
+
 statement ok
 INSERT INTO c VALUES (1);
 
