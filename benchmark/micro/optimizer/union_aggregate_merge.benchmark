@@ -1,0 +1,33 @@
+# name: benchmark/micro/optimizer/union_aggregate_merge.benchmark
+# description: UNION ALL of ungrouped aggregates over one table that differ only in the constant of a filter, computed under one grouped scan
+# group: [optimizer]
+
+name Union Aggregate Merge
+group micro
+subgroup optimizer
+
+load
+CREATE TABLE sales AS
+SELECT (hash(i) % 12 + 1)::INTEGER AS month, (i % 1000)::INTEGER AS store, (i % 100)::BIGINT AS amount
+FROM range(50000000) t(i);
+
+run
+SELECT 'jan' AS name, sum(amount), count(*) FROM sales WHERE month = 1
+UNION ALL
+SELECT 'feb', sum(amount), count(*) FROM sales WHERE month = 2
+UNION ALL
+SELECT 'mar', sum(amount), count(*) FROM sales WHERE month = 3
+UNION ALL
+SELECT 'apr', sum(amount), count(*) FROM sales WHERE month = 4
+UNION ALL
+SELECT 'may', sum(amount), count(*) FROM sales WHERE month = 5
+UNION ALL
+SELECT 'jun', sum(amount), count(*) FROM sales WHERE month = 6;
+
+result III
+jan	206334904	4165521
+feb	206170239	4164761
+mar	206295171	4168512
+apr	206092182	4163505
+may	206287861	4167551
+jun	206408089	4169155

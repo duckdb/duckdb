@@ -59,21 +59,6 @@ static unique_ptr<Expression> CreateColumnReference(const Expression &expr, Colu
 	return result;
 }
 
-static unique_ptr<Expression> ReplaceProjectionBindings(LogicalProjection &proj, unique_ptr<Expression> root_expr) {
-	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-	    root_expr, [&](BoundColumnRefExpression &colref, unique_ptr<Expression> &expr) {
-		    D_ASSERT(colref.Depth() == 0);
-		    // replace the binding with a copy to the expression at the referenced index
-		    auto &proj_expr = proj.GetExpression(colref.Binding());
-		    auto copy = proj_expr.Copy();
-		    if (colref.HasAlias()) {
-			    copy->SetAlias(colref.GetAlias());
-		    }
-		    expr = std::move(copy);
-	    });
-	return root_expr;
-}
-
 static void CollectReferencedProjections(LogicalProjection &proj, const Expression &expr,
                                          vector<bool> &referenced_projections) {
 	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &colref) {
@@ -203,7 +188,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownProjection(unique_ptr<Logica
 			split_expressions.push_back(std::move(f.filter));
 		} else {
 			// rewrite the bindings within this subquery
-			f.filter = ReplaceProjectionBindings(proj, std::move(f.filter));
+			proj.ReplaceReferences(f.filter);
 			// add the filter to the child pushdown
 			if (child_pushdown.AddFilter(std::move(f.filter)) == FilterResult::UNSATISFIABLE) {
 				// filter statically evaluates to false, strip tree

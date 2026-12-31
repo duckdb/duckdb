@@ -1,0 +1,33 @@
+# name: benchmark/micro/optimizer/union_aggregate_merge_clustered.benchmark
+# description: The same UNION ALL of ungrouped aggregates over a table clustered by the compared column, where the branches read disjoint row groups and the cost test keeps them apart
+# group: [optimizer]
+
+name Union Aggregate Merge Clustered
+group micro
+subgroup optimizer
+
+load
+CREATE TABLE sales AS
+SELECT (i // 4166667 + 1)::INTEGER AS month, (i % 1000)::INTEGER AS store, (i % 100)::BIGINT AS amount
+FROM range(50000000) t(i);
+
+run
+SELECT 'jan' AS name, sum(amount), count(*) FROM sales WHERE month = 1
+UNION ALL
+SELECT 'feb', sum(amount), count(*) FROM sales WHERE month = 2
+UNION ALL
+SELECT 'mar', sum(amount), count(*) FROM sales WHERE month = 3
+UNION ALL
+SELECT 'apr', sum(amount), count(*) FROM sales WHERE month = 4
+UNION ALL
+SELECT 'may', sum(amount), count(*) FROM sales WHERE month = 5
+UNION ALL
+SELECT 'jun', sum(amount), count(*) FROM sales WHERE month = 6;
+
+result III
+jan	206248911	4166667
+feb	206250000	4166667
+mar	206251089	4166667
+apr	206248978	4166667
+may	206249967	4166667
+jun	206251056	4166667

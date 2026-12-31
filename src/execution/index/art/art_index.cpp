@@ -187,15 +187,29 @@ struct ARTScanState : public IndexScanState {
 	idx_t offset = 0;
 };
 
+//! The most distinct row ids a scan fetches before the table is read instead, from the settings
+idx_t ARTScanRowLimit(ClientContext &context, idx_t table_rows) {
+	const auto scan_percentage = Settings::Get<IndexScanPercentageSetting>(context);
+	const auto scan_max_count = Settings::Get<IndexScanMaxCountSetting>(context);
+	const auto rows_from_percentage = LossyNumericCast<idx_t>(double(table_rows) * scan_percentage);
+	return MaxValue(scan_max_count, rows_from_percentage);
+}
+
+//! Whether the ART scans for the scan keys, which only reads the keys, and the limit the scan would set
+bool ARTScanPlan(IndexScanInitInput &input) {
+	if (!input.index.Cast<ART>().TryInitializeScan(input.scan_keys)) {
+		return false;
+	}
+	input.row_limit = ARTScanRowLimit(input.context, input.table_rows);
+	return true;
+}
+
 unique_ptr<IndexScanState> ARTScanInit(IndexScanInitInput &input) {
 	auto scan_data = input.index.Cast<ART>().TryInitializeScan(input.scan_keys);
 	if (!scan_data) {
 		return nullptr;
 	}
-	const auto scan_percentage = Settings::Get<IndexScanPercentageSetting>(input.context);
-	const auto scan_max_count = Settings::Get<IndexScanMaxCountSetting>(input.context);
-	const auto rows_from_percentage = LossyNumericCast<idx_t>(double(input.table_rows) * scan_percentage);
-	const auto row_limit = MaxValue(scan_max_count, rows_from_percentage);
+	const auto row_limit = ARTScanRowLimit(input.context, input.table_rows);
 	input.row_limit = row_limit;
 	// one row past the limit shows that the limit is exceeded
 	const auto capacity = row_limit == NumericLimits<idx_t>::Maximum() ? row_limit : row_limit + 1;
@@ -238,6 +252,7 @@ IndexType ART::GetARTIndexType() {
 	ART::AddFilterStrategies(art_index_type);
 	art_index_type.scan_init = ARTScanInit;
 	art_index_type.scan = ARTScan;
+	art_index_type.scan_plan = ARTScanPlan;
 	return art_index_type;
 }
 

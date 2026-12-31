@@ -18,6 +18,11 @@ class RemoveRedundantOrder {
 public:
 	void Optimize(unique_ptr<LogicalOperator> &op);
 
+	//! Whether no operator reads the order of the children of op, given whether one reads the order of op itself
+	//! (order_discarded). Sorts, hash aggregates, joins and the hash-based set operations discard the order of their
+	//! input, row-wise operators pass the decision on and everything else may read its input in order
+	static bool ChildOrderDiscarded(const LogicalOperator &op, bool order_discarded);
+
 private:
 	//! Visit op; order_discarded is true when no operator above op reads the order of its output
 	void Optimize(unique_ptr<LogicalOperator> &op, bool order_discarded);

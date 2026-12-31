@@ -1,0 +1,26 @@
+# name: benchmark/micro/optimizer/union_aggregate_merge_join.benchmark
+# description: UNION ALL of ungrouped aggregates over a fact table clustered by its key of a join to a small table, which the branches filter: the join lets every branch skip most row groups, so the cost test keeps the branches apart
+# group: [optimizer]
+
+name Union Aggregate Merge Join
+group micro
+subgroup optimizer
+
+load
+CREATE TABLE dim AS SELECT i::INTEGER AS id, (i // 250)::INTEGER AS grp FROM range(1000) r(i);
+CREATE TABLE fact AS SELECT (i // 20000)::INTEGER AS fk, (i % 100)::BIGINT AS x FROM range(20000000) r(i);
+
+run
+SELECT 0 AS g, sum(f.x), count(*) FROM fact f JOIN dim d ON f.fk = d.id WHERE d.grp = 0
+UNION ALL
+SELECT 1, sum(f.x), count(*) FROM fact f JOIN dim d ON f.fk = d.id WHERE d.grp = 1
+UNION ALL
+SELECT 2, sum(f.x), count(*) FROM fact f JOIN dim d ON f.fk = d.id WHERE d.grp = 2
+UNION ALL
+SELECT 3, sum(f.x), count(*) FROM fact f JOIN dim d ON f.fk = d.id WHERE d.grp = 3;
+
+result III
+0	247500000	5000000
+1	247500000	5000000
+2	247500000	5000000
+3	247500000	5000000

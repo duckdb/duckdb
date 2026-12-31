@@ -28,6 +28,8 @@ public:
 	PartitionFilterStatistics(const Expression &expression, const LogicalGet &get,
 	                          array_ptr<const ProjectionIndex> columns);
 	FilterPropagateResult CheckRows(ClientContext &context, PartitionRowGroup &partition, MinMaxPolicy policy) const;
+	//! Whether a scan skips the partition for the predicate, optional pruning hints included
+	FilterPropagateResult CheckPruning(ClientContext &context, PartitionRowGroup &partition, MinMaxPolicy policy) const;
 
 private:
 	struct Input {
@@ -37,6 +39,8 @@ private:
 
 	unique_ptr<BaseStatistics> GetStatistics(PartitionRowGroup &partition, const Input &input,
 	                                         MinMaxPolicy policy) const;
+	vector<optional_ptr<const BaseStatistics>> GetInputStatistics(PartitionRowGroup &partition, MinMaxPolicy policy,
+	                                                              vector<unique_ptr<BaseStatistics>> &owned) const;
 
 	const Expression &expression;
 	vector<Input> inputs;
