@@ -276,3 +276,91 @@ SELECT count(*) FROM range(0, 25) t(n)
 WHERE system.encodings."utf-16"(unhex(repeat('6100', n) || '3DD8'), false) <> {'decoded': repeat('a', n), 'consumed': 2 * n}
 ----
 0
+
+# built-in encoding aliases match their canonical encodings byte-for-byte
+query II
+SELECT system.encodings.latin1('caf\xe9'::BLOB), system.encodings.utf16('a\x00\xe9\x00'::BLOB)
+----
+café	aé
+
+foreach enc utf8 utf_8 UTF8 UTF_8
+
+query II
+SELECT encode('café', '{enc}') = encode('café', 'utf-8'), decode(encode('café', 'utf-8'), '{enc}')
+----
+true	café
+
+endloop
+
+foreach enc utf16 utf_16 UTF16 UTF_16
+
+query III
+SELECT encode('aé😀', '{enc}') = encode('aé😀', 'utf-16'),
+       decode(encode('aé😀', 'utf-16'), '{enc}'),
+       decode('\xfe\xff\x00h\xd8\x3d\xde\x00'::BLOB, '{enc}')
+----
+true	aé😀	h😀
+
+endloop
+
+foreach enc latin1 latin_1 LATIN1 LATIN_1
+
+query II
+SELECT encode('café', '{enc}') = encode('café', 'latin-1'), decode(encode('café', 'latin-1'), '{enc}')
+----
+true	café
+
+endloop
+
+foreach enc utf16le utf_16le utf_16_le utf-16-le UTF16LE UTF_16LE
+
+query II
+SELECT encode('aé😀', '{enc}') = encode('aé😀', 'utf-16le'), decode(encode('aé😀', 'utf-16le'), '{enc}')
+----
+true	aé😀
+
+endloop
+
+foreach enc utf16be utf_16be utf_16_be utf-16-be UTF16BE UTF_16BE
+
+query II
+SELECT encode('aé😀', '{enc}') = encode('aé😀', 'utf-16be'), decode(encode('aé😀', 'utf-16be'), '{enc}')
+----
+true	aé😀
+
+endloop
+
+# catalog records alias_of for built-in aliases and NULL for canonical names
+query II
+SELECT DISTINCT function_name, alias_of
+FROM duckdb_functions()
+WHERE schema_name = 'encodings' AND extension_name IS NULL
+ORDER BY function_name
+----
+latin-1	NULL
+latin1	latin-1
+latin_1	latin-1
+utf-16	NULL
+utf-16-be	utf-16be
+utf-16-le	utf-16le
+utf-16be	NULL
+utf-16le	NULL
+utf16	utf-16
+utf16be	utf-16be
+utf16le	utf-16le
+utf_16	utf-16
+utf_16_be	utf-16be
+utf_16_le	utf-16le
+utf_16be	utf-16be
+utf_16le	utf-16le
+
+# supported encodings list contains the canonical names and omits aliases
+statement error
+SELECT decode('a'::BLOB, 'nope')
+----
+<REGEX>:.*Unknown encoding "nope"\. The currently supported encodings are:.*\*  latin-1\n.*\*  utf-16\n.*\*  utf-16be\n.*\*  utf-16le\n.*\*  utf-8\n.*
+
+statement error
+SELECT decode('a'::BLOB, 'nope')
+----
+<!REGEX>:.*\*  (latin1|latin_1|utf8|utf_8|utf16|utf_16|utf16le|utf_16le|utf_16_le|utf-16-le|utf16be|utf_16be|utf_16_be|utf-16-be)\n.*

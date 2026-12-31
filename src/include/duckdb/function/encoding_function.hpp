@@ -46,6 +46,8 @@ struct EncodingFunction {
 
 	//! The name of the scalar function that decodes the encoding
 	DUCKDB_API static string FunctionName(const string &encoding_name);
+	//! Whether the encoding name refers to UTF-8 (utf-8, utf8, utf_8)
+	DUCKDB_API static bool IsUTF8(const string &encoding_name);
 	//! Registers the functions of an encoding in the system.encodings schema
 	DUCKDB_API static void SetSchema(CreateFunctionInfo &info);
 	//! The type returned by the streaming overload
@@ -56,7 +58,7 @@ struct EncodingFunction {
 	//! Finds the functions of an encoding, autoloading the encodings extension if needed. Returns null if not found.
 	DUCKDB_API static optional_ptr<ScalarFunctionCatalogEntry> Find(ClientContext &context,
 	                                                                const string &encoding_name);
-	//! The sorted names of all encodings, including utf-8
+	//! The sorted names of all encodings, including utf-8 and excluding aliases
 	DUCKDB_API static vector<string> GetEncodings(ClientContext &context);
 	//! Binds encode(string, encoding) and decode(blob, encoding) to the function of the encoding. Returns null if the
 	//! encoding is not a constant that names an encoding (e.g. an error option of decode).

@@ -8,6 +8,7 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/function/encoding_function.hpp"
 #include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
@@ -355,6 +356,9 @@ void CSVReaderOptions::SetReadOption(Context &context, const Identifier &loption
 		rejects_line_size_limit = NumericCast<idx_t>(limit);
 	} else if (loption == "encoding") {
 		encoding = ParseString(value, loption);
+		if (EncodingFunction::IsUTF8(encoding)) {
+			encoding = "utf-8";
+		}
 	} else if (loption == "escape_mode") {
 		const auto mode = StringUtil::Lower(ParseString(value, loption));
 		if (mode == "quoted") {
