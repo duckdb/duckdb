@@ -1,0 +1,17 @@
+# name: benchmark/micro/compression/bitpacking/bitpacking_store_for_bigint.benchmark
+# description: Storing BIGINTs compressed with the FOR bitpacking mode
+# group: [bitpacking]
+
+name Bitpacking Insert For Mode BIGINT
+group bitpacking
+storage persistent
+require_reinit
+
+load
+PRAGMA force_compression='bitpacking';
+PRAGMA force_bitpacking_mode='for';
+DROP TABLE IF EXISTS integers;
+
+run
+CREATE TABLE integers AS SELECT (i*7919)%1000000007 AS i FROM range(0, 250000000) tbl(i);
+checkpoint;

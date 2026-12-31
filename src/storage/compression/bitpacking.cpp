@@ -177,6 +177,7 @@ public:
 
 	// Extra val for delta encoding
 	T compression_buffer_internal[BITPACKING_METADATA_GROUP_SIZE + 1];
+	//! NULL slots are left unwritten until Flush sets them to the minimum
 	T *compression_buffer;
 	T_S delta_buffer[BITPACKING_METADATA_GROUP_SIZE];
 	bool compression_buffer_validity[BITPACKING_METADATA_GROUP_SIZE];
@@ -382,30 +383,108 @@ public:
 		return false;
 	}
 
+	//! Appends the values of input, flushing each full group. Returns false if a flush failed
 	template <class OP = EmptyBitpackingWriter>
-	bool Update(typename VectorIterator<T>::ValueEntry val) {
-		auto is_valid = val.IsValid();
-		compression_buffer_validity[compression_buffer_idx] = is_valid;
-		has_valid = has_valid || is_valid;
-		has_invalid = has_invalid || !is_valid;
-		all_valid = all_valid && is_valid;
-		all_invalid = all_invalid && !is_valid;
-
-		if (is_valid) {
-			auto value = val.GetValue();
-			compression_buffer[compression_buffer_idx] = value;
-			minimum = MinValue<T>(minimum, value);
-			maximum = MaxValue<T>(maximum, value);
+	bool Append(const Vector &input) {
+		if (input.GetVectorType() == VectorType::FLAT_VECTOR) {
+			const auto data = FlatVector::GetData<T>(input);
+			const auto &validity = FlatVector::Validity(input);
+			return AppendInGroups<OP>(input.size(), [&](idx_t offset, idx_t count) {
+				if (validity.CheckAllValid(offset + count, offset)) {
+					AppendAllValid(data + offset, count);
+					return;
+				}
+				AppendRows(offset, count, [&](idx_t row, T &value) {
+					if (!validity.RowIsValid(row)) {
+						return false;
+					}
+					value = data[row];
+					return true;
+				});
+			});
 		}
+		const auto values = input.Values<T>();
+		return AppendInGroups<OP>(input.size(), [&](idx_t offset, idx_t count) {
+			AppendRows(offset, count, [&](idx_t row, T &value) {
+				const auto entry = values[row];
+				if (!entry.IsValid()) {
+					return false;
+				}
+				value = entry.GetValue();
+				return true;
+			});
+		});
+	}
 
-		compression_buffer_idx++;
-
-		if (compression_buffer_idx == BITPACKING_METADATA_GROUP_SIZE) {
-			bool success = Flush<OP>();
-			Reset();
-			return success;
+private:
+	//! Calls append_chunk on chunks that end at the group boundary, and flushes each full group
+	template <class OP, class FUNC>
+	bool AppendInGroups(idx_t count, FUNC &&append_chunk) {
+		bool success = true;
+		for (idx_t offset = 0; offset < count;) {
+			const auto chunk_count =
+			    MinValue<idx_t>(count - offset, BITPACKING_METADATA_GROUP_SIZE - compression_buffer_idx);
+			append_chunk(offset, chunk_count);
+			offset += chunk_count;
+			if (compression_buffer_idx == BITPACKING_METADATA_GROUP_SIZE) {
+				success = Flush<OP>() && success;
+				Reset();
+			}
 		}
-		return true;
+		return success;
+	}
+
+	//! Appends count consecutive valid values
+	void AppendAllValid(const T *values, idx_t count) {
+		memcpy(compression_buffer + compression_buffer_idx, values, count * sizeof(T));
+		std::fill_n(compression_buffer_validity + compression_buffer_idx, count, true);
+
+		T min = minimum;
+		T max = maximum;
+		for (idx_t i = 0; i < count; i++) {
+			min = MinValue<T>(min, values[i]);
+			max = MaxValue<T>(max, values[i]);
+		}
+		minimum = min;
+		maximum = max;
+
+		UpdateValidityFlags(count, count);
+		compression_buffer_idx += count;
+	}
+
+	//! Appends count rows from offset. get_value(row, value) returns whether the row is valid and sets its value
+	template <class FUNC>
+	void AppendRows(idx_t offset, idx_t count, FUNC &&get_value) {
+		auto buffer = compression_buffer + compression_buffer_idx;
+		auto buffer_validity = compression_buffer_validity + compression_buffer_idx;
+
+		T min = minimum;
+		T max = maximum;
+		idx_t valid_count = 0;
+		for (idx_t i = 0; i < count; i++) {
+			T value;
+			const bool is_valid = get_value(offset + i, value);
+			buffer_validity[i] = is_valid;
+			if (is_valid) {
+				buffer[i] = value;
+				min = MinValue<T>(min, value);
+				max = MaxValue<T>(max, value);
+				valid_count++;
+			}
+		}
+		minimum = min;
+		maximum = max;
+
+		UpdateValidityFlags(valid_count, count);
+		compression_buffer_idx += count;
+	}
+
+	//! Updates the group's validity flags with a chunk of count values, valid_count of them valid
+	void UpdateValidityFlags(idx_t valid_count, idx_t count) {
+		has_valid = has_valid || valid_count > 0;
+		has_invalid = has_invalid || valid_count < count;
+		all_valid = all_valid && valid_count == count;
+		all_invalid = all_invalid && valid_count == 0;
 	}
 };
 
@@ -437,12 +516,7 @@ bool BitpackingAnalyze(AnalyzeState &state, const Vector &input) {
 	}
 
 	auto &analyze_state = state.Cast<BitpackingAnalyzeState<T>>();
-	for (auto entry : input.Values<T>()) {
-		if (!analyze_state.state.template Update<EmptyBitpackingWriter>(entry)) {
-			return false;
-		}
-	}
-	return true;
+	return analyze_state.state.template Append<EmptyBitpackingWriter>(input);
 }
 
 template <class T>
@@ -586,9 +660,7 @@ public:
 	}
 
 	void Append(const Vector &input) {
-		for (auto entry : input.Values<T>()) {
-			state.template Update<BitpackingWriter>(entry);
-		}
+		state.template Append<BitpackingWriter>(input);
 	}
 
 	void FlushAndCreateSegmentIfFull(idx_t required_data_bytes, idx_t required_meta_bytes) {
