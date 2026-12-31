@@ -7,7 +7,14 @@
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
+
+//! A constant key is always functionally dependent, but dropping it would also drop the error it raises
+static bool IsFailingConstant(const Expression &expr) {
+	return expr.IsFoldable() && expr.CanThrow();
+}
 
 void ApplyFunctionalDependencies::VisitLogicalOrder(LogicalOrder &order) {
 	result = properties.GetUniqueSets(*order.children[0]);
@@ -125,13 +132,20 @@ void ApplyFunctionalDependencies::VisitPartitioning(vector<unique_ptr<Expression
 void ApplyFunctionalDependencies::VisitWindowExpression(BoundWindowExpression &wexpr) const {
 	//	Equivalence 1: Reduce partitioning to minimal functional dependency
 	const auto partition_count = wexpr.Partitions().size();
-	VisitPartitioning(wexpr.PartitionsMutable());
+	if (std::none_of(wexpr.Partitions().begin(), wexpr.Partitions().end(),
+	                 [](const unique_ptr<Expression> &expr) { return IsFailingConstant(*expr); })) {
+		VisitPartitioning(wexpr.PartitionsMutable());
+	}
 	if (wexpr.Partitions().size() != partition_count) {
 		//	The statistics are stored by position and no longer line up with the remaining keys
 		wexpr.PartitionsStatsMutable().clear();
 	}
 
 	//	Equivalence 2: Truncate ordering at minimal functional dependency
+	if (std::any_of(wexpr.OrderByMutable().begin(), wexpr.OrderByMutable().end(),
+	                [](const BoundOrderByNode &order) { return IsFailingConstant(*order.expression); })) {
+		return;
+	}
 	VisitOrderBys(wexpr.OrderByMutable());
 
 	//	Equivalence 3: Remove a single ORDER BY if it is FD on the partitioning

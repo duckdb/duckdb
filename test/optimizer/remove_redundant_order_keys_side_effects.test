@@ -69,3 +69,25 @@ SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'seq_evaluated';
 
 statement ok
 RESET disabled_optimizers;
+
+# window keys keep their errors (issue #30780)
+statement ok
+CREATE TABLE b(f1 BOOLEAN);
+
+statement ok
+INSERT INTO b VALUES (FALSE);
+
+statement error
+SELECT f1, bool_or(f1) OVER (PARTITION BY 32766 > mod(CAST(-2147483648 AS INTEGER), 0) ORDER BY f1) FROM b GROUP BY f1;
+----
+Division by zero
+
+statement error
+SELECT f1, bool_or(f1) OVER (ORDER BY f1, CAST(1e20 AS DECIMAL(18, 3))) FROM b GROUP BY f1;
+----
+Conversion Error
+
+statement error
+SELECT count(*) OVER (PARTITION BY grp ORDER BY mod(1, 0)) FROM t;
+----
+Division by zero
