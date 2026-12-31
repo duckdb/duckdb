@@ -203,12 +203,11 @@ void RadixPartitionedHashTable::AdjustScheduledWorkers(ClientContext &context, G
 		}
 	}
 
+	// Reserve one worker's share of the original minimum. ExternalRadixBits scales it back to all threads.
+	const auto reservation_bits = MaxValue(gstate.config.GetRadixBits(), gstate.config.GetMaximumSinkRadixBits());
 	gstate.sink_worker_count = scheduled_workers;
 	gstate.config.ConfigureInitialWorkers();
-
-	const auto target_bits = gstate.config.GetRadixBits();
-	D_ASSERT(gstate.CalculateMinimumReservation(target_bits) <= gstate.minimum_reservation);
-	gstate.SetReservationFloor(context, target_bits);
+	gstate.SetReservationFloor(context, reservation_bits);
 }
 
 void RadixPartitionedHashTable::ResetLocalSinkState(ExecutionContext &context, GlobalSinkState &gstate_p,

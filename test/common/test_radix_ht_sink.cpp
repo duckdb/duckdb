@@ -174,7 +174,8 @@ TEST_CASE("Sequential aggregate sinks preserve initial sizing", "[radix_ht_sink]
 	    MaxValue(initial_bits, MinValue(initial_bits + RadixHTConfig::REPARTITION_RADIX_BITS, initial_maximum_bits));
 	REQUIRE(global.config.GetRadixBits() == expected_bits);
 	REQUIRE(global.config.GetMaximumSinkRadixBits() == expected_bits);
-	REQUIRE(global.minimum_reservation.load() <= initial_reservation);
+	REQUIRE(global.minimum_reservation.load() == initial_reservation / initial_workers);
+	REQUIRE(global.temporary_memory_state->GetMinimumReservation() == global.minimum_reservation.load());
 }
 
 TEST_CASE("Sequential scheduling preserves spillable aggregate state policy", "[radix_ht_sink]") {
@@ -278,22 +279,51 @@ TEST_CASE("Sequential sinks do not start with fewer partitions when memory is lo
 }
 
 TEST_CASE("Sequential sinks spill to as many partitions as parallel sinks", "[radix_ht_sink]") {
-	// Narrow rows would keep the initial number of partitions with one worker and with eight.
-	// With 40 fields, the minimum reservation for eight workers exceeds the memory limit.
-	for (const idx_t field_count : {20, 40}) {
+	struct Setting {
+		string memory_limit;
+		idx_t threads;
+		idx_t field_count;
+		idx_t reservation;
+	};
+	const vector<Setting> settings {
+	    // Narrow rows would keep the initial number of partitions with one worker and with eight.
+	    {"80MB", 8, 20, 0},
+	    // The minimum reservation for eight workers exceeds the memory limit.
+	    {"80MB", 8, 40, 0},
+	    // Four workers can grow to more partitions than one worker starts with.
+	    {"160MB", 4, 24, 0},
+	    // The same, and their minimum reservation exceeds the memory limit.
+	    {"160MB", 4, 96, 0},
+	    // The reservation is larger than the minimum.
+	    {"512MB", 8, 20, 300000000},
+	};
+	for (const auto &setting : settings) {
+		CAPTURE(setting.memory_limit, setting.threads, setting.field_count, setting.reservation);
 		child_list_t<LogicalType> fields;
-		for (idx_t i = 0; i < field_count; i++) {
+		for (idx_t i = 0; i < setting.field_count; i++) {
 			fields.emplace_back("f" + std::to_string(i), LogicalType::HUGEINT);
 		}
 		const auto external_bits = [&](const idx_t workers) {
-			RadixSinkFixture fixture("80MB", true, LogicalType::STRUCT(fields), 8, "count(*)");
+			RadixSinkFixture fixture(setting.memory_limit, true, LogicalType::STRUCT(fields), setting.threads,
+			                         "count(*)");
 			auto &global = fixture.Global();
+			const auto original_minimum = global.minimum_reservation.load();
 			fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, workers, false);
 			REQUIRE(global.sink_worker_count == workers);
+			auto &memory = *global.temporary_memory_state;
+			const auto refined_minimum = global.minimum_reservation.load();
+			REQUIRE(memory.GetMinimumReservation() == refined_minimum);
+			if (setting.reservation > 0) {
+				REQUIRE(setting.reservation > original_minimum);
+				memory.SetRemainingSizeAndUpdateReservation(fixture.con.context->GetContext(), setting.reservation);
+				REQUIRE(memory.GetReservation() == setting.reservation);
+			}
 			global.config.SetRadixBitsToExternal();
+			// The initial reservation floor must be exactly the scheduled workers' share.
+			CHECK(refined_minimum == original_minimum / setting.threads * workers);
 			return global.config.GetRadixBits();
 		};
-		REQUIRE(external_bits(1) == external_bits(8));
+		REQUIRE(external_bits(1) == external_bits(setting.threads));
 	}
 }
 
