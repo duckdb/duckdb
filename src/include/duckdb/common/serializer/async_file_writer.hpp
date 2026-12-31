@@ -71,6 +71,8 @@ public:
 	DUCKDB_API void Flush();
 	//! Wait until all registered writes have reached the file handle, and rethrow any async write error.
 	DUCKDB_API void WaitAll();
+	//! Rethrow the first error returned by a write or close operation without waiting for pending writes.
+	DUCKDB_API void RethrowError() const;
 	//! Help drain async writes when pending bytes exceed the current memory budget. No-op while a batch is open.
 	DUCKDB_API void ApplyBackpressure();
 	//! Wait for all writes, then close the file handle.
@@ -126,8 +128,6 @@ private:
 	void BeginBatch();
 	//! Leave a registration batch without scheduling, blocking, or throwing.
 	void LeaveBatch() noexcept;
-	//! Rethrow the first terminal stream error.
-	void RethrowError() const;
 
 	//! Return the file handle's write ordering contract.
 	FileWriteMode GetWriteMode() override;

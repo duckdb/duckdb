@@ -285,8 +285,8 @@ private:
 	bool TakePendingWriteRequest(AsyncWriteRequest &request, SchedulePolicy policy);
 	//! Prepare a callback that releases submitted-byte accounting before user callbacks run.
 	AsyncWriteCompletionCallback CreateCompletionAccounting(const AsyncWriteCompletionCallback &user_completion);
-	//! Release byte accounting for one submitted physical request.
-	void CompleteSubmittedWrite(idx_t offset, idx_t size, optional_ptr<const ErrorData> error);
+	//! Release the submitted request and its bytes, and return whether to schedule pending writes.
+	bool CompleteSubmittedWrite(idx_t size, optional_ptr<const ErrorData> error);
 
 	//! Throw if a mutating API is used after Close().
 	void VerifyOpen() const;

@@ -952,8 +952,11 @@ static void ValidateColumnOffsets(const string &filename, idx_t file_length, con
 
 void ParquetWriter::FlushRowGroup(PreparedRowGroup &prepared) {
 	auto batch_guard = writer->StartBatch();
-	{
-		lock_guard<mutex> glock(lock);
+	unique_lock<mutex> glock(lock);
+	const auto bloom_filter_count = bloom_filters.size();
+	const auto page_index_count = page_indexes.size();
+	const auto fallback_bytes = buffered_fallback_filter_bytes;
+	try {
 		auto &row_group = prepared.row_group;
 		auto &states = prepared.states;
 		if (states.empty()) {
@@ -984,11 +987,18 @@ void ParquetWriter::FlushRowGroup(PreparedRowGroup &prepared) {
 
 		// append the row group to the file metadata
 		file_meta_data.row_groups.push_back(row_group);
-		file_meta_data.num_rows += row_group.num_rows;
-		if (buffered_fallback_filter_bytes > options.bloom_filter_fallback_size_threshold) {
-			FlushBloomFilters();
-		}
+	} catch (...) {
+		// Finalization must only see entries for row groups in the file metadata.
+		bloom_filters.erase(bloom_filters.begin() + NumericCast<int64_t>(bloom_filter_count), bloom_filters.end());
+		page_indexes.erase(page_indexes.begin() + NumericCast<int64_t>(page_index_count), page_indexes.end());
+		buffered_fallback_filter_bytes = fallback_bytes;
+		throw;
 	}
+	file_meta_data.num_rows += prepared.row_group.num_rows;
+	if (buffered_fallback_filter_bytes > options.bloom_filter_fallback_size_threshold) {
+		FlushBloomFilters();
+	}
+	glock.unlock();
 	batch_guard.Finish();
 }
 
@@ -1614,6 +1624,8 @@ void ParquetWriter::FlushBloomFilters() {
 }
 
 void ParquetWriter::Finalize() {
+	// A failed bloom filter write may have already moved the filter out of its entry.
+	writer->RethrowError();
 	InitializeSchemaElements();
 
 	// dump the remaining bloom filters right before the footer
