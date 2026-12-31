@@ -880,3 +880,48 @@ TEST_CASE("Null-only scalar producers have physical storage", "[lazy_vector]") {
 	REQUIRE(chunk.data[0].GetValue(0).IsNull());
 	REQUIRE(chunk.data[0].GetValue(1).IsNull());
 }
+
+TEST_CASE("Vector::Reserve keeps exact non-power-of-two capacity when sufficient", "[lazy_vector]") {
+	auto state = make_uniq<LazyAllocationState>();
+	auto &allocations = *state;
+	Allocator allocator(LazyAllocationState::Allocate, LazyAllocationState::Free, LazyAllocationState::Reallocate,
+	                    std::move(state));
+
+	DataChunk chunk;
+	chunk.Initialize(allocator, {LogicalType::BIGINT}, 10);
+	auto &column = chunk.data[0];
+
+	column.Reserve(0);
+	column.Reserve(5);
+	column.Reserve(10);
+	REQUIRE(allocations.allocations == 0);
+	REQUIRE(FlatVector::GetData(column) == nullptr);
+	REQUIRE(FlatVector::GetCapacity(column) == 10);
+
+	{
+		auto writer = FlatVector::Writer<int64_t>(column, 10);
+		for (int64_t i = 0; i < 10; i++) {
+			writer.WriteValue(i);
+		}
+	}
+	REQUIRE(allocations.allocations == 1);
+	auto original_data = FlatVector::GetData(column);
+	column.Reserve(10);
+	REQUIRE(allocations.allocations == 1);
+	REQUIRE(FlatVector::GetData(column) == original_data);
+	REQUIRE(FlatVector::GetCapacity(column) == 10);
+
+	column.Reserve(11);
+	REQUIRE(allocations.allocations == 2);
+	REQUIRE(FlatVector::GetCapacity(column) == 16);
+	for (int64_t i = 0; i < 10; i++) {
+		REQUIRE(column.GetValue(NumericCast<idx_t>(i)) == Value::BIGINT(i));
+	}
+
+	chunk.Destroy();
+	REQUIRE(allocations.live_bytes == 0);
+
+	Vector empty(LogicalType::BIGINT, nullptr);
+	empty.Reserve(10);
+	REQUIRE(FlatVector::GetCapacity(empty) == 16);
+}

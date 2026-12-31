@@ -90,6 +90,10 @@ private:
 
 //! Points the vector to the values when they are aligned to their type, and copies them into it when they are not
 static void SetVectorData(Vector &vector, data_ptr_t data, idx_t size) {
+	if (size == 0) {
+		FlatVector::SetSize(vector, 0);
+		return;
+	}
 	auto type_size = GetTypeIdSize(vector.GetType().InternalType());
 	if (IsAligned(data, MinValue<idx_t>(type_size, sizeof(uint64_t)))) {
 		FlatVector::SetData(vector, data, count_t(size));
@@ -1571,12 +1575,11 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 	D_ASSERT(arrow_type.HasDictionary());
 	const bool has_nulls = CanContainNull(array, parent_mask);
 	if (array_state.CacheOutdated(array.dictionary)) {
-		//! We need to set the dictionary data for this column
-		//! Allocate one extra entry beyond dictionary length for the NULL sentinel.
-		//! SetMaskedSelectionVectorLoop points NULL indices at last_element_pos (= dictionary->length),
-		//! so the buffer must be large enough and that entry must be marked invalid.
+		//! We need to set the dictionary data for this column.
+		//! Start with dict_length slots so nested children stay aligned with the parent before Reserve(dict_length + 1)
+		//! appends the trailing NULL sentinel slot referenced by SetMaskedSelectionVectorLoop.
 		auto dict_length = NumericCast<idx_t>(array.dictionary->length);
-		auto base_vector = make_uniq<Vector>(vector.GetType(), dict_length + 1);
+		auto base_vector = make_uniq<Vector>(vector.GetType(), dict_length);
 		ArrowToDuckDBConversion::SetValidityMask(*base_vector, *array.dictionary, 0, dict_length, 0, 0, has_nulls);
 		auto &dictionary_type = arrow_type.GetDictionary();
 		auto arrow_physical_type = dictionary_type.GetPhysicalType();
@@ -1597,10 +1600,8 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 		default:
 			throw NotImplementedException("ArrowArrayPhysicalType not recognized");
 		};
-		// the dictionary buffer holds dict_length entries plus one trailing NULL sentinel slot.
-		// the inner ColumnArrowToDuckDB call may have replaced the buffer via FlatVector::SetData
-		// (e.g. DirectConversion's zero-copy path), shrinking capacity from dict_length+1 to
-		// dict_length. Re-extend before sizing so the sentinel slot stays in bounds.
+		// the conversion filled dict_length entries, possibly through zero-copy buffers of exactly that size.
+		// Grow by one slot for the trailing NULL sentinel; growing the parent also grows its nested children.
 		base_vector->Reserve(dict_length + 1);
 		FlatVector::SetSize(*base_vector, count_t(dict_length + 1));
 		// nested children of the sentinel slot hold uninitialized data unless they are marked NULL as well
