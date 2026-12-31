@@ -268,6 +268,7 @@ public:
 	// Pipeline construction
 	virtual vector<const_reference<PhysicalOperator>> GetSources() const;
 	bool AllSourcesSupportBatchIndex() const;
+	bool HasParallelSource() const;
 
 	virtual void BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeline);
 

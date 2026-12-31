@@ -19,7 +19,7 @@ namespace duckdb {
 PhysicalOperator &DuckCatalog::PlanCreateTableAs(ClientContext &context, PhysicalPlanGenerator &planner,
                                                  LogicalCreateTable &op, PhysicalOperator &plan) {
 	bool parallel_streaming_insert = !PhysicalPlanGenerator::PreserveInsertionOrder(context, plan);
-	bool use_batch_index = PhysicalPlanGenerator::UseBatchIndex(context, plan);
+	bool use_batch_index = PhysicalPlanGenerator::UseBatchIndex(context, plan) && plan.HasParallelSource();
 	auto num_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 	if (!parallel_streaming_insert && use_batch_index) {
 		auto &insert = planner.Make<PhysicalBatchInsert>(op, op.schema, std::move(op.info), 0U);
