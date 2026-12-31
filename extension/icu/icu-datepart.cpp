@@ -219,11 +219,9 @@ struct ICUDatePart : public ICUDateFunc {
 		calendar->Set(CAL_ZONE_OFFSET, 0);
 		calendar->Set(CAL_DST_OFFSET, 0);
 
-		const auto millis = calendar->GetTime();
-		if (calendar->HasFailed()) {
-			throw ConversionException("Unable to extract last day.");
-		}
-		return Date::EpochToDate(millis / Interval::MSECS_PER_SEC);
+		// Reading a field back reports a date that the calendar cannot represent
+		ExtractField(calendar, CAL_DATE);
+		return Date::EpochToDate(calendar->GetTime() / Interval::MSECS_PER_SEC);
 	}
 
 	static const char *MonthName(Calendar *calendar, const uint64_t micros) {

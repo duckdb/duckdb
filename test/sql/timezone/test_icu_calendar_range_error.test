@@ -137,6 +137,15 @@ SELECT dayname(TIMESTAMPTZ '294247-01-10 04:00:54.775806+00');
 ----
 Conversion Error: Unable to extract calendar part
 
+# the last day of a month the calendar cannot represent is an error, not a date
+statement ok
+SET TimeZone='UTC';
+
+statement error
+SELECT last_day(TIMESTAMPTZ '69281-12-27 12:00:00+00');
+----
+Conversion Error: Unable to extract calendar part
+
 # the error is recoverable
 query I
 SELECT year(TIMESTAMPTZ '2024-01-10 04:00:00+00') > 0;
