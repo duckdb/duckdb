@@ -1,0 +1,12 @@
+# name: test/sql/copy/csv/test_segfault_stress.test_slow
+# description: Test CSV that is segfaulting
+# group: [csv]
+
+loop i 39 40
+# We don't really care if these pass or fail, as long as they don't segfault
+
+statement maybe
+from '{DATA_DIR}/csv/fuzzing/{i}.csv'
+----
+
+endloop

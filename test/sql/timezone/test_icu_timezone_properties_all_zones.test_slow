@@ -1,0 +1,19 @@
+# name: test/sql/timezone/test_icu_timezone_properties_all_zones.test_slow
+# description: Properties that must hold for every time zone, checked over a sweep of the weeks that hold the transitions
+# group: [timezone]
+
+set variable window_days (0),(59),(80),(100),(120),(170),(260),(280),(300),(310),(330),(364)
+
+set variable zone_filter true
+
+set variable instant_count 3674880
+
+set variable zone_count 638
+
+set variable ambiguous_count 573
+
+set variable step_count 3598320
+
+set variable transition_count 578
+
+include test/sql/timezone/test_icu_timezone_properties.test_template

@@ -42,7 +42,8 @@ public:
 	unique_ptr<ProducerToken> CreateProducer();
 	//! Returns the number of threads
 	DUCKDB_API idx_t NumberOfThreads();
-	//! Returns the number of async threads
+	//! Returns the configured async capacity before expansion and the actual worker count afterwards.
+	//! Returns zero if no async worker could start, so readers use synchronous IO.
 	DUCKDB_API idx_t NumberOfAsyncThreads();
 
 	idx_t GetNumberOfTasks() const;
@@ -85,6 +86,7 @@ public:
 	static idx_t GetEstimatedCPUId();
 
 private:
+	friend struct TaskSchedulerTestHelper;
 	struct WorkerTask;
 
 	TaskSchedulerPool &GetPool(TaskSchedulerType pool_type);

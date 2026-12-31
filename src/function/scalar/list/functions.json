@@ -64,10 +64,27 @@
     },
     {
         "name": "list_resize",
-        "parameters": "list,size,value",
-        "description": "Resizes the `list` to contain `size` elements. Initializes new elements with `value` or `NULL` if `value` is not set.",
-        "example": "list_resize([1, 2, 3], 5, 0)",
-        "categories": ["list"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "list"},
+                    {"name": "size"}
+                ],
+                "description": "Resizes the `list` to contain `size` elements, initializing new elements with `NULL`.",
+                "example": "list_resize([1, 2, 3], 5)",
+                "categories": ["list"]
+            },
+            {
+                "parameters": [
+                    {"name": "list"},
+                    {"name": "size"},
+                    {"name": "value"}
+                ],
+                "description": "Resizes the `list` to contain `size` elements, initializing new elements with `value`.",
+                "example": "list_resize([1, 2, 3], 5, 0)",
+                "categories": ["list"]
+            }
+        ],
         "type": "scalar_function_set",
         "aliases": ["array_resize"]
     },

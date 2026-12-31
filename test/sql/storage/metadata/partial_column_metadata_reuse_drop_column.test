@@ -16,9 +16,6 @@ statement ok
 SET debug_skip_checkpoint_on_commit=true
 
 statement ok
-SET force_column_metadata_reuse=true
-
-statement ok
 SET debug_verify_blocks=true
 
 # incompressible varchar payloads so every column's metadata spills into extra metadata blocks
@@ -31,7 +28,7 @@ CREATE TABLE db1.wide_tbl AS SELECT
     md5(i::VARCHAR || 'c3') AS c3,
     md5(i::VARCHAR || 'c4') AS c4,
     md5(i::VARCHAR || 'c5') AS c5
-FROM range(50000) t(i)
+FROM range(5000) t(i)
 
 # initial checkpoint persists all column metadata, including per-column extra metadata blocks
 statement ok

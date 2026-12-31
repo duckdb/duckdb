@@ -1,4 +1,5 @@
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/execution/index/default_index_build.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"

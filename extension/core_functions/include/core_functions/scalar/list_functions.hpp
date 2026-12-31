@@ -94,10 +94,10 @@ struct ArrayUniqueFun {
 
 struct ListValueFun {
 	static constexpr const char *Name = "list_value";
-	static constexpr const char *Parameters = "value,...";
-	static constexpr const char *Description = "Creates a LIST containing the argument values.";
-	static constexpr const char *Example = "list_value(4, 5, 6)";
-	static constexpr const char *Categories = "list";
+	static constexpr const char *Parameters = "\001value";
+	static constexpr const char *Description = "Creates an empty LIST value.\001Creates a LIST value containing the argument values.";
+	static constexpr const char *Example = "list_value()\001list_value(4, 5, 6)";
+	static constexpr const char *Categories = "list\001list";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -126,10 +126,10 @@ struct ArraySliceFun {
 
 struct ListSortFun {
 	static constexpr const char *Name = "list_sort";
-	static constexpr const char *Parameters = "list,sort_order,null_order";
-	static constexpr const char *Description = "Sorts the elements of the list.";
-	static constexpr const char *Example = "list_sort([3, 6, 1, 2])";
-	static constexpr const char *Categories = "list";
+	static constexpr const char *Parameters = "list\001list,sort_order\001list,sort_order,null_order";
+	static constexpr const char *Description = "Sorts the elements of the `list` in the order set by `default_order` (ascending unless changed), with NULLs placed as set by `default_null_order` (last unless changed).\001Sorts the elements of the `list` in `sort_order`, with NULLs placed as set by `default_null_order` (last unless changed); `sort_order` is 'ASC' or 'DESC'.\001Sorts the elements of the `list` in `sort_order`, with NULLs placed as `null_order` says; `sort_order` is 'ASC' or 'DESC', `null_order` is 'NULLS FIRST' or 'NULLS LAST'.";
+	static constexpr const char *Example = "list_sort([3, 6, NULL, 2])\001list_sort([3, 6, NULL, 2], 'DESC')\001list_sort([3, 6, NULL, 2], 'ASC', 'NULLS FIRST')";
+	static constexpr const char *Categories = "list\001list\001list";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -142,10 +142,10 @@ struct ArraySortFun {
 
 struct ListGradeUpFun {
 	static constexpr const char *Name = "list_grade_up";
-	static constexpr const char *Parameters = "list,sort_order,null_order";
-	static constexpr const char *Description = "Works like list_sort, but the results are the indexes that correspond to the position in the original list instead of the actual values.";
-	static constexpr const char *Example = "list_grade_up([3, 6, 1, 2])";
-	static constexpr const char *Categories = "list";
+	static constexpr const char *Parameters = "list\001list,sort_order\001list,sort_order,null_order";
+	static constexpr const char *Description = "Works like `list_sort(list)`, but returns the indexes of the sorted elements in the original `list` instead of the elements.\001Works like `list_sort(list, sort_order)`, but returns the indexes of the sorted elements in the original `list` instead of the elements.\001Works like `list_sort(list, sort_order, null_order)`, but returns the indexes of the sorted elements in the original `list` instead of the elements.";
+	static constexpr const char *Example = "list_grade_up([3, 6, NULL, 2])\001list_grade_up([3, 6, NULL, 2], 'DESC')\001list_grade_up([3, 6, NULL, 2], 'ASC', 'NULLS FIRST')";
+	static constexpr const char *Categories = "list\001list\001list";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -164,10 +164,10 @@ struct GradeUpFun {
 
 struct ListReverseSortFun {
 	static constexpr const char *Name = "list_reverse_sort";
-	static constexpr const char *Parameters = "list,null_order";
-	static constexpr const char *Description = "Sorts the elements of the list in reverse order.";
-	static constexpr const char *Example = "list_reverse_sort([3, 6, 1, 2])";
-	static constexpr const char *Categories = "list";
+	static constexpr const char *Parameters = "list\001list,null_order";
+	static constexpr const char *Description = "Sorts the elements of the `list` in reverse order, with NULLs placed as set by `default_null_order` (last unless changed).\001Sorts the elements of the `list` in reverse order, with NULLs placed as `null_order` says; `null_order` is 'NULLS FIRST' or 'NULLS LAST'.";
+	static constexpr const char *Example = "list_reverse_sort([3, 6, NULL, 2])\001list_reverse_sort([3, 6, NULL, 2], 'NULLS FIRST')";
+	static constexpr const char *Categories = "list\001list";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -236,10 +236,10 @@ struct FilterFun {
 
 struct ListReduceFun {
 	static constexpr const char *Name = "list_reduce";
-	static constexpr const char *Parameters = "list,lambda,initial_value";
-	static constexpr const char *Description = "Reduces all elements of the input `list` into a single scalar value by executing the `lambda` function on a running result and the next list element. The `lambda` function has an optional `initial_value` argument.";
-	static constexpr const char *Example = "list_reduce([1, 2, 3], lambda x, y : x + y)";
-	static constexpr const char *Categories = "list,lambda";
+	static constexpr const char *Parameters = "list,lambda\001list,lambda,initial_value";
+	static constexpr const char *Description = "Reduces all elements of the input `list` into a single value by executing the `lambda` function on a running result and the next list element, starting with the first element.\001Reduces all elements of the input `list` into a single value by executing the `lambda` function on a running result and the next list element, starting with `initial_value`.";
+	static constexpr const char *Example = "list_reduce([1, 2, 3], lambda x, y : x + y)\001list_reduce([1, 2, 3], lambda x, y : x + y, 100)";
+	static constexpr const char *Categories = "list,lambda\001list,lambda";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -258,20 +258,20 @@ struct ReduceFun {
 
 struct GenerateSeriesFun {
 	static constexpr const char *Name = "generate_series";
-	static constexpr const char *Parameters = "start,stop,step";
-	static constexpr const char *Description = "Creates a list of values between `start` and `stop` - the stop parameter is inclusive.";
-	static constexpr const char *Example = "generate_series(2, 5, 3)";
-	static constexpr const char *Categories = "list";
+	static constexpr const char *Parameters = "stop\001start,stop\001start,stop,step";
+	static constexpr const char *Description = "Creates a list of the values from 0 to `stop`, with `stop` included.\001Creates a list of the values from `start` to `stop`, with `stop` included.\001Creates a list of the values from `start` to `stop` in increments of `step`, with `stop` included if it is reached.";
+	static constexpr const char *Example = "generate_series(4)\001generate_series(2, 5)\001generate_series(2, 5, 3)";
+	static constexpr const char *Categories = "list\001list\001list";
 
 	static ScalarFunctionSet GetFunctions();
 };
 
 struct ListRangeFun {
 	static constexpr const char *Name = "range";
-	static constexpr const char *Parameters = "start,stop,step";
-	static constexpr const char *Description = "Creates a list of values between `start` and `stop` - the stop parameter is exclusive.";
-	static constexpr const char *Example = "range(2, 5, 3)";
-	static constexpr const char *Categories = "list";
+	static constexpr const char *Parameters = "stop\001start,stop\001start,stop,step";
+	static constexpr const char *Description = "Creates a list of the values from 0 up to `stop`, with `stop` excluded.\001Creates a list of the values from `start` up to `stop`, with `stop` excluded.\001Creates a list of the values from `start` up to `stop` in increments of `step`, with `stop` excluded.";
+	static constexpr const char *Example = "range(4)\001range(2, 5)\001range(2, 5, 3)";
+	static constexpr const char *Categories = "list\001list\001list";
 
 	static ScalarFunctionSet GetFunctions();
 };

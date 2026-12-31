@@ -28,10 +28,10 @@ struct CardinalityFun {
 
 struct MapFun {
 	static constexpr const char *Name = "map";
-	static constexpr const char *Parameters = "keys,values";
-	static constexpr const char *Description = "Creates a map from a set of keys and values";
-	static constexpr const char *Example = "map(['key1', 'key2'], ['val1', 'val2'])";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "\001keys,values";
+	static constexpr const char *Description = "Creates an empty MAP value.\001Creates a MAP value from the LIST `keys` and the LIST `values`.";
+	static constexpr const char *Example = "map()\001map(['key1', 'key2'], ['val1', 'val2'])";
+	static constexpr const char *Categories = "\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -114,10 +114,10 @@ struct MapValuesFun {
 
 struct SwitchFun {
 	static constexpr const char *Name = "switch";
-	static constexpr const char *Parameters = "key,map,value";
-	static constexpr const char *Description = "Creates a switch statement similar to CASE WHEN/THEN";
-	static constexpr const char *Example = "switch(2, MAP {1: 'a', 2: 'b'}, 'c')";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "map\001key,map\001key,map,value";
+	static constexpr const char *Description = "Returns the value of the first entry of `map` whose key is true, similar to `CASE WHEN ... THEN ... END`; NULL if no key is true.\001With `key` and `map`: returns the value for `key` in `map`, or NULL if `map` has no such key. With `map` and `value`: returns the value of the first entry of `map` whose key is true, or `value` if no key is true.\001Returns the value for `key` in `map`, similar to `CASE key WHEN ... THEN ... ELSE value END`; `value` if `map` has no such key.";
+	static constexpr const char *Example = "switch(MAP {2 > 3: 'a', 2 < 3: 'b'})\001switch(2, MAP {1: 'a', 2: 'b'})\002switch(MAP {2 > 3: 'a'}, 'c')\001switch(3, MAP {1: 'a', 2: 'b'}, 'c')";
+	static constexpr const char *Categories = "\001\001";
 
 	static ScalarFunctionSet GetFunctions();
 };

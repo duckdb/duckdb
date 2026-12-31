@@ -6,34 +6,34 @@ require parquet
 
 # the first file shreds DECIMAL(4,1), the second DECIMAL(4,2), rewriting both shreds the first row group's type
 statement ok
-COPY (SELECT (i % 10)::DECIMAL(4,1)::VARIANT AS v FROM range(122880) r(i)) TO '{TEST_DIR}/variant_decimal_scale_1.parquet'
+COPY (SELECT (i % 10)::DECIMAL(4,1)::VARIANT AS v FROM range(4096) r(i)) TO '{TEST_DIR}/variant_decimal_scale_1.parquet' (ROW_GROUP_SIZE 4096);
 
 statement ok
-COPY (SELECT (i % 10)::DECIMAL(4,2)::VARIANT AS v FROM range(122880, 200000) r(i)) TO '{TEST_DIR}/variant_decimal_scale_2.parquet'
+COPY (SELECT (i % 10)::DECIMAL(4,2)::VARIANT AS v FROM range(4096, 8192) r(i)) TO '{TEST_DIR}/variant_decimal_scale_2.parquet' (ROW_GROUP_SIZE 4096);
 
 statement ok
-COPY (SELECT v FROM read_parquet(['{TEST_DIR}/variant_decimal_scale_1.parquet', '{TEST_DIR}/variant_decimal_scale_2.parquet'])) TO '{TEST_DIR}/variant_decimal_scale_merged.parquet'
+COPY (SELECT v FROM read_parquet(['{TEST_DIR}/variant_decimal_scale_1.parquet', '{TEST_DIR}/variant_decimal_scale_2.parquet'])) TO '{TEST_DIR}/variant_decimal_scale_merged.parquet' (ROW_GROUP_SIZE 4096);
 
 query III
 SELECT count(*) FILTER (WHERE v::DECIMAL(4,2) = 9.00), max(v::DECIMAL(4,2)), count(DISTINCT v::VARCHAR)
 FROM '{TEST_DIR}/variant_decimal_scale_merged.parquet'
 ----
-20000	9.00	20
+819	9.00	20
 
 # a narrower decimal of the same scale is shredded, a wider one keeps a type that fits its value
 statement ok
-COPY (SELECT CASE WHEN i < 122880 THEN (i % 10)::DECIMAL(3,1)::VARIANT ELSE (900 + i % 100)::DECIMAL(4,1)::VARIANT END AS v FROM range(200000) r(i)) TO '{TEST_DIR}/variant_decimal_wider.parquet'
+COPY (SELECT CASE WHEN i < 4096 THEN (i % 10)::DECIMAL(3,1)::VARIANT ELSE (900 + i % 100)::DECIMAL(4,1)::VARIANT END AS v FROM range(8192) r(i)) TO '{TEST_DIR}/variant_decimal_wider.parquet' (ROW_GROUP_SIZE 4096);
 
 query III
 SELECT count(*) FILTER (WHERE variant_typeof(v) = 'DECIMAL(3, 1)' AND v::DECIMAL(4,1) > 99.9), sum(v::DECIMAL(4,1)), max(v::DECIMAL(4,1))
 FROM '{TEST_DIR}/variant_decimal_wider.parquet'
 ----
-0	73779200.0	999.0
+0	3907396.0	999.0
 
 statement ok
-COPY (SELECT CASE WHEN i < 122880 THEN (i % 10)::DECIMAL(4,1)::VARIANT ELSE (i % 10)::DECIMAL(3,1)::VARIANT END AS v FROM range(200000) r(i)) TO '{TEST_DIR}/variant_decimal_narrower.parquet'
+COPY (SELECT CASE WHEN i < 4096 THEN (i % 10)::DECIMAL(4,1)::VARIANT ELSE (i % 10)::DECIMAL(3,1)::VARIANT END AS v FROM range(8192) r(i)) TO '{TEST_DIR}/variant_decimal_narrower.parquet' (ROW_GROUP_SIZE 4096);
 
 query II
 SELECT variant_typeof(v), sum(v::DECIMAL(4,1)) FROM '{TEST_DIR}/variant_decimal_narrower.parquet' GROUP BY ALL ORDER BY ALL
 ----
-DECIMAL(4, 1)	900000.0
+DECIMAL(4, 1)	36856.0

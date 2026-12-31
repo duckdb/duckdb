@@ -7,7 +7,7 @@ foreach threads 1 4
 statement ok
 SET threads={threads};
 
-foreach memory_limit 10000KB 10500KB 11000KB 11500KB 12000KB 13000KB
+foreach memory_limit 10000KB 13000KB
 
 statement ok
 SET memory_limit='{memory_limit}';

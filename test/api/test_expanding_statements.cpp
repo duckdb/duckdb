@@ -609,11 +609,11 @@ TEST_CASE("An expanded statement abandoned at any step applies all or nothing", 
 	SECTION("inside a user transaction") {
 		user_transaction = true;
 	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	bool finished = false;
 	for (idx_t steps = 0; !finished; steps++) {
-		DuckDB db(nullptr);
-		Connection con(db);
-		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 		CreateNumbers(con, 10);
 		if (user_transaction) {
 			REQUIRE_NO_FAIL(con.Query("BEGIN"));
@@ -634,6 +634,7 @@ TEST_CASE("An expanded statement abandoned at any step applies all or nothing", 
 		if (finished) {
 			REQUIRE(Count(con, "SELECT count(*) FROM t WHERE c IS NULL") == 0);
 		}
+		REQUIRE_NO_FAIL(con.Query("DROP TABLE t"));
 	}
 }
 

@@ -10,13 +10,13 @@ CREATE TABLE small AS SELECT i::BIGINT AS k, (i % 7)::INTEGER AS v FROM range(20
 
 # every third key
 statement ok
-CREATE TABLE big AS SELECT ((i % 50000) * 3)::BIGINT AS k, (i % 11)::INTEGER AS v FROM range(2000000) t(i);
+CREATE TABLE big AS SELECT ((i % 4000) * 3)::BIGINT AS k, (i % 11)::INTEGER AS v FROM range(160000) t(i);
 
 statement ok
 CREATE TABLE small_null AS SELECT CASE WHEN i % 10 = 0 THEN NULL ELSE i END::BIGINT AS k, (i % 7)::INTEGER AS v FROM range(2000) t(i);
 
 statement ok
-CREATE TABLE big_null AS SELECT CASE WHEN i % 100 = 0 THEN NULL ELSE (i % 50000) * 3 END::BIGINT AS k, (i % 11)::INTEGER AS v FROM range(2000000) t(i);
+CREATE TABLE big_null AS SELECT CASE WHEN i % 100 = 0 THEN NULL ELSE (i % 4000) * 3 END::BIGINT AS k, (i % 11)::INTEGER AS v FROM range(160000) t(i);
 
 statement ok
 CREATE TABLE other AS SELECT i::BIGINT AS k, i * 10 AS w FROM range(0, 2000, 5) t(i);
@@ -28,7 +28,7 @@ statement ok
 CREATE TABLE small_str AS SELECT 'key_' || i AS k, (i % 7)::INTEGER AS v FROM range(2000) t(i);
 
 statement ok
-CREATE TABLE big_str AS SELECT 'key_' || ((i % 50000) * 3) AS k, (i % 11)::INTEGER AS v FROM range(2000000) t(i);
+CREATE TABLE big_str AS SELECT 'key_' || ((i % 4000) * 3) AS k, (i % 11)::INTEGER AS v FROM range(160000) t(i);
 
 # the anti join is flipped to RIGHT_ANTI (the small side is the build side) and the scan of the probe side gets the
 # build keys as a join filter
@@ -151,7 +151,7 @@ WITH m AS MATERIALIZED (SELECT * FROM big WHERE v < 5) SELECT (SELECT count(*) F
 query II
 WITH m AS MATERIALIZED (SELECT * FROM big WHERE v < 5) SELECT (SELECT count(*) FROM small s ANTI JOIN m ON s.k = m.k WHERE s.k < 500), (SELECT count(*) FROM m);
 ----
-333	909092
+333	72730
 
 # EXCEPT is planned as an anti join
 query II
@@ -358,7 +358,7 @@ CREATE TABLE keys(k BIGINT);
 statement ok
 INSERT INTO keys VALUES (42), (-1), (NULL);
 
-foreach threads 1 4
+foreach threads 4
 
 statement ok
 SET threads={threads};

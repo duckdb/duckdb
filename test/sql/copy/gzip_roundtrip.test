@@ -7,7 +7,7 @@ require parquet
 require json
 
 statement ok
-CREATE TABLE t AS SELECT i AS a, 'value_' || (i % 1000) AS b, random() AS c, repeat('x', 1 + i % 50) AS d FROM range(300000) tbl(i);
+CREATE TABLE t AS SELECT i AS a, 'value_' || (i % 1000) AS b, random() AS c, repeat('x', 1 + i % 50) AS d FROM range(4096) tbl(i);
 
 # CSV
 statement ok
@@ -16,7 +16,7 @@ COPY t TO '{TEST_DIR}/roundtrip.csv.gz' (HEADER)
 query I
 SELECT count(*) FROM read_csv('{TEST_DIR}/roundtrip.csv.gz')
 ----
-300000
+4096
 
 query I
 SELECT count(*) FROM (
@@ -29,18 +29,18 @@ SELECT count(*) FROM (
 
 # highly compressible and incompressible data
 statement ok
-CREATE TABLE zeros AS SELECT repeat('0', 1000000) AS z FROM range(20);
+CREATE TABLE zeros AS SELECT repeat('0', 8192) AS z FROM range(4);
 
 statement ok
 COPY zeros TO '{TEST_DIR}/zeros.csv.gz' (HEADER)
 
 query II
-SELECT count(*), sum(length(z)) FROM read_csv('{TEST_DIR}/zeros.csv.gz', columns={'z': 'VARCHAR'}, header=true, max_line_size=2000000)
+SELECT count(*), sum(length(z)) FROM read_csv('{TEST_DIR}/zeros.csv.gz', columns={'z': 'VARCHAR'}, header=true, max_line_size=16384)
 ----
-20	20000000
+4	32768
 
 statement ok
-CREATE TABLE noise AS SELECT md5(i::VARCHAR) || md5((i + 1)::VARCHAR) || md5((i + 2)::VARCHAR) AS n FROM range(100000) tbl(i);
+CREATE TABLE noise AS SELECT md5(i::VARCHAR) || md5((i + 1)::VARCHAR) || md5((i + 2)::VARCHAR) AS n FROM range(4096) tbl(i);
 
 statement ok
 COPY noise TO '{TEST_DIR}/noise.csv.gz' (HEADER)
@@ -86,7 +86,7 @@ SELECT DISTINCT compression FROM parquet_metadata('{TEST_DIR}/roundtrip_gzip.par
 GZIP
 
 statement ok
-COPY noise TO '{TEST_DIR}/noise_gzip.parquet' (FORMAT PARQUET, COMPRESSION GZIP, ROW_GROUP_SIZE 5000)
+COPY noise TO '{TEST_DIR}/noise_gzip.parquet' (FORMAT PARQUET, COMPRESSION GZIP, ROW_GROUP_SIZE 2048)
 
 query I
 SELECT count(*) FROM (

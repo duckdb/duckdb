@@ -479,24 +479,20 @@ TEST_CASE("Runtime optional IN retains static bounds when bypassing row filterin
 	REQUIRE(static_filters.Equals(*original));
 }
 
-TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dynamic_filter_groups]") {
-	const auto strings = GENERATE(false, true);
-	const auto eligible_targets = GENERATE(false, true);
-	const auto allow_bloom = GENERATE(false, true);
-	const auto wide_span = GENERATE(false, true);
-	const auto multiple_keys = GENERATE(false, true);
-	const auto build_count = GENERATE(idx_t(2), MinValue<idx_t>(102, STANDARD_VECTOR_SIZE));
-	const auto type = strings ? LogicalType::VARCHAR : LogicalType::INTEGER;
+static void CheckRuntimeInPolicy(FilterGroupTest &test, const LogicalType &type, bool eligible_targets,
+                                 bool allow_bloom, bool wide_span, bool multiple_keys, idx_t build_count) {
+	CAPTURE(eligible_targets, allow_bloom, wide_span, multiple_keys, build_count);
+	const auto strings = type.id() == LogicalTypeId::VARCHAR;
 	const auto prf_supported = PrefixRangeFilter::SupportedType(type);
-	FilterGroupTest test(type);
 	auto &context = *test.con.context;
 	auto &allocator = Allocator::Get(context);
+	PhysicalPlan plan(allocator);
 	const vector<Value> values =
 	    strings ? vector<Value> {Value(wide_span ? "a" : "same-a"), Value(wide_span ? "z" : "same-z")}
 	            : vector<Value> {Value::INTEGER(2), Value::INTEGER(wide_span ? 2147483647 : 8)};
 	const vector<LogicalType> key_types = multiple_keys ? vector<LogicalType> {type, type} : vector<LogicalType> {type};
-	auto &probe = test.plan.Make<PhysicalDummyScan>(key_types, 1);
-	auto &build = test.plan.Make<PhysicalDummyScan>(key_types, build_count);
+	auto &probe = plan.Make<PhysicalDummyScan>(key_types, 1);
+	auto &build = plan.Make<PhysicalDummyScan>(key_types, build_count);
 	LogicalComparisonJoin logical(JoinType::SEMI);
 	logical.types = key_types;
 	vector<JoinCondition> conditions;
@@ -504,7 +500,7 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 		conditions.emplace_back(make_uniq<BoundReferenceExpression>(type, column),
 		                        make_uniq<BoundReferenceExpression>(type, column), ExpressionType::COMPARE_EQUAL);
 	}
-	auto &join = test.plan.Make<PhysicalHashJoin>(logical, probe, build, std::move(conditions), JoinType::SEMI, 2)
+	auto &join = plan.Make<PhysicalHashJoin>(logical, probe, build, std::move(conditions), JoinType::SEMI, 2)
 	                 .Cast<PhysicalHashJoin>();
 	auto ht = join.InitializeHashTable(context, 0);
 	auto layout = make_shared_ptr<TupleDataLayout>();
@@ -628,6 +624,24 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 		} else {
 			for (idx_t i = 0; i < count; i++) {
 				REQUIRE(selected.get_index(i) == i);
+			}
+		}
+	}
+}
+
+TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dynamic_filter_groups]") {
+	const auto strings = GENERATE(false, true);
+	const auto type = strings ? LogicalType::VARCHAR : LogicalType::INTEGER;
+	FilterGroupTest test(type);
+	for (bool eligible_targets : {false, true}) {
+		for (bool allow_bloom : {false, true}) {
+			for (bool wide_span : {false, true}) {
+				for (bool multiple_keys : {false, true}) {
+					for (idx_t build_count : {idx_t(2), MinValue<idx_t>(102, STANDARD_VECTOR_SIZE)}) {
+						CheckRuntimeInPolicy(test, type, eligible_targets, allow_bloom, wide_span, multiple_keys,
+						                     build_count);
+					}
+				}
 			}
 		}
 	}

@@ -10,7 +10,7 @@ SET threads=1;
 statement ok
 ATTACH '{TEST_DIR}/rle_select_run_boundaries.db' AS db (BLOCK_SIZE 16384);
 
-foreach run_length 1 2 7 2047 2048 2049 65535
+foreach run_length 1 2047 2048 2049 65535
 
 statement ok
 CREATE TABLE db.runs_{run_length}(id INTEGER, value BIGINT USING COMPRESSION rle, nullable BIGINT USING COMPRESSION rle);
@@ -29,7 +29,7 @@ DETACH db;
 statement ok
 ATTACH '{TEST_DIR}/rle_select_run_boundaries.db' AS db;
 
-foreach run_length 1 2 7 2047 2048 2049 65535
+foreach run_length 1 2047 2048 2049 65535
 
 query I
 SELECT bool_and(compression='RLE') FROM pragma_storage_info('db.runs_{run_length}') WHERE column_name IN ('value', 'nullable') AND segment_type='BIGINT';

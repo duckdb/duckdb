@@ -1,4 +1,5 @@
 #include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/planner/bound_statement.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"

@@ -1,0 +1,17 @@
+diff --git a/test/sql/logging/http_logging.test b/test/sql/logging/http_logging.test_slow
+similarity index 82%
+rename from test/sql/logging/http_logging.test
+rename to test/sql/logging/http_logging.test_slow
+index 88b5cc8..29fe03a 100644
+--- a/test/sql/logging/http_logging.test
++++ b/test/sql/logging/http_logging.test_slow
+@@ -1,2 +1,2 @@
+-# name: test/sql/logging/http_logging.test
++# name: test/sql/logging/http_logging.test_slow
+ # group: [logging]
+@@ -25,3 +25,4 @@ GET	https://github.com/duckdb/duckdb/raw/main/data/csv/customer.csv	PartialConte
+ query II
+-SELECT request.headers['Range'], response.headers['Content-Range']
++SELECT (SELECT h.value FROM unnest(map_entries(request.headers)) t(h) WHERE lower(h.key) = 'range'),
++       (SELECT h.value FROM unnest(map_entries(response.headers)) t(h) WHERE lower(h.key) = 'content-range')
+ FROM duckdb_logs_parsed('HTTP')

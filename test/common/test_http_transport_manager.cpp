@@ -1376,7 +1376,7 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 	DuckDB db(nullptr, &config);
 	Connection connection(db);
 	auto build_directory = TestConfiguration::Get().GetTestEnv("BUILD_DIR", "build/reldebug");
-	const string extension_filename = "loadable_extension_demo.duckdb_extension";
+	const string extension_filename = "cpp_api_demo.duckdb_extension";
 	const string extension_url = "http://mock.test/" + extension_filename;
 	auto extension_body = ReadExtensionBinary(build_directory + "/test/extension/" + extension_filename);
 
@@ -1422,6 +1422,7 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		provider->state->response_body = extension_body;
 		provider->state->retries = 1;
+		provider->state->retry_wait_ms = 0;
 		db.instance->config.SetHTTPUtil(provider);
 		ExtensionInstallOptions options;
 		options.force_install = true;

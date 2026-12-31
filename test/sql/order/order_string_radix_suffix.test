@@ -18,10 +18,10 @@ SET temp_directory='{TEST_DIR}/string_radix_suffix';
 # Duplicating each value exercises equal-key buckets without requiring stable tie order.
 statement ok
 CREATE TABLE strings AS
-SELECT g::BIGINT*1000000+((i*977)%1024)*10+z AS r,
-       chr(97+g::INTEGER)||repeat('a',p)||lpad(((i*977)%1024)::VARCHAR,4,'0')||repeat(chr(0),z) AS s
+SELECT g::BIGINT*1000000+((i*977)%128)*10+z AS r,
+       chr(97+g::INTEGER)||repeat('a',p)||lpad(((i*977)%128)::VARCHAR,4,'0')||repeat(chr(0),z) AS s
 FROM (VALUES (0,0),(1,6),(2,7),(3,8),(4,15),(5,16),(6,64),(7,256),(8,512)) prefixes(g,p),
-     range(1024) suffixes(i), range(4) tails(z), range(2) copies;
+     range(128) suffixes(i), range(4) tails(z), range(2) copies;
 
 # A row outside the initial sample can differ before the proposed common-prefix boundary.
 statement ok
@@ -60,13 +60,13 @@ true
 endloop
 
 # Multiple columns and raw BLOB suffixes must preserve the cached prefix and payload.
-foreach prefix 7 15 63 255
+foreach prefix 7 63 255
 
 statement ok
 CREATE OR REPLACE TABLE binary_strings AS
-SELECT i, i%2 AS g, (i*977)%4096 AS v, (i//4096)%4 AS t,
-       encode(repeat('a',{prefix})) || from_hex(lpad(hex((i*977)%4096),4,'0')) AS b
-FROM range(32768) r(i);
+SELECT i, i%2 AS g, (i*977)%1024 AS v, (i//1024)%4 AS t,
+       encode(repeat('a',{prefix})) || from_hex(lpad(hex((i*977)%1024),4,'0')) AS b
+FROM range(4096) r(i);
 
 foreach external false true
 

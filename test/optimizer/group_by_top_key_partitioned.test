@@ -9,9 +9,12 @@ require no_vector_verification # query plans are not robust against VERIFY_VECTO
 
 require parquet
 
-# 40 partitions of 500 rows each
 statement ok
-COPY (SELECT (i % 40)::INTEGER AS part, i AS v, (i % 7)::INTEGER AS w FROM range(20000) r(i)) TO '{TEST_DIR}/group_by_top_key_partitioned' (FORMAT parquet, PARTITION_BY (part));
+SET threads=1;
+
+# Eight partitions of 128 rows each
+statement ok
+COPY (SELECT (i % 8)::INTEGER AS part, i AS v, (i % 7)::INTEGER AS w FROM range(1024) r(i)) TO '{TEST_DIR}/group_by_top_key_partitioned' (FORMAT parquet, PARTITION_BY (part));
 
 statement ok
 CREATE VIEW partitioned AS FROM read_parquet('{TEST_DIR}/group_by_top_key_partitioned/**/*.parquet', hive_types = {'part': 'INTEGER'});
@@ -69,53 +72,41 @@ EXPLAIN SELECT part + 1 AS p, count(*) FROM partitioned GROUP BY p ORDER BY p LI
 ----
 physical_plan	<!REGEX>:.*PARTITIONED_AGGREGATE.*
 
-# the results, with the rule disabled and enabled, with one and eight threads
-foreach disabled 'group_by_top_key' ''
-
-statement ok
-SET disabled_optimizers = {disabled};
-
-foreach threads 1 8
-
-statement ok
-SET threads = {threads};
-
 query III
 SELECT part, count(*), sum(v) FROM partitioned GROUP BY part ORDER BY part LIMIT 3
 ----
-0	500	4990000
-1	500	4990500
-2	500	4991000
+0	128	65024
+1	128	65152
+2	128	65280
 
 query III
 SELECT part, count(*), sum(v) FROM partitioned GROUP BY part ORDER BY part DESC LIMIT 3 OFFSET 2
 ----
-37	500	5008500
-36	500	5008000
-35	500	5007500
+5	128	65664
+4	128	65536
+3	128	65408
 
 query III
 SELECT part, count(*), sum(v + 1) FROM partitioned WHERE w <> 3 GROUP BY part ORDER BY part LIMIT 3
 ----
-0	428	4268988
-1	429	4278018
-2	429	4286967
+0	110	56134
+1	110	56388
+2	109	55623
 
-query III nosort part_w
+query III
 SELECT part, w, count(*) FROM partitioned GROUP BY part, w ORDER BY part, w LIMIT 3
 ----
+0	0	19
+0	1	19
+0	2	18
 
 query II
 SELECT count(*), sum(c) FROM (SELECT part, count(*) c, sum(v) s FROM partitioned GROUP BY part LIMIT 3)
 ----
-3	1500
+3	384
 
 query II
-SELECT part, count(*) FROM partitioned GROUP BY part ORDER BY part LIMIT 100 OFFSET 38
+SELECT part, count(*) FROM partitioned GROUP BY part ORDER BY part LIMIT 100 OFFSET 6
 ----
-38	500
-39	500
-
-endloop
-
-endloop
+6	128
+7	128

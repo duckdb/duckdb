@@ -6,15 +6,15 @@ statement ok
 SET checkpoint_threshold = '10.0 GB';
 
 statement ok
-ATTACH '{TEST_DIR}/prefix_transform.db' AS db (STORAGE_VERSION 'v1.0.0');
+ATTACH '{TEST_DIR}/prefix_transform.db' AS db (STORAGE_VERSION 'v1.0.0', ROW_GROUP_SIZE 2048);
 
 statement ok
 CREATE TABLE db.t (id VARCHAR, ts TIMESTAMP, value INTEGER, PRIMARY KEY (id, ts));
 
 statement ok
 INSERT OR IGNORE INTO db.t
-	SELECT range || 'hello this is a long prefix', current_timestamp, range
-	FROM range(1_000_000);
+	SELECT 'a common prefix longer than eight bytes ' || range, current_timestamp, range
+	FROM range(8192);
 
 statement ok
 CHECKPOINT db;

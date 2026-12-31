@@ -19,7 +19,7 @@ statement ok
 CREATE TABLE db.t_{type}(id INTEGER, g2 TINYINT, g7 TINYINT, g97 TINYINT, g1000 SMALLINT, v {type} USING COMPRESSION uncompressed);
 
 statement ok
-INSERT INTO db.t_{type} SELECT i, hash(i*3)%2, hash(i*11)%7, hash(i*13)%97, hash(i*17)%1000, (expected(i) % 100)::{type} FROM range(100000) t(i);
+INSERT INTO db.t_{type} SELECT i, hash(i*3)%2, hash(i*11)%7, hash(i*13)%97, hash(i*17)%1000, (expected(i) % 100)::{type} FROM range(16385) t(i);
 
 endloop
 
@@ -43,7 +43,7 @@ true
 endloop
 
 query I
-SELECT count(*) = 8 AND bool_and(v IS NOT DISTINCT FROM (expected(id) % 100)::{type}) FROM db.t_{type} WHERE id IN (0, 1, 2047, 2048, 4095, 50000, 99998, 99999);
+SELECT count(*) = 8 AND bool_and(v IS NOT DISTINCT FROM (expected(id) % 100)::{type}) FROM db.t_{type} WHERE id IN (0, 1, 2047, 2048, 4095, 8191, 16383, 16384);
 ----
 true
 

@@ -16,43 +16,41 @@ foreach bitpacking_mode delta_for for constant_delta constant
 statement ok
 SET force_bitpacking_mode='{bitpacking_mode}'
 
-foreach type int8 int16 int32 int64 uint8 uint16 uint32 uint64 hugeint decimal(4,1) decimal(8,1) decimal(12,1) decimal(18,1)
+statement ok
+CREATE TABLE small_delta (
+	i8 INT8, i16 INT16, i32 INT32, i64 INT64,
+	u8 UINT8, u16 UINT16, u32 UINT32, u64 UINT64,
+	wide HUGEINT, d4 DECIMAL(4,1), d8 DECIMAL(8,1), d12 DECIMAL(12,1), d18 DECIMAL(18,1)
+);
 
 statement ok
-CREATE TABLE test (c {type});
-
-statement ok
-INSERT INTO test SELECT 2+i*2::{type} FROM range(0,5) tbl(i);
-
-statement ok
-checkpoint
-
-query I
-SELECT compression FROM pragma_storage_info('test') where segment_type != 'VALIDITY' and compression != 'BitPacking'
-----
-
-query I
-SELECT * FROM test;
-----
-2
-4
-6
-8
-10
-
-statement ok
-DROP TABLE test
-
-endloop
+INSERT INTO small_delta SELECT
+	2+i*2::INT8, 2+i*2::INT16, 2+i*2::INT32, 2+i*2::INT64,
+	2+i*2::UINT8, 2+i*2::UINT16, 2+i*2::UINT32, 2+i*2::UINT64,
+	2+i*2::HUGEINT, 2+i*2::DECIMAL(4,1), 2+i*2::DECIMAL(8,1), 2+i*2::DECIMAL(12,1), 2+i*2::DECIMAL(18,1)
+FROM range(5) tbl(i);
 
 statement ok
 CREATE TABLE test (c INT64);
 
 statement ok
-INSERT INTO test SELECT i from range(0,130000) tbl(i);
+INSERT INTO test SELECT i from range(0,8192) tbl(i);
 
 statement ok
 checkpoint
+
+query I
+SELECT compression FROM pragma_storage_info('small_delta') WHERE segment_type != 'VALIDITY' AND compression != 'BitPacking'
+----
+
+query IIIIIIIIIIIII
+SELECT * FROM small_delta ORDER BY i8;
+----
+2	2	2	2	2	2	2	2	2	2.0	2.0	2.0	2.0
+4	4	4	4	4	4	4	4	4	4.0	4.0	4.0	4.0
+6	6	6	6	6	6	6	6	6	6.0	6.0	6.0	6.0
+8	8	8	8	8	8	8	8	8	8.0	8.0	8.0	8.0
+10	10	10	10	10	10	10	10	10	10.0	10.0	10.0	10.0
 
 query I
 SELECT compression FROM pragma_storage_info('test') where segment_type != 'VALIDITY' and compression != 'BitPacking'
@@ -61,7 +59,10 @@ SELECT compression FROM pragma_storage_info('test') where segment_type != 'VALID
 query I
 SELECT avg(c) FROM test;
 ----
-64999.5
+4095.5
+
+statement ok
+DROP TABLE small_delta;
 
 statement ok
 DROP TABLE test

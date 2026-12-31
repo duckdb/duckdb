@@ -1,11 +1,12 @@
 import os
-import shlex
-import shutil
-import subprocess
-import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+
+
+if __package__:
+    from .header_dependency_test import HeaderDependencyTestCase
+else:
+    from header_dependency_test import HeaderDependencyTestCase
 
 
 MIGRATED_HEADERS = (
@@ -236,33 +237,7 @@ struct ProbeAggregate {
 '''
 
 
-class TestFunctionHeaderDependencies(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.compiler = shlex.split(os.environ.get('CXX', 'c++'))
-        if not cls.compiler or not shutil.which(cls.compiler[0]):
-            raise unittest.SkipTest('A C++ compiler is required')
-        cls.root = Path(__file__).resolve().parents[2]
-
-    def compile(self, source, *flags):
-        with tempfile.TemporaryDirectory() as temporary:
-            probe = Path(temporary) / 'probe.cpp'
-            probe.write_text(source)
-            return subprocess.run(
-                [
-                    *self.compiler,
-                    '-std=c++17',
-                    '-fsyntax-only',
-                    '-Wno-deprecated-declarations',
-                    '-I' + str(self.root / 'src/include'),
-                    '-I' + str(self.root / 'third_party/fmt/include'),
-                    *flags,
-                    str(probe),
-                ],
-                capture_output=True,
-                text=True,
-            )
-
+class TestFunctionHeaderDependencies(HeaderDependencyTestCase):
     def test_migrated_headers_compile_alone(self):
         include_dirs = [
             '.',

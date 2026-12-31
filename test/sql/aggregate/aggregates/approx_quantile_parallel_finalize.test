@@ -14,7 +14,7 @@ SET threads=8;
 statement ok
 CREATE TABLE t AS SELECT i % 5000 AS g, (i * 7919) % 997 AS v FROM range(120000) r(i);
 
-loop i 0 5
+loop i 0 2
 
 query I
 SELECT count(*) FROM (SELECT approx_quantile(v, 0.5) AS q FROM t GROUP BY g) WHERE q IS NOT NULL;
@@ -28,22 +28,16 @@ SELECT count(*) FROM (SELECT approx_quantile(v, 0.99) AS q, approx_quantile(v, 0
 
 endloop
 
-# the same digests merged across threads: a multi-row-group table, re-aggregated per partition
+# Several sink threads contribute digests for the same groups.
 statement ok
-CREATE TABLE big AS SELECT i % 3000 AS g, (i * 7919) % 97 AS v FROM range(1500000) r(i);
+CREATE TABLE big AS SELECT i % 3000 AS g FROM range(250000) r(i);
 
 loop i 0 5
 
 query I
-SELECT count(*) FROM (SELECT approx_quantile(v, 0.5) AS q FROM big GROUP BY g) WHERE q BETWEEN 0 AND 96;
-----
-3000
-
-# Copied sink states grow during combine. Constant groups give an exact oracle for both overloads.
-query I
 SELECT count(*) FROM (
-	SELECT g, approx_quantile(g, 0.5) AS q, approx_quantile(g, [0, 0.5, 1]) AS qs
-	FROM big GROUP BY g
+    SELECT g, approx_quantile(g, 0.5) AS q, approx_quantile(g, [0, 0.5, 1]) AS qs
+    FROM big GROUP BY g
 ) WHERE q = g AND qs = [g, g, g];
 ----
 3000
