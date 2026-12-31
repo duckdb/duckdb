@@ -1354,8 +1354,7 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 	if (!is_map_kv && parent_schema_idx.IsValid()) {
 		// check if the parent node of this is a map
 		auto &p_ele = file_meta_data->schema[parent_schema_idx.GetIndex()];
-		is_map_kv =
-		    IsMapGroup(file_meta_data->schema, parent_schema_idx.GetIndex()) && p_ele.num_children == 1;
+		is_map_kv = IsMapGroup(file_meta_data->schema, parent_schema_idx.GetIndex()) && p_ele.num_children == 1;
 	}
 
 	if (is_map_kv) {
