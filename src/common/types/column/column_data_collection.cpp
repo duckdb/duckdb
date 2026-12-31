@@ -17,8 +17,10 @@
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/result_set_manager.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/context.hpp"
 
 namespace duckdb {
 
@@ -102,23 +104,38 @@ ColumnDataCollection::ColumnDataCollection(Allocator &allocator_p) {
 	types.clear();
 	count = 0;
 	this->finished_append = false;
-	allocator = make_shared_ptr<ColumnDataAllocator>(allocator_p);
+	allocator_config.type = ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR;
+	allocator_config.alloc.allocator = &allocator_p;
 }
 
-ColumnDataCollection::ColumnDataCollection(Allocator &allocator_p, vector<LogicalType> types_p) {
+ColumnDataCollection::ColumnDataCollection(Allocator &allocator_p, vector<LogicalType> types_p)
+    : ColumnDataCollection(allocator_p) {
 	Initialize(std::move(types_p));
-	allocator = make_shared_ptr<ColumnDataAllocator>(allocator_p);
 }
 
 ColumnDataCollection::ColumnDataCollection(BufferManager &buffer_manager, vector<LogicalType> types_p,
                                            ColumnDataCollectionLifetime lifetime) {
 	Initialize(std::move(types_p));
-	allocator = make_shared_ptr<ColumnDataAllocator>(buffer_manager, lifetime);
+	InitializeBufferManagerConfig(buffer_manager, ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR, lifetime);
 }
 
 ColumnDataCollection::ColumnDataCollection(shared_ptr<ColumnDataAllocator> allocator_p, vector<LogicalType> types_p) {
+	D_ASSERT(allocator_p);
 	Initialize(std::move(types_p));
 	this->allocator = std::move(allocator_p);
+	allocator_config.type = allocator->GetType();
+	if (allocator_config.type == ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR) {
+		allocator_config.alloc.allocator = &allocator->GetAllocator();
+	} else {
+		if (allocator->IsManagedResultSet()) {
+			allocator_config.lifetime = ColumnDataCollectionLifetime::THROW_ERROR_AFTER_DATABASE_CLOSES;
+			allocator_config.db = allocator->GetDatabaseWeak();
+			auto db = allocator_config.db.lock();
+			allocator_config.alloc.buffer_manager = db ? &allocator->GetBufferManager() : nullptr;
+		} else {
+			allocator_config.alloc.buffer_manager = &allocator->GetBufferManager();
+		}
+	}
 }
 
 ColumnDataCollection::ColumnDataCollection(ClientContext &context, vector<LogicalType> types_p,
@@ -127,12 +144,24 @@ ColumnDataCollection::ColumnDataCollection(ClientContext &context, vector<Logica
 }
 
 ColumnDataCollection::ColumnDataCollection(Context &context, vector<LogicalType> types_p, ColumnDataAllocatorType type,
-                                           ColumnDataCollectionLifetime lifetime)
-    : ColumnDataCollection(make_shared_ptr<ColumnDataAllocator>(context, type, lifetime), std::move(types_p)) {
+                                           ColumnDataCollectionLifetime lifetime) {
+	Initialize(std::move(types_p));
+	switch (type) {
+	case ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR:
+	case ColumnDataAllocatorType::HYBRID:
+		InitializeBufferManagerConfig(context.GetBufferManager(), type, lifetime);
+		break;
+	case ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR:
+		allocator_config.type = ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR;
+		allocator_config.alloc.allocator = &Allocator::Get(context.GetDatabase());
+		break;
+	default:
+		throw InternalException("Unrecognized column data allocator type");
+	}
 }
 
 ColumnDataCollection::ColumnDataCollection(ColumnDataCollection &other)
-    : ColumnDataCollection(other.allocator, other.types) {
+    : ColumnDataCollection(other.EnsureAllocator(), other.types) {
 	other.finished_append = true;
 }
 
@@ -149,16 +178,73 @@ void ColumnDataCollection::Initialize(vector<LogicalType> types_p) {
 	}
 }
 
+void ColumnDataCollection::InitializeBufferManagerConfig(BufferManager &buffer_manager, ColumnDataAllocatorType type,
+                                                         ColumnDataCollectionLifetime lifetime) {
+	D_ASSERT(type == ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR || type == ColumnDataAllocatorType::HYBRID);
+	allocator_config.type = type;
+	allocator_config.alloc.buffer_manager = &buffer_manager;
+	allocator_config.lifetime = lifetime;
+	if (lifetime == ColumnDataCollectionLifetime::THROW_ERROR_AFTER_DATABASE_CLOSES) {
+		allocator_config.db = ResultSetManager::Get(buffer_manager.GetDatabase()).GetDatabaseWeak();
+	}
+}
+
+shared_ptr<DatabaseInstance> ColumnDataCollection::GetDatabase() const {
+	if (allocator_config.lifetime != ColumnDataCollectionLifetime::THROW_ERROR_AFTER_DATABASE_CLOSES) {
+		return nullptr;
+	}
+	auto db = allocator_config.db.lock();
+	if (!db) {
+		throw ConnectionException("Trying to access a query result after the database instance has been closed");
+	}
+	return db;
+}
+
+BufferManager &ColumnDataCollection::GetBufferManagerInternal() const {
+	if (allocator_config.type == ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR) {
+		throw InternalException("cannot obtain the buffer manager for in memory allocations");
+	}
+	if (allocator_config.lifetime == ColumnDataCollectionLifetime::THROW_ERROR_AFTER_DATABASE_CLOSES &&
+	    allocator_config.db.expired()) {
+		throw ConnectionException("Trying to access a query result after the database instance has been closed");
+	}
+	D_ASSERT(allocator_config.alloc.buffer_manager);
+	return *allocator_config.alloc.buffer_manager;
+}
+
+shared_ptr<ColumnDataAllocator> &ColumnDataCollection::EnsureAllocator() {
+	if (!allocator) {
+		// Keep the database instance alive across allocator construction when managed.
+		auto db = GetDatabase();
+		if (allocator_config.type == ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR) {
+			allocator = make_shared_ptr<ColumnDataAllocator>(*allocator_config.alloc.allocator);
+		} else {
+			allocator = make_shared_ptr<ColumnDataAllocator>(*allocator_config.alloc.buffer_manager,
+			                                                 allocator_config.type, allocator_config.lifetime);
+		}
+		if (partition_index.IsValid()) {
+			allocator->SetPartitionIndex(partition_index.GetIndex());
+		}
+	}
+	return allocator;
+}
+
 void ColumnDataCollection::CreateSegment() {
+	// Keep the database instance alive across allocator and segment construction when managed.
+	auto db = GetDatabase();
+	auto &segment_allocator = EnsureAllocator();
 	if (share_list_children && !shared_child_accounting) {
 		shared_child_accounting = make_shared_ptr<ColumnDataSharedChildAccounting>();
 	}
 	segments.emplace_back(make_uniq<ColumnDataCollectionSegment>(
-	    allocator, types, share_list_children ? shared_child_accounting : nullptr));
+	    segment_allocator, types, share_list_children ? shared_child_accounting : nullptr));
 }
 
 Allocator &ColumnDataCollection::GetAllocator() const {
-	return allocator->GetAllocator();
+	if (allocator_config.type == ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR) {
+		return *allocator_config.alloc.allocator;
+	}
+	return GetBufferManagerInternal().GetBufferAllocator();
 }
 
 idx_t ColumnDataCollection::SizeInBytes() const {
@@ -186,7 +272,9 @@ void ColumnDataCollection::SetPartitionIndex(const idx_t index) {
 	D_ASSERT(!partition_index.IsValid());
 	D_ASSERT(Count() == 0);
 	partition_index = index;
-	allocator->SetPartitionIndex(index);
+	if (allocator) {
+		allocator->SetPartitionIndex(index);
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -1923,7 +2011,7 @@ void ColumnDataCollection::InitializeScan(ColumnDataScanState &state, ColumnData
 
 void ColumnDataCollection::InitializeScan(ColumnDataScanState &state, vector<column_t> column_ids,
                                           ColumnDataScanProperties properties) const {
-	state.db = allocator->GetDatabase();
+	state.db = GetDatabase();
 	state.chunk_index = 0;
 	state.segment_index = 0;
 	state.current_row_index = 0;
@@ -1962,7 +2050,7 @@ bool ColumnDataCollection::Scan(ColumnDataParallelScanState &state, ColumnDataLo
 }
 
 void ColumnDataCollection::InitializeScanChunk(DataChunk &chunk) const {
-	InitializeScanChunk(allocator->GetAllocator(), chunk);
+	InitializeScanChunk(GetAllocator(), chunk);
 }
 
 void ColumnDataCollection::InitializeScanChunk(Allocator &allocator, DataChunk &chunk) const {
@@ -1977,7 +2065,7 @@ void ColumnDataCollection::InitializeScanChunk(ColumnDataScanState &state, DataC
 		D_ASSERT(column_idx < types.size());
 		chunk_types.push_back(types[column_idx]);
 	}
-	chunk.Initialize(allocator->GetAllocator(), chunk_types, capacity);
+	chunk.Initialize(GetAllocator(), chunk_types, capacity);
 }
 
 bool ColumnDataCollection::NextScanIndex(ColumnDataScanState &state, idx_t &chunk_index, idx_t &segment_index,
@@ -2199,6 +2287,7 @@ void ColumnDataCollection::Swap(ColumnDataCollection &other) {
 		throw InternalException("Attempting to swap ColumnDataCollections with mismatching list child sharing");
 	}
 	std::swap(allocator, other.allocator);
+	std::swap(allocator_config, other.allocator_config);
 	std::swap(types, other.types);
 	std::swap(count, other.count);
 	std::swap(segments, other.segments);
@@ -2241,7 +2330,7 @@ void ColumnDataCollection::Truncate(idx_t new_count) {
 
 		//	If this collection has finished_append true, then calling InitializeAppend is not valid.
 		//	So build the tail into a new collection and Combine it back in.
-		auto tail = make_uniq<ColumnDataCollection>(allocator, types);
+		auto tail = make_uniq<ColumnDataCollection>(EnsureAllocator(), types);
 		if (share_list_children) {
 			tail->EnableSharedListChildren();
 		}
@@ -2331,16 +2420,16 @@ void ColumnDataCollection::Print() const {
 void ColumnDataCollection::Reset() {
 	count = 0;
 	segments.clear();
-
-	// Refreshes the ColumnDataAllocator to prevent holding on to allocated data unnecessarily
-	allocator = make_shared_ptr<ColumnDataAllocator>(*allocator);
+	allocator.reset();
 }
 
 void ColumnDataCollection::ResetForReuse() {
 	count = 0;
 	finished_append = false;
 	if (segments.empty()) {
-		allocator->Reset();
+		if (allocator) {
+			allocator->Reset();
+		}
 		return;
 	}
 
@@ -2356,7 +2445,9 @@ void ColumnDataCollection::ResetForReuse() {
 	if (segment_allocator.get() != allocator.get()) {
 		segment_allocator->ResetPreserveLastBlock();
 	}
-	allocator->ResetPreserveLastBlock();
+	if (allocator) {
+		allocator->ResetPreserveLastBlock();
+	}
 }
 
 struct ValueResultEquals {
@@ -2435,12 +2526,12 @@ vector<shared_ptr<StringHeap>> ColumnDataCollection::GetHeapReferences() {
 }
 
 ColumnDataAllocatorType ColumnDataCollection::GetAllocatorType() const {
-	return allocator->GetType();
+	return allocator_config.type;
 }
 
 BufferManager &ColumnDataCollection::GetBufferManager() const {
-	D_ASSERT(allocator->GetType() == ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR);
-	return allocator->GetBufferManager();
+	D_ASSERT(allocator_config.type == ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR);
+	return GetBufferManagerInternal();
 }
 
 const vector<unique_ptr<ColumnDataCollectionSegment>> &ColumnDataCollection::GetSegments() const {

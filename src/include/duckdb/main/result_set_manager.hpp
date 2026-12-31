@@ -28,6 +28,7 @@ public:
 public:
 	bool IsValid() const;
 	shared_ptr<DatabaseInstance> GetDatabase() const;
+	const weak_ptr<DatabaseInstance> &GetDatabaseWeak() const;
 	vector<shared_ptr<BlockHandle>> &GetHandles();
 
 private:
@@ -45,6 +46,7 @@ public:
 	static ResultSetManager &Get(DatabaseInstance &db);
 	ManagedResultSet Add(ColumnDataAllocator &allocator);
 	void Remove(ColumnDataAllocator &allocator);
+	const weak_ptr<DatabaseInstance> &GetDatabaseWeak() const;
 
 private:
 	mutex lock;

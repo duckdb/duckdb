@@ -21,6 +21,11 @@ shared_ptr<DatabaseInstance> ManagedResultSet::GetDatabase() const {
 	return db.lock();
 }
 
+const weak_ptr<DatabaseInstance> &ManagedResultSet::GetDatabaseWeak() const {
+	D_ASSERT(IsValid());
+	return db;
+}
+
 vector<shared_ptr<BlockHandle>> &ManagedResultSet::GetHandles() {
 	D_ASSERT(IsValid());
 	return *handles;
@@ -46,6 +51,10 @@ ManagedResultSet ResultSetManager::Add(ColumnDataAllocator &allocator) {
 void ResultSetManager::Remove(ColumnDataAllocator &allocator) {
 	lock_guard<mutex> guard(lock);
 	open_results.erase(allocator);
+}
+
+const weak_ptr<DatabaseInstance> &ResultSetManager::GetDatabaseWeak() const {
+	return db;
 }
 
 } // namespace duckdb

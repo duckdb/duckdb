@@ -17,7 +17,13 @@ ColumnDataAllocator::ColumnDataAllocator(Allocator &allocator) : type(ColumnData
 }
 
 ColumnDataAllocator::ColumnDataAllocator(BufferManager &buffer_manager, ColumnDataCollectionLifetime lifetime)
-    : type(ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR) {
+    : ColumnDataAllocator(buffer_manager, ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR, lifetime) {
+}
+
+ColumnDataAllocator::ColumnDataAllocator(BufferManager &buffer_manager, ColumnDataAllocatorType allocator_type,
+                                         ColumnDataCollectionLifetime lifetime)
+    : type(allocator_type) {
+	D_ASSERT(type == ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR || type == ColumnDataAllocatorType::HYBRID);
 	alloc.buffer_manager = &buffer_manager;
 	if (lifetime == ColumnDataCollectionLifetime::THROW_ERROR_AFTER_DATABASE_CLOSES) {
 		managed_result_set = ResultSetManager::Get(buffer_manager.GetDatabase()).Add(*this);
@@ -312,6 +318,13 @@ shared_ptr<DatabaseInstance> ColumnDataAllocator::GetDatabase() const {
 		throw ConnectionException("Trying to access a query result after the database instance has been closed");
 	}
 	return db;
+}
+
+weak_ptr<DatabaseInstance> ColumnDataAllocator::GetDatabaseWeak() const {
+	if (!managed_result_set.IsValid()) {
+		return weak_ptr<DatabaseInstance>();
+	}
+	return managed_result_set.GetDatabaseWeak();
 }
 
 Allocator &ColumnDataAllocator::GetAllocator() {

@@ -42,6 +42,8 @@ public:
 	explicit ColumnDataAllocator(Allocator &allocator);
 	explicit ColumnDataAllocator(BufferManager &buffer_manager,
 	                             ColumnDataCollectionLifetime lifetime = ColumnDataCollectionLifetime::REGULAR);
+	ColumnDataAllocator(BufferManager &buffer_manager, ColumnDataAllocatorType allocator_type,
+	                    ColumnDataCollectionLifetime lifetime = ColumnDataCollectionLifetime::REGULAR);
 	ColumnDataAllocator(ClientContext &context, ColumnDataAllocatorType allocator_type,
 	                    ColumnDataCollectionLifetime lifetime = ColumnDataCollectionLifetime::REGULAR);
 	ColumnDataAllocator(Context &context, ColumnDataAllocatorType allocator_type,
@@ -103,6 +105,8 @@ public:
 	void SetDestroyBufferUponUnpin(uint32_t block_id);
 	//! Gets a shared pointer to the database instance if ColumnDataCollectionLifetime::DATABASE_INSTANCE
 	shared_ptr<DatabaseInstance> GetDatabase() const;
+	//! Gets a weak pointer to the database instance if this is a managed result set
+	weak_ptr<DatabaseInstance> GetDatabaseWeak() const;
 
 private:
 	void AllocateEmptyBlock(idx_t size);
