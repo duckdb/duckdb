@@ -1,0 +1,20 @@
+# name: benchmark/micro/variant/variant_count_shredded.benchmark
+# description: COUNT and IS NULL over a shredded VARIANT column read the row validity without unshredding
+# group: [variant]
+
+name variant_count_shredded
+group variant
+storage persistent v2.0.0
+
+cache variant_count_shredded.duckdb
+
+load
+SET variant_minimum_shredding_size = 0;
+CREATE TABLE tbl AS SELECT CASE WHEN i % 10 = 0 THEN NULL ELSE {'a': i, 'b': i::VARCHAR, 'c': i % 2 = 0}::VARIANT END v FROM range(3000000) t(i);
+CHECKPOINT;
+
+run
+SELECT count(v), sum((v IS NULL)::INT) FROM tbl;
+
+result II
+2700000	300000

@@ -1,0 +1,25 @@
+# name: test/sql/types/map/map_variant_keys.test
+# description: MAP casts validate VARIANT keys that arrive shredded
+# group: [map]
+
+query I
+SELECT sum(cardinality(CAST(map(range(i), range(i)) AS MAP(VARIANT, BIGINT)))) FROM range(1000, 1003) t(i);
+----
+3003
+
+query I
+SELECT CAST(map(['x', 'y'], [1, 2]) AS MAP(VARIANT, INTEGER));
+----
+{x=1, y=2}
+
+statement error
+SELECT '{a=1, a=2}'::MAP(VARIANT, INTEGER);
+----
+Map keys must be unique
+
+query I
+SELECT TRY_CAST(s AS MAP(VARIANT, INTEGER)) FROM (VALUES ('{a=1, b=2}'), ('{a=1, a=2}'), ('{c=3}')) t(s);
+----
+{a=1, b=2}
+NULL
+{c=3}

@@ -1,6 +1,7 @@
 #include "duckdb/common/vector/shredded_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
@@ -32,6 +33,18 @@ void ShreddedVectorBuffer::VerifyInternal(const LogicalType &type, const Selecti
 	D_ASSERT(vector_type == VectorType::SHREDDED_VECTOR);
 	shredded_data->Verify(sel, count);
 	D_ASSERT(shredded_data->size() == Size());
+	// the top-level validity of the shredded component must match the row validity
+	auto &entries = StructVector::GetEntries(*shredded_data);
+	auto &shredded = entries[1];
+	VariantIterator iterator(entries[0], shredded);
+	UnifiedVectorFormat format;
+	shredded.ToUnifiedFormat(format);
+	for (idx_t i = 0; i < count; i++) {
+		auto row = sel.get_index(i);
+		if (format.validity.RowIsValid(format.sel->get_index(row)) != iterator.RowIsValid(row)) {
+			throw InternalException("Shredded vector validity does not match the VARIANT row validity at row %d", row);
+		}
+	}
 }
 
 string ShreddedVectorBuffer::ToString(const LogicalType &type, idx_t count) const {
@@ -180,6 +193,17 @@ bool ShreddedVector::IsFullyShredded(const Vector &vec) {
 		return true;
 	}
 	return false;
+}
+
+Vector &ShreddedVector::GetRowValidityVector(Vector &vec) {
+	if (vec.GetVectorType() != VectorType::SHREDDED_VECTOR) {
+		return vec;
+	}
+	return GetShreddedVector(vec);
+}
+
+void VectorIteratorGetShreddedFormat(const Vector &vector, UnifiedVectorFormat &format) {
+	ShreddedVector::GetShreddedVector(vector).ToUnifiedFormat(format);
 }
 
 } // namespace duckdb

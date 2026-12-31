@@ -31,6 +31,10 @@ MapInvalidReason MapVector::CheckMapValidity(const Vector &map, idx_t count, con
 
 	// unify the child vector containing the keys
 	auto &keys = MapVector::GetKeys(map);
+	// GetValue unshreds a SHREDDED_VECTOR one row per call, so unshred the keys once
+	if (keys.GetVectorType() == VectorType::SHREDDED_VECTOR) {
+		keys.Flatten();
+	}
 
 	auto key_validity = keys.Validity();
 	for (idx_t row_idx = 0; row_idx < count; row_idx++) {

@@ -26,10 +26,18 @@ DUCKDB_API const vector<Vector> &VectorIteratorGetStructEntries(const Vector &ve
 DUCKDB_API const Vector &VectorIteratorGetListChild(const Vector &vector);
 DUCKDB_API idx_t VectorIteratorGetListSize(const Vector &vector);
 
+//! Fills 'format' with the shredded component of a SHREDDED_VECTOR, whose top-level validity is the
+//! per-row validity of the VARIANT, without requiring shredded_vector.hpp to be complete here.
+DUCKDB_API void VectorIteratorGetShreddedFormat(const Vector &vector, UnifiedVectorFormat &format);
+
 class VectorValidityIterator {
 public:
 	explicit VectorValidityIterator(const Vector &vector) : count(vector.size()) {
-		vector.ToUnifiedFormat(format);
+		if (vector.GetVectorType() == VectorType::SHREDDED_VECTOR) {
+			VectorIteratorGetShreddedFormat(vector, format);
+		} else {
+			vector.ToUnifiedFormat(format);
+		}
 	}
 
 	bool IsValid(idx_t i) const {
