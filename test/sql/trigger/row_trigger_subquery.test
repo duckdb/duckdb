@@ -1,0 +1,81 @@
+# name: test/sql/trigger/row_trigger_subquery.test
+# description: FOR EACH ROW triggers with and without subqueries in the body or the statement
+# group: [trigger]
+
+require noforcestorage
+
+statement ok
+CREATE TABLE s(i INTEGER, k INTEGER);
+
+statement ok
+INSERT INTO s VALUES (1, 10), (2, 20), (3, 30);
+
+statement ok
+CREATE TABLE audit(i INTEGER, m INTEGER);
+
+statement ok
+CREATE TABLE plain(i INTEGER);
+
+statement ok
+CREATE TRIGGER log_plain AFTER INSERT ON plain FOR EACH ROW INSERT INTO audit VALUES (NEW.i, NEW.i * 2);
+
+statement ok
+INSERT INTO plain VALUES (1), (1), (2);
+
+query II
+SELECT * FROM audit ORDER BY ALL;
+----
+1	2
+1	2
+2	4
+
+statement ok
+PREPARE p AS INSERT INTO plain VALUES ($1);
+
+statement ok
+EXECUTE p(7);
+
+query II
+SELECT * FROM audit WHERE i = 7;
+----
+7	14
+
+statement ok
+DELETE FROM audit;
+
+statement ok
+CREATE TABLE nested(i INTEGER);
+
+statement ok
+CREATE TRIGGER log_nested AFTER INSERT ON nested FOR EACH ROW
+INSERT INTO audit WITH c AS MATERIALIZED (SELECT k FROM s WHERE s.i <= NEW.i) SELECT NEW.i, (SELECT max(k) FROM c);
+
+statement ok
+INSERT INTO nested VALUES (1), (1), (2);
+
+statement ok
+INSERT INTO nested SELECT (SELECT max(x.i) FROM s x WHERE x.i <= s.i) FROM s WHERE i = 3;
+
+query II
+SELECT * FROM audit ORDER BY ALL;
+----
+1	10
+1	10
+2	20
+3	30
+
+statement ok
+DELETE FROM audit;
+
+statement ok
+CREATE TRIGGER log_delete AFTER DELETE ON s FOR EACH ROW
+INSERT INTO audit SELECT OLD.i, (SELECT count(*) FROM nested WHERE nested.i <= OLD.i);
+
+statement ok
+DELETE FROM s WHERE i <= 2;
+
+query II
+SELECT * FROM audit ORDER BY ALL;
+----
+1	2
+2	3

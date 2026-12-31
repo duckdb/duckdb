@@ -98,6 +98,13 @@ TEST_CASE("Binding replacement graph validates output boundaries", "[optimizer][
 	REQUIRE_NOTHROW(ColumnBindingRewrite::ValidateOutput({binding_b}, {binding_b}, graph));
 	REQUIRE_NOTHROW(ColumnBindingRewrite::ValidateOutput({binding_a}, {binding_c}, graph));
 	REQUIRE_NOTHROW(ColumnBindingRewrite::ValidateOutput({binding_d}, {binding_d}, graph));
+
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	REQUIRE_THROWS_WITH(ColumnBindingRewrite::ValidateOutput({binding_a}, {binding_d}, graph),
+	                    Catch::Contains("Binding rewrite lost output binding"));
+	REQUIRE_THROWS_WITH(ColumnBindingRewrite::ValidateOutput({binding_b, binding_d}, {binding_b}, graph),
+	                    Catch::Contains("Binding rewrite lost output binding"));
+#endif
 }
 
 static unique_ptr<LogicalOperator> CreateBoundaryTestPlan(TableIndex child_index, ColumnBinding filter_binding) {

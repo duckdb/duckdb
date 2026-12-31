@@ -1123,7 +1123,40 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::PlanAnyJoinCondition(uniq
 	return operator_replacements.ScopedToBoundary(new_output);
 }
 
+static bool HasSubqueryOrOuterReference(const Expression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_SUBQUERY:
+		return true;
+	case ExpressionClass::BOUND_COLUMN_REF:
+		return expr.Cast<BoundColumnRefExpression>().Depth() > 0;
+	default:
+		break;
+	}
+	bool result = false;
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { result = result || HasSubqueryOrOuterReference(child); });
+	return result;
+}
+
+static bool HasSubqueryOrOuterReference(const LogicalOperator &op) {
+	bool result = false;
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
+		result = result || HasSubqueryOrOuterReference(**expression);
+	});
+	for (auto &child : op.children) {
+		result = result || HasSubqueryOrOuterReference(*child);
+	}
+	return result;
+}
+
+bool RecursiveDependentJoinPlanner::RequiresPlanning(const LogicalOperator &op) {
+	return FlattenDependentJoins::ContainsDependentJoin(op) || HasSubqueryOrOuterReference(op);
+}
+
 void RecursiveDependentJoinPlanner::Plan(Binder &binder, unique_ptr<LogicalOperator> &op) {
+	if (!RequiresPlanning(*op)) {
+		return;
+	}
 	RecursiveDependentJoinPlanner planner(binder);
 	planner.PlanOperator(op);
 }

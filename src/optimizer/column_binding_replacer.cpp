@@ -503,6 +503,9 @@ static vector<ReplacementBinding> ScopeToOutput(const column_binding_set_t &new_
 void ColumnBindingRewrite::ValidateOutput(const vector<ColumnBinding> &old_output,
                                           const vector<ColumnBinding> &new_output,
                                           const BindingReplacementGraph &replacements) {
+	if (old_output == new_output) {
+		return;
+	}
 	column_binding_set_t new_bindings(new_output.begin(), new_output.end());
 	for (auto &binding : old_output) {
 		ReplacementBinding resolved(binding, binding);

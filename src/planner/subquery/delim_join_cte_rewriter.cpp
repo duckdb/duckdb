@@ -32,18 +32,17 @@ namespace duckdb {
 
 static constexpr const char *CTE_DELIMINATOR_PROFILER_KEY = "optimizer.deliminator";
 
-static void VerifyNoDelim(LogicalOperator &op) {
-	// Verify that there are no delim joins or delim scans in the plan, as these should have been rewritten to CTEs at
-	// this point.
-	if (op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
-		throw InternalException("Found DELIM_JOIN after flattening dependent joins");
-	}
-	if (op.type == LogicalOperatorType::LOGICAL_DELIM_GET) {
-		throw InternalException("Found DELIM_GET after flattening dependent joins");
+static optional_ptr<const LogicalOperator> FindDelimOperator(const LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN || op.type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+		return op;
 	}
 	for (auto &child : op.children) {
-		VerifyNoDelim(*child);
+		auto result = FindDelimOperator(*child);
+		if (result) {
+			return result;
+		}
 	}
+	return nullptr;
 }
 
 static vector<Identifier> GenerateCTEColumnNames(idx_t column_count, const string &prefix) {
@@ -2490,6 +2489,9 @@ DelimJoinCTERewriter::RewriteResult DelimJoinCTERewriter::RewriteDelimJoinsToCTE
 }
 
 void DelimJoinCTERewriter::Rewrite(Binder &binder, unique_ptr<LogicalOperator> &plan) {
+	if (!FindDelimOperator(*plan)) {
+		return;
+	}
 	DelimJoinCTERewriter rewriter(binder);
 	rewriter.Rewrite(plan);
 }
@@ -2516,7 +2518,10 @@ void DelimJoinCTERewriter::Rewrite(unique_ptr<LogicalOperator> &plan) {
 		                                                               preserve_marker_indexes);
 		generated_domain_join_eliminator.Rewrite();
 	}
-	VerifyNoDelim(*plan);
+	auto remaining = FindDelimOperator(*plan);
+	if (remaining) {
+		throw InternalException("Found %s after flattening dependent joins", LogicalOperatorToString(remaining->type));
+	}
 }
 
 } // namespace duckdb
