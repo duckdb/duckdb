@@ -612,11 +612,13 @@ unique_ptr<LogicalOperator> LogicalExpressionGet::Deserialize(Deserializer &dese
 void LogicalExternalResource::Serialize(Serializer &serializer) const {
 	LogicalOperator::Serialize(serializer);
 	serializer.WriteProperty<BoundExternalResource>(200, "data", data);
+	serializer.WritePropertyWithDefault<TableIndex>(201, "table_index", table_index);
 }
 
 unique_ptr<LogicalOperator> LogicalExternalResource::Deserialize(Deserializer &deserializer) {
 	auto data = deserializer.ReadProperty<BoundExternalResource>(200, "data");
-	auto result = duckdb::unique_ptr<LogicalExternalResource>(new LogicalExternalResource(data));
+	auto table_index = deserializer.ReadPropertyWithDefault<TableIndex>(201, "table_index");
+	auto result = duckdb::unique_ptr<LogicalExternalResource>(new LogicalExternalResource(data, table_index));
 	return std::move(result);
 }
 

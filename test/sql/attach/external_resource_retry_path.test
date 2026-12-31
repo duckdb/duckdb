@@ -1,0 +1,32 @@
+# name: test/sql/attach/external_resource_retry_path.test
+# description: A failed teardown prints the search path it ran under, with the database name in each entry
+# group: [attach]
+
+statement ok
+CREATE MACRO call_provider(h) AS error('provider is down');
+
+statement ok
+CREATE MACRO p_destroy(h) AS TABLE SELECT call_provider(h) AS n;
+
+# Registered on the connection's default path, so the type stores no path of its own.
+statement ok
+CALL register_external_resource_type('p@rp', kind := 'catalog', create_function := 'noop_create', destroy_function := 'p_destroy');
+
+statement ok
+REGISTER EXTERNAL RESOURCE 'p@rp' AS r FROM MAP {'id': 'a'};
+
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+USE other;
+
+# The retry names the path teardown ran under - the default one, database-qualified - so the deleter's body
+# resolves the same way wherever the retry runs; without it, run from here it would miss call_provider.
+statement error
+DESTROY EXTERNAL RESOURCE r;
+----
+<REGEX>:.*run `SET search_path = '[^']+\.main'; SELECT \* FROM .*main.p_destroy\(MAP \{'id': 'a'\}::MAP\(VARCHAR, VARCHAR\)\);` to retry.*
+
+statement ok
+CALL deregister_external_resource('r');

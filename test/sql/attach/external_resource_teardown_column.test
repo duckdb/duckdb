@@ -1,0 +1,221 @@
+# name: test/sql/attach/external_resource_teardown_column.test
+# description: SHOW EXTERNAL RESOURCES says whether DESTROY would tear the resource down
+# group: [attach]
+
+statement ok
+CREATE MACRO t_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+CALL register_external_resource_type('td@tc', kind := 'catalog', create_function := 'noop_create', destroy_function := 't_destroy');
+
+statement ok
+CALL register_external_resource_type('nd@tc', kind := 'catalog', create_function := 'noop_create');
+
+# The caller said what teardown is: an explicit deleter tears down, none means DESTROY only deregisters.
+statement ok
+CALL register_external_resource('td@tc', 'no_teardown', MAP {'id': 'a'});
+
+statement ok
+CALL register_external_resource('td@tc', 'with_teardown', MAP {'id': 'b'}, deleter_function := 't_destroy');
+
+# A lazy record defers to its type, so the answer follows the type's destroy function; for a type not
+# known (yet) it is NULL rather than a guess.
+statement ok
+REGISTER EXTERNAL RESOURCE 'td@tc' AS lazy_teardown FROM MAP {'id': 'c'};
+
+statement ok
+REGISTER EXTERNAL RESOURCE 'nd@tc' AS lazy_no_teardown FROM MAP {'id': 'd'};
+
+statement ok
+REGISTER EXTERNAL RESOURCE 'unknown@tc' AS lazy_unknown FROM MAP {'id': 'e'};
+
+query TT rowsort
+SELECT name, teardown FROM (SHOW EXTERNAL RESOURCES);
+----
+lazy_no_teardown	false
+lazy_teardown	true
+lazy_unknown	NULL
+no_teardown	false
+with_teardown	true
+
+# A saved listing keeps the column.
+statement ok
+COPY (SELECT name, teardown FROM (SHOW EXTERNAL RESOURCES)) TO '{TEST_DIR}/teardown_listing.csv';
+
+query TT rowsort
+SELECT name, teardown FROM read_csv('{TEST_DIR}/teardown_listing.csv');
+----
+lazy_no_teardown	false
+lazy_teardown	true
+lazy_unknown	NULL
+no_teardown	false
+with_teardown	true
+
+# What the column says is what DESTROY does.
+query TTTT
+DESTROY EXTERNAL RESOURCE with_teardown;
+----
+destroyed	with_teardown	td@tc	{id=b}
+
+query TTTT
+DESTROY EXTERNAL RESOURCE no_teardown;
+----
+deregistered	no_teardown	td@tc	{id=a}
+
+query TTTT
+DESTROY EXTERNAL RESOURCE lazy_teardown;
+----
+destroyed	lazy_teardown	td@tc	{id=c}
+
+query TTTT
+DESTROY EXTERNAL RESOURCE lazy_no_teardown;
+----
+deregistered	lazy_no_teardown	nd@tc	{id=d}
+
+statement ok
+CALL deregister_external_resource('lazy_unknown');
+
+# A saved listing round-trips its teardown column: false comes back as a record without a deleter, so a
+# resource registered without teardown does not come back as one DESTROY tears down.
+statement ok
+CALL register_external_resource('td@tc', 'shared', MAP {'id': 'f'});
+
+statement ok
+CREATE TABLE saved AS FROM (SHOW EXTERNAL RESOURCES);
+
+query TT
+SELECT name, teardown FROM saved;
+----
+shared	false
+
+statement ok
+CALL deregister_external_resource('shared');
+
+statement ok
+REGISTER EXTERNAL RESOURCES FROM saved;
+
+query TTTT
+DESTROY EXTERNAL RESOURCE shared;
+----
+deregistered	shared	td@tc	{id=f}
+
+# teardown true keeps the current behavior: the record defers to its type.
+statement ok
+REGISTER EXTERNAL RESOURCES FROM (SELECT 'td@tc' AS type, MAP {'id': 'g'} AS handle, 'deferred' AS name, true AS teardown);
+
+query TTTT
+DESTROY EXTERNAL RESOURCE deferred;
+----
+destroyed	deferred	td@tc	{id=g}
+
+# And a source without the column keeps it too.
+statement ok
+REGISTER EXTERNAL RESOURCES FROM (SELECT 'td@tc' AS type, MAP {'id': 'h'} AS handle, 'plain' AS name);
+
+query TTTT
+DESTROY EXTERNAL RESOURCE plain;
+----
+destroyed	plain	td@tc	{id=h}
+
+# A saved listing replays as a no-op also for records registered with a uri, an attached_db_type or a
+# deleter: the listing carries none of those, so an identical (name, type, handle) whose teardown already
+# matches is pre-existing and the record keeps its metadata.
+statement ok
+CALL register_external_resource('td@tc', 'with_uri', MAP {'id': 'i'}, uri := 'foo');
+
+statement ok
+CALL register_external_resource('td@tc', 'with_db_type', MAP {'id': 'j'}, attached_db_type := 'duckdb');
+
+statement ok
+CALL register_external_resource('td@tc', 'with_deleter', MAP {'id': 'k'}, deleter_function := 't_destroy');
+
+statement ok
+CREATE TABLE saved_meta AS FROM (SHOW EXTERNAL RESOURCES);
+
+query TTTT rowsort
+REGISTER EXTERNAL RESOURCES FROM saved_meta;
+----
+pre-existing	with_db_type	td@tc	{id=j}
+pre-existing	with_deleter	td@tc	{id=k}
+pre-existing	with_uri	td@tc	{id=i}
+
+query TTTT rowsort
+SELECT name, uri, attached_db_type, teardown FROM (SHOW EXTERNAL RESOURCES);
+----
+with_db_type	NULL	duckdb	false
+with_deleter	NULL	NULL	true
+with_uri	foo	NULL	false
+
+# But a teardown = false row contradicts a record whose teardown is true, listing or not: still refused.
+statement error
+REGISTER EXTERNAL RESOURCES FROM (SELECT 'td@tc' AS type, MAP {'id': 'k'} AS handle, 'with_deleter' AS name, false AS teardown);
+----
+<REGEX>:.*"with_deleter" is already registered with uri := NULL, attached_db_type := NULL and deleter_function := '.*t_destroy'.*
+
+# Registration is all rows or none: a mid-batch row with such a conflict leaves the other rows unregistered.
+statement error
+REGISTER EXTERNAL RESOURCES FROM (VALUES
+    ('td@tc', MAP {'id': 'x1'}, 'before_conflict', NULL),
+    ('td@tc', MAP {'id': 'k'}, 'with_deleter', false),
+    ('td@tc', MAP {'id': 'x2'}, 'after_conflict', NULL)) t(type, handle, name, teardown);
+----
+<REGEX>:.*"with_deleter" is already registered.*Nothing was registered.*
+
+query I
+SELECT count(*) FROM duckdb_external_resources() WHERE name IN ('before_conflict', 'after_conflict');
+----
+0
+
+query TTTT
+DESTROY EXTERNAL RESOURCE with_deleter;
+----
+destroyed	with_deleter	td@tc	{id=k}
+
+query TTTT
+DESTROY EXTERNAL RESOURCE with_uri;
+----
+deregistered	with_uri	td@tc	{id=i}
+
+query TTTT
+DESTROY EXTERNAL RESOURCE with_db_type;
+----
+deregistered	with_db_type	td@tc	{id=j}
+
+# A refused row in the middle of a batch registers none of it: the records stay as the batch found them.
+statement ok
+CREATE MACRO s_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+CALL register_external_resource_type('s@tc', kind := 'catalog', create_function := 'noop_create', destroy_function := 's_destroy');
+
+statement ok
+REGISTER EXTERNAL RESOURCE 's@tc' AS two FROM MAP {'id': '2'};
+
+statement error
+REGISTER EXTERNAL RESOURCES FROM (VALUES
+    ('s@tc', MAP {'id': '1'}, 'one', false),
+    ('s@tc', MAP {'id': '2'}, 'two', false),
+    ('s@tc', MAP {'id': '3'}, 'three', false)) t(type, handle, name, teardown);
+----
+<REGEX>:.*external resource "two" is already registered by REGISTER.*Nothing was registered.*
+
+query TT
+SELECT name, teardown FROM duckdb_external_resources() WHERE type = 's@tc';
+----
+two	true
+
+# A corrected retry picks up where the batch left off: the records it found are unchanged.
+query TTTT rowsort
+REGISTER EXTERNAL RESOURCES FROM (VALUES
+    ('s@tc', MAP {'id': '1'}, 'one', false),
+    ('s@tc', MAP {'id': '3'}, 'three', false)) t(type, handle, name, teardown);
+----
+registered	one	s@tc	{id=1}
+registered	three	s@tc	{id=3}
+
+query TT rowsort
+SELECT name, teardown FROM duckdb_external_resources() WHERE type = 's@tc';
+----
+one	false
+three	false
+two	true

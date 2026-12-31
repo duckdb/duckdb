@@ -51,6 +51,12 @@ REGISTER EXTERNAL RESOURCE 'mock@local' AS res FROM {'id': 'r1'};
 ----
 Permission Error: External resources are disabled through configuration
 
+# The bulk form is refused the same way, before the source is even bound.
+statement error
+REGISTER EXTERNAL RESOURCES FROM (SELECT 'mock@local' AS type, MAP {'id': 'r1'} AS handle, 'res' AS name);
+----
+Permission Error: External resources are disabled through configuration
+
 statement error
 DESTROY EXTERNAL RESOURCE res;
 ----

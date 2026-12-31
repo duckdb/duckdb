@@ -1,0 +1,391 @@
+# name: test/sql/attach/external_resource_deleter_search_path.test
+# description: A caller-given deleter runs against the database it lives in; a failed teardown prints a runnable retry
+# group: [attach]
+
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+USE other;
+
+statement ok
+CALL register_external_resource_type('p@sp', kind := 'catalog', create_function := 'noop_create');
+
+statement ok
+RESET schema;
+
+statement ok
+CREATE SEQUENCE calls;
+
+statement ok
+CREATE SEQUENCE other.calls;
+
+statement ok
+CREATE MACRO my_destroy(h) AS TABLE SELECT nextval('calls') AS n;
+
+# The deleter resolves on this connection, so the names in its body must keep resolving here, not in the
+# database where the type was registered.
+statement ok
+CALL register_external_resource('p@sp', 'r', MAP {'id': 'a'}, deleter_function := 'my_destroy');
+
+query TTTT
+DESTROY EXTERNAL RESOURCE r;
+----
+destroyed	r	p@sp	{id=a}
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'calls' AND database_name = 'other';
+----
+NULL
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'calls' AND database_name <> 'other';
+----
+1
+
+# A failed teardown prints a retry statement that works as given: it carries the search path the teardown
+# used, so the deleter's body resolves against the same names.
+statement ok
+USE other;
+
+statement ok
+CREATE MACRO call_provider(h) AS error('provider is down');
+
+statement ok
+CREATE MACRO o_create(p) AS TABLE SELECT MAP {'id': 'b'} AS handle;
+
+statement ok
+CREATE MACRO o_status(h) AS TABLE SELECT 'ready' AS state, MAP {'uri': ':memory:', 'attached_db_type': 'duckdb'} AS result;
+
+statement ok
+CREATE MACRO o_destroy(h) AS TABLE SELECT call_provider(h) AS n;
+
+statement ok
+CALL register_external_resource_type('o@sp', kind := 'catalog', create_function := 'o_create',
+    status_function := 'o_status', destroy_function := 'o_destroy');
+
+statement ok
+RESET schema;
+
+statement ok
+ATTACH TO NEW TEMPORARY EXTERNAL RESOURCE 'o@sp' AS db;
+
+statement error
+DETACH db;
+----
+<REGEX>:.*run `SET search_path = 'other\.main'; SELECT \* FROM other\.main\.o_destroy\(MAP \{'id': 'b'\}::MAP\(VARCHAR, VARCHAR\)\);` to retry.*
+
+# The printed statement reaches the deleter's body as the teardown did.
+statement ok
+SET search_path = 'other.main';
+
+statement error
+SELECT * FROM other.main.o_destroy(MAP {'id': 'b'}::MAP(VARCHAR, VARCHAR));
+----
+provider is down
+
+statement ok
+RESET search_path;
+
+# DETACH of an attachment that owns its resource, after the type's database was detached: the teardown
+# cannot apply the type's search path and fails loudly rather than resolving against the wrong catalog.
+statement ok
+USE other;
+
+statement ok
+CREATE MACRO g_create(p) AS TABLE SELECT MAP {'id': 'c'} AS handle;
+
+statement ok
+CREATE MACRO g_status(h) AS TABLE SELECT 'ready' AS state, MAP {'uri': ':memory:', 'attached_db_type': 'duckdb'} AS result;
+
+statement ok
+CREATE MACRO g_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+CALL register_external_resource_type('g@sp', kind := 'catalog', create_function := 'g_create',
+    status_function := 'g_status', destroy_function := 'g_destroy');
+
+statement ok
+RESET schema;
+
+statement ok
+ATTACH TO NEW TEMPORARY EXTERNAL RESOURCE 'g@sp' AS gdb;
+
+statement ok
+DETACH other;
+
+statement error
+DETACH gdb;
+----
+<REGEX>:.*could not apply resource type "g@sp" registered search path \(other\.main\).*
+
+# A deleter from create_external_resource() is the type's destroy function: DESTROY runs it under the type's
+# search path, in the type's database, wherever the resource was registered from.
+statement ok
+ATTACH ':memory:' AS work;
+
+statement ok
+CREATE SEQUENCE t_calls;
+
+statement ok
+CREATE SEQUENCE work.t_calls;
+
+statement ok
+CREATE MACRO p_create(p) AS TABLE SELECT MAP {'id': 'p1'} AS handle;
+
+statement ok
+CREATE MACRO p_status(h) AS TABLE SELECT 'ready' AS state, MAP {'uri': ':memory:', 'attached_db_type': 'duckdb'} AS result;
+
+statement ok
+CREATE MACRO p_destroy(h) AS TABLE SELECT nextval('t_calls') AS n;
+
+statement ok
+CALL register_external_resource_type('p@db', kind := 'catalog', create_function := 'p_create',
+    status_function := 'p_status', destroy_function := 'p_destroy');
+
+statement ok
+USE work;
+
+statement ok
+SET VARIABLE created = (SELECT c FROM create_external_resource('p@db') c);
+
+statement ok
+CALL register_external_resource('p@db', 'rp', getvariable('created').handle,
+    deleter_function := getvariable('created').deleter_function);
+
+query TTTT
+DESTROY EXTERNAL RESOURCE rp;
+----
+destroyed	rp	p@db	{id=p1}
+
+# The deleter's body resolved in the type's database, not in the database in use at registration.
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 't_calls' AND database_name = 'work';
+----
+NULL
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 't_calls' AND database_name <> 'work';
+----
+1
+
+# A deleter living in another database than the one in use keeps that database's default schema, so the
+# record survives detaching the database that merely was in use at registration.
+statement ok
+CALL register_external_resource('t@db', 'rg', MAP {'id': 'g1'}, deleter_function := 'test_vector_types');
+
+statement ok
+RESET schema;
+
+statement ok
+DETACH work;
+
+query TTTT
+DESTROY EXTERNAL RESOURCE rg;
+----
+destroyed	rg	t@db	{id=g1}
+
+# When the deleter's own database is gone, teardown fails loudly, and the retry statement does not carry a
+# search path the teardown could not apply.
+statement ok
+ATTACH ':memory:' AS wdb;
+
+statement ok
+USE wdb;
+
+statement ok
+CREATE MACRO w_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+CALL register_external_resource('t@w', 'rw', MAP {'id': 'w1'}, deleter_function := 'w_destroy');
+
+statement ok
+RESET schema;
+
+statement ok
+DETACH wdb;
+
+statement error
+DESTROY EXTERNAL RESOURCE rw;
+----
+<REGEX>:.*could not apply the deleter's captured search path \(wdb\.main\).*run `SELECT \* FROM wdb\.main\.w_destroy\(MAP \{'id': 'w1'\}::MAP\(VARCHAR, VARCHAR\)\);` to retry.*
+
+statement ok
+CALL deregister_external_resource('rw');
+
+# A failed teardown of a caller-given deleter prints the deleter's database-qualified path, so the retry
+# statement works from any database.
+statement ok
+ATTACH ':memory:' AS rdb;
+
+statement ok
+USE rdb;
+
+statement ok
+CREATE MACRO r_provider(h) AS error('provider is down');
+
+statement ok
+CREATE MACRO r_destroy(h) AS TABLE SELECT r_provider(h) AS n;
+
+statement ok
+CALL register_external_resource('t@rp', 'rr', MAP {'id': 'r1'}, deleter_function := 'r_destroy');
+
+statement ok
+RESET schema;
+
+statement error
+DESTROY EXTERNAL RESOURCE rr;
+----
+<REGEX>:.*run `SET search_path = 'rdb\.main'; SELECT \* FROM rdb\.main\.r_destroy\(MAP \{'id': 'r1'\}::MAP\(VARCHAR, VARCHAR\)\);` to retry.*
+
+statement ok
+SET search_path = 'rdb.main';
+
+statement error
+SELECT * FROM rdb.main.r_destroy(MAP {'id': 'r1'}::MAP(VARCHAR, VARCHAR));
+----
+provider is down
+
+statement ok
+RESET search_path;
+
+statement ok
+CALL deregister_external_resource('rr');
+
+# Re-registering the same deleter under another search path would change where its body resolves: refused
+# like any other metadata change, naming the difference.
+statement ok
+CREATE SCHEMA a;
+
+statement ok
+CREATE SCHEMA b;
+
+statement ok
+CREATE SCHEMA d;
+
+statement ok
+CREATE SEQUENCE a.s_calls;
+
+statement ok
+CREATE SEQUENCE b.s_calls;
+
+statement ok
+SET schema = 'a';
+
+statement ok
+CREATE MACRO d.s_destroy(h) AS TABLE SELECT nextval('s_calls') AS n;
+
+statement ok
+CALL register_external_resource('t@sc', 'rs', MAP {'id': 's1'}, deleter_function := 'd.s_destroy');
+
+statement ok
+SET schema = 'b';
+
+statement error
+CALL register_external_resource('t@sc', 'rs', MAP {'id': 's1'}, deleter_function := 'd.s_destroy');
+----
+<REGEX>:.*already registered.*its teardown runs under search path.*this registration's would run under.*A record cannot be changed in place.*
+
+# The stored path keeps applying: the teardown runs where the first registration said.
+query TTTT
+DESTROY EXTERNAL RESOURCE rs;
+----
+destroyed	rs	t@sc	{id=s1}
+
+query TI rowsort
+SELECT schema_name, last_value FROM duckdb_sequences() WHERE sequence_name = 's_calls';
+----
+a	1
+b	NULL
+
+# The paths are stored with their database name, so the same path spelled differently is the same identity:
+# an identical re-registration is a no-op, not a refusal.
+statement ok
+RESET schema;
+
+statement ok
+CREATE MACRO e_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+CALL register_external_resource('t@eq', 're', MAP {'id': 'e1'}, deleter_function := 'e_destroy');
+
+statement ok
+SET search_path = 'main';
+
+query T
+SELECT * FROM register_external_resource('t@eq', 're', MAP {'id': 'e1'}, deleter_function := 'e_destroy');
+----
+false
+
+statement ok
+RESET search_path;
+
+statement ok
+CALL deregister_external_resource('re');
+
+# Catalog and schema lookup is case-insensitive, so a differently-cased spelling of the same path is the
+# same identity too.
+statement ok
+USE rdb;
+
+statement ok
+CREATE MACRO c_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+SET search_path = 'RDB.main';
+
+statement ok
+CALL register_external_resource('t@ci', 'rc', MAP {'id': 'c1'}, deleter_function := 'c_destroy');
+
+statement ok
+SET search_path = 'rdb.MAIN';
+
+query T
+SELECT * FROM register_external_resource('t@ci', 'rc', MAP {'id': 'c1'}, deleter_function := 'c_destroy');
+----
+false
+
+statement ok
+RESET search_path;
+
+statement ok
+CALL deregister_external_resource('rc');
+
+# A caller-given deleter does not depend on the type's search path: when that path no longer applies (the
+# type's database was detached), the deleter is just not the type's destroy function, and registers fine.
+statement ok
+ATTACH ':memory:' AS provider;
+
+statement ok
+USE provider;
+
+statement ok
+CREATE MACRO sp_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+CALL register_external_resource_type('p@gone', kind := 'catalog', create_function := 'noop_create', destroy_function := 'sp_destroy');
+
+statement ok
+USE rdb;
+
+statement ok
+DETACH provider;
+
+statement ok
+CREATE SEQUENCE own_calls;
+
+statement ok
+CREATE MACRO own_destroy(h) AS TABLE SELECT nextval('own_calls') AS n;
+
+statement ok
+CALL register_external_resource('p@gone', 'rown', MAP {'id': 'own1'}, deleter_function := 'own_destroy');
+
+query TTTT
+DESTROY EXTERNAL RESOURCE rown;
+----
+destroyed	rown	p@gone	{id=own1}
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'own_calls';
+----
+1

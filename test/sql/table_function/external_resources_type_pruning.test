@@ -51,10 +51,10 @@ SELECT currval('calls_a'), currval('calls_b');
 ----
 3	2
 
-query TTTTTTTT
+query TTTTTTTTT
 SELECT * FROM duckdb_external_resources(discover := true, type := 'b@pr');
 ----
-b-name	b@pr	false	running	b-ref	NULL	NULL	{id=b3}
+b-name	b@pr	false	NULL	running	b-ref	NULL	NULL	{id=b3}
 
 query II
 SELECT currval('calls_a'), currval('calls_b');
@@ -76,17 +76,17 @@ SELECT currval('calls_a'), currval('calls_b');
 statement ok
 CALL register_external_resource('a@pr', 'local_a', MAP {'id': 'x'});
 
-query TTTTTTTT
+query TTTTTTTTT
 SELECT * FROM duckdb_external_resources(type := 'a@pr');
 ----
-local_a	a@pr	true	NULL	NULL	NULL	NULL	{id=x}
+local_a	a@pr	true	false	NULL	NULL	NULL	NULL	{id=x}
 
-query TTTTTTTT
+query TTTTTTTTT
 SELECT * FROM duckdb_external_resources(type := 'b@pr');
 ----
 
 # An unknown type is not an error for the registry listing: nothing is registered under it, so nothing is listed.
-query TTTTTTTT
+query TTTTTTTTT
 SELECT * FROM duckdb_external_resources(type := 'none@pr');
 ----
 
@@ -108,10 +108,10 @@ SELECT currval('calls_a'), currval('calls_b');
 4	3
 
 # The type restriction composes with WHERE.
-query TTTTTTTT
+query TTTTTTTTT
 SELECT * FROM duckdb_external_resources(discover := true, type := 'a@pr') WHERE handle['id'] = 'x';
 ----
-local_a	a@pr	true	NULL	NULL	NULL	NULL	{id=x}
+local_a	a@pr	true	false	NULL	NULL	NULL	NULL	{id=x}
 
 query II
 SELECT currval('calls_a'), currval('calls_b');
@@ -123,10 +123,10 @@ SELECT currval('calls_a'), currval('calls_b');
 statement ok
 CALL register_external_resource('orphan@pr', 'kept', MAP {'id': 'o'});
 
-query TTTTTTTT
+query TTTTTTTTT
 SELECT * FROM duckdb_external_resources(discover := true, type := 'orphan@pr');
 ----
-kept	orphan@pr	true	NULL	NULL	NULL	NULL	{id=o}
+kept	orphan@pr	true	false	NULL	NULL	NULL	NULL	{id=o}
 
 query II
 SELECT currval('calls_a'), currval('calls_b');

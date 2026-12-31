@@ -1,6 +1,7 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -80,7 +81,7 @@ static unique_ptr<TableRef> ExternalResourcesBindReplace(ClientContext &context,
 		return nullptr; // the registry scan below
 	}
 	vector<string> branches;
-	branches.push_back("SELECT name, type, managed, NULL::VARCHAR AS state, NULL::VARCHAR AS reference, uri, "
+	branches.push_back("SELECT name, type, managed, teardown, NULL::VARCHAR AS state, NULL::VARCHAR AS reference, uri, "
 	                   "attached_db_type, handle FROM " +
 	                   RegistryScan(params.type));
 	if (!params.type.empty()) {
@@ -107,12 +108,23 @@ static unique_ptr<TableRef> ExternalResourcesBindReplace(ClientContext &context,
 		// handle. The callback's rows are aliased with its name, so a binder error about a missing column names it.
 		auto type_literal = Value(type.name).ToSQLString();
 		auto alias = KeywordHelper::WriteQuotedAndEscaped(type.list_function, '"');
+		// The callback's handle in the registry's canonical form (NULL entries dropped, keys sorted by bytes,
+		// see NormalizeHandle), so it compares and displays as the record it may have been registered as.
+		// Sorted by the encoded key with an explicit 'ASC', so default_order and default_collation cannot
+		// produce a second form that fails the anti-join below.
+		auto handle = StringUtil::Format("map_from_entries(list_transform(list_sort(list_transform(list_filter("
+		                                 "map_entries(%s.handle::MAP(VARCHAR, VARCHAR)), "
+		                                 "lambda e: e.value IS NOT NULL), "
+		                                 "lambda e: {'sort_key': encode(e.key), 'entry': e}), 'ASC'), "
+		                                 "lambda s: s.entry))",
+		                                 alias);
 		branches.push_back(StringUtil::Format(
-		    "SELECT %s.name::VARCHAR AS name, %s AS type, false AS managed, %s.state::VARCHAR AS state, "
+		    "SELECT %s.name::VARCHAR AS name, %s AS type, false AS managed, NULL::BOOLEAN AS teardown, "
+		    "%s.state::VARCHAR AS state, "
 		    "%s.reference::VARCHAR AS reference, NULL::VARCHAR AS uri, NULL::VARCHAR AS attached_db_type, "
-		    "%s.handle::MAP(VARCHAR, VARCHAR) AS handle FROM %s(MAP {}::MAP(VARCHAR, VARCHAR)) AS %s "
-		    "ANTI JOIN %s AS registry ON %s.handle = registry.handle",
-		    alias, type_literal, alias, alias, alias, callback, alias, RegistryScan(type.name), alias));
+		    "%s AS handle FROM %s(MAP {}::MAP(VARCHAR, VARCHAR)) AS %s "
+		    "ANTI JOIN %s AS registry ON %s = registry.handle",
+		    alias, type_literal, alias, alias, handle, callback, alias, RegistryScan(type.name), handle));
 	}
 	// A type nothing provides but the registry knows (its extension is not loaded, or it was registered as an
 	// opaque type) has nothing to discover, like a type without a list callback. A type neither knows is most
@@ -139,7 +151,9 @@ struct ExternalResourcesBindData : public TableFunctionData {
 
 struct ExternalResourcesGlobalState : public GlobalTableFunctionState {
 	vector<ExternalResource> rows;
-	idx_t offset = 0;
+	//! Whether DESTROY would tear each row's resource down; NULL when its lazily resolved type is not known yet.
+	vector<Value> teardown;
+	atomic<idx_t> offset {0};
 };
 
 static unique_ptr<FunctionData> ExternalResourcesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -152,6 +166,8 @@ static unique_ptr<FunctionData> ExternalResourcesBind(ClientContext &context, Ta
 	names.emplace_back("type");
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("managed");
+	return_types.emplace_back(LogicalType::BOOLEAN);
+	names.emplace_back("teardown");
 	return_types.emplace_back(LogicalType::BOOLEAN);
 	names.emplace_back("state");
 	return_types.emplace_back(LogicalType::VARCHAR);
@@ -172,6 +188,7 @@ static unique_ptr<GlobalTableFunctionState> ExternalResourcesInit(ClientContext 
 	auto result = make_uniq<ExternalResourcesGlobalState>();
 	for (auto &instance : ExternalResourcesManager::Get(context).List()) {
 		if (MatchesType(bind_data.type, instance.type)) {
+			result->teardown.push_back(TeardownValue(context, instance));
 			result->rows.push_back(std::move(instance));
 		}
 	}
@@ -188,23 +205,36 @@ static void ExternalResourcesFunction(ClientContext &context, TableFunctionInput
 	auto null_string = Value(LogicalType::VARCHAR);
 	idx_t count = 0;
 	while (state.offset < state.rows.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &r = state.rows[state.offset++];
+		auto row = state.offset++;
+		auto &r = state.rows[row];
 		output.data[0].Append(Value(r.name));
 		output.data[1].Append(Value(r.type));
 		output.data[2].Append(Value::BOOLEAN(true));
-		output.data[3].Append(null_string);
+		output.data[3].Append(state.teardown[row]);
 		output.data[4].Append(null_string);
-		output.data[5].Append(NullableString(r.uri));
-		output.data[6].Append(NullableString(r.attached_db_type));
-		output.data[7].Append(r.handle.IsNull() ? empty_handle : r.handle);
+		output.data[5].Append(null_string);
+		output.data[6].Append(NullableString(r.uri));
+		output.data[7].Append(NullableString(r.attached_db_type));
+		output.data[8].Append(r.handle.IsNull() ? empty_handle : r.handle);
 		count++;
 	}
+}
+
+static double ExternalResourcesProgress(ClientContext &context, const FunctionData *bind_data,
+                                        const GlobalTableFunctionState *global_state) {
+	auto &state = global_state->Cast<ExternalResourcesGlobalState>();
+	if (state.rows.empty()) {
+		return 100.0;
+	}
+	auto offset = state.offset.load(std::memory_order_relaxed);
+	return 100.0 * static_cast<double>(offset) / static_cast<double>(state.rows.size());
 }
 
 void DuckDBExternalResourcesFun::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction fn("duckdb_external_resources", {}, ExternalResourcesFunction, ExternalResourcesBind,
 	                 ExternalResourcesInit);
 	fn.bind_replace = ExternalResourcesBindReplace;
+	fn.table_scan_progress = ExternalResourcesProgress;
 	fn.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
 		options.Add("discover", LogicalType::BOOLEAN).Add("type", LogicalType::VARCHAR);
 	});
@@ -219,6 +249,8 @@ void DuckDBExternalResourcesFun::RegisterFunction(BuiltinFunctions &set) {
 // Registry write: record an already-provisioned resource in this instance's ExternalResourcesManager under
 // `name`, so it shows up in duckdb_external_resources() and can be torn down later. Pure — it provisions
 // nothing; feed it the result of create_external_resource(). The durable identity is (type, handle).
+// The caller says what teardown is: without deleter_function the record has none, and DESTROY only removes
+// it (unlike a lazy REGISTER record, whose deleter DESTROY derives from the type).
 //===--------------------------------------------------------------------===//
 
 struct RegisterExternalResourceBindData : public TableFunctionData {
@@ -256,15 +288,21 @@ static unique_ptr<FunctionData> RegisterExternalResourceBind(ClientContext &cont
 			resource.attached_db_type = StringValue::Get(np.second);
 		} else if (key == "deleter_function") {
 			// Qualify against the registering connection's search path: teardown runs the deleter on a separate
-			// internal connection. Fall back to the name as given when it does not resolve (yet) - the defining
-			// extension may not be loaded at registration time.
+			// internal connection. Fall back to the name as given with no captured path when it does not resolve
+			// (yet) - the defining extension may not be loaded at registration time - so the type's search path
+			// applies at teardown.
 			auto deleter = StringValue::Get(np.second);
 			auto qualified = QualifyTableCallback(context, deleter);
 			resource.deleter_function = qualified.empty() ? deleter : qualified;
+			if (!qualified.empty()) {
+				// The names in the deleter's body resolve at teardown: store the search path they run under,
+				// into the deleter's own database (see CaptureDeleterSearchPath).
+				resource.deleter_search_path = CaptureDeleterSearchPath(context, qualified, resource.type);
+			}
 		}
 	}
 	return_types.emplace_back(LogicalType::BOOLEAN);
-	names.emplace_back("Success");
+	names.emplace_back("registered");
 	return std::move(result);
 }
 
@@ -279,9 +317,11 @@ static void RegisterExternalResourceFunction(ClientContext &context, TableFuncti
 		return;
 	}
 	auto &bind_data = data_p.bind_data->Cast<RegisterExternalResourceBindData>();
-	// Add() validates name/type are non-empty and rejects a duplicate name.
-	ExternalResourcesManager::Get(context).Add(bind_data.resource);
-	output.data[0].Append(Value::BOOLEAN(true));
+	// Record() validates name/type are non-empty. One rule for a taken name, shared with REGISTER: another
+	// registration stacks under it, an identical record is a no-op (registered = false), and re-registering
+	// an identity with different metadata is an error rather than a silent drop.
+	auto recorded = ExternalResourcesManager::Get(context).Record(bind_data.resource);
+	output.data[0].Append(Value::BOOLEAN(recorded));
 	state.done = true;
 }
 
@@ -303,14 +343,17 @@ void RegisterExternalResourceFun::RegisterFunction(BuiltinFunctions &set) {
 }
 
 //===--------------------------------------------------------------------===//
-// deregister_external_resource(name)
+// deregister_external_resource(name [, type := VARCHAR] [, handle := MAP])
 //
 // Registry write: forget a locally registered resource (ExternalResourcesManager::Remove). Does NOT tear
-// the resource down — that is destroy_external_resource's job. Throws if `name` is not registered.
+// the resource down — that is destroy_external_resource's job. Throws if `name` is not registered. When
+// several records share the name, `type` and `handle` say which one: the durable identity is (type, handle).
 //===--------------------------------------------------------------------===//
 
 struct DeregisterExternalResourceBindData : public TableFunctionData {
 	string name;
+	string type;
+	Value handle;
 };
 
 struct DeregisterExternalResourceState : public GlobalTableFunctionState {
@@ -325,6 +368,17 @@ static unique_ptr<FunctionData> DeregisterExternalResourceBind(ClientContext &co
 		throw InvalidInputException("deregister_external_resource: the name must not be NULL or empty");
 	}
 	result->name = StringValue::Get(input.inputs[0]);
+	for (auto &np : input.named_parameters) {
+		auto key = StringUtil::Lower(np.first.GetIdentifierName());
+		if (np.second.IsNull()) {
+			continue;
+		}
+		if (key == "handle") {
+			result->handle = np.second;
+		} else if (key == "type") {
+			result->type = StringValue::Get(np.second);
+		}
+	}
 	return_types.emplace_back(LogicalType::BOOLEAN);
 	names.emplace_back("Success");
 	return std::move(result);
@@ -341,9 +395,19 @@ static void DeregisterExternalResourceFunction(ClientContext &context, TableFunc
 		return;
 	}
 	auto &bind_data = data_p.bind_data->Cast<DeregisterExternalResourceBindData>();
-	auto removed = ExternalResourcesManager::Get(context).Remove(bind_data.name);
+	auto &manager = ExternalResourcesManager::Get(context);
+	auto removed = manager.Remove(bind_data.name, bind_data.type, bind_data.handle);
 	if (!removed) {
-		throw InvalidInputException("deregister_external_resource: \"%s\" is not registered", bind_data.name);
+		string selector;
+		if (!bind_data.type.empty()) {
+			selector += StringUtil::Format(" with type '%s'", bind_data.type);
+		}
+		if (!bind_data.handle.IsNull()) {
+			selector +=
+			    StringUtil::Format("%s handle %s", selector.empty() ? " with" : " and", bind_data.handle.ToString());
+		}
+		throw InvalidInputException("deregister_external_resource: \"%s\" is not registered%s", bind_data.name,
+		                            selector);
 	}
 	output.data[0].Append(Value::BOOLEAN(true));
 	state.done = true;
@@ -353,6 +417,10 @@ void DeregisterExternalResourceFun::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction deregister_fun(
 	    "deregister_external_resource", FunctionSignature().AddPositionalOnly("name", LogicalType::VARCHAR),
 	    DeregisterExternalResourceFunction, DeregisterExternalResourceBind, DeregisterExternalResourceInit);
+	deregister_fun.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
+		options.Add("type", LogicalType::VARCHAR)
+		    .Add("handle", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
+	});
 	// writes the external resource registry per execution
 	deregister_fun.stability = FunctionStability::VOLATILE;
 	set.AddFunction(std::move(deregister_fun));

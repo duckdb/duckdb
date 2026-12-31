@@ -1552,7 +1552,8 @@ static constexpr ExtensionEntry EXTENSION_SECRET_TYPES[] = {
     {"uc", "unity_catalog"},     {"unity_catalog", "unity_catalog"},
 }; // END_OF_EXTENSION_SECRET_TYPES
 
-// Resource types registered by extensions: CREATE/REGISTER EXTERNAL RESOURCE '<type>' autoloads the extension
+// Resource types registered by extensions: resolving '<type>' (CREATE, ATTACH/CONNECT, DESTROY) autoloads the
+// extension; REGISTER records without resolving
 static constexpr ExtensionEntry EXTENSION_EXTERNAL_RESOURCE_TYPES[] = {
     {"aws.cloudformation.stack", "aws"},
     {"aws.s3.bucket", "aws"},
