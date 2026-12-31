@@ -183,6 +183,14 @@ SourceResultType PhysicalColumnDataScan::GetDataInternal(ExecutionContext &conte
 	return SourceResultType::HAVE_MORE_OUTPUT;
 }
 
+bool PhysicalColumnDataScan::ParallelSource() const {
+	// A materialized column data scan with at most one chunk only produces a single batch
+	if (type == PhysicalOperatorType::COLUMN_DATA_SCAN && collection && collection->ChunkCount() <= 1) {
+		return false;
+	}
+	return true;
+}
+
 bool PhysicalColumnDataScan::SupportsPartitioning(const OperatorPartitionInfo &partition_info) const {
 	if (partition_info.RequiresPartitionColumns()) {
 		return false;

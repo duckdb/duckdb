@@ -61,9 +61,7 @@ public:
 	}
 
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
-	bool ParallelSource() const override {
-		return true;
-	}
+	bool ParallelSource() const override;
 
 	OrderPreservationType source_order = OrderPreservationType::INSERTION_ORDER;
 

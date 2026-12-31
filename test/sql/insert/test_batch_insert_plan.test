@@ -1,0 +1,98 @@
+# name: test/sql/insert/test_batch_insert_plan.test
+# description: Verify PhysicalBatchInsert is only chosen when the input plan has a parallel source
+# group: [insert]
+
+statement ok
+SET explain_output = 'PHYSICAL_ONLY';
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET preserve_insertion_order = true;
+
+statement ok
+CREATE TABLE src (a INTEGER, b VARCHAR);
+
+statement ok
+INSERT INTO src VALUES (1, 'one'), (2, 'two');
+
+statement ok
+CREATE TABLE dst (a INTEGER PRIMARY KEY, b VARCHAR DEFAULT 'def');
+
+# Single-chunk VALUES has no parallel source: use non-parallel INSERT instead of BATCH_INSERT
+query TT
+EXPLAIN INSERT INTO dst VALUES (10, 'ten');
+----
+physical_plan	<!REGEX>:.*Batch Insert.*
+
+# Single-chunk VALUES through a projection / default column also skips BATCH_INSERT
+query TT
+EXPLAIN INSERT INTO dst (a) VALUES (10);
+----
+physical_plan	<!REGEX>:.*Batch Insert.*
+
+# Single-chunk VALUES CTAS: use CREATE_TABLE_AS instead of BATCH_CREATE_TABLE_AS
+query TT
+EXPLAIN CREATE TABLE ctas_values AS VALUES (10, 'ten');
+----
+physical_plan	<!REGEX>:.*Batch Create Table As.*
+
+# Filtered single-chunk VALUES (EMPTY_RESULT with optimizer, FILTER over 1-chunk scan without): skip BATCH_INSERT
+query TT
+EXPLAIN INSERT INTO dst SELECT * FROM (VALUES (1, 'one')) WHERE false;
+----
+physical_plan	<!REGEX>:.*Batch Insert.*
+
+# UNION ALL of only non-parallel sources skips BATCH_INSERT
+query TT
+EXPLAIN INSERT INTO dst SELECT * FROM (VALUES (10, 'ten')) UNION ALL SELECT * FROM (VALUES (20, 'twenty'));
+----
+physical_plan	<!REGEX>:.*Batch Insert.*
+
+# Parallel table scan source: keep BATCH_INSERT
+query TT
+EXPLAIN INSERT INTO dst SELECT * FROM src;
+----
+physical_plan	<REGEX>:.*Batch Insert.*
+
+# Parallel table scan CTAS: keep BATCH_CREATE_TABLE_AS
+query TT
+EXPLAIN CREATE TABLE ctas_scan AS SELECT * FROM src;
+----
+physical_plan	<REGEX>:.*Batch Create Table As.*
+
+# UNION ALL mixing a single-chunk VALUES branch and a parallel table scan still uses BATCH_INSERT
+query TT
+EXPLAIN INSERT INTO dst SELECT * FROM (VALUES (10, 'ten')) UNION ALL SELECT * FROM src;
+----
+physical_plan	<REGEX>:.*Batch Insert.*
+
+# Verify execution, PK enforcement, and insertion order preservation
+statement ok
+INSERT INTO dst VALUES (10, 'ten');
+
+statement ok
+INSERT INTO dst (a) VALUES (11);
+
+statement error
+INSERT INTO dst VALUES (10, 'dup');
+----
+Constraint Error
+
+statement ok
+INSERT INTO dst SELECT * FROM (VALUES (12, 'twelve')) UNION ALL SELECT * FROM (VALUES (13, 'thirteen'));
+
+statement ok
+INSERT INTO dst SELECT * FROM (VALUES (20, 'twenty')) UNION ALL SELECT * FROM src;
+
+query IT
+SELECT a, b FROM dst;
+----
+10	ten
+11	def
+12	twelve
+13	thirteen
+20	twenty
+1	one
+2	two

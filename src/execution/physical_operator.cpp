@@ -311,6 +311,16 @@ bool PhysicalOperator::AllSourcesSupportBatchIndex() const {
 	return true;
 }
 
+bool PhysicalOperator::HasParallelSource() const {
+	auto sources = GetSources();
+	for (auto &source : sources) {
+		if (source.get().ParallelSource()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void PhysicalOperator::Verify() {
 #ifdef DEBUG
 	auto sources = GetSources();
