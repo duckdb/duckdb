@@ -164,6 +164,65 @@ duckdb_fsst_compress(
 
 #define DUCKDB_FSST_DECOMPRESS_INVALID_INPUT ((size_t)-1)
 
+#ifndef FSST_MUST_ALIGN /* defining on platforms that require aligned memory access may help their performance */
+#define FSST_UNALIGNED_STORE(dst,src) memcpy((void*) (dst), &(src), sizeof(unsigned long long))
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+/* Decode 4 non-escape codes in two pairs to break the posOut chain without spilling callee-saved registers. */
+static inline size_t
+duckdb_fsst_decode_4(
+   const unsigned char *__restrict__ len,
+   const unsigned long long *__restrict__ symbol,
+   unsigned char *__restrict__ dst,
+   unsigned int codes
+) {
+   size_t c0 = codes & 0xFFu;
+   size_t c1 = (codes >> 8) & 0xFFu;
+   size_t l0 = len[c0], l1 = len[c1];
+   FSST_UNALIGNED_STORE(dst, symbol[c0]);
+   FSST_UNALIGNED_STORE(dst + l0, symbol[c1]);
+   size_t l01 = l0 + l1;
+   dst += l01;
+   size_t c2 = (codes >> 16) & 0xFFu;
+   size_t c3 = codes >> 24;
+   size_t l2 = len[c2], l3 = len[c3];
+   FSST_UNALIGNED_STORE(dst, symbol[c2]);
+   FSST_UNALIGNED_STORE(dst + l2, symbol[c3]);
+   return l01 + l2 + l3;
+}
+
+/* Decode symbols preceding the first escape in nextBlock, then emit the escaped literal byte. */
+static inline int
+duckdb_fsst_decode_escape(
+   const unsigned char *__restrict__ len,
+   const unsigned long long *__restrict__ symbol,
+   const unsigned char *strIn,
+   size_t lenIn,
+   unsigned char *__restrict__ strOut,
+   unsigned long long nextBlock,
+   unsigned long long escapeMask,
+   size_t *posIn,
+   size_t *posOut
+) {
+   size_t firstEscapePos = static_cast<size_t>(__builtin_ctzll(escapeMask) >> 3);
+   size_t out = *posOut;
+   for (size_t i = 0; i < firstEscapePos; i++) {
+      size_t code = static_cast<size_t>(nextBlock & 0xFFu);
+      nextBlock >>= 8;
+      FSST_UNALIGNED_STORE(strOut + out, symbol[code]);
+      out += len[code];
+   }
+   size_t in = *posIn + firstEscapePos;
+   if (in + 1 >= lenIn) {
+      return 0;
+   }
+   strOut[out++] = strIn[in + 1];
+   *posIn = in + 2;
+   *posOut = out;
+   return 1;
+}
+#endif
+#endif
+
 /* Decompress a single string, inlined for speed. An escape must be followed by a literal byte. */
 /* Returns DUCKDB_FSST_DECOMPRESS_INVALID_INPUT if that byte is missing. */
 inline size_t /* OUT: bytesize of the decompressed string. If > size, the decoded output is truncated to size. */
@@ -178,33 +237,32 @@ duckdb_fsst_decompress(
    unsigned char*__restrict__ strOut = (unsigned char* __restrict__) output;
    unsigned long long*__restrict__ symbol = (unsigned long long* __restrict__) decoder->symbol; 
    size_t code, posOut = 0, posIn = 0;
-#ifndef FSST_MUST_ALIGN /* defining on platforms that require aligned memory access may help their performance */
-#define FSST_UNALIGNED_STORE(dst,src) memcpy((void*) (dst), &(src), sizeof(unsigned long long))
+#ifndef FSST_MUST_ALIGN
 #if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
-   while (posOut+32 <= size && posIn+4 <= lenIn) {
-      unsigned int nextBlock, escapeMask;
-      memcpy(&nextBlock, strIn+posIn, sizeof(unsigned int));
-      escapeMask = (nextBlock&0x80808080u)&((((~nextBlock)&0x7F7F7F7Fu)+0x7F7F7F7Fu)^0x80808080u);
+   /* Mark bit 7 of every 0xFF (FSST_ESC) byte: adding 1 wraps 0xFF -> 0x00, flipping bit 7 from 1 to 0. */
+   while (posIn + 8 <= lenIn && posOut + 64 <= size) {
+      unsigned long long nextBlock, escapeMask;
+      memcpy(&nextBlock, strIn + posIn, sizeof(unsigned long long));
+      escapeMask = nextBlock & ~(nextBlock + 0x0101010101010101ULL) & 0x8080808080808080ULL;
       if (escapeMask == 0) {
-         code = strIn[posIn++]; FSST_UNALIGNED_STORE(strOut+posOut, symbol[code]); posOut += len[code]; 
-         code = strIn[posIn++]; FSST_UNALIGNED_STORE(strOut+posOut, symbol[code]); posOut += len[code]; 
-         code = strIn[posIn++]; FSST_UNALIGNED_STORE(strOut+posOut, symbol[code]); posOut += len[code]; 
-         code = strIn[posIn++]; FSST_UNALIGNED_STORE(strOut+posOut, symbol[code]); posOut += len[code]; 
-     } else { 
-         unsigned long firstEscapePos=static_cast<unsigned long>(__builtin_ctzll((unsigned long long) escapeMask)>>3);
-         switch(firstEscapePos) { /* Duff's device */
-         case 3: code = strIn[posIn++]; FSST_UNALIGNED_STORE(strOut+posOut, symbol[code]); posOut += len[code];
-			 DUCKDB_FSST_EXPLICIT_FALLTHROUGH;
-         case 2: code = strIn[posIn++]; FSST_UNALIGNED_STORE(strOut+posOut, symbol[code]); posOut += len[code];
-			 DUCKDB_FSST_EXPLICIT_FALLTHROUGH;
-         case 1: code = strIn[posIn++]; FSST_UNALIGNED_STORE(strOut+posOut, symbol[code]); posOut += len[code];
-			 DUCKDB_FSST_EXPLICIT_FALLTHROUGH;
-         case 0:
-             if (posIn+1 >= lenIn) {
-                return DUCKDB_FSST_DECOMPRESS_INVALID_INPUT;
-             }
-             posIn+=2; strOut[posOut++] = strIn[posIn-1]; /* decompress an escaped byte */
-         }
+         posOut += duckdb_fsst_decode_4(len, symbol, strOut + posOut, static_cast<unsigned int>(nextBlock));
+         posOut += duckdb_fsst_decode_4(len, symbol, strOut + posOut, static_cast<unsigned int>(nextBlock >> 32));
+         posIn += 8;
+      } else if (!duckdb_fsst_decode_escape(len, symbol, strIn, lenIn, strOut, nextBlock, escapeMask, &posIn,
+                                            &posOut)) {
+         return DUCKDB_FSST_DECOMPRESS_INVALID_INPUT;
+      }
+   }
+   while (posIn + 4 <= lenIn && posOut + 32 <= size) {
+      unsigned int nextBlock, escapeMask;
+      memcpy(&nextBlock, strIn + posIn, sizeof(unsigned int));
+      escapeMask = nextBlock & ~(nextBlock + 0x01010101u) & 0x80808080u;
+      if (escapeMask == 0) {
+         posOut += duckdb_fsst_decode_4(len, symbol, strOut + posOut, nextBlock);
+         posIn += 4;
+      } else if (!duckdb_fsst_decode_escape(len, symbol, strIn, lenIn, strOut, nextBlock, escapeMask, &posIn,
+                                            &posOut)) {
+         return DUCKDB_FSST_DECOMPRESS_INVALID_INPUT;
       }
    }
    if (posOut+32 <= size) { // handle the possibly 3 last bytes without a loop
@@ -231,6 +289,7 @@ duckdb_fsst_decompress(
          }
          FSST_UNALIGNED_STORE(strOut+posOut, symbol[code]); posOut += len[code];
       }
+      return posOut; /* all remaining <= 3 bytes decoded and posOut < size */
    }
 #else
    while (posOut+8 <= size && posIn < lenIn)

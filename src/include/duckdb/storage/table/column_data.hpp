@@ -277,6 +277,15 @@ protected:
 	idx_t GetVectorCount(idx_t vector_index) const;
 
 	static bool IsDirectNullCheckFilter(const TableFilter &filter);
+	//! Read a segment's statistics; persistent segments have immutable statistics once published
+	template <class FUNC>
+	auto ReadSegmentStatistics(const ColumnSegment &segment, FUNC &&func) const {
+		if (segment.GetSegmentType() == ColumnSegmentType::PERSISTENT) {
+			return func(segment.GetStats());
+		}
+		lock_guard<mutex> l(stats_lock);
+		return func(segment.GetStats());
+	}
 	//! Checks the filter against the statistics of one segment and of the updates of the column
 	FilterPropagateResult CheckSegmentStatistics(optional_ptr<ClientContext> context,
 	                                             SegmentNode<ColumnSegment> &segment, ExpressionFilter &expr_filter);
