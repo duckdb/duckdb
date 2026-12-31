@@ -123,3 +123,74 @@ query I
 SELECT count(*) FROM upd.tgt WHERE id < 4096 AND v % 4096 <> id
 ----
 0
+
+# small unordered update (< 128 rows)
+statement ok
+CREATE TABLE upd.tiny_tgt AS SELECT i AS id, i AS v FROM range(64) t(i);
+
+statement ok
+CREATE TABLE upd.tiny_src AS SELECT i % 64 AS id, -(i % 64) - 10 AS w FROM range(128) t(i) ORDER BY hash(i);
+
+statement ok
+UPDATE upd.tiny_tgt SET v = tiny_src.w FROM upd.tiny_src WHERE tiny_tgt.id = tiny_src.id
+
+query I
+SELECT count(*) FROM upd.tiny_tgt WHERE v <> -id - 10
+----
+0
+
+# unordered row ids whose low byte is constant (multiples of 256)
+statement ok
+CREATE TABLE upd.stride_src AS SELECT (i % 64) * 256 AS id, (i % 64) + 100000 AS w FROM range(40000) t(i) ORDER BY hash(i);
+
+statement ok
+UPDATE upd.tgt SET v = stride_src.w FROM upd.stride_src WHERE tgt.id = stride_src.id
+
+query I
+SELECT count(*) FROM upd.tgt WHERE id < 16384 AND id % 256 = 0 AND v <> id // 256 + 100000
+----
+0
+
+# mixed committed and transaction-local rows updated out of order in the same statement
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO upd.tgt SELECT i AS id, 0 AS v, NULL AS s, NULL AS st FROM range(32770, 36866) t(i);
+
+statement ok
+CREATE TABLE upd.mixed_src AS
+SELECT CASE WHEN i % 8192 < 4096 THEN i % 8192 ELSE 32770 + (i % 8192 - 4096) END AS id,
+       CASE WHEN i % 8192 < 4096 THEN i % 8192 ELSE 32770 + (i % 8192 - 4096) END + 500000 AS w
+FROM range(45000) t(i) ORDER BY hash(i);
+
+statement ok
+UPDATE upd.tgt SET v = mixed_src.w FROM upd.mixed_src WHERE tgt.id = mixed_src.id
+
+query II
+SELECT count(*) FILTER (id < 4096 AND v = id + 500000),
+       count(*) FILTER (id >= 32770 AND v = id + 500000)
+FROM upd.tgt
+----
+4096	4096
+
+statement ok
+ROLLBACK
+
+# tight operator_memory_limit forces repeated staging flushes and buffer reuse
+statement ok
+CREATE TABLE upd.flush_src AS SELECT i % 16385 AS id FROM range(40000) t(i) ORDER BY hash(i);
+
+statement ok
+SET operator_memory_limit = '2MB';
+
+statement ok
+UPDATE upd.tgt SET v = -flush_src.id, s = 'flush_staged_update_' || flush_src.id FROM upd.flush_src WHERE tgt.id = flush_src.id
+
+query II
+SELECT count(*) FILTER (v = -id), count(*) FILTER (s = 'flush_staged_update_' || id) FROM upd.tgt WHERE id < 16385
+----
+16385	16385
+
+statement ok
+RESET operator_memory_limit;
