@@ -580,11 +580,10 @@ bool ColumnDataCopyCompressedStrings(ColumnDataMetaData &meta_data, const Vector
 
 		const auto &dictionary_vector = DictionaryVector::Child(source);
 		const auto dictionary_size_idx = dictionary_size.GetIndex();
-		auto values = dictionary_vector.ValidValues<string_t>();
+		auto values = dictionary_vector.Values<string_t>();
 		for (auto entry : values) {
-			const auto &str = entry.GetValue();
-			if (!str.IsInlined()) {
-				heap_size += str.GetSize();
+			if (entry.IsValid() && !entry.GetValue().IsInlined()) {
+				heap_size += entry.GetValue().GetSize();
 			}
 		}
 
@@ -597,9 +596,8 @@ bool ColumnDataCopyCompressedStrings(ColumnDataMetaData &meta_data, const Vector
 			}
 			heap_size = 0;
 			for (auto entry : values) {
-				const auto &str = entry.GetValue();
-				if (referenced[entry.GetIndex()] && !str.IsInlined()) {
-					heap_size += str.GetSize();
+				if (referenced[entry.GetIndex()] && entry.IsValid() && !entry.GetValue().IsInlined()) {
+					heap_size += entry.GetValue().GetSize();
 				}
 			}
 		}
