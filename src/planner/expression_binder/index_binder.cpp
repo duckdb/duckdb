@@ -81,7 +81,6 @@ struct KeyDecimalWidthScope {
 	KeyDecimalWidthScope(Binder &binder_p, StorageVersion key_version)
 	    : binder(binder_p), reason(KeyDecimalWidthReason(key_version)),
 	      limit(KeyDecimalWidth(key_version), reason.c_str()), previous(binder_p.GetFixedDecimalWidthLimit()) {
-		limit.size_constants_by_value = !KeysPredateWideDecimals(key_version);
 		binder.SetDecimalWidthLimit(&limit);
 	}
 	~KeyDecimalWidthScope() {
@@ -90,7 +89,7 @@ struct KeyDecimalWidthScope {
 
 	Binder &binder;
 	const string reason;
-	DecimalWidthLimit limit;
+	const DecimalWidthLimit limit;
 	optional_ptr<const DecimalWidthLimit> previous;
 };
 

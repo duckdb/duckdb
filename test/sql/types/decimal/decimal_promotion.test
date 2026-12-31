@@ -62,37 +62,58 @@ SELECT multiply_left * multiply_right FROM decimal_stats_overflow
 ----
 199999999999999999999999999999999999998
 
-# multiplying by an integer literal only widens by the digits of its value
+# sums that are wider than 18 digits keep their types, and are computed with 64-bit kernels when statistics allow it
 statement ok
-CREATE TABLE decimal_literal(d DECIMAL(15,2));
+CREATE TABLE decimal_narrow(d DECIMAL(15,2), big DECIMAL(18,2));
 
 statement ok
-INSERT INTO decimal_literal VALUES (9999999999999.99), (-9999999999999.99), (NULL);
+INSERT INTO decimal_narrow VALUES (9999999999999.99, 9999999999999999.99), (-9999999999999.99, -9999999999999999.99), (-1.00, -1.00), (NULL, NULL);
 
 query III
-SELECT typeof(d * 2), typeof(-10 * d), typeof(d * 2 + d) FROM decimal_literal LIMIT 1
+SELECT typeof(d * 2 + d), typeof(d * 2 - d), typeof(big + big) FROM decimal_narrow LIMIT 1
 ----
-DECIMAL(16,2)	DECIMAL(17,2)	DECIMAL(17,2)
+DECIMAL(19,2)	DECIMAL(19,2)	DECIMAL(19,2)
 
 query III
-SELECT d * 9, d * -10, d * 0 FROM decimal_literal
+SELECT d * 2 + d, d * 2 - d, big + big FROM decimal_narrow
 ----
-89999999999999.91	-99999999999999.90	0.00
--89999999999999.91	99999999999999.90	0.00
+29999999999999.97	9999999999999.99	19999999999999999.98
+-29999999999999.97	-9999999999999.99	-19999999999999999.98
+-3.00	-1.00	-2.00
 NULL	NULL	NULL
 
-# a constant is only sized by its digits when that removes the overflow check
-query I
-SELECT 123456.789 * 10000000000
+query III
+SELECT sum(d * 2 + d), sum(d * 2 - d), sum(big + big) FROM decimal_narrow
 ----
-1234567890000000.000
+-3.00	-1.00	-2.00
 
 query I
-SELECT (d * 2 + d) FROM (SELECT 1000000.00::DECIMAL(15,2) AS d)
+SELECT sum(d * 2 + d) FROM decimal_narrow GROUP BY d < 0 ORDER BY ALL
 ----
-3000000.00
+-30000000000002.97
+29999999999999.97
+NULL
+
+# a product of a wide sum stays exact
+statement ok
+CREATE TABLE decimal_orders(price DECIMAL(16,8), fee DECIMAL(16,8), rate DECIMAL(16,8));
+
+statement ok
+INSERT INTO decimal_orders VALUES (20, 1, 3);
+
+query I
+SELECT (price * 2 + fee) * rate FROM decimal_orders
+----
+123.0000000000000000
+
+# values outside 64 bits keep the HUGEINT kernels
+statement ok
+CREATE TABLE decimal_beyond_int64(h DECIMAL(30,0));
+
+statement ok
+INSERT INTO decimal_beyond_int64 VALUES (10000000000000000000000000000), (1);
 
 query II
-SELECT typeof(1.5 * 2), typeof(d * 100) FROM (SELECT 1.00::DECIMAL(5,2) AS d)
+SELECT sum(h + h), sum(h - 1) FROM decimal_beyond_int64
 ----
-DECIMAL(12,1)	DECIMAL(15,2)
+20000000000000000000000000002	9999999999999999999999999999

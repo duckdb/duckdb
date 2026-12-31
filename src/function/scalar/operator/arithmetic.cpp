@@ -286,6 +286,27 @@ struct DecimalArithmeticBindData : public FunctionData {
 	bool check_overflow;
 };
 
+//! Adds HUGEINT values that statistics prove to fit in 64 bits, operands and result included
+struct NarrowHugeintAddOperator {
+	template <class TA, class TB, class TR>
+	static TR Operation(TA left, TB right) {
+		// unsigned, so that the unused values of NULL rows cannot overflow a signed integer
+		return TR(static_cast<int64_t>(left.lower + right.lower));
+	}
+};
+
+struct NarrowHugeintSubtractOperator {
+	template <class TA, class TB, class TR>
+	static TR Operation(TA left, TB right) {
+		return TR(static_cast<int64_t>(left.lower - right.lower));
+	}
+};
+
+static bool BoundsFitInt64(const Value &min, const Value &max) {
+	return min.GetValueUnsafe<hugeint_t>() >= hugeint_t(NumericLimits<int64_t>::Minimum()) &&
+	       max.GetValueUnsafe<hugeint_t>() <= hugeint_t(NumericLimits<int64_t>::Maximum());
+}
+
 template <class OP, class PROPAGATE, class BASEOP>
 unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &child_stats = input.child_stats;
@@ -368,6 +389,20 @@ unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, Functio
 			    GetScalarIntegerFunction<BASEOP>(expr.GetReturnType().InternalType()));
 		}
 		expr.FunctionMutable().SetErrorMode(FunctionErrors::CANNOT_ERROR);
+
+		// the result type stays wide, but the values allow a much cheaper 64-bit kernel
+		constexpr bool is_add = std::is_same<BASEOP, AddOperator>::value;
+		constexpr bool is_subtract = std::is_same<BASEOP, SubtractOperator>::value;
+		if constexpr (is_add || is_subtract) {
+			using NARROW_OPERATOR =
+			    typename std::conditional<is_add, NarrowHugeintAddOperator, NarrowHugeintSubtractOperator>::type;
+			if (expr.GetReturnType().InternalType() == PhysicalType::INT128 && BoundsFitInt64(new_min, new_max) &&
+			    BoundsFitInt64(NumericStats::Min(lstats), NumericStats::Max(lstats)) &&
+			    BoundsFitInt64(NumericStats::Min(rstats), NumericStats::Max(rstats))) {
+				expr.FunctionMutable().SetFunctionCallback(
+				    &ScalarFunction::BinaryFunction<hugeint_t, hugeint_t, hugeint_t, NARROW_OPERATOR>);
+			}
+		}
 	}
 	auto result = BaseStatistics::CreateEmpty(expr.GetReturnType());
 	if (bignum_tier) {
@@ -1307,49 +1342,11 @@ LogicalType DecimalMultiplyResultType(const DecimalWidthLimit &decimal_width_lim
 	                            NumericCast<uint32_t>(result_scale));
 }
 
-//! The value of a constant integer is known, so a product only needs room for its digits
-template <class INPUT>
-void NarrowConstantIntegers(const INPUT &input, vector<LogicalType> &types) {
-	for (idx_t i = 0; i < types.size(); i++) {
-		if (!types[i].IsIntegral()) {
-			continue;
-		}
-		auto constant = input.TryGetConstant(i);
-		if (!constant || constant->IsNull()) {
-			continue;
-		}
-		auto digits = constant->ToString();
-		auto digit_count = NumericCast<uint32_t>(digits.size() - (digits[0] == '-' ? 1 : 0));
-		types[i] = LogicalType::DECIMAL(digit_count, 0);
-	}
-}
-
-//! Sizes constants by their digits only where that removes the overflow check: a narrower product that still needs
-//! the check would be clamped to a smaller type and overflow on values that fit before
-template <class INPUT>
-LogicalType ResolveDecimalMultiply(const INPUT &input, vector<LogicalType> &types, bool &check_overflow) {
-	const auto width_limit = input.GetDecimalWidthLimit();
-	LogicalType result_type = DecimalMultiplyResultType(width_limit, types, check_overflow);
-	if (!check_overflow || !width_limit.size_constants_by_value) {
-		return result_type;
-	}
-	auto narrowed_types = types;
-	NarrowConstantIntegers(input, narrowed_types);
-	bool narrowed_check_overflow;
-	LogicalType narrowed_result_type = DecimalMultiplyResultType(width_limit, narrowed_types, narrowed_check_overflow);
-	if (narrowed_check_overflow) {
-		return result_type;
-	}
-	types = std::move(narrowed_types);
-	check_overflow = false;
-	return narrowed_result_type;
-}
-
 void DecimalMultiplyResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	auto &bound_function = input.GetBoundFunction();
 	bool check_overflow;
 	auto argument_types = input.GetArgumentTypes();
-	auto result_type = ResolveDecimalMultiply(input, argument_types, check_overflow);
+	auto result_type = DecimalMultiplyResultType(input.GetDecimalWidthLimit(), argument_types, check_overflow);
 	auto result_width = DecimalType::GetWidth(result_type);
 	// since our scale is the summation of our input scales, we do not need to cast to the result scale
 	// however, we might need to cast to the correct internal type
@@ -1384,8 +1381,8 @@ void DecimalMultiplyResolveTypes(ResolveScalarFunctionTypesInput &input) {
 //! The overflow check is derived from the types the function was called with, before they were cast
 unique_ptr<FunctionData> BindDecimalMultiply(BindScalarFunctionInput &input) {
 	auto bind_data = make_uniq<DecimalArithmeticBindData>();
-	auto input_types = input.GetBoundFunction().GetLogicalArguments();
-	ResolveDecimalMultiply(input, input_types, bind_data->check_overflow);
+	auto &input_types = input.GetBoundFunction().GetLogicalArguments();
+	DecimalMultiplyResultType(input.GetDecimalWidthLimit(), input_types, bind_data->check_overflow);
 	return std::move(bind_data);
 }
 

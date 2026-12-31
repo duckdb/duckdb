@@ -110,7 +110,5 @@ public:
 	uint32_t width;
 	//! How to bind a wider DECIMAL, the hint of the errors a wider type raises; a literal or text the owner outlives
 	const char *hint;
-	//! Whether a constant integer may be sized by its digits, false for index keys that were stored with full widths
-	bool size_constants_by_value = true;
 };
 } // namespace duckdb
