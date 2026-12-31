@@ -3,6 +3,7 @@
 #include "duckdb/common/pair.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -13,12 +14,71 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/main/settings/sql.hpp"
 
 namespace duckdb {
+
+//! Copy the casing of the struct field and union member names of an expression to an expression of the same shape
+static void CopyFieldNameCase(const Expression &source, Expression &target) {
+	if (source.GetExpressionClass() != target.GetExpressionClass() ||
+	    source.GetReturnType() != target.GetReturnType()) {
+		return;
+	}
+	target.SetReturnType(source.GetReturnType());
+
+	vector<const_reference<Expression>> source_children;
+	ExpressionIterator::EnumerateChildren(source,
+	                                      [&](const Expression &child) { source_children.emplace_back(child); });
+	idx_t child_idx = 0;
+	ExpressionIterator::EnumerateChildren(target, [&](Expression &child) {
+		if (child_idx < source_children.size()) {
+			CopyFieldNameCase(source_children[child_idx++], child);
+		}
+	});
+
+	// the body of a lambda is not one of the children, and the function has a copy of it
+	if (source.GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
+		CopyFieldNameCase(*source.Cast<BoundLambdaExpression>().LambdaExpr(),
+		                  *target.Cast<BoundLambdaExpression>().LambdaExprMutable());
+		return;
+	}
+	if (source.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return;
+	}
+	auto &source_function = source.Cast<BoundFunctionExpression>();
+	auto &target_function = target.Cast<BoundFunctionExpression>();
+	if (!source_function.Function().HasBindLambdaCallback() || !target_function.Function().HasBindLambdaCallback()) {
+		return;
+	}
+	auto source_body = source_function.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+	auto target_body = target_function.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+	if (!source_body || !target_body) {
+		return;
+	}
+	auto new_body = target_body->Copy();
+	CopyFieldNameCase(*source_body, *new_body);
+	target_function.BindInfoMutable().write().Cast<LambdaFunctionData>().SetLambdaExpression(std::move(new_body));
+}
+
+//! Expression equality that ignores the casing of field names. The casing matters when one expression replaces the
+//! other, but not for whether the value of one determines the value of the other.
+static bool EqualsIgnoringFieldNameCase(const Expression &left, const Expression &right) {
+	if (left.Equals(right)) {
+		return true;
+	}
+	// the hash ignores the casing as well, and a subquery cannot be copied and never equals another one
+	if (left.Hash() != right.Hash() || left.HasSubquery()) {
+		return false;
+	}
+	auto copy = left.Copy();
+	CopyFieldNameCase(right, *copy);
+	return copy->Equals(right);
+}
 
 bool BaseSelectBinder::IsFunctionallyDependent(const unique_ptr<Expression> &expr,
                                                const vector<reference<Expression>> &deps) {
@@ -33,7 +93,7 @@ bool BaseSelectBinder::IsFunctionallyDependent(const unique_ptr<Expression> &exp
 	// If the expression matches ANY of the dependencies, then it is FD on them
 	for (const auto &dep : deps) {
 		// We don't need to check volatility of the dependencies because we checked it for the expression.
-		if (expr->Equals(dep.get())) {
+		if (EqualsIgnoringFieldNameCase(*expr, dep.get())) {
 			return true;
 		}
 	}
@@ -221,7 +281,7 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 			// a bound subquery never equals another one, so equal parsed expressions count as well
 			const auto &order_expr = *aggr.OrderBy()->orders[0].expression;
 			negate_fractions = aggr.GetArguments()[0].GetExpression().Equals(order_expr) ||
-			                   bound_arguments[0]->Equals(*bound_orders[0]);
+			                   EqualsIgnoringFieldNameCase(*bound_arguments[0], *bound_orders[0]);
 		}
 		NegatePercentileFractions(context, bound_arguments.back(), negate_fractions);
 	}

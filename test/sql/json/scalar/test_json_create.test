@@ -522,3 +522,9 @@ query II
 SELECT max(to_json({'id': x})), max(to_json({'ID': x})) FROM json_name_case
 ----
 {"id":2}	{"ID":2}
+
+query II
+SELECT to_json(union_value(num := x)), to_json(union_value(NUM := x)) FROM json_name_case ORDER BY x
+----
+{"num":1}	{"NUM":1}
+{"num":2}	{"NUM":2}

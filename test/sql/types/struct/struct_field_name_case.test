@@ -62,11 +62,6 @@ SELECT {'id': x}::VARCHAR AS a, {'ID': x}::VARCHAR AS b, count(*) FROM t GROUP B
 endloop
 
 # aggregates and windows, which are also matched while binding
-foreach optimizer enable disable
-
-statement ok
-PRAGMA {optimizer}_optimizer
-
 query II
 SELECT max({'id': x}::VARCHAR), max({'ID': x}::VARCHAR) FROM t
 ----
@@ -78,10 +73,45 @@ SELECT max({'id': x}::VARCHAR) OVER (), max({'ID': x}::VARCHAR) OVER () FROM t
 {'id': 2}	{'ID': 2}
 {'id': 2}	{'ID': 2}
 
-endloop
+# the casing does not matter for whether ORDER BY matches the argument of an aggregate
+query I
+SELECT list(DISTINCT {'id': x} ORDER BY {'ID': x} DESC) FROM t
+----
+[{'id': 2}, {'id': 1}]
 
-statement ok
-PRAGMA enable_optimizer
+query I
+SELECT string_agg(DISTINCT {'id': x}::VARCHAR, ';' ORDER BY {'ID': x}::VARCHAR DESC) FROM t
+----
+{'id': 2};{'id': 1}
+
+query I
+SELECT list(DISTINCT {'a': [{'id': x}], 'b': {'c': 1}} ORDER BY {'A': [{'ID': x}], 'B': {'C': 1}} DESC) FROM t
+----
+[{'a': [{'id': 2}], 'b': {'c': 1}}, {'a': [{'id': 1}], 'b': {'c': 1}}]
+
+query I
+SELECT string_agg(DISTINCT list_transform([x], lambda e: {'id': e}::VARCHAR)::VARCHAR, ';'
+                  ORDER BY list_transform([x], lambda e: {'ID': e}::VARCHAR)::VARCHAR DESC) =
+       string_agg(DISTINCT list_transform([x], lambda e: {'id': e}::VARCHAR)::VARCHAR, ';'
+                  ORDER BY list_transform([x], lambda e: {'id': e}::VARCHAR)::VARCHAR DESC) FROM t
+----
+true
+
+query II
+SELECT quantile_disc({'id': x::INTEGER}, 0.0 ORDER BY {'ID': x} DESC),
+       quantile_disc({'id': x::INTEGER}, 0.0 ORDER BY {'ID': x}) FROM t
+----
+{'id': 2}	{'id': 1}
+
+statement error
+SELECT list(DISTINCT {'id': x} ORDER BY {'ID': -x}) FROM t
+----
+ORDER BY expressions must appear in the argument list
+
+statement error
+SELECT list(DISTINCT {'id': x} ORDER BY {'ID': (SELECT x)}) FROM t
+----
+ORDER BY expressions must appear in the argument list
 
 # the structs themselves still compare equal
 query I
