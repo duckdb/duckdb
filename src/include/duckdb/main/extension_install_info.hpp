@@ -12,6 +12,7 @@
 #pragma once
 
 namespace duckdb {
+class Context;
 class FileSystem;
 
 enum class ExtensionInstallMode : uint8_t {

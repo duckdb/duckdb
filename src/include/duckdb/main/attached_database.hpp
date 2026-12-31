@@ -19,6 +19,7 @@ namespace duckdb {
 struct CompiledGrammar;
 class Catalog;
 class Context;
+class FileSystem;
 class DatabaseInstance;
 class StorageManager;
 class TransactionManager;

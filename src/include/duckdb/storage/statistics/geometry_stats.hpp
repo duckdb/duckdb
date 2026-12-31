@@ -14,6 +14,7 @@
 #include "duckdb/common/types/geometry.hpp"
 
 namespace duckdb {
+class Value;
 class BaseStatistics;
 class StatsStructFields;
 struct SelectionVector;

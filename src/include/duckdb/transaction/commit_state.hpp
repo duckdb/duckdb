@@ -17,6 +17,7 @@
 #include "duckdb/common/types/data_chunk.hpp"
 
 namespace duckdb {
+class Context;
 class BlockManager;
 class CatalogEntry;
 class TableIndexList;

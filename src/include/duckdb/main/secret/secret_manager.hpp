@@ -20,6 +20,7 @@ namespace duckdb {
 
 struct BoundStatement;
 struct DBConfig;
+class Context;
 class SecretManager;
 class SchemaCatalogEntry;
 
