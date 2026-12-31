@@ -554,15 +554,6 @@ static void ColumnDataCopy(ColumnDataMetaData &meta_data, const UnifiedVectorFor
 	TemplatedColumnDataCopy<StandardValueCopy<T>>(meta_data, source_data, source, offset, copy_count);
 }
 
-static bool DictionaryNeedsStringHeap(const Vector &dictionary) {
-	for (auto entry : dictionary.ValidValues<string_t>()) {
-		if (!entry.GetValue().IsInlined()) {
-			return true;
-		}
-	}
-	return false;
-}
-
 //! Shares the string bytes of constant and small-dictionary appends that did not become a compact entry,
 //! e.g. in managed result collections or entries that already hold flat rows
 bool ColumnDataCopyCompressedStrings(ColumnDataMetaData &meta_data, const VectorDataIndex &current_index,
@@ -588,46 +579,49 @@ bool ColumnDataCopyCompressedStrings(ColumnDataMetaData &meta_data, const Vector
 		}
 
 		const auto &dictionary_vector = DictionaryVector::Child(source);
-		if (!DictionaryNeedsStringHeap(dictionary_vector)) {
-			return false;
-		}
-		const auto dictionary_strings = FlatVector::GetData<string_t>(dictionary_vector);
-		const auto &dictionary_validity = FlatVector::Validity(dictionary_vector);
-
-		// Mark the dictionary entries referenced by this append.
 		const auto dictionary_size_idx = dictionary_size.GetIndex();
-		std::fill_n(referenced, dictionary_size_idx, false);
-		for (idx_t i = 0; i < vector_remaining; i++) {
-			referenced[source_data.sel->get_index(offset + i)] = true;
-		}
-
-		for (idx_t i = 0; i < dictionary_size_idx; i++) {
-			const auto &dictionary_string = dictionary_strings[i];
-			if (referenced[i] && dictionary_validity.RowIsValid(i) && !dictionary_string.IsInlined()) {
-				heap_size += dictionary_string.GetSize();
+		auto values = dictionary_vector.ValidValues<string_t>();
+		for (auto entry : values) {
+			const auto &str = entry.GetValue();
+			if (!str.IsInlined()) {
+				heap_size += str.GetSize();
 			}
 		}
-		if (heap_size == 0) {
-			return false; // regular path is OK
+
+		// Only scan the selection when copying the whole heap would exceed the space used by the rows.
+		const bool select_strings = heap_size > vector_remaining * sizeof(string_t);
+		std::fill_n(referenced, dictionary_size_idx, !select_strings);
+		if (select_strings) {
+			for (idx_t i = 0; i < vector_remaining; i++) {
+				referenced[source_data.sel->get_index(offset + i)] = true;
+			}
+			heap_size = 0;
+			for (auto entry : values) {
+				const auto &str = entry.GetValue();
+				if (referenced[entry.GetIndex()] && !str.IsInlined()) {
+					heap_size += str.GetSize();
+				}
+			}
 		}
 		break;
 	}
 	default:
 		return false;
 	}
-	D_ASSERT(heap_size != 0);
 
 	auto &segment = meta_data.segment;
 	auto &append_state = meta_data.state;
 
-	// allocate string heap for the compressed strings
-	child_index = segment.AllocateStringHeap(heap_size, meta_data.chunk_data, append_state, child_index);
-	if (!meta_data.GetVectorMetaData().child_index.IsValid()) {
-		meta_data.GetVectorMetaData().child_index = meta_data.segment.AddChildIndex(child_index);
+	if (heap_size != 0) {
+		// allocate string heap for the compressed strings
+		child_index = segment.AllocateStringHeap(heap_size, meta_data.chunk_data, append_state, child_index);
+		if (!meta_data.GetVectorMetaData().child_index.IsValid()) {
+			meta_data.GetVectorMetaData().child_index = meta_data.segment.AddChildIndex(child_index);
+		}
+		auto &child_segment = segment.GetVectorData(child_index);
+		base_heap_ptr = segment.allocator->GetDataPointer(append_state.current_chunk_state, child_segment.block_id,
+		                                                  child_segment.offset);
 	}
-	auto &child_segment = segment.GetVectorData(child_index);
-	base_heap_ptr = segment.allocator->GetDataPointer(append_state.current_chunk_state, child_segment.block_id,
-	                                                  child_segment.offset);
 
 	auto &current_segment = segment.GetVectorData(current_index);
 	const auto base_ptr = segment.allocator->GetDataPointer(append_state.current_chunk_state, current_segment.block_id,

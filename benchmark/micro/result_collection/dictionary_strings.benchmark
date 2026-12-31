@@ -1,0 +1,29 @@
+# name: benchmark/micro/result_collection/dictionary_strings.benchmark
+# description: Materialize a dictionary column with a rare non-inlined string
+# group: [result_collection]
+
+name dictionary_strings
+group micro
+subgroup result_collection
+storage persistent
+resultmode materialized
+
+init
+SET threads = 1;
+
+load
+CREATE TABLE events(status VARCHAR USING COMPRESSION DICT_FSST);
+INSERT INTO events
+SELECT CASE WHEN i % 40000 = 7 THEN 'connection timed out' ELSE 'OK' END
+FROM range(50_000_000) t(i);
+CHECKPOINT;
+
+assert TII
+SELECT DISTINCT compression, persistent, segment_info LIKE 'DICTIONARY:%'
+FROM pragma_storage_info('events', include_segment_info=true)
+WHERE column_name='status' AND segment_type='VARCHAR';
+----
+DICT_FSST	true	true
+
+run
+SELECT status FROM events;
