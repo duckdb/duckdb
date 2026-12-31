@@ -59,7 +59,7 @@ SELECT li FROM read_parquet('{TEST_DIR}/list_child_types.parquet', schema = MAP 
 		'element': {name: 'element', type: 'STRUCT(a INTEGER)', default_value: NULL, children: MAP {
 			'a': {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL}}}}}});
 ----
-<REGEX>:Binder Error:.*Can't change source type \(INTEGER\) to target type \(STRUCT\(a INTEGER\)\).*
+<REGEX>:Conversion Error:.*Unimplemented type for cast \(INTEGER -> STRUCT\(a INTEGER\)\).*
 
 # a NULL-typed element stays NULL, the default of the element is for an element the file does not have
 query I
