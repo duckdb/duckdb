@@ -176,19 +176,22 @@ statement ok
 RESET debug_force_external
 
 # order by over large UNION ALL branches
+statement ok
+CREATE TABLE large AS SELECT i FROM range(130000) t(i)
+
 query I
-SELECT i FROM (SELECT i FROM integers UNION ALL SELECT i FROM integers) ORDER BY i LIMIT 1 OFFSET 900000
+SELECT i FROM (SELECT i FROM large UNION ALL SELECT i FROM large) ORDER BY i LIMIT 1 OFFSET 200000
 ----
-450000
+100000
 
 statement ok
-CREATE TABLE small AS SELECT i FROM range(100000) t(i)
+CREATE TABLE small AS SELECT i FROM range(10000) t(i)
 
 # a small branch before the large ones
 query I
-SELECT i FROM (SELECT i FROM small UNION ALL SELECT i FROM integers UNION ALL SELECT i FROM integers) ORDER BY i LIMIT 1 OFFSET 1000000
+SELECT i FROM (SELECT i FROM small UNION ALL SELECT i FROM large UNION ALL SELECT i FROM large) ORDER BY i LIMIT 1 OFFSET 210000
 ----
-450000
+100000
 
 # window functions report progress
 query I
