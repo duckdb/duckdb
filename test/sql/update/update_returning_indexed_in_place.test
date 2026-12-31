@@ -1,0 +1,287 @@
+# name: test/sql/update/update_returning_indexed_in_place.test
+# description: UPDATE ... RETURNING on indexed tables updates in place when no indexed column is written
+# group: [update]
+
+require noforcestorage
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY, u INTEGER UNIQUE, v INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO p VALUES (1, 100, 10, 'a'), (2, 200, 20, 'b'), (3, 300, 30, 'c');
+
+# an in-place update keeps the rowid of each row, a delete + insert appends the row with a new rowid. The rowids
+# are compared within one transaction, because a checkpoint can renumber them after a delete
+statement ok
+BEGIN;
+
+statement ok
+CREATE OR REPLACE TABLE rid AS SELECT rowid AS r, id FROM p;
+
+query IIII rowsort
+UPDATE p SET v = v + 1 WHERE id >= 2 RETURNING *;
+----
+2	200	21	b
+3	300	31	c
+
+query I
+SELECT count(*) FROM p JOIN rid USING (id) WHERE p.rowid <> rid.r;
+----
+0
+
+statement ok
+COMMIT;
+
+query IIII
+SELECT * FROM p ORDER BY id;
+----
+1	100	10	a
+2	200	21	b
+3	300	31	c
+
+# the indexes are untouched and still enforce uniqueness
+statement error
+INSERT INTO p VALUES (2, 999, 0, 'x');
+----
+violates primary key constraint
+
+statement error
+INSERT INTO p VALUES (9, 300, 0, 'x');
+----
+violates unique constraint
+
+# writing an indexed column still runs as delete + insert and keeps checking the index
+statement ok
+BEGIN;
+
+statement ok
+CREATE OR REPLACE TABLE rid AS SELECT rowid AS r, id FROM p;
+
+query IIII rowsort
+UPDATE p SET u = u + 1 WHERE id = 1 RETURNING *;
+----
+1	101	10	a
+
+query I
+SELECT count(*) FROM p JOIN rid USING (id) WHERE p.rowid <> rid.r;
+----
+1
+
+statement ok
+COMMIT;
+
+statement error
+UPDATE p SET id = 2 WHERE id = 1 RETURNING *;
+----
+violates primary key constraint
+
+# multiple source rows matching one target row - the indexed table keeps the DELETE + INSERT, which updates and
+# returns the row once. The in-place path has no such dedup - like the table without an index below, it would apply
+# and return one row per match, so using it here would change the results of the statement.
+statement ok
+CREATE TABLE src (k INTEGER, d INTEGER);
+
+statement ok
+INSERT INTO src VALUES (1, 1000), (1, 2000), (2, 3000);
+
+statement ok
+CREATE TABLE no_index AS SELECT id, v FROM p;
+
+query II rowsort
+UPDATE no_index SET v = src.d FROM src WHERE no_index.id = src.k RETURNING no_index.id, no_index.v;
+----
+1	1000
+1	2000
+2	3000
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE OR REPLACE TABLE rid AS SELECT rowid AS r, id FROM p;
+
+query II rowsort returned_p
+UPDATE p SET v = src.d FROM src WHERE p.id = src.k RETURNING p.id, p.v;
+----
+
+query II rowsort returned_p
+SELECT id, v FROM p WHERE id IN (1, 2);
+----
+
+query II
+SELECT id, v IN (1000, 2000) FROM p WHERE id IN (1, 2) ORDER BY id;
+----
+1	true
+2	false
+
+query I
+SELECT count(*) FROM p JOIN rid USING (id) WHERE p.rowid <> rid.r;
+----
+2
+
+statement ok
+COMMIT;
+
+query II rowsort returned_merge
+MERGE INTO p USING src ON p.id = src.k WHEN MATCHED THEN UPDATE SET v = src.d + 1 RETURNING p.id, p.v;
+----
+
+query II rowsort returned_merge
+SELECT id, v FROM p WHERE id IN (1, 2);
+----
+
+# a subquery in the WHERE clause does not repeat rows, so the update stays in place
+statement ok
+BEGIN;
+
+statement ok
+CREATE OR REPLACE TABLE rid AS SELECT rowid AS r, id FROM p;
+
+query II rowsort returned_subquery
+UPDATE p SET v = v + 1 WHERE id IN (SELECT k FROM src) RETURNING id, v;
+----
+
+query II rowsort returned_subquery
+SELECT id, v FROM p WHERE id IN (1, 2);
+----
+
+query I
+SELECT count(*) FROM p JOIN rid USING (id) WHERE p.rowid <> rid.r;
+----
+0
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM p;
+----
+3
+
+# a referenced primary key table: an in-place update does not delete the referenced keys
+statement ok
+CREATE TABLE child (pid INTEGER REFERENCES p(id));
+
+statement ok
+INSERT INTO child VALUES (1), (3);
+
+query II rowsort
+UPDATE p SET v = 0 WHERE id IN (1, 3) RETURNING id, v;
+----
+1	0
+3	0
+
+statement ok
+SET force_update_to_del_and_insert = true;
+
+statement error
+UPDATE p SET v = 1 WHERE id = 1 RETURNING id, v;
+----
+still referenced by a foreign key
+
+statement ok
+RESET force_update_to_del_and_insert;
+
+# rows inserted in the same transaction are updated in place too
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO p VALUES (5, 500, 50, 'e');
+
+statement ok
+CREATE OR REPLACE TABLE rid AS SELECT rowid AS r, id FROM p;
+
+query II rowsort
+UPDATE p SET v = v * 2 WHERE id >= 3 RETURNING id, v;
+----
+3	0
+5	100
+
+query I
+SELECT count(*) FROM p JOIN rid USING (id) WHERE p.rowid <> rid.r;
+----
+0
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT id, v, s FROM p ORDER BY id;
+----
+1	0	a
+2	3002	b
+3	0	c
+
+statement error
+INSERT INTO p VALUES (5, 300, 0, 'x');
+----
+violates unique constraint
+
+# AFTER UPDATE triggers with OLD and NEW transition tables on an indexed table
+statement ok
+CREATE TABLE audit (id INTEGER, old_v INTEGER, new_v INTEGER);
+
+statement ok
+CREATE TRIGGER trg AFTER UPDATE ON p
+REFERENCING OLD TABLE AS o NEW TABLE AS n
+FOR EACH STATEMENT
+    INSERT INTO audit SELECT o.id, o.v, n.v FROM o JOIN n ON o.id = n.id;
+
+statement ok
+UPDATE p SET v = v + 10 WHERE id <= 2;
+
+query III
+SELECT * FROM audit ORDER BY id;
+----
+1	0	10
+2	3002	3012
+
+statement ok
+DROP TRIGGER trg ON p;
+
+# a table with a LIST column keeps the delete + insert rule
+statement ok
+CREATE TABLE l (id INTEGER PRIMARY KEY, v INTEGER, tags VARCHAR[]);
+
+statement ok
+INSERT INTO l VALUES (1, 1, ['x']), (2, 2, ['y', 'z']);
+
+query III rowsort
+UPDATE l SET v = v + 1 RETURNING *;
+----
+1	2	[x]
+2	3	[y, z]
+
+query III
+SELECT * FROM l ORDER BY id;
+----
+1	2	[x]
+2	3	[y, z]
+
+# a CHECK constraint on an indexed column still writes that column
+statement ok
+CREATE TABLE ck (id INTEGER PRIMARY KEY CHECK (id > 0), v INTEGER, CHECK (v < 100));
+
+statement ok
+INSERT INTO ck VALUES (1, 1), (2, 2);
+
+query II rowsort
+UPDATE ck SET v = v + 1 RETURNING *;
+----
+1	2
+2	3
+
+statement error
+UPDATE ck SET v = 100 WHERE id = 1 RETURNING *;
+----
+CHECK constraint failed
+
+# the plan survives a serialization round trip
+statement ok
+SET debug_verify_serializer=true;
+
+query IIII rowsort
+UPDATE p SET v = v + 1 WHERE id = 3 RETURNING *;
+----
+3	300	1	c

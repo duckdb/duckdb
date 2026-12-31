@@ -14,6 +14,7 @@
 #include "duckdb/planner/constraints/bound_check_constraint.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_join.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
@@ -294,6 +295,37 @@ bool TableCatalogEntry::ScanColumnSegmentInfo(const QueryContext &context, Colum
 	return false;
 }
 
+//! Whether an operator with several inputs can return one row of an input more than once.
+//! Anything not listed here counts as repeating, so new operator types stay on the safe side.
+static bool CanRepeatRows(LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+	case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
+	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+		return !JoinReturnsLeftRowsOnce(op.Cast<LogicalJoin>().join_type);
+	default:
+		return true;
+	}
+}
+
+//! Whether a row of "get" can reach the update more than once, in example, through the join of an UPDATE ... FROM
+static bool InputCanRepeatRows(LogicalOperator &op, LogicalGet &get, bool repeats) {
+	if (&op == &get) {
+		return repeats;
+	}
+	if (op.children.size() > 1 && CanRepeatRows(op)) {
+		repeats = true;
+	}
+	for (auto &child : op.children) {
+		if (InputCanRepeatRows(*child, get, repeats)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, LogicalProjection &proj,
                                               LogicalUpdate &update, ClientContext &context) {
 	// check the constraints and indexes of the table to see if we need to project any additional columns
@@ -309,18 +341,25 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 			LogicalUpdate::BindExtraColumns(*this, get, proj, update, check.bound_columns);
 		}
 	}
+	// the "i=i" columns added for RETURNING are only read, so they do not force a DELETE + INSERT, unless a row can
+	// be matched more than once - the DELETE + INSERT keeps one update per row, so RETURNING gives one row per row.
+	auto written_column_count = update.columns.size();
 	if (update.return_chunk) {
 		LogicalUpdate::BindAllColumns(*this, get, proj, update);
+		bool can_repeat_rows = proj.children.empty() || InputCanRepeatRows(*proj.children[0], get, false);
+		if (can_repeat_rows) {
+			// when a row can be matched more than once, we will write the whole row, and therefore when there's
+			// a write to an index column we will continue with the DELETE+INSERT preserve the one row per row behaviour
+			written_column_count = update.columns.size();
+		}
 	}
 	// for index updates we always turn any update into an insert and a delete
 	// we thus need all the columns to be available, hence we check if the update touches any index columns
-	// If the returning keyword is used, we need access to the whole row in case the user requests it.
-	// Therefore switch the update to a delete and insert.
 	update.update_is_del_and_insert = Settings::Get<ForceUpdateToDelAndInsertSetting>(context);
 	TableStorageInfo table_storage_info = GetStorageInfo(context);
 	for (auto index : table_storage_info.index_info) {
-		for (auto &column : update.columns) {
-			if (index.column_set.find(column.index) != index.column_set.end()) {
+		for (idx_t i = 0; i < written_column_count; i++) {
+			if (index.column_set.find(update.columns[i].index) != index.column_set.end()) {
 				update.update_is_del_and_insert = true;
 				break;
 			}

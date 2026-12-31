@@ -16,6 +16,10 @@ bool PropagatesBuildSide(JoinType type) {
 	       type == JoinType::RIGHT_SEMI;
 }
 
+bool JoinReturnsLeftRowsOnce(JoinType type) {
+	return type == JoinType::SEMI || type == JoinType::ANTI || type == JoinType::MARK || type == JoinType::SINGLE;
+}
+
 bool HasInverseJoinType(JoinType type) {
 	return type != JoinType::SINGLE && type != JoinType::MARK;
 }

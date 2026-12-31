@@ -42,6 +42,9 @@ bool IsRightOuterJoin(JoinType type);
 //! Whether the build side is propagated out of the join
 bool PropagatesBuildSide(JoinType type);
 
+//! Whether the join returns each row of its left input at most once
+bool JoinReturnsLeftRowsOnce(JoinType type);
+
 //! Whether the JoinType has an inverse
 bool HasInverseJoinType(JoinType type);
 
