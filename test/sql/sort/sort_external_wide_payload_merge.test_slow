@@ -1,0 +1,35 @@
+# name: test/sql/sort/sort_external_wide_payload_merge.test_slow
+# description: An external sort of wide rows merges partitions that fit in the memory limit
+# group: [sort]
+
+# The memory limit assumes standard-sized vectors.
+require vector_size 2048
+
+load {TEST_DIR}/sort_external_wide_payload_merge.db
+
+# 150,000 rows of 4 KB: a merge partition of 122,880 rows would pin about 500 MB
+statement ok
+CREATE TABLE wide AS
+SELECT (i * 7919) % 150000 AS k, ((i * 7919) % 150000)::VARCHAR || repeat('x', 4000) AS s
+FROM range(150000) t(i);
+
+statement ok
+CHECKPOINT
+
+statement ok
+SET memory_limit='320MB';
+
+foreach threads 1 2
+
+statement ok
+SET threads={threads};
+
+statement ok
+CREATE OR REPLACE TABLE sorted AS SELECT * FROM wide ORDER BY k;
+
+query II
+SELECT count(*), bool_and(k = rowid AND s = k::VARCHAR || repeat('x', 4000)) FROM sorted;
+----
+150000	true
+
+endloop

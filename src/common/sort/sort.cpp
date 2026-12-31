@@ -348,14 +348,18 @@ SinkCombineResultType Sort::Combine(ExecutionContext &context, OperatorSinkCombi
 	return SinkCombineResultType::FINISHED;
 }
 
+//! A merging thread's memory budget: half its reservation share, leaving room for block rounding, pins and output
+static idx_t MergeBudgetPerThread(const SortGlobalSinkState &gstate) {
+	return gstate.temporary_memory_state->GetReservation() / gstate.num_threads / 2;
+}
+
 static bool CanUseLargerPartitions(const SortGlobalSinkState &gstate, idx_t partition_size) {
 	D_ASSERT(partition_size <= 4 * DEFAULT_ROW_GROUP_SIZE);
 	if (partition_size == 0) {
 		return false;
 	}
 
-	// Leave half the worker's reservation share for block rounding, iterator pins and output.
-	const auto budget = gstate.temporary_memory_state->GetReservation() / gstate.num_threads / 2;
+	const auto budget = MergeBudgetPerThread(gstate);
 	const auto key_size = gstate.sorted_runs[0]->key_data->GetLayout().GetRowWidth();
 	const auto buffer_keys = partition_size + SortMergeBuffer::MaximumKeyCount(partition_size);
 	if (key_size > budget / buffer_keys) {
@@ -383,8 +387,10 @@ SinkFinalizeType Sort::Finalize(ClientContext &context, OperatorSinkFinalizeInpu
 	}
 
 	idx_t maximum_run_count = 0;
+	idx_t total_size = 0;
 	for (const auto &sorted_run : gstate.sorted_runs) {
 		gstate.total_count += sorted_run->Count();
+		total_size += sorted_run->SizeInBytes();
 		maximum_run_count = MaxValue(maximum_run_count, sorted_run->Count());
 	}
 	if (ClientConfig::GetConfig(context).verify_parallelism) {
@@ -401,6 +407,11 @@ SinkFinalizeType Sort::Finalize(ClientContext &context, OperatorSinkFinalizeInpu
 			gstate.partition_size = partition_size;
 		}
 	}
+
+	// A merging thread keeps every block of its partition pinned, so also bound the partition by its average size
+	const auto row_size = MaxValue<idx_t>(total_size / MaxValue<idx_t>(gstate.total_count, 1), 1);
+	const auto rows_in_budget = MergeBudgetPerThread(gstate) / row_size / STANDARD_VECTOR_SIZE * STANDARD_VECTOR_SIZE;
+	gstate.partition_size = MinValue(gstate.partition_size, MaxValue<idx_t>(rows_in_budget, STANDARD_VECTOR_SIZE));
 
 	return SinkFinalizeType::READY;
 }
