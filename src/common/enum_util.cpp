@@ -342,25 +342,6 @@ template ARTScanProgress EnumUtil::FromString<ARTScanProgress>(const char *value
 
 namespace {
 template <>
-struct EnumStringInfo<ARTScanType> {
-	static constexpr const char *NAME = "ARTScanType";
-	static constexpr uint32_t COUNT = 3;
-	static const StringUtil::EnumStringLiteral *Values() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(ARTScanType::EQUALITY), "EQUALITY" },
-		{ static_cast<uint32_t>(ARTScanType::RANGE), "RANGE" },
-		{ static_cast<uint32_t>(ARTScanType::BATCH_EQUALITY), "BATCH_EQUALITY" }
-	};
-	return values;
-	}
-};
-}
-
-template const char *EnumUtil::ToChars<ARTScanType>(ARTScanType value);
-template ARTScanType EnumUtil::FromString<ARTScanType>(const char *value);
-
-namespace {
-template <>
 struct EnumStringInfo<ARTSearchResult> {
 	static constexpr const char *NAME = "ARTSearchResult";
 	static constexpr uint32_t COUNT = 2;

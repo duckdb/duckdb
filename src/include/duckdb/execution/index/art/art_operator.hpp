@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/helper.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/execution/index/art/art_key.hpp"
 #include "duckdb/execution/index/art/art.hpp"
@@ -22,30 +23,38 @@ namespace duckdb {
 //! ARTOperator provides functionality for different ART operations.
 class ARTOperator {
 public:
-	//! Lookup returns the leaf matching the key, or an empty OptionalNodePtr if no such leaf exists.
+	//! Lookup returns the leaf/gate matching a full key, or the subtree root matching a compound-key prefix,
+	//! or an empty OptionalNodePtr if no matching key exists.
 	static OptionalNodePtr Lookup(const ART &art, const NodePtr &node_ptr, const ARTKey &key, idx_t depth) {
+		D_ASSERT(!key.Empty());
 		NodePtr current_ptr(node_ptr);
 
 		while (current_ptr.HasMetadata()) {
-			if (current_ptr.IsAnyLeaf() || current_ptr.GetGateStatus() == GateStatus::GATE_SET) {
+			if (depth == key.len) {
 				return current_ptr;
 			}
+			// ART column encodings are prefix-free, so a matching key cannot end before key.len.
+			D_ASSERT(!current_ptr.IsAnyLeaf() && current_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
 
 			if (current_ptr.GetType() == NType::PREFIX) {
 				ConstNodeHandle handle(art, current_ptr);
 				auto data = handle.GetPtr();
+				const auto count = data[art.PrefixCount()];
+				const auto compare_count = MinValue<idx_t>(count, key.len - depth);
 				NodePtr child_ptr = ConstPrefixHandle::ChildRef(art, handle);
-				for (idx_t i = 0; i < data[art.PrefixCount()]; i++) {
-					if (data[i] != key[depth]) {
+				for (idx_t i = 0; i < compare_count; i++) {
+					if (data[i] != key[depth + i]) {
 						return OptionalNodePtr();
 					}
-					depth++;
 				}
+				if (depth + count >= key.len) {
+					return child_ptr;
+				}
+				depth += count;
 				current_ptr = child_ptr;
 				continue;
 			}
 
-			D_ASSERT(depth < key.len);
 			auto child_ptr = current_ptr.GetChildNode(art, key[depth]);
 			if (!child_ptr) {
 				return OptionalNodePtr();

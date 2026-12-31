@@ -16,6 +16,7 @@
 namespace duckdb {
 
 class ColumnList;
+class Constraint;
 class IndexEntry;
 class TableFilterSet;
 
@@ -23,6 +24,7 @@ class TableFilterSet;
 struct IndexScanTableInput {
 	ClientContext &context;
 	const ColumnList &columns;
+	const vector<unique_ptr<Constraint>> &constraints;
 	//! The columns the table scan reads; the filters refer to them by position
 	const vector<ColumnIndex> &scan_columns;
 	const TableFilterSet &filters;

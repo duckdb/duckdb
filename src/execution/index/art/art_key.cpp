@@ -121,6 +121,10 @@ static ARTKey EncodeValueKey(ALLOCATE &&allocate, const Value &value, StorageVer
 	}
 }
 
+ARTKey ARTKey::CreateKey(ArenaAllocator &allocator, const Value &value, StorageVersion storage_version) {
+	return EncodeValueKey([&](idx_t len) { return allocator.Allocate(len); }, value, storage_version);
+}
+
 bool ARTKey::operator>(const ARTKey &key) const {
 	for (idx_t i = 0; i < MinValue(len, key.len); i++) {
 		if (data[i] > key.data[i]) {
@@ -183,17 +187,43 @@ idx_t ARTKey::GetMismatchPos(const ARTKey &other, const idx_t start) const {
 // OwnedARTKey
 //===--------------------------------------------------------------------===//
 
-OwnedARTKey::OwnedARTKey(Allocator &allocator, const Value &value, StorageVersion storage_version) {
-	key = EncodeValueKey(
-	    [&](idx_t new_len) -> data_ptr_t {
-		    D_ASSERT(!heap_data.IsSet());
-		    if (new_len <= INLINE_CAPACITY) {
-			    return inline_data;
-		    }
-		    heap_data = allocator.Allocate(new_len);
-		    return heap_data.get();
-	    },
-	    value, storage_version);
+data_ptr_t OwnedARTKey::Reserve(Allocator &allocator, idx_t append_len) {
+	const auto old_len = key.len;
+	const auto new_len = old_len + append_len;
+	if (!heap_data.IsSet()) {
+		if (new_len <= INLINE_CAPACITY) {
+			key.data = inline_data;
+			key.len = new_len;
+			return inline_data + old_len;
+		}
+		const auto new_capacity = old_len == 0 ? new_len : MaxValue<idx_t>(new_len, INLINE_CAPACITY * 2);
+		auto new_heap = allocator.Allocate(new_capacity);
+		if (old_len > 0) {
+			memcpy(new_heap.get(), inline_data, old_len);
+		}
+		heap_data = std::move(new_heap);
+	} else if (new_len > heap_data.GetSize()) {
+		const auto new_capacity = MaxValue<idx_t>(new_len, heap_data.GetSize() * 2);
+		auto new_heap = allocator.Allocate(new_capacity);
+		memcpy(new_heap.get(), heap_data.get(), old_len);
+		heap_data = std::move(new_heap);
+	}
+	key.data = heap_data.get();
+	key.len = new_len;
+	return heap_data.get() + old_len;
+}
+
+void OwnedARTKey::Append(Allocator &allocator, const Value &value, StorageVersion storage_version) {
+	EncodeValueKey([&](idx_t append_len) { return Reserve(allocator, append_len); }, value, storage_version);
+}
+
+void OwnedARTKey::Append(Allocator &allocator, const ARTKey &other) {
+	if (other.Empty()) {
+		return;
+	}
+	D_ASSERT(other.data != key.data);
+	auto dst = Reserve(allocator, other.len);
+	memcpy(dst, other.data, other.len);
 }
 
 } // namespace duckdb

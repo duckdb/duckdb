@@ -9,6 +9,7 @@
 #include "duckdb/function/scalar/list_functions.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/parser/column_list.hpp"
+#include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -286,6 +287,27 @@ bool RejectsNullKeys(ClientContext &context, const Expression &predicate, idx_t 
 	return result.IsNull() || !BooleanValue::Get(result);
 }
 
+//! Whether the key expression is a column with a NOT NULL constraint
+bool KeyColumnIsNotNull(const IndexScanTableInput &input, const BoundIndex &index, idx_t key_idx) {
+	auto &key_expr = *index.unbound_expressions[key_idx];
+	// An expression over a NOT NULL column can still evaluate to NULL, e.g., nullif(c, 1).
+	if (key_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return false;
+	}
+	const auto ordinal = key_expr.Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex();
+	if (ordinal >= index.GetColumnIds().size()) {
+		return false;
+	}
+	const auto logical_idx = input.columns.GetColumn(PhysicalIndex(index.GetColumnIds()[ordinal])).Logical();
+	for (auto &constraint : input.constraints) {
+		if (constraint->type == ConstraintType::NOT_NULL &&
+		    constraint->Cast<NotNullConstraint>().index == logical_idx) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! The filters of the table scan as predicates over the keys of the index.
 //! Empty unless they exclude every row with a NULL key, as an index does not have to contain those rows.
 vector<IndexScanPredicate> GetKeyPredicates(const IndexScanTableInput &input, const BoundIndex &index) {
@@ -326,9 +348,10 @@ vector<IndexScanPredicate> GetKeyPredicates(const IndexScanTableInput &input, co
 		}
 	});
 
-	for (auto key_rejects_null : rejects_null) {
-		if (!key_rejects_null) {
+	for (idx_t i = 0; i < key_count; i++) {
+		if (!rejects_null[i] && !KeyColumnIsNotNull(input, index, i)) {
 			result.clear();
+			break;
 		}
 	}
 	return result;

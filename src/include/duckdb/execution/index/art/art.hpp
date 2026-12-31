@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/array.hpp"
+#include "duckdb/common/types/value.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/execution/index/index_type.hpp"
 #include "duckdb/execution/index/art/node.hpp"
@@ -28,23 +29,25 @@ class ARTKeySection;
 class RowIdVectorOutput;
 class FixedSizeAllocator;
 
-enum class ARTScanType : uint8_t {
-	//! Equality lookup for one key.
-	EQUALITY,
-	//! Range lookup with one or two bounds.
-	RANGE,
-	//! Equality lookups for multiple keys.
-	BATCH_EQUALITY
+struct ARTPrefixScanState;
+
+struct ARTScanRange {
+	Value lower;
+	Value upper;
+	bool lower_inclusive = false;
+	bool upper_inclusive = false;
+
+	bool HasBounds() const {
+		return !lower.IsNull() || !upper.IsNull();
+	}
 };
 
 //! The scan an ART does for a set of scan keys.
 struct ARTScanData {
-	ARTScanType scan_type;
-	unique_ptr<DataChunk> batch_equality_keys;
-	//! The values to scan: one for point lookups, one or two for range scans.
-	Value values[2];
-	//! The comparisons of the key with the values.
-	ExpressionType expressions[2] = {ExpressionType::INVALID, ExpressionType::INVALID};
+	//! Per-column equality/IN values for a leading prefix of the index columns.
+	vector<vector<Value>> prefix_values;
+	//! Optional range bounds on the column immediately following prefix_values.
+	ARTScanRange trailing_range;
 };
 
 struct DeleteIndexInfo {
@@ -102,10 +105,10 @@ public:
 	static void AddFilterStrategies(IndexType &index_type);
 	//! Try to initialize a scan on the ART for scan keys of its filter strategies, or return nullptr.
 	//! The scan can return a superset of the rows matching the scan keys.
-	unique_ptr<ARTScanData> TryInitializeScan(const vector<IndexScanKey> &scan_keys) const;
+	unique_ptr<ARTScanData> TryInitializeScan(const vector<IndexScanKey> &scan_keys, idx_t max_count) const;
 	//! Scans the ART and appends matching row IDs to the output collection.
 	//! Returns true on completion, or false if the capacity of the collection is exceeded.
-	bool Scan(ARTScanData &scan_data, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
+	bool Scan(const ARTScanData &scan_data, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
 
 	//! Simple merge: scan source ART and delete each (key, rowid) from this ART.
 	// FIXME: replace with structural tree delete merge.
@@ -221,9 +224,8 @@ private:
 	//! Returns how many allocators are used based on the target serialization format.
 	static uint8_t GetAllocatorCount(ARTSerializationFormat format);
 
-	ARTSearchResult ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
-	ARTSearchResult ScanRange(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
-	ARTSearchResult ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult ScanInternal(const ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult ScanPrefixRecursive(ARTPrefixScanState &scan, idx_t col_idx, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult SearchEqual(const ARTKey &key, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult SearchGreater(const ARTKey &key, bool equal, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult SearchLess(const ARTKey &upper_bound, bool equal, RowIdVectorOutput &row_ids) const;
