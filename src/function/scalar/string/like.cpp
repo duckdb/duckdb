@@ -443,6 +443,67 @@ char GetEscapeChar(string_t escape) {
 	return escape.GetSize() == 0 ? '\0' : *escape.GetData();
 }
 
+//! Length in bytes of the UTF-8 character starting at pos.
+static idx_t ILikePatternCharLength(const char *data, idx_t length, idx_t pos) {
+	if (!(data[pos] & 0x80)) {
+		return 1;
+	}
+	int utf8_size = 0;
+	int32_t codepoint = 0;
+	if (Utf8Proc::TryUTF8ToCodepoint(data + pos, utf8_size, length - pos, codepoint) && utf8_size > 0) {
+		return UnsafeNumericCast<idx_t>(utf8_size);
+	}
+	return 1;
+}
+
+//! Case-fold a chunk of whole pattern characters with the same mapping as ILIKE.
+static string FoldPatternChunk(const char *data, idx_t length) {
+	idx_t folded_length = LowerLength(data, length);
+	string folded;
+	folded.resize(folded_length);
+	LowerCase(data, length, folded.data());
+	return folded;
+}
+
+//! Build the case-folded pattern consumed by the escape-aware LIKE matcher. Escape introducers are
+//! recognized in the original pattern and copied verbatim, so the escape character is matched in its
+//! exact case. Ordinary literals are folded; a literal that folds to the escape byte is itself escaped
+//! so the matcher does not read it as an introducer.
+static string FoldILikeEscapePattern(const char *pattern, idx_t pattern_length, char escape) {
+	string result;
+	result.reserve(pattern_length);
+	idx_t i = 0;
+	while (i < pattern_length) {
+		if (pattern[i] == escape) {
+			// escape introducer: keep it verbatim, the following character is an escaped literal
+			result.push_back(escape);
+			i++;
+			if (i == pattern_length) {
+				break; // trailing escape: leave it in place so the matcher raises the syntax error
+			}
+			idx_t char_length = ILikePatternCharLength(pattern, pattern_length, i);
+			result += FoldPatternChunk(pattern + i, char_length);
+			i += char_length;
+		} else {
+			// fold the ordinary run up to the next escape introducer. The escape byte is ASCII, so it
+			// cannot occur inside a multi-byte UTF-8 character.
+			idx_t run_start = i;
+			while (i < pattern_length && pattern[i] != escape) {
+				i++;
+			}
+			string folded = FoldPatternChunk(pattern + run_start, i - run_start);
+			for (char ch : folded) {
+				if (ch == escape) {
+					// folding turned an ordinary literal into the escape byte: mark it as a literal
+					result.push_back(escape);
+				}
+				result.push_back(ch);
+			}
+		}
+	}
+	return result;
+}
+
 struct LikeEscapeOperator {
 	template <class TA, class TB, class TC>
 	static inline bool Operation(TA str, TB pattern, TC escape) {
@@ -473,21 +534,24 @@ bool ILikeOperatorFunctionInternal(string_t &str, string_t &pattern, char escape
 	auto pat_data = pattern.GetData();
 	auto pat_size = pattern.GetSize();
 
-	// lowercase both the str and the pattern
+	// lowercase the string
 	idx_t str_llength = LowerLength(str_data, str_size);
 	auto str_ldata = make_unsafe_uniq_array_uninitialized<char>(str_llength);
 	LowerCase(str_data, str_size, str_ldata.get());
-
-	idx_t pat_llength = LowerLength(pat_data, pat_size);
-	auto pat_ldata = make_unsafe_uniq_array_uninitialized<char>(pat_llength);
-	LowerCase(pat_data, pat_size, pat_ldata.get());
 	string_t str_lcase(str_ldata.get(), UnsafeNumericCast<uint32_t>(str_llength));
-	string_t pat_lcase(pat_ldata.get(), UnsafeNumericCast<uint32_t>(pat_llength));
+
 	if (!HAS_ESCAPE) {
+		idx_t pat_llength = LowerLength(pat_data, pat_size);
+		auto pat_ldata = make_unsafe_uniq_array_uninitialized<char>(pat_llength);
+		LowerCase(pat_data, pat_size, pat_ldata.get());
+		string_t pat_lcase(pat_ldata.get(), UnsafeNumericCast<uint32_t>(pat_llength));
 		return LikeOperatorFunction(str_lcase, pat_lcase);
 	}
-	// the pattern is lowercased, so the escape character must be as well
-	return LikeOperatorFunction(str_lcase, pat_lcase, StringUtil::CharacterToLower(escape));
+
+	// Fold the pattern while preserving escape introducers, whose casing is significant.
+	string pat_folded = FoldILikeEscapePattern(pat_data, pat_size, escape);
+	return LikeOperatorFunction(str_lcase.GetData(), str_lcase.GetSize(), pat_folded.data(),
+	                            UnsafeNumericCast<idx_t>(pat_folded.size()), escape);
 }
 
 bool ILikeOperatorFunction(string_t &str, string_t &pattern) {
@@ -583,22 +647,27 @@ void ILikeEscapeFunction(DataChunk &args, ExpressionState &state, Vector &result
 	    escape_vec.GetVectorType() == VectorType::CONSTANT_VECTOR && !ConstantVector::IsNull(escape_vec)) {
 		auto pattern = *ConstantVector::GetData<string_t>(pattern_vec);
 		auto escape = *ConstantVector::GetData<string_t>(escape_vec);
-		// the pattern is lowercased, so the escape character must be as well
-		char escape_char = StringUtil::CharacterToLower(GetEscapeChar(escape));
 		bool has_escape = escape.GetSize() != 0;
+		char escape_char = GetEscapeChar(escape);
 
-		// lowercase the pattern exactly once, up front
-		idx_t pat_llength = LowerLength(pattern.GetData(), pattern.GetSize());
-		auto pat_ldata = make_unsafe_uniq_array_uninitialized<char>(pat_llength);
-		LowerCase(pattern.GetData(), pattern.GetSize(), pat_ldata.get());
-		string_t pat_lcase(pat_ldata.get(), UnsafeNumericCast<uint32_t>(pat_llength));
+		// Escape introducers are recognized in the original pattern: the escape character matches in its exact
+		// case, so case-folding first would confuse an opposite-case literal with an introducer.
+		bool escape_active = has_escape && memchr(pattern.GetData(), escape_char, pattern.GetSize()) != nullptr;
 
-		// the matcher cannot honor escape semantics, so only use it when the escape char never appears in the
-		// (lowercased) pattern, in which case escape is irrelevant and the pattern is a plain LIKE pattern
+		// When the escape character is absent from the pattern, escape handling is a no-op: fold the whole
+		// pattern once and use the fast SIMD contains matcher when possible. Otherwise build an
+		// escape-preserving folded pattern for the generic escape-aware matcher.
 		unique_ptr<LikeMatcher> matcher;
-		bool escape_active = has_escape && memchr(pat_lcase.GetData(), escape_char, pat_lcase.GetSize()) != nullptr;
-		if (!escape_active) {
-			matcher = LikeMatcher::CreateLikeMatcher(string(pat_lcase.GetData(), pat_lcase.GetSize()));
+		unsafe_unique_array<char> pat_lcase;
+		idx_t pat_llength = 0;
+		string pat_escape_folded;
+		if (escape_active) {
+			pat_escape_folded = FoldILikeEscapePattern(pattern.GetData(), pattern.GetSize(), escape_char);
+		} else {
+			pat_llength = LowerLength(pattern.GetData(), pattern.GetSize());
+			pat_lcase = make_unsafe_uniq_array_uninitialized<char>(pat_llength);
+			LowerCase(pattern.GetData(), pattern.GetSize(), pat_lcase.get());
+			matcher = LikeMatcher::CreateLikeMatcher(string(pat_lcase.get(), pat_llength));
 		}
 
 		// reusable scratch buffer for lowercasing each string value (grown on demand)
@@ -612,9 +681,16 @@ void ILikeEscapeFunction(DataChunk &args, ExpressionState &state, Vector &result
 			}
 			LowerCase(str.GetData(), str.GetSize(), scratch.get());
 			string_t str_lcase(scratch.get(), UnsafeNumericCast<uint32_t>(str_llength));
-			bool match = matcher ? matcher->Match(str_lcase)
-			                     : (has_escape ? LikeOperatorFunction(str_lcase, pat_lcase, escape_char)
-			                                   : LikeOperatorFunction(str_lcase, pat_lcase));
+			bool match;
+			if (matcher) {
+				match = matcher->Match(str_lcase);
+			} else if (escape_active) {
+				match = LikeOperatorFunction(str_lcase.GetData(), str_lcase.GetSize(), pat_escape_folded.data(),
+				                             UnsafeNumericCast<idx_t>(pat_escape_folded.size()), escape_char);
+			} else {
+				string_t pat_lcase_st(pat_lcase.get(), UnsafeNumericCast<uint32_t>(pat_llength));
+				match = LikeOperatorFunction(str_lcase, pat_lcase_st);
+			}
 			return INVERT ? !match : match;
 		});
 		return;
