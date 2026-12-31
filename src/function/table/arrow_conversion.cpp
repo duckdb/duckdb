@@ -225,8 +225,7 @@ static void ArrowToDuckDBList(Vector &vector, ArrowArray &array, idx_t chunk_off
 	auto &child_array = *array.children[0];
 	auto &child_type = list_info.GetChild();
 
-	if (list_size == 0 && start_offset == 0) {
-		D_ASSERT(!child_array.dictionary);
+	if (list_size == 0 && start_offset == 0 && !child_array.dictionary) {
 		ArrowToDuckDBConversion::ColumnArrowToDuckDB(child_vector, child_array, chunk_offset, child_state, list_size,
 		                                             child_type, -1);
 		return;
@@ -295,8 +294,7 @@ static void ArrowToDuckDBArray(Vector &vector, ArrowArray &array, idx_t chunk_of
 	auto &child_state = array_state.GetChild(0);
 	auto &child_array = *array.children[0];
 	auto &child_type = array_info.GetChild();
-	if (child_count == 0 && child_offset == 0) {
-		D_ASSERT(!child_array.dictionary);
+	if (child_count == 0 && child_offset == 0 && !child_array.dictionary) {
 		ArrowToDuckDBConversion::ColumnArrowToDuckDB(child_vector, child_array, chunk_offset, child_state, child_count,
 		                                             child_type, -1);
 	} else {
@@ -1381,7 +1379,8 @@ static void SetSelectionVector(SelectionVector &sel, data_ptr_t indices_p, const
 }
 
 static bool CanContainNull(const ArrowArray &array, const ValidityMask *parent_mask) {
-	if (array.null_count > 0) {
+	// a null_count of -1 means that the nulls were not counted
+	if (array.null_count != 0) {
 		return true;
 	}
 	if (!parent_mask) {
@@ -1408,7 +1407,6 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 		auto base_vector = make_uniq<Vector>(vector.GetType(), dict_length + 1);
 		ArrowToDuckDBConversion::SetValidityMask(*base_vector, *array.dictionary, chunk_offset, dict_length, 0, 0,
 		                                         has_nulls);
-		FlatVector::Validity(*base_vector).SetInvalid(dict_length);
 		auto owned_values = FlatVector::GetData(*base_vector);
 		auto &dictionary_type = arrow_type.GetDictionary();
 		auto arrow_physical_type = dictionary_type.GetPhysicalType();
@@ -1437,6 +1435,10 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 				       dict_length * GetTypeIdSize(base_vector->GetType().InternalType()));
 			}
 			FlatVector::SetData(*base_vector, owned_values);
+		}
+		// some conversions write the validity again, so the NULL entry is marked after them
+		if (base_vector->GetVectorType() == VectorType::FLAT_VECTOR) {
+			FlatVector::Validity(*base_vector).SetInvalid(dict_length);
 		}
 		array_state.AddDictionary(std::move(base_vector), array.dictionary);
 	}

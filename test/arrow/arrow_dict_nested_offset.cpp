@@ -266,3 +266,48 @@ TEST_CASE("Arrow scan of fixed-size ARRAY(STRUCT(dict int32))", "[arrow]") {
 	REQUIRE(ScanMatches(col.schema, col.array,
 	                    "SELECT [{'item': 10}, {'item': 20}, {'item': 30}]::STRUCT(item INT)[3] FROM range(4)"));
 }
+
+TEST_CASE("Arrow scan of LIST(dict fixed-size binary) with NULLs in the indices and the dictionary", "[arrow]") {
+	// entry 1 is NULL, and the bits behind the three entries are set, as in a slice of a longer dictionary
+	const uint8_t dict_validity[1] = {0xFD};
+	DictChild child(8, {5});
+	child.dict_schema.format = "w:4";
+	child.dict_array.null_count = 1;
+	child.dict_buffers[0] = dict_validity;
+	child.dict_buffers[1] = "aaaabbbbcccc";
+	ListColumn col(child, 8, 0);
+	REQUIRE(ScanMatches(col.schema, col.array,
+	                    "SELECT [CASE WHEN r = 5 OR r % 3 = 1 THEN NULL WHEN r % 3 = 0 THEN 'aaaa' ELSE 'cccc' "
+	                    "END::BLOB] FROM range(8) t(r)"));
+}
+
+TEST_CASE("Arrow scan of LIST(dict string) with only empty lists", "[arrow]") {
+	const int32_t offsets[4] = {0, 2, 5, 6};
+	const void *strings[3] = {nullptr, offsets, "aabbbc"};
+	DictChild child(2, {});
+	child.dict_schema.format = "u";
+	child.dict_array.n_buffers = 3;
+	child.dict_array.buffers = strings;
+	ListColumn col(child, 2, 0, /*list_len=*/0);
+	REQUIRE(ScanMatches(col.schema, col.array, "SELECT []::VARCHAR[] FROM range(2)"));
+}
+
+TEST_CASE("Arrow scan of LIST(dict int32) whose first chunk has no elements", "[arrow]") {
+	DictChild child(2048, {});
+	ListColumn col(child, 4096, 0);
+	for (idx_t i = 0; i <= 4096; i++) {
+		col.offsets[i] = i <= 2048 ? 0 : int32_t(i - 2048);
+	}
+	REQUIRE(ScanMatches(col.schema, col.array,
+	                    "SELECT CASE WHEN r < 2048 THEN []::INT[] ELSE [(10 * ((r - 2048) % 3 + 1))::INT] END "
+	                    "FROM range(4096) t(r)"));
+}
+
+TEST_CASE("Arrow scan of LIST(dict int32) with an unknown null count", "[arrow]") {
+	DictChild child(8, {2, 5});
+	child.array.null_count = -1;
+	ListColumn col(child, 8, 0);
+	REQUIRE(
+	    ScanMatches(col.schema, col.array,
+	                "SELECT [CASE WHEN r IN (2, 5) THEN NULL ELSE (10 * (r % 3 + 1))::INT END] FROM range(8) t(r)"));
+}
