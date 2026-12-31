@@ -1,4 +1,5 @@
 #include "benchmark_runner.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb_benchmark_macro.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/vector.hpp"

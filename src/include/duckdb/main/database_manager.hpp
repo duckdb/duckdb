@@ -163,6 +163,8 @@ private:
 	//! External-resource teardowns queued from contexts that cannot run SQL (see AddPendingTeardown);
 	//! drained best-effort once no transaction locks are held.
 	vector<unique_ptr<ResourceDeleter>> pending_teardowns;
+	//! Fast-path flag tracking !pending_teardowns.empty() (updated under pending_teardowns_lock)
+	atomic<bool> has_pending_teardowns;
 	//! Manager for ensuring we never open the same database file twice in the same program
 	shared_ptr<DatabaseFilePathManager> path_manager;
 

@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"

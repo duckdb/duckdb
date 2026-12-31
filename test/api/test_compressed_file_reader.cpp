@@ -1,4 +1,6 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"

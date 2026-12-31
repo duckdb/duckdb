@@ -1,4 +1,5 @@
 #include "duckdb/storage/table/row_id_column_data.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"

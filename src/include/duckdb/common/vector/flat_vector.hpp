@@ -196,6 +196,7 @@ struct FlatVector {
 	}
 	DUCKDB_API static const SelectionVector *IncrementalSelectionVector();
 
+	//! Writers require duckdb/common/vector/vector_writer.hpp.
 	template <class T>
 	static VectorWriter<T> Writer(Vector &vector, idx_t count, idx_t offset) {
 		PrepareForWrite(vector, offset + count);
@@ -215,5 +216,3 @@ private:
 };
 
 } // namespace duckdb
-
-#include "duckdb/common/vector/vector_writer.hpp"

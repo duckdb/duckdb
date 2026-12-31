@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/to_string.hpp"

@@ -1,4 +1,6 @@
 #include "duckdb/function/aggregate/bignum_aggregates.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 namespace duckdb {
 

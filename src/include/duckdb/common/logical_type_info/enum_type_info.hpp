@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/common/vector/vector_writer.hpp"
+
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"

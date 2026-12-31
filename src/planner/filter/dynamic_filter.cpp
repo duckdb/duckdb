@@ -24,13 +24,13 @@ void DynamicFilterData::SetValue(Value val) {
 	if (val.IsNull()) {
 		return;
 	}
-	annotated_lock_guard<annotated_shared_mutex> l(lock);
+	annotated_lock_guard<DynamicFilterData::Mutex> l(lock);
 	constant = std::move(val);
 	initialized = true;
 }
 
 void DynamicFilterData::Reset() {
-	annotated_lock_guard<annotated_shared_mutex> l(lock);
+	annotated_lock_guard<DynamicFilterData::Mutex> l(lock);
 	initialized = false;
 }
 

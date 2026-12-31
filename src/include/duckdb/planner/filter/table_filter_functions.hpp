@@ -19,6 +19,10 @@
 #include "duckdb/function/scalar_function_decl.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 
+#ifdef __MINGW32__
+#include "duckdb/storage/storage_lock.hpp"
+#endif
+
 namespace duckdb {
 
 class BaseStatistics;
@@ -318,9 +322,16 @@ struct PrefixRangeFunctionData : public FunctionData {
 //! Runtime dynamic-filter state shared by internal tablefilter functions.
 struct DynamicFilterData {
 public:
+	// MinGW's statically linked pthread rwlocks use module-local bookkeeping.
+#ifdef __MINGW32__
+	using Mutex = StorageLock;
+#else
+	using Mutex = annotated_shared_mutex;
+#endif
+
 	DynamicFilterData(ExpressionType comparison_type, Value constant);
 
-	mutable annotated_shared_mutex lock;
+	mutable Mutex lock;
 	ExpressionType comparison_type;
 	Value constant DUCKDB_GUARDED_BY(lock);
 	atomic<bool> initialized = {false};

@@ -1,0 +1,22 @@
+diff --git a/src/core/metadata/manifest/iceberg_manifest.cpp b/src/core/metadata/manifest/iceberg_manifest.cpp
+--- a/src/core/metadata/manifest/iceberg_manifest.cpp
++++ b/src/core/metadata/manifest/iceberg_manifest.cpp
+@@ -5,6 +5,7 @@
+
+ #include "duckdb/common/vector/flat_vector.hpp"
+ #include "duckdb/common/vector/struct_vector.hpp"
++#include "duckdb/common/vector/vector_writer.hpp"
+ #include "duckdb/storage/buffer_manager.hpp"
+
+ #include "catalog/rest/iceberg_table_set.hpp"
+diff --git a/src/core/metadata/manifest/iceberg_manifest_list.cpp b/src/core/metadata/manifest/iceberg_manifest_list.cpp
+--- a/src/core/metadata/manifest/iceberg_manifest_list.cpp
++++ b/src/core/metadata/manifest/iceberg_manifest_list.cpp
+@@ -5,6 +5,7 @@
+ #include "duckdb/common/string_util.hpp"
+ #include "duckdb/common/exception/conversion_exception.hpp"
+ #include "duckdb/common/vector/struct_vector.hpp"
++#include "duckdb/common/vector/vector_writer.hpp"
+ #include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/storage/buffer_manager.hpp"
