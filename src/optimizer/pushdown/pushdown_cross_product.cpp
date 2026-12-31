@@ -55,7 +55,9 @@ static bool HasTransitiveJoinBounds(const vector<unique_ptr<Filter>> &filters) {
 	return false;
 }
 
-unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<LogicalOperator> op) {
+unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<LogicalOperator> op,
+                                                                 const unordered_set<TableIndex> &left_bindings,
+                                                                 const unordered_set<TableIndex> &right_bindings) {
 	D_ASSERT(op->children.size() > 1);
 	auto left_pushdown = CreateChildPushdown();
 	auto right_pushdown = CreateChildPushdown();
@@ -68,7 +70,6 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<Logi
 	default:
 		throw InternalException("Unsupported join type for cross product push down");
 	}
-	unordered_set<TableIndex> left_bindings, right_bindings;
 	if (!filters.empty()) {
 		// Recombine useful join bounds before distributing filters to the inputs.
 		if (HasTransitiveJoinBounds(filters)) {
@@ -77,11 +78,6 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<Logi
 			}
 			GenerateFilters();
 		}
-		// check to see into which side we should push the filters
-		// first get the LHS and RHS bindings
-		LogicalJoin::GetTableReferences(*op->children[0], left_bindings);
-		LogicalJoin::GetTableReferences(*op->children[1], right_bindings);
-		// now check the set of filters
 		for (auto &f : filters) {
 			auto side = JoinSide::GetJoinSide(f->bindings, left_bindings, right_bindings);
 			if (f->filter->IsVolatile()) {

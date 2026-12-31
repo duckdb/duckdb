@@ -100,7 +100,9 @@ private:
 	//! Restrict the seed of a recursive UNION ALL on a column preserved by each step.
 	unique_ptr<LogicalOperator> PushdownRecursiveCTE(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalCrossProduct op
-	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op);
+	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op,
+	                                                 const unordered_set<TableIndex> &left_bindings,
+	                                                 const unordered_set<TableIndex> &right_bindings);
 	//! Push down a join operator
 	unique_ptr<LogicalOperator> PushdownJoin(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalProjection op
@@ -124,9 +126,12 @@ private:
 	unique_ptr<LogicalOperator> PushdownSecureView(unique_ptr<LogicalOperator> op);
 	//! Push down into the statement of a LogicalPrepare
 	unique_ptr<LogicalOperator> PushdownPrepare(unique_ptr<LogicalOperator> op);
-	enum class DeferFilters { BARRIERS, SINGLE_INPUT, COMPUTED_JOIN_KEY };
-	//! Extract predicates whose evaluation must stay above this operator
-	vector<unique_ptr<Expression>> ExtractDeferredFilters(unique_ptr<LogicalOperator> &op, DeferFilters mode);
+	vector<unique_ptr<Expression>> ExtractBarrierFilters();
+	//! Hold back fallible WHERE predicates before mixing in ON conditions.
+	vector<unique_ptr<Expression>> ExtractJoinFilters(unique_ptr<LogicalOperator> &op,
+	                                                  const unordered_set<TableIndex> &left_bindings,
+	                                                  const unordered_set<TableIndex> &right_bindings,
+	                                                  bool has_computed_key);
 	// Pushdown an inner join
 	unique_ptr<LogicalOperator> PushdownInnerJoin(unique_ptr<LogicalOperator> op,
 	                                              unordered_set<TableIndex> &left_bindings,

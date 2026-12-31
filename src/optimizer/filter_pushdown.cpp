@@ -2,7 +2,14 @@
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/optimizer/runtime_filter_cast.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/cte_write_targets.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -51,40 +58,113 @@ bool FilterPushdown::BarrierCanPassThrough(LogicalOperatorType type) {
 	}
 }
 
-static unique_ptr<Expression> CreateJoinPrefilter(const Expression &predicate) {
-	// Reject FALSE and NULL, but pass errors through for the original predicate to raise on matching rows.
-	auto reject_null =
-	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BOOLEAN, predicate.Copy(),
-	                                       make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
-	auto attempt =
-	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_TRY, LogicalType::BOOLEAN, std::move(reject_null));
-	return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BOOLEAN,
-	                                          std::move(attempt),
-	                                          make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+static unique_ptr<Expression> TryCreateJoinPrefilter(ClientContext &context, const Expression &predicate) {
+	// TRY cannot contain every error. Only speculate on a built-in cast of a column against a constant.
+	if (!BoundComparisonExpression::IsComparison(predicate) ||
+	    predicate.GetExpressionType() == ExpressionType::COMPARE_DISTINCT_FROM ||
+	    predicate.GetExpressionType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+		return nullptr;
+	}
+	auto &comparison = predicate.Cast<BoundFunctionExpression>();
+	auto &left = BoundComparisonExpression::Left(comparison);
+	auto &right = BoundComparisonExpression::Right(comparison);
+	if (!BoundCastExpression::IsCast(left) || right.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+	    right.Cast<BoundConstantExpression>().GetValue().IsNull()) {
+		return nullptr;
+	}
+	auto &cast = left.Cast<BoundFunctionExpression>();
+	auto &column = BoundCastExpression::Child(cast);
+	if (column.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    column.GetReturnType().id() != LogicalTypeId::VARCHAR || !cast.GetReturnType().IsIntegral() ||
+	    !RuntimeFilterCastUtil::IsBuiltinCast(cast) ||
+	    CastFunctionSet::Get(context).CanOverrideDefaultCast(column.GetReturnType(), cast.GetReturnType()) ||
+	    BoundCastExpression::CastCanThrow(column.GetReturnType(), cast.GetReturnType(), true)) {
+		return nullptr;
+	}
+	auto safe_cast = BoundCastExpression::Create(column.Copy(), cast.GetReturnType(),
+	                                             BoundCastExpression::GetBoundCast(cast).Copy(), true);
+	auto guard = BoundComparisonExpression::Create(predicate.GetExpressionType(), std::move(safe_cast), right.Copy());
+	// Reject a NULL input but keep a failed conversion for the original predicate on matching rows.
+	auto valid =
+	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN, column.Copy());
+	return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BOOLEAN, std::move(guard),
+	                                          std::move(valid));
 }
 
-vector<unique_ptr<Expression>> FilterPushdown::ExtractDeferredFilters(unique_ptr<LogicalOperator> &op,
-                                                                      DeferFilters mode) {
+// A pruning callback can rule out a scan without running its fallible row function.
+static bool TryPruneJoinInput(ClientContext &context, LogicalOperator &input, const Expression &predicate,
+                              const CTEWriteTargets &write_targets) {
+	if (input.type != LogicalOperatorType::LOGICAL_GET || !ExpressionFilter::CanPruneWithCallback(predicate) ||
+	    !predicate.IsConsistent()) {
+		return false;
+	}
+	auto &get = input.Cast<LogicalGet>();
+	auto column = get.GetExpressionColumn(predicate);
+	if (!column.IsValid() || !write_targets.CanUseStatistics(get)) {
+		return false;
+	}
+	auto filter = get.BindPushdownExpression(context, predicate);
+	if (!filter || filter->GetColumnIndexes().size() != 1 || filter->GetColumnIndexes()[0] != column ||
+	    !ExpressionFilter::CanPruneWithCallback(*filter->expr)) {
+		return false;
+	}
+	auto &id = get.GetColumnIndex(column);
+	auto stats = StatisticsPropagator::GetColumnStatistics(context, get, id);
+	if (stats && stats->GetType() == get.GetColumnType(id)) {
+		auto truth = ExpressionFilter::CheckRowStatistics(context, *filter->expr, *stats);
+		if (truth == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		    truth == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+			return true;
+		}
+	}
+	// Only use the callback for group pruning. The original predicate stays above the join.
+	auto hint = CreateOptionalFilterExpression(std::move(filter->expr), get.GetColumnType(id));
+	get.table_filters.PushFilter(column, make_uniq<ExpressionFilter>(std::move(hint)));
+	return false;
+}
+
+vector<unique_ptr<Expression>> FilterPushdown::ExtractBarrierFilters() {
+	vector<unique_ptr<Expression>> result;
+	for (idx_t i = 0; i < filters.size(); i++) {
+		if (!filters[i]->has_barrier) {
+			continue;
+		}
+		result.push_back(std::move(filters[i]->filter));
+		filters.erase_at(i);
+		i--;
+	}
+	return result;
+}
+
+vector<unique_ptr<Expression>> FilterPushdown::ExtractJoinFilters(unique_ptr<LogicalOperator> &op,
+                                                                  const unordered_set<TableIndex> &left_bindings,
+                                                                  const unordered_set<TableIndex> &right_bindings,
+                                                                  bool has_computed_key) {
 	vector<unique_ptr<Expression>> result;
 	for (idx_t i = 0; i < filters.size(); i++) {
 		auto &filter = *filters[i];
-		if (!filter.has_barrier) {
-			if (mode == DeferFilters::BARRIERS || !filter.filter->CanThrow()) {
-				continue;
-			}
-			// Only copy single-input WHERE predicates across ordinary inner joins and cross products.
-			if (filter.bindings.size() == 1 && !filter.filter->IsVolatile()) {
+		if (!filter.filter->CanThrow()) {
+			continue;
+		}
+		// One join input may itself contain several tables.
+		auto side = JoinSide::GetJoinSide(filter.bindings, left_bindings, right_bindings);
+		if (side == JoinSide::LEFT || side == JoinSide::RIGHT) {
+			if (!filter.filter->IsVolatile()) {
 				if (!StatisticsPropagator::CanThrow(optimizer, op, *filter.filter, *write_targets)) {
 					continue;
 				}
-				auto prefilter = CreateJoinPrefilter(*filter.filter);
-				result.push_back(std::move(filter.filter));
-				filter.filter = std::move(prefilter);
-				continue;
+				auto &input = *op->children[side == JoinSide::LEFT ? 0 : 1];
+				if (TryPruneJoinInput(GetContext(), input, *filter.filter, *write_targets)) {
+					filter.filter = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+				} else if (auto prefilter = TryCreateJoinPrefilter(GetContext(), *filter.filter)) {
+					result.push_back(std::move(filter.filter));
+					filter.filter = std::move(prefilter);
+					continue;
+				}
 			}
-			if (mode != DeferFilters::COMPUTED_JOIN_KEY) {
-				continue;
-			}
+		} else if (!has_computed_key) {
+			// Keep predicates spanning both inputs available to form join conditions.
+			continue;
 		}
 		result.push_back(std::move(filter.filter));
 		filters.erase_at(i--);
@@ -98,10 +178,7 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 		write_targets = make_shared_ptr<CTEWriteTargets>(*op);
 	}
 	if (!BarrierCanPassThrough(op->type)) {
-		// Keep deferred predicates on the rows that survive this operator.
-		auto deferred = ExtractDeferredFilters(op, op->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT
-		                                               ? DeferFilters::SINGLE_INPUT
-		                                               : DeferFilters::BARRIERS);
+		auto deferred = ExtractBarrierFilters();
 		if (!deferred.empty()) {
 			auto result = Rewrite(std::move(op));
 			return AddLogicalFilter(std::move(result), std::move(deferred));
@@ -112,8 +189,16 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 		return PushdownAggregate(std::move(op));
 	case LogicalOperatorType::LOGICAL_FILTER:
 		return PushdownFilter(std::move(op));
-	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
-		return PushdownCrossProduct(std::move(op));
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT: {
+		unordered_set<TableIndex> left_bindings, right_bindings;
+		if (!filters.empty()) {
+			LogicalJoin::GetTableReferences(*op->children[0], left_bindings);
+			LogicalJoin::GetTableReferences(*op->children[1], right_bindings);
+		}
+		auto deferred = ExtractJoinFilters(op, left_bindings, right_bindings, false);
+		auto result = PushdownCrossProduct(std::move(op), left_bindings, right_bindings);
+		return AddLogicalFilter(std::move(result), std::move(deferred));
+	}
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:

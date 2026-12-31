@@ -66,9 +66,6 @@ bool Expression::IsConsistent() const {
 }
 
 bool Expression::CanThrow() const {
-	if (type == ExpressionType::OPERATOR_TRY) {
-		return false;
-	}
 	bool can_throw = false;
 	ExpressionIterator::EnumerateChildren(*this, [&](const Expression &child) { can_throw |= child.CanThrow(); });
 	return can_throw;

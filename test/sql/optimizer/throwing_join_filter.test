@@ -151,3 +151,60 @@ SELECT n.k FROM nullable_a n JOIN b ON n.k=b.k WHERE n.s::INTEGER > 1;
 
 statement ok
 RESET disabled_optimizers;
+
+# TRY rethrows syntax errors. Neither an implicit guard nor an explicit TRY may expose an unmatched row.
+statement ok
+CREATE TABLE escapes AS SELECT * FROM (VALUES (1, '!'), (2, '!!'), (3, '!')) t(k, e);
+
+statement ok
+CREATE TABLE escape_keys AS SELECT * FROM (VALUES (2), (4)) t(k);
+
+query I rowsort
+SELECT a.k FROM escapes a JOIN escape_keys b ON a.k + 1 = b.k WHERE like_escape('abc', 'a%', e);
+----
+1
+3
+
+query I rowsort
+SELECT a.k FROM escapes a JOIN escape_keys b ON a.k + 1 = b.k WHERE TRY(like_escape('abc', 'a%', e));
+----
+1
+3
+
+statement ok
+INSERT INTO escape_keys VALUES (3);
+
+statement error
+SELECT a.k FROM escapes a JOIN escape_keys b ON a.k + 1 = b.k WHERE like_escape('abc', 'a%', e);
+----
+Invalid escape string
+
+# Two table bindings belong to the same input of the final join.
+statement ok
+CREATE TABLE parts AS SELECT * FROM (VALUES (1, '1'), (2, 'bad'), (3, '3')) t(k, s);
+
+statement ok
+CREATE TABLE suffixes AS SELECT * FROM (VALUES (1, '0'), (2, '0'), (3, '0')) t(k, suffix);
+
+statement ok
+CREATE TABLE keep_keys AS SELECT * FROM (VALUES (1), (3)) t(k);
+
+query I rowsort
+SELECT k FROM parts JOIN suffixes USING (k) JOIN keep_keys USING (k) WHERE (s || suffix)::INTEGER > 0;
+----
+1
+3
+
+query I rowsort
+SELECT k FROM keep_keys LEFT JOIN (parts JOIN suffixes USING (k)) USING (k) WHERE (s || suffix)::INTEGER > 0;
+----
+1
+3
+
+statement ok
+INSERT INTO keep_keys VALUES (2);
+
+statement error
+SELECT k FROM parts JOIN suffixes USING (k) JOIN keep_keys USING (k) WHERE (s || suffix)::INTEGER > 0;
+----
+Conversion Error

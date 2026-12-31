@@ -1023,8 +1023,12 @@ static ScalarFunction ScanPruneProof() {
 	ScalarFunction function("scan_prune_proof", {LogicalType::INTEGER, LogicalType::INTEGER}, LogicalType::BOOLEAN,
 	                        [](DataChunk &args, ExpressionState &, Vector &result) {
 		                        BinaryExecutor::Execute<int32_t, int32_t, bool>(
-		                            args.data[0], args.data[1], result, args.size(),
-		                            [](int32_t left, int32_t right) { return left == right; });
+		                            args.data[0], args.data[1], result, args.size(), [](int32_t left, int32_t right) {
+			                            if (left < 0 && left == right) {
+				                            throw SyntaxException("negative match");
+			                            }
+			                            return left == right;
+		                            });
 	                        });
 	// Like spatial predicates, this function offers a pruning proof without a value-statistics callback.
 	function.SetFallible();
@@ -1042,7 +1046,7 @@ static ScalarFunction ScanPruneProof() {
 		if (left_max < right_min || right_max < left_min) {
 			return nullable ? FilterPropagateResult::FILTER_FALSE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_FALSE;
 		}
-		if (left_min == left_max && right_min == right_max && left_min == right_min) {
+		if (left_min >= 0 && left_min == left_max && right_min == right_max && left_min == right_min) {
 			return nullable ? FilterPropagateResult::FILTER_TRUE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_TRUE;
 		}
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
@@ -1073,9 +1077,23 @@ TEST_CASE("Join prefilters preserve whole-table pruning callbacks", "[optimizer]
 	REQUIRE_NO_FAIL(*nullable);
 	REQUIRE(nullable->RowCount() == 1);
 	REQUIRE(nullable->Collection().GetValue(0, 0) == Value::INTEGER(3));
-	auto error = con.Query(query + "x::TINYINT::INTEGER, 1000)");
-	REQUIRE_FAIL(error);
-	REQUIRE(error->GetError().find("out of range") != string::npos);
+	SECTION("Only matching rows evaluate the fallible function when bounds overlap") {
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO points VALUES (4, -1)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO ids VALUES (5)"));
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'join_filter_pushdown'"));
+		auto unmatched = con.Query(query + "x, -1)");
+		REQUIRE_NO_FAIL(*unmatched);
+		REQUIRE(unmatched->Collection().GetValue(0, 0) == Value::BIGINT(0));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO ids VALUES (4)"));
+		auto matched = con.Query(query + "x, -1)");
+		REQUIRE_FAIL(matched);
+		REQUIRE(matched->GetError().find("negative match") != string::npos);
+	}
+	SECTION("A pruning proof cannot discharge a throwing argument") {
+		auto error = con.Query(query + "x::TINYINT::INTEGER, 1000)");
+		REQUIRE_FAIL(error);
+		REQUIRE(error->GetError().find("out of range") != string::npos);
+	}
 	con.Rollback();
 }
 
