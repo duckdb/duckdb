@@ -69,9 +69,11 @@ void MetadataReader::ReadNextBlock(Context &context) {
 	if (read_pointers) {
 		read_pointers->push_back(next_pointer);
 	}
-	auto next_disk_pointer = FromDiskPointer(next_pointer);
-	block = manager.Pin(context, next_disk_pointer);
-	index = next_disk_pointer.index;
+	if (!manager.TryReuseHandle(block, next_pointer)) {
+		auto next_disk_pointer = FromDiskPointer(next_pointer);
+		block = manager.Pin(context, next_disk_pointer);
+	}
+	index = block.pointer.index;
 
 	idx_t next_block = Load<idx_t>(BasePtr());
 	if (next_block == idx_t(-1)) {

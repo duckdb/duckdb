@@ -72,6 +72,8 @@ public:
 	MetadataHandle Pin(const MetadataPointer &pointer);
 
 	MetadataHandle Pin(Context &context, const MetadataPointer &pointer);
+	//! Reuse an already-pinned handle in-place if pointer references a sub-block in the same physical block
+	bool TryReuseHandle(MetadataHandle &handle, MetaBlockPointer pointer) const;
 
 	MetaBlockPointer GetDiskPointer(const MetadataPointer &pointer, uint32_t offset = 0);
 	MetadataPointer FromDiskPointer(MetaBlockPointer pointer);
