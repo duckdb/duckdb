@@ -31,6 +31,7 @@
 #include "parquet_shredding.hpp"
 #include "parquet_types.h"
 #include "parquet_geometry.hpp"
+#include "writer/parquet_cdc.hpp"
 #include "writer/parquet_write_stats.hpp"
 #include "thrift/protocol/TCompactProtocol.h"
 #include "duckdb/execution/expression_executor.hpp"
@@ -161,6 +162,8 @@ struct ParquetWriteGlobalState : public GlobalFunctionData {
 public:
 	ParquetWriteGlobalState();
 
+	bool NeedsBatchPlanning() const override;
+
 public:
 	unique_ptr<ParquetWriter> writer;
 	optional_ptr<const PhysicalOperator> op;
@@ -193,6 +196,12 @@ struct ParquetWriterOptions {
 	idx_t string_dictionary_page_size_limit;
 	//! The maximum uncompressed size of a data page
 	idx_t data_page_size_limit;
+	//! Cut data pages at content-defined boundaries rather than only when they reach the size limit above. This
+	//! changes *where* pages end, not what is in them: a page that contains no changed value comes out of a
+	//! rewrite byte-identical - as long as the dictionary assignment of its column is unchanged too, since the
+	//! dictionary carries no content-defined cut - which is what lets a content-addressed store keep the bytes
+	//! it already has.
+	ParquetCdcConfig cdc_config;
 	//! Whether to use bloom filters or not
 	bool enable_bloom_filters;
 	//! Whether to write the page index (ColumnIndex and OffsetIndex per column chunk)
@@ -222,10 +231,18 @@ public:
 	~ParquetWriter();
 
 public:
+	//! Prepares a row group for writing. A content-defined file must be given the cuts ScanRowGroup produced;
+	//! they are only borrowed for the duration of the call.
 	void PrepareRowGroup(ColumnDataCollection &buffer, PreparedRowGroup &result,
-	                     unique_ptr<ParquetWriteTransformData> &transform_data);
+	                     unique_ptr<ParquetWriteTransformData> &transform_data,
+	                     const ParquetCdcBoundaries *boundaries = nullptr);
 	void FlushRowGroup(PreparedRowGroup &row_group);
+	//! Prepares and writes a row group. COPY flushes one batch at a time per file, which content-defined
+	//! chunking relies on because its chunkers carry state across row groups.
 	void Flush(ColumnDataCollection &buffer, unique_ptr<ParquetWriteTransformData> &transform_data);
+	//! Rolls the content-defined chunkers over a row group in file order, writing nothing. COPY guarantees the
+	//! order by calling this while it schedules batches.
+	unique_ptr<ParquetCdcBoundaries> ScanRowGroup(ColumnDataCollection &buffer);
 	void Finalize();
 
 	static duckdb_parquet::Type::type DuckDBTypeToParquetType(const LogicalType &duckdb_type,
@@ -263,6 +280,11 @@ public:
 	}
 	idx_t DataPageSizeLimit() const {
 		return options.data_page_size_limit;
+	}
+	bool ContentDefinedChunking() const {
+		// the option alone is not enough: a file whose columns are all ineligible cuts nothing, and should
+		// keep the ordinary fast paths instead of deferring every preparation to the flushing thread
+		return cdc && cdc->HasCutColumns();
 	}
 	bool EnableBloomFilters() const {
 		return options.enable_bloom_filters;
@@ -354,6 +376,9 @@ private:
 	std::mutex lock;
 
 	vector<unique_ptr<ColumnWriter>> column_writers;
+
+	//! The content-defined chunking of this file, built from the schema when the file is opened
+	unique_ptr<ParquetCdc> cdc;
 
 	unique_ptr<GeoParquetFileMetadata> geoparquet_data;
 	vector<ParquetBloomFilterEntry> bloom_filters;

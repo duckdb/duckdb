@@ -85,7 +85,7 @@ static idx_t GetConsecutiveChildList(Vector &list, Vector &result, idx_t offset,
 }
 
 void ListColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *parent, Vector &vector, idx_t count,
-                               bool vector_can_span_multiple_pages) {
+                               bool vector_can_span_multiple_pages, PageCutCursor *page_cuts) {
 	auto &state = state_p.Cast<ListColumnWriterState>();
 
 	auto list_data = FlatVector::GetData<list_entry_t>(vector);
@@ -144,7 +144,8 @@ void ListColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *pa
 	auto child_length = GetConsecutiveChildList(vector, child_list, 0, count);
 	// The elements of a single list should not span multiple Parquet pages
 	// So, we force the entire vector to fit on a single page by setting "vector_can_span_multiple_pages=false"
-	GetChildWriter().Prepare(*state.child_state, &state_p, child_list, child_length, false);
+	// page cuts belong to the top-level column; nested columns are never cut by content
+	GetChildWriter().Prepare(*state.child_state, &state_p, child_list, child_length, false, nullptr);
 }
 
 void ListColumnWriter::BeginWrite(ColumnWriterState &state_p) {

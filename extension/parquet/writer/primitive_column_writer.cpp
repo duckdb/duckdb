@@ -104,8 +104,18 @@ unique_ptr<ColumnWriterPageState> PrimitiveColumnWriter::InitializePageState(Pri
 void PrimitiveColumnWriter::FlushPageState(WriteStream &temp_writer, ColumnWriterPageState *state) {
 }
 
+//! The one way a new page opens on the current one: it starts after the rows the current page holds.
+//! Both the content-defined boundaries and the page size limit go through this.
+static void OpenPage(ColumnWriterState &state_p, reference<PageInformation> &page_info_ref) {
+	auto &state = state_p.Cast<PrimitiveColumnWriterState>();
+	PageInformation new_info;
+	new_info.offset = page_info_ref.get().offset + page_info_ref.get().row_count;
+	state.page_info.push_back(new_info);
+	page_info_ref = state.page_info.back();
+}
+
 void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *parent, Vector &vector, idx_t count,
-                                    bool vector_can_span_multiple_pages) {
+                                    bool vector_can_span_multiple_pages, PageCutCursor *page_cuts) {
 	auto &state = state_p.Cast<PrimitiveColumnWriterState>();
 	auto &col_chunk = state.row_group.columns[state.col_idx];
 
@@ -121,46 +131,66 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 
 	const idx_t page_size_limit = writer.DataPageSizeLimit();
 	const bool check_parent_empty = parent && !parent->is_empty.empty();
-	if (!check_parent_empty && validity.CannotHaveNull() && TypeIsConstantSize(vector.GetType().InternalType()) &&
+	// page cuts apply to top-level columns only: nested columns are cut at record boundaries in Arrow, which
+	// this per-value loop does not track
+	const bool cut_by_content = parent == nullptr && page_cuts != nullptr;
+	idx_t row_offset = 0;
+	if (cut_by_content) {
+		row_offset = page_cuts->RowsSeen();
+	}
+	if ((!cut_by_content || !page_cuts->HasCutInRange(row_offset, vcount)) && !check_parent_empty &&
+	    validity.CannotHaveNull() && TypeIsConstantSize(vector.GetType().InternalType()) &&
 	    page_info_ref.get().estimated_page_size + GetRowSize(vector, vector_index, state) * vcount < page_size_limit) {
-		// Fast path: fixed-size type, all valid, and it fits on the current page
+		// fast path: fixed-size, all valid, fits on the current page, and no cut falls in this span
 		auto &page_info = page_info_ref.get();
 		page_info.row_count += vcount;
 		page_info.estimated_page_size += GetRowSize(vector, vector_index, state) * vcount;
+		if (cut_by_content) {
+			page_cuts->AdvanceRows(vcount);
+		}
 	} else {
+		// the cut positions below are the boundary planner's answers for this row group
 		for (idx_t i = 0; i < vcount; i++) {
 			if (i == 0 && !vector_can_span_multiple_pages && writer.WritePageIndex()) {
-				// a vector that cannot span multiple pages (the values of lists) starts on a new page when the current
-				// page is full, so that every page begins at a row boundary as the OffsetIndex requires
-				auto &page_info = page_info_ref.get();
-				if (page_info.row_count > 0 && page_info.estimated_page_size >= page_size_limit) {
-					PageInformation new_info;
-					new_info.offset = page_info.offset + page_info.row_count;
-					state.page_info.push_back(new_info);
-					page_info_ref = state.page_info.back();
+				// a vector that cannot span multiple pages (the values of lists) starts on a new page when the
+				// current page is full, so that every page begins at a row boundary as the OffsetIndex requires
+				if (page_info_ref.get().row_count > 0 && page_info_ref.get().estimated_page_size >= page_size_limit) {
+					OpenPage(state, page_info_ref);
 				}
+			}
+			if (check_parent_empty && parent->is_empty[parent_index + i]) {
+				auto &empty_page = page_info_ref.get();
+				empty_page.row_count++;
+				empty_page.empty_count++;
+				continue;
+			}
+			const bool is_valid = validity.RowIsValid(vector_index);
+			// a content boundary opens the next page with the value that completed it, which is Arrow's
+			// convention: its chunker hands back chunks as [previous boundary, this level)
+			const bool cut_before = cut_by_content && page_cuts->CutAt(row_offset + i);
+			// an empty page absorbs the cut instead of opening a second one, which would leave a hole in the
+			// middle of the row group; Arrow emits a zero-level chunk for this case instead
+			if (cut_before && page_info_ref.get().row_count > 0 && (vector_can_span_multiple_pages || i == 0)) {
+				OpenPage(state, page_info_ref);
 			}
 			auto &page_info = page_info_ref.get();
 			page_info.row_count++;
-			if (check_parent_empty && parent->is_empty[parent_index + i]) {
-				page_info.empty_count++;
-				continue;
-			}
-			if (validity.RowIsValid(vector_index)) {
+			if (is_valid) {
 				page_info.estimated_page_size += GetRowSize(vector, vector_index, state);
-				// a vector that cannot span pages splits after its first value, unless the page index made it start
-				// on a fresh page above
+				// the page size limit closes a page after the value that overflowed it - an overflow, not a
+				// boundary, and it leaves the chunker alone. A vector that cannot span pages splits after its
+				// first value, unless the page index made it start on a fresh page above
 				if (page_info.estimated_page_size >= page_size_limit &&
 				    (vector_can_span_multiple_pages || (i == 0 && !writer.WritePageIndex()))) {
-					PageInformation new_info;
-					new_info.offset = page_info.offset + page_info.row_count;
-					state.page_info.push_back(new_info);
-					page_info_ref = state.page_info.back();
+					OpenPage(state, page_info_ref);
 				}
 			} else {
 				page_info.null_count++;
 			}
 			vector_index++;
+		}
+		if (cut_by_content) {
+			page_cuts->AdvanceRows(vcount);
 		}
 	}
 }

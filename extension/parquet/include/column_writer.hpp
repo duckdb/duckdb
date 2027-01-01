@@ -51,6 +51,53 @@ class Expression;
 class Vector;
 struct ValidityMask;
 
+//! Page cut positions of one column of one row group: the row-relative value indices that open a new page,
+//! such as the boundaries a content-defined chunker found. Page preparation consumes them through a cursor
+//! that is scoped to that preparation: the caller owns it, hands it to every Prepare call of the column, and
+//! checks that it was fully consumed when the column is done. Columns whose pages are cut by size alone get
+//! no cursor at all.
+class PageCutCursor {
+public:
+	explicit PageCutCursor(const vector<idx_t> &cut_positions_p) : cuts(&cut_positions_p) {
+	}
+
+	idx_t RowsSeen() const;
+
+	//! Whether the value at 'row' opens a new page, consuming the cut when it does. A cut behind the row it is
+	//! asked about means the positions are not the ordered, row-relative ones that were produced - preparation
+	//! would silently misplace every page after it. Called once per value of a cut column, so it stays inline.
+	bool CutAt(idx_t row) {
+		if (next_cut >= cuts->size()) {
+			return false;
+		}
+		const auto cut = (*cuts)[next_cut];
+		if (cut < row) {
+			throw InternalException("Page cuts arrived out of order (cut %llu before row %llu)", cut, row);
+		}
+		if (cut > row) {
+			return false;
+		}
+		next_cut++;
+		return true;
+	}
+
+	//! Whether one of the cuts falls within 'rows' rows starting at 'begin': preparation can keep its fast
+	//! path for spans without a cut
+	bool HasCutInRange(idx_t begin, idx_t rows);
+
+	//! 'rows' more values of this column were prepared
+	void AdvanceRows(idx_t rows);
+
+	//! The row group is done: every cut was offered a row and every row was seen. Then the borrowed cuts are
+	//! forgotten - a prepared row group carries no cursor.
+	void Finish(idx_t row_count);
+
+private:
+	const vector<idx_t> *cuts = nullptr;
+	idx_t next_cut = 0;
+	idx_t rows_seen = 0;
+};
+
 class ColumnWriterState {
 public:
 	virtual ~ColumnWriterState();
@@ -216,7 +263,7 @@ public:
 	}
 
 	virtual void Prepare(ColumnWriterState &state, ColumnWriterState *parent, Vector &vector, idx_t count,
-	                     bool vector_can_span_multiple_pages) = 0;
+	                     bool vector_can_span_multiple_pages, PageCutCursor *page_cuts) = 0;
 
 	virtual void BeginWrite(ColumnWriterState &state) = 0;
 	virtual void Write(ColumnWriterState &state, Vector &vector, idx_t count) = 0;
