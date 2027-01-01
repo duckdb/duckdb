@@ -6,6 +6,7 @@ set(PHYSICAL_PLAN_JOINS
     plan_cross_product.cpp
     plan_delim_get.cpp
     plan_delim_join.cpp
+    plan_nearest_join.cpp
     plan_positional_join.cpp)
 set_source_files_properties(${PHYSICAL_PLAN_JOINS} PROPERTIES UNITY_GROUP joins)
 

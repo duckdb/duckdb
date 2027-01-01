@@ -1,0 +1,222 @@
+# name: test/sql/join/nearest/nearest_keys.test
+# description: NEAREST BY joins whose target or ranking depends on the left row
+# group: [nearest]
+
+statement ok
+CREATE TABLE a(g INT, x INT);
+
+statement ok
+INSERT INTO a VALUES (1, 10), (2, 10), (3, 5), (NULL, 7);
+
+statement ok
+CREATE TABLE t(g INT, x INT);
+
+statement ok
+INSERT INTO t VALUES (1, 100), (2, 11), (2, 50), (1, 90), (NULL, 8);
+
+# a target that references the left side is ranked per left row
+query III
+SELECT a.g, a.x, s.x
+FROM a JOIN LATERAL (SELECT * FROM t WHERE t.g IS NOT DISTINCT FROM a.g) s NEAREST 2 BY DISTANCE abs(a.x - s.x)
+ORDER BY ALL;
+----
+1	10	90
+1	10	100
+2	10	11
+2	10	50
+NULL	7	8
+
+query III
+SELECT a.g, a.x, s.x
+FROM a LEFT JOIN LATERAL (SELECT * FROM t WHERE t.g = a.g) s NEAREST 1 BY SIMILARITY abs(a.x - s.x)
+ORDER BY ALL;
+----
+1	10	100
+2	10	50
+3	5	NULL
+NULL	7	NULL
+
+# the rows of a LEFT join without a match are not rows of the target
+query III
+SELECT a.g, count(s.*), count(*)
+FROM a LEFT JOIN LATERAL (SELECT * FROM t WHERE t.g = a.g) s NEAREST 2 BY DISTANCE abs(a.x - s.x)
+GROUP BY ALL ORDER BY ALL;
+----
+1	2	2
+2	2	2
+3	0	1
+NULL	0	1
+
+query III
+SELECT a.g, count(s.*), count(*)
+FROM a LEFT JOIN LATERAL (SELECT NULL::INT AS v WHERE a.g < 3) s NEAREST 1 BY DISTANCE a.x
+GROUP BY ALL ORDER BY ALL;
+----
+1	1	1
+2	1	1
+3	0	1
+NULL	0	1
+
+# table functions and unnests of the left row
+query II
+SELECT a.g, r.range FROM a JOIN range(a.x) r NEAREST 1 BY SIMILARITY r.range ORDER BY ALL;
+----
+1	9
+2	9
+3	4
+NULL	6
+
+query II
+SELECT a.g, r.range FROM a LEFT JOIN range(a.g) r NEAREST 1 BY SIMILARITY r.range ORDER BY ALL;
+----
+1	0
+2	1
+3	2
+NULL	NULL
+
+query II
+SELECT l.x, s.u
+FROM (VALUES ([1, 2], 1), ([2], 2), (NULL, 3)) l(v, x) LEFT JOIN LATERAL (SELECT unnest(l.v) AS u) s
+  NEAREST 1 BY SIMILARITY s.u
+ORDER BY ALL;
+----
+1	2
+2	2
+3	NULL
+
+# rankings with subqueries
+query II
+SELECT a.g, s.x FROM a JOIN t s NEAREST 1 BY DISTANCE abs(a.x - (SELECT s.x)) ORDER BY ALL;
+----
+1	11
+2	11
+3	8
+NULL	8
+
+query II
+SELECT a.g, s.x FROM a JOIN t s NEAREST 1 BY DISTANCE abs((SELECT max(t.x) FROM t WHERE t.g = a.g) - s.x) ORDER BY ALL;
+----
+1	100
+2	50
+
+# a volatile ranking is evaluated once per pair
+statement ok
+CREATE SEQUENCE rank_seq;
+
+query I
+SELECT count(*)
+FROM a JOIN LATERAL (SELECT * FROM t WHERE t.g = a.g) s NEAREST 1 BY DISTANCE nextval('rank_seq') + a.x;
+----
+2
+
+query I
+SELECT currval('rank_seq');
+----
+4
+
+# the names of the target do not depend on how the join is planned
+statement ok
+CREATE TABLE b(i INT);
+
+statement ok
+INSERT INTO b VALUES (1), (5);
+
+statement ok
+CREATE TABLE c(i INT);
+
+statement ok
+INSERT INTO c VALUES (2), (6);
+
+foreach ranking abs(b.i-c.i) abs(b.i-c.i)+(random()*0)::INT abs(b.i-(SELECT(c.i)))
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM b JOIN c NEAREST 1 BY DISTANCE {ranking});
+----
+i	INTEGER
+i	INTEGER
+
+query IIII
+SELECT b.rowid, c.rowid, main.c.i, c.i FROM b JOIN c NEAREST 1 BY DISTANCE {ranking} ORDER BY ALL;
+----
+0	0	2	2
+1	1	6	6
+
+query I
+SELECT c.* FROM b LEFT JOIN c NEAREST 1 BY DISTANCE {ranking} ORDER BY ALL;
+----
+2
+6
+
+endloop
+
+query II
+SELECT * FROM b JOIN (SELECT i AS j FROM c) NEAREST 1 BY DISTANCE abs(b.i - (SELECT j)) ORDER BY ALL;
+----
+1	2
+5	6
+
+# joins that depend on an outer query
+query II
+SELECT a.g, (SELECT s.x FROM b JOIN LATERAL (SELECT * FROM t WHERE t.g = a.g) s NEAREST 1 BY DISTANCE abs(b.i - s.x)
+             WHERE b.i = 1)
+FROM a ORDER BY ALL;
+----
+1	90
+2	11
+3	NULL
+NULL	NULL
+
+query II
+SELECT a.g, (SELECT sum(s.x) FROM b JOIN t s NEAREST 1 BY DISTANCE abs(b.i + a.x - s.x)) FROM a ORDER BY ALL;
+----
+1	22
+2	22
+3	19
+NULL	19
+
+# chained joins
+query III
+SELECT a.g, s.x, u.x
+FROM a JOIN LATERAL (SELECT * FROM t WHERE t.g = a.g) s NEAREST 1 BY DISTANCE abs(a.x - s.x)
+  JOIN LATERAL (SELECT * FROM t WHERE t.x <> s.x) u NEAREST 1 BY DISTANCE abs(u.x - s.x)
+ORDER BY ALL;
+----
+1	90	100
+2	11	8
+
+# more matches than a single aggregate state keeps
+query II
+SELECT count(*), sum(r.range) FROM a JOIN range(a.x * 1000) r NEAREST 5000 BY DISTANCE r.range;
+----
+20000	49990000
+
+# empty inputs
+query I
+SELECT count(*)
+FROM (SELECT * FROM a WHERE false) a JOIN LATERAL (SELECT * FROM t WHERE t.g = a.g) s NEAREST 1 BY DISTANCE abs(a.x - s.x);
+----
+0
+
+query II
+SELECT a.g, s.x
+FROM a LEFT JOIN LATERAL (SELECT * FROM t WHERE t.g = a.g AND false) s NEAREST 1 BY DISTANCE abs(a.x - s.x)
+ORDER BY ALL;
+----
+1	NULL
+2	NULL
+3	NULL
+NULL	NULL
+
+# the join is planned as a single operator that only ranks the target rows of the left row
+statement ok
+SET explain_output='optimized_only';
+
+query II
+EXPLAIN SELECT a.g, s.x FROM a JOIN LATERAL (SELECT * FROM t WHERE t.g = a.g) s NEAREST 1 BY DISTANCE abs(a.x - s.x);
+----
+logical_opt	<REGEX>:.*Nearest Join.*Keys:.*
+
+query II
+EXPLAIN SELECT a.g, s.x FROM a JOIN t s NEAREST 1 BY DISTANCE abs(a.x - (SELECT s.x));
+----
+logical_opt	<REGEX>:.*Nearest Join.*

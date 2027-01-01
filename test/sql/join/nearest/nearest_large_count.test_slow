@@ -1,0 +1,20 @@
+# name: test/sql/join/nearest/nearest_large_count.test_slow
+# description: NEAREST BY joins with a count that is too large for the top-k aggregates
+# group: [nearest]
+
+statement ok
+CREATE TABLE iv AS
+SELECT i AS k, CASE WHEN i = 0 THEN INTERVAL '1 month' ELSE INTERVAL '31 days' END AS v FROM range(1000001) t(i);
+
+# the ranking is ordered by its collation: one month ranks below 31 days
+query II
+SELECT count(*), count(*) FILTER (iv.k = 0)
+FROM (VALUES (1)) l(x) JOIN iv NEAREST 1000000 BY SIMILARITY iv.v * l.x;
+----
+1000000	0
+
+query II
+SELECT count(*), count(*) FILTER (iv.k = 0)
+FROM (VALUES (1)) l(x) JOIN iv NEAREST 1000000 BY DISTANCE iv.v * l.x;
+----
+1000000	1

@@ -59,9 +59,13 @@ public:
 	const vector<Identifier> &GetColumnNames();
 	idx_t GetColumnCount();
 	void SetColumnType(idx_t col_idx, LogicalType type);
+	//! Binds references to a column of this binding to a column produced elsewhere in the plan instead
+	void RedirectColumn(column_t column_index, ColumnBinding target);
 	//! Marks this binding as the NULL-producing side of an outer join
 	void SetNullExtended(LogicalOperator &input);
 	optional_ptr<LogicalOperator> GetNullExtendedInput() const;
+	//! Moves the NULL-extended input to the operator that replaces it in the plan
+	void ReplaceNullExtendedInput(const LogicalOperator &input, LogicalOperator &replacement);
 
 	static BindingAlias GetAlias(const Identifier &explicit_alias, const StandardEntry &entry);
 	static BindingAlias GetAlias(const Identifier &explicit_alias, optional_ptr<StandardEntry> entry);
@@ -103,6 +107,8 @@ protected:
 	identifier_map_t<column_t> name_map;
 	//! Input of the first join that can NULL-extend this binding
 	optional_ptr<LogicalOperator> null_extended_input;
+	//! Columns whose references are bound to another column
+	unordered_map<column_t, ColumnBinding> column_redirects;
 };
 
 struct EntryBinding : public Binding {

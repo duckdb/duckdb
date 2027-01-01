@@ -3,11 +3,18 @@
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
+#include "duckdb/parser/tableref/subqueryref.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
+#include "duckdb/parser/expression/operator_expression.hpp"
+#include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_nearest_join.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 
 namespace duckdb {
@@ -157,6 +164,23 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 			left_plain = nullptr;
 		}
 	}
+	// NEAREST BY joins that include NULL rankings, output the ranking or have keys are exported as a lateral join
+	// against the top-k rows of the target
+	optional_ptr<LogicalNearestJoin> lateral_nearest;
+	if (op.type == LogicalOperatorType::LOGICAL_NEAREST_JOIN) {
+		auto &nearest = op.Cast<LogicalNearestJoin>();
+		if (nearest.include_null_rankings || nearest.OutputsRanking() || nearest.HasKeys()) {
+			lateral_nearest = nearest;
+		}
+	}
+	const bool export_as_lateral = lateral_nearest != nullptr;
+	const auto target_alias = right.GetValue().relation_alias;
+	const Identifier RANKING_COLUMN("__nearest_ranking");
+	if (right_plain && op.type == LogicalOperatorType::LOGICAL_NEAREST_JOIN &&
+	    (export_as_lateral || right_plain->from_table->type == TableReferenceType::JOIN)) {
+		// the target of a NEAREST BY join is a single table reference
+		right_plain = nullptr;
+	}
 	if (right_plain) {
 		LogicalPlanSQLExportHelpers::CollectScopeAliases(*right_plain->from_table, right_aliases);
 		if (right_aliases.count(left.GetValue().relation_alias)) {
@@ -175,6 +199,8 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 	                                                                            {left_plain, right_plain});
 	auto join = make_uniq<JoinRef>();
 	optional_ptr<LogicalJoin> logical_join;
+	unique_ptr<ParsedExpression> lateral_ranking;
+	unique_ptr<ParsedExpression> lateral_filter;
 	if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 		join->ref_type = JoinRefType::CROSS;
 	} else if (op.type == LogicalOperatorType::LOGICAL_POSITIONAL_JOIN) {
@@ -185,11 +211,49 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 		if (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN) {
 			join->ref_type = JoinRefType::ASOF;
 		}
-		auto condition = ExportJoinCondition(*logical_join, context, expression_context, path);
-		if (condition.HasError()) {
-			return LogicalPlanSQLExportResult::Failure(condition);
+		if (op.type == LogicalOperatorType::LOGICAL_NEAREST_JOIN) {
+			auto &nearest = op.Cast<LogicalNearestJoin>();
+			auto expressions = LogicalPlanSQLExportHelpers::CollectExpressions(op);
+			auto ranking = context.ExportExpression(op, expressions, 0, expression_context, path);
+			if (ranking.HasError()) {
+				return LogicalPlanSQLExportResult::Failure(ranking);
+			}
+			for (idx_t key_idx = 0; key_idx < nearest.KeyCount(); key_idx++) {
+				auto left_key = context.ExportExpression(op, expressions, 1 + 2 * key_idx, expression_context, path);
+				if (left_key.HasError()) {
+					return LogicalPlanSQLExportResult::Failure(left_key);
+				}
+				auto right_key = context.ExportExpression(op, expressions, 2 + 2 * key_idx, expression_context, path);
+				if (right_key.HasError()) {
+					return LogicalPlanSQLExportResult::Failure(right_key);
+				}
+				unique_ptr<ParsedExpression> key =
+				    make_uniq<ComparisonExpression>(ExpressionType::COMPARE_NOT_DISTINCT_FROM,
+				                                    std::move(left_key.GetValue()), std::move(right_key.GetValue()));
+				if (lateral_filter) {
+					key = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(lateral_filter),
+					                                       std::move(key));
+				}
+				lateral_filter = std::move(key);
+			}
+			if (export_as_lateral) {
+				lateral_ranking = std::move(ranking.GetValue());
+				join->condition = ConstantExpression::FromValue(Value::BOOLEAN(true));
+			} else {
+				join->ref_type = JoinRefType::NEAREST;
+				join->ranking_expression = std::move(ranking.GetValue());
+				join->nearest_count = nearest.nearest_count;
+				join->nearest_order_type = nearest.order_type;
+				join->nearest_approx = nearest.approx;
+			}
 		}
-		join->condition = std::move(condition.GetValue());
+		if (op.type != LogicalOperatorType::LOGICAL_NEAREST_JOIN) {
+			auto condition = ExportJoinCondition(*logical_join, context, expression_context, path);
+			if (condition.HasError()) {
+				return LogicalPlanSQLExportResult::Failure(condition);
+			}
+			join->condition = std::move(condition.GetValue());
+		}
 	}
 	auto select = make_uniq<SelectNode>();
 	for (auto &field : fields.GetValue()) {
@@ -197,6 +261,9 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 		if (logical_join && logical_join->join_type == JoinType::MARK &&
 		    field.source_binding.table_index == logical_join->mark_index) {
 			expression = make_uniq<ColumnRefExpression>(Identifier("__mark_join_marker"));
+		} else if (lateral_nearest && lateral_nearest->OutputsRanking() &&
+		           field.source_binding == lateral_nearest->GetRankingBinding()) {
+			expression = make_uniq<ColumnRefExpression>(RANKING_COLUMN, target_alias);
 		} else {
 			auto resolved = expression_context.resolve_binding(field.source_binding);
 			if (!resolved || resolved->type != field.type) {
@@ -215,6 +282,62 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 	                        : LogicalPlanSQLExportHelpers::CreateSubquery(std::move(left.GetValue()));
 	join->right = right_plain ? std::move(right.GetValue().relation.query->Cast<SelectNode>().from_table)
 	                          : LogicalPlanSQLExportHelpers::CreateSubquery(std::move(right.GetValue()));
+	if (export_as_lateral) {
+		// (SELECT *[, <ranking>] FROM <target> AS rN [WHERE <keys> AND <ranking> IS NOT NULL]
+		//  ORDER BY <ranking> NULLS LAST LIMIT <k>) AS rN keeps all column names intact
+		auto &nearest = *lateral_nearest;
+		D_ASSERT(join->right->alias == target_alias);
+		auto top_k = make_uniq<SelectNode>();
+		auto star = make_uniq<StarExpression>();
+		if (nearest.GetRanking().IsVolatile()) {
+			// a volatile ranking is evaluated once per row, the target is
+			// (SELECT *, <ranking> AS ranking FROM <target> AS rN [WHERE <keys>]) AS rN
+			auto ranked = make_uniq<SelectNode>();
+			ranked->select_list.push_back(make_uniq<StarExpression>());
+			lateral_ranking->SetAlias(RANKING_COLUMN);
+			ranked->select_list.push_back(std::move(lateral_ranking));
+			ranked->where_clause = std::move(lateral_filter);
+			lateral_filter = nullptr;
+			ranked->from_table = std::move(join->right);
+			auto ranked_statement = make_uniq<SelectStatement>();
+			ranked_statement->node = std::move(ranked);
+			join->right = make_uniq<SubqueryRef>(std::move(ranked_statement), target_alias);
+			lateral_ranking = make_uniq<ColumnRefExpression>(RANKING_COLUMN);
+			if (!nearest.OutputsRanking()) {
+				star->ExcludeListMutable().insert(QualifiedColumnName(RANKING_COLUMN));
+			}
+			top_k->select_list.push_back(std::move(star));
+		} else {
+			top_k->select_list.push_back(std::move(star));
+			if (nearest.OutputsRanking()) {
+				auto ranking_column = lateral_ranking->Copy();
+				ranking_column->SetAlias(RANKING_COLUMN);
+				top_k->select_list.push_back(std::move(ranking_column));
+			}
+		}
+		if (!nearest.include_null_rankings) {
+			unique_ptr<ParsedExpression> not_null =
+			    make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, lateral_ranking->Copy());
+			if (lateral_filter) {
+				not_null = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(lateral_filter),
+				                                            std::move(not_null));
+			}
+			lateral_filter = std::move(not_null);
+		}
+		top_k->where_clause = std::move(lateral_filter);
+		top_k->from_table = std::move(join->right);
+		auto order = make_uniq<OrderModifier>();
+		order->orders.emplace_back(nearest.order_type, OrderByNullType::NULLS_LAST, std::move(lateral_ranking));
+		top_k->modifiers.push_back(std::move(order));
+		auto limit = make_uniq<LimitModifier>();
+		limit->limit = ConstantExpression::FromValue(Value::BIGINT(NumericCast<int64_t>(nearest.nearest_count)));
+		top_k->modifiers.push_back(std::move(limit));
+		auto top_k_statement = make_uniq<SelectStatement>();
+		top_k_statement->node = std::move(top_k);
+		auto top_k_ref = make_uniq<SubqueryRef>(std::move(top_k_statement), target_alias);
+		top_k_ref->lateral = SubqueryLateralType::EXPLICIT;
+		join->right = std::move(top_k_ref);
+	}
 	select->from_table = std::move(join);
 	return LogicalPlanSQLExportResult::Success({std::move(select), std::move(fields.GetValue())});
 }
@@ -222,7 +345,7 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 LogicalPlanVerificationResult<LogicalPlanSQLExportRelation>
 LogicalJoin::ToSQL(LogicalPlanSQLExportContext &context, const LogicalPlanVerificationPath &path) {
 	if (type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN && type != LogicalOperatorType::LOGICAL_ANY_JOIN &&
-	    type != LogicalOperatorType::LOGICAL_ASOF_JOIN) {
+	    type != LogicalOperatorType::LOGICAL_ASOF_JOIN && type != LogicalOperatorType::LOGICAL_NEAREST_JOIN) {
 		return LogicalOperator::ToSQL(context, path);
 	}
 	return ExportJoin(*this, context, path);

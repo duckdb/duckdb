@@ -1,0 +1,31 @@
+# name: test/sql/join/nearest/nearest_memory_target.test_slow
+# description: The fallback plan of a NEAREST BY join keeps the rows of the target once
+# group: [nearest]
+
+load {TEST_DIR}/nearest_memory_target.db
+
+statement ok
+CREATE TABLE items AS SELECT i AS id, range(i, i + 128)::FLOAT[128] AS e FROM range(300000) t(i);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+statement ok
+SET temp_directory='';
+
+statement ok
+SET memory_limit='300MB';
+
+query II
+SELECT count(*), sum(t.id)
+FROM (SELECT range(0, 128)::FLOAT[128] AS q) l JOIN items t NEAREST 10 BY DISTANCE array_distance(l.q, t.e);
+----
+10	45
+
+query II
+SELECT count(*), sum(t.id)
+FROM (SELECT range(0, 128)::FLOAT[128] AS q) l, LATERAL (SELECT * FROM items t ORDER BY array_distance(l.q, t.e) LIMIT 10) t;
+----
+10	45

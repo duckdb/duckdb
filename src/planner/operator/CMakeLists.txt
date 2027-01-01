@@ -6,6 +6,7 @@ set(PLANNER_OPERATOR_JOINS
     logical_delim_get.cpp
     logical_dependent_join.cpp
     logical_join.cpp
+    logical_nearest_join.cpp
     logical_positional_join.cpp
     logical_unconditional_join.cpp)
 set_source_files_properties(${PLANNER_OPERATOR_JOINS} PROPERTIES UNITY_GROUP

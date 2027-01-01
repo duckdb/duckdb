@@ -86,7 +86,10 @@
         "test/sql/sql_export/composition_plan.test",
         "test/sql/sql_export/composition_q1_plan.test",
         "test/sql/sql_export/compression_fallbacks_plan.test",
-        "test/sql/sql_export/result_modifiers_plan.test"
+        "test/sql/sql_export/result_modifiers_plan.test",
+        "test/sql/join/nearest/nearest_lateral.test",
+        "test/sql/join/nearest/nearest_lateral_equivalence.test",
+        "test/sql/join/nearest/nearest_ranking_output.test"
       ]
     },
     {

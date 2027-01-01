@@ -26,6 +26,10 @@ class LogicalOperator;
 bool ExpressionBecomesNull(const Expression &expr,
                            const std::function<bool(const BoundColumnRefExpression &)> &column_becomes_null);
 
+//! Returns whether an expression that becomes NULL can still throw while its columns become NULL.
+bool ExpressionCanThrowOnNullInput(ClientContext &context, const Expression &expr,
+                                   const std::function<bool(const BoundColumnRefExpression &)> &column_becomes_null);
+
 //! Returns whether the filter cannot be TRUE when expr is NULL.
 bool FilterRejectsNull(const Expression &filter, const Expression &expr);
 

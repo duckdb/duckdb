@@ -1,0 +1,1762 @@
+diff --git a/src/hnsw/hnsw_optimize_join.cpp b/src/hnsw/hnsw_optimize_join.cpp
+index ab50b8d..b5a59c9 100644
+--- a/src/hnsw/hnsw_optimize_join.cpp
++++ b/src/hnsw/hnsw_optimize_join.cpp
+@@ -1,22 +1,18 @@
+ #include "duckdb/common/vector/array_vector.hpp"
+ #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+-#include "duckdb/optimizer/column_binding_replacer.hpp"
+-#include "duckdb/optimizer/optimizer.hpp"
++#include "duckdb/execution/column_binding_resolver.hpp"
++#include "duckdb/execution/operator/filter/physical_filter.hpp"
++#include "duckdb/execution/operator/projection/physical_projection.hpp"
++#include "duckdb/execution/physical_plan_generator.hpp"
+ #include "duckdb/optimizer/optimizer_extension.hpp"
+-#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+-#include "duckdb/planner/expression/bound_constant_expression.hpp"
++#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+ #include "duckdb/planner/expression/bound_function_expression.hpp"
+-#include "duckdb/planner/expression/bound_window_expression.hpp"
+-#include "duckdb/planner/operator/logical_aggregate.hpp"
+-#include "duckdb/planner/operator/logical_cross_product.hpp"
+-#include "duckdb/planner/operator/logical_delim_get.hpp"
++#include "duckdb/planner/expression/bound_operator_expression.hpp"
++#include "duckdb/planner/expression/bound_reference_expression.hpp"
+ #include "duckdb/planner/operator/logical_extension_operator.hpp"
+-#include "duckdb/planner/operator/logical_filter.hpp"
+ #include "duckdb/planner/operator/logical_get.hpp"
+-#include "duckdb/planner/operator/logical_join.hpp"
++#include "duckdb/planner/operator/logical_nearest_join.hpp"
+ #include "duckdb/planner/operator/logical_projection.hpp"
+-#include "duckdb/planner/operator/logical_window.hpp"
+ #include "duckdb/planner/expression_iterator.hpp"
+ #include "duckdb/storage/data_table.hpp"
+ #include "duckdb/storage/table/scan_state.hpp"
+@@ -197,1321 +193,344 @@ InsertionOrderPreservingMap<string> PhysicalHNSWIndexJoin::ParamsToString() cons
+ // Logical Operator
+ //------------------------------------------------------------------------------
+ 
++//! A LogicalNearestJoin that is answered by an HNSW index. Keeps the children and the output of the join it replaces:
++//! the target (children[1]) is not executed, its rows are fetched through the index and its projections are
++//! evaluated on top of them.
+ class LogicalHNSWIndexJoin final : public LogicalExtensionOperator {
+ public:
+-	explicit LogicalHNSWIndexJoin(const TableIndex table_index_p, DuckTableEntry &table_p,
+-	                              shared_ptr<IndexEntry> index_entry_p, const idx_t limit_p)
+-	    : table_index(table_index_p), table(table_p), index_entry(std::move(index_entry_p)), limit(limit_p) {
++	LogicalHNSWIndexJoin(LogicalNearestJoin &join, DuckTableEntry &table_p, shared_ptr<IndexEntry> index_entry_p,
++	                     idx_t query_argument_p, idx_t target_argument_p)
++	    : table(table_p), index_entry(std::move(index_entry_p)), limit(join.nearest_count),
++	      ranking_index(join.ranking_index), query_argument(query_argument_p), target_argument(target_argument_p) {
++		expressions.push_back(std::move(join.GetRankingMutable()));
++		children = std::move(join.children);
++		if (join.has_estimated_cardinality) {
++			SetEstimatedCardinality(join.estimated_cardinality);
++		}
+ 	}
+ 
+ public:
+-	string GetName() const override;
+-	void ResolveTypes() override;
++	string GetName() const override {
++		return "HNSW_INDEX_JOIN";
++	}
+ 	vector<ColumnBinding> GetColumnBindings() override;
+-	vector<ColumnBinding> GetLeftBindings();
+-	vector<ColumnBinding> GetRightBindings();
++	vector<TableIndex> GetTableIndex() const override;
++	void ResolveColumnBindings(ColumnBindingResolver &res, vector<ColumnBinding> &bindings) override;
+ 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override;
+ 	idx_t EstimateCardinality(ClientContext &context) override;
+ 
+-public:
+-	TableIndex table_index;
++protected:
++	void ResolveTypes() override;
+ 
++public:
+ 	DuckTableEntry &table;
+ 	shared_ptr<IndexEntry> index_entry;
+ 	idx_t limit;
+-
+-	vector<column_t> inner_column_ids;
+-	vector<ProjectionIndex> inner_projection_ids;
+-	vector<LogicalType> inner_returned_types;
+-
+-	idx_t outer_vector_column;
+-	idx_t inner_vector_column;
++	//! The table index of the ranking output of the join, if it has one
++	TableIndex ranking_index;
++	//! The arguments of the ranking (expressions[0]) holding the query vector and the indexed column
++	idx_t query_argument;
++	idx_t target_argument;
+ };
+ 
+-string LogicalHNSWIndexJoin::GetName() const {
+-	return "HNSW_INDEX_JOIN";
+-}
+-
+-void LogicalHNSWIndexJoin::ResolveTypes() {
+-	if (inner_column_ids.empty()) {
+-		inner_column_ids.push_back(COLUMN_IDENTIFIER_ROW_ID);
+-	}
+-	types.clear();
+-
+-	if (inner_projection_ids.empty()) {
+-		for (const auto &index : inner_column_ids) {
+-			if (index == COLUMN_IDENTIFIER_ROW_ID) {
+-				types.emplace_back(LogicalType::ROW_TYPE);
+-			} else {
+-				types.push_back(inner_returned_types[index]);
+-			}
+-		}
+-	} else {
+-		for (const auto &proj_index : inner_projection_ids) {
+-			const auto &index = inner_column_ids[proj_index];
+-			if (index == COLUMN_IDENTIFIER_ROW_ID) {
+-				types.emplace_back(LogicalType::ROW_TYPE);
+-			} else {
+-				types.push_back(inner_returned_types[index]);
+-			}
+-		}
+-	}
+-
+-	// Always add the row_number after the inner columns
+-	types.emplace_back(LogicalType::BIGINT);
+-
+-	// Also add the types of the right hand side
+-	auto &right_types = children[0]->types;
+-	types.insert(types.end(), right_types.begin(), right_types.end());
+-}
+-
+-vector<ColumnBinding> LogicalHNSWIndexJoin::GetLeftBindings() {
+-	vector<ColumnBinding> result;
+-	if (inner_projection_ids.empty()) {
+-		for (idx_t col_idx = 0; col_idx < inner_column_ids.size(); col_idx++) {
+-			result.emplace_back(table_index, ProjectionIndex(col_idx));
+-		}
+-	} else {
+-		for (auto proj_id : inner_projection_ids) {
+-			result.emplace_back(table_index, proj_id);
+-		}
++vector<ColumnBinding> LogicalHNSWIndexJoin::GetColumnBindings() {
++	auto result = children[0]->GetColumnBindings();
++	auto right_bindings = children[1]->GetColumnBindings();
++	result.insert(result.end(), right_bindings.begin(), right_bindings.end());
++	if (ranking_index.IsValid()) {
++		result.emplace_back(ranking_index, ProjectionIndex(0));
+ 	}
+-
+-	// Always add the row number last
+-	result.emplace_back(table_index, ProjectionIndex(inner_column_ids.size()));
+-
+ 	return result;
+ }
+ 
+-vector<ColumnBinding> LogicalHNSWIndexJoin::GetRightBindings() {
+-	vector<ColumnBinding> result;
+-	for (auto &binding : children[0]->GetColumnBindings()) {
+-		result.push_back(binding);
++vector<TableIndex> LogicalHNSWIndexJoin::GetTableIndex() const {
++	vector<TableIndex> result;
++	if (ranking_index.IsValid()) {
++		result.push_back(ranking_index);
+ 	}
+ 	return result;
+ }
+ 
+-vector<ColumnBinding> LogicalHNSWIndexJoin::GetColumnBindings() {
+-	vector<ColumnBinding> result;
+-	auto left_bindings = GetLeftBindings();
+-	auto right_bindings = GetRightBindings();
+-	result.insert(result.end(), left_bindings.begin(), left_bindings.end());
+-	result.insert(result.end(), right_bindings.begin(), right_bindings.end());
+-	return result;
++void LogicalHNSWIndexJoin::ResolveTypes() {
++	types = children[0]->types;
++	types.insert(types.end(), children[1]->types.begin(), children[1]->types.end());
++	if (ranking_index.IsValid()) {
++		types.push_back(expressions[0]->GetReturnType());
++	}
+ }
+ 
+-PhysicalOperator &LogicalHNSWIndexJoin::CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) {
+-
+-	auto &result = planner.Make<PhysicalHNSWIndexJoin>(types, estimated_cardinality, table, index_entry, limit);
+-	auto &cast_result = result.Cast<PhysicalHNSWIndexJoin>();
+-	cast_result.limit = limit;
+-	cast_result.inner_column_ids = inner_column_ids;
+-	cast_result.inner_projection_ids = inner_projection_ids;
+-	cast_result.outer_vector_column = outer_vector_column;
+-	cast_result.inner_vector_column = inner_vector_column;
+-
+-	// Plan the	child
+-	auto &plan = planner.CreatePlan(*children[0]);
+-	result.children.push_back(plan);
+-	return result;
++void LogicalHNSWIndexJoin::ResolveColumnBindings(ColumnBindingResolver &res, vector<ColumnBinding> &bindings) {
++	// each argument of the ranking refers to a single child: resolve it against that child, like a join condition
++	auto &ranking = expressions[0]->Cast<BoundFunctionExpression>();
++	res.VisitOperator(*children[0]);
++	res.VisitExpression(&ranking.GetChildrenMutable()[query_argument]);
++	res.VisitOperator(*children[1]);
++	res.VisitExpression(&ranking.GetChildrenMutable()[target_argument]);
++	bindings = GetColumnBindings();
+ }
+ 
+ idx_t LogicalHNSWIndexJoin::EstimateCardinality(ClientContext &context) {
+-	// The cardinality of the HNSW index join is the cardinality of the outer table
+ 	if (has_estimated_cardinality) {
+ 		return estimated_cardinality;
+ 	}
+-
+-	const auto child_cardinality = children[0]->EstimateCardinality(context);
+-	estimated_cardinality = child_cardinality * limit;
++	estimated_cardinality = children[0]->EstimateCardinality(context) * limit;
+ 	has_estimated_cardinality = true;
+-
+ 	return estimated_cardinality;
+ }
+ 
+-//------------------------------------------------------------------------------
+-// Optimizer
+-//------------------------------------------------------------------------------
+-
+-class HNSWIndexJoinOptimizer : public OptimizerExtension {
+-public:
+-	HNSWIndexJoinOptimizer();
+-	static bool TryOptimize(Binder &binder, ClientContext &context, unique_ptr<LogicalOperator> &root,
+-	                        unique_ptr<LogicalOperator> &plan);
+-	// DuckDB >= 1.5 rewrites the `ORDER BY distance LIMIT k` window/filter pattern into an
+-	// arg_min top-k aggregate (TopNWindowElimination). This matches that plan shape.
+-	static bool TryOptimizeArgMin(Binder &binder, ClientContext &context, unique_ptr<LogicalOperator> &root,
+-	                              unique_ptr<LogicalOperator> &plan);
+-	// DuckDB's `delim_join_as_cte` rewrite (default since the delim-join-as-CTE switch) turns the
+-	// dependent join into a materialized CTE: the arg_min top-k subtree then hangs off an INNER
+-	// comparison-join, fed by a CTE_SCAN of the correlated keys instead of a DELIM_GET. This matches
+-	// that subtree and rewrites it to an HNSW_INDEX_JOIN over the correlated-key source.
+-	static bool TryOptimizeArgMinCte(Binder &binder, ClientContext &context, unique_ptr<LogicalOperator> &root,
+-	                                 unique_ptr<LogicalOperator> &plan);
+-	static void OptimizeRecursive(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &root,
+-	                              unique_ptr<LogicalOperator> &plan);
+-	static void Optimize(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan);
+-};
+-
+-HNSWIndexJoinOptimizer::HNSWIndexJoinOptimizer() {
+-	optimize_function = Optimize;
+-}
+-
+-class CardinalityResetter final : public LogicalOperatorVisitor {
+-public:
+-	ClientContext &context;
+-
+-	explicit CardinalityResetter(ClientContext &context_p) : context(context_p) {
+-	}
+-
+-	void VisitOperator(LogicalOperator &op) override {
+-		op.has_estimated_cardinality = false;
+-		VisitOperatorChildren(op);
+-		op.EstimateCardinality(context);
+-	}
+-};
+-
+-bool HNSWIndexJoinOptimizer::TryOptimize(Binder &binder, ClientContext &context, unique_ptr<LogicalOperator> &root,
+-                                         unique_ptr<LogicalOperator> &plan) {
+-
+-	//------------------------------------------------------------------------------
+-	// Look for:
+-	// delim_join
+-	//	-> seq_scan (lhs)
+-	//  -> projection "outer" (optional, only there if the distance expression is unused)
+-	//		-> filter
+-	//			-> window
+-	//				-> projection "inner"
+-	//					-> cross_product
+-	//						-> delim_get
+-	//						-> seq_scan(rhs)
+-	//------------------------------------------------------------------------------
+-
+-	//------------------------------------------------------------------------------
+-	// Match Operators
+-	//------------------------------------------------------------------------------
+-#define MATCH_OPERATOR(OP, TYPE, CHILD_COUNT)                                                                          \
+-	if (OP->type != LogicalOperatorType::TYPE || (OP->children.size() != CHILD_COUNT)) {                               \
+-		return false;                                                                                                  \
+-	}
+-
+-	MATCH_OPERATOR(plan, LOGICAL_DELIM_JOIN, 2);
+-	auto &delim_join = plan->Cast<LogicalJoin>();
+-
+-	// branch
+-	MATCH_OPERATOR(delim_join.children[1], LOGICAL_GET, 0);
+-	auto outer_get_ptr = &delim_join.children[1];
+-	auto &outer_get = (*outer_get_ptr)->Cast<LogicalGet>();
+-
+-	// branch
+-	// There might not be a projection here if we keep the distance function.
+-
+-	const unique_ptr<LogicalOperator> *filter_ptr = nullptr;
+-	const unique_ptr<LogicalOperator> *outer_proj_ptr = nullptr;
+-
+-	auto &delim_child = delim_join.children[0];
+-	if (delim_child->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+-		// The distance expressions is projected out.
+-		auto &filter_proj = delim_child->Cast<LogicalProjection>();
+-		if (filter_proj.children.back()->type != LogicalOperatorType::LOGICAL_FILTER) {
+-			return false;
+-		}
+-		outer_proj_ptr = &delim_child;
+-		filter_ptr = &filter_proj.children.back();
+-	} else if (delim_child->type == LogicalOperatorType::LOGICAL_FILTER) {
+-		// The distance function is kept.
+-		filter_ptr = &delim_child;
+-	} else {
+-		return false;
+-	}
+-
+-	auto &filter = (*filter_ptr)->Cast<LogicalFilter>();
+-
+-	MATCH_OPERATOR(filter.children.back(), LOGICAL_WINDOW, 1);
+-	auto &window = filter.children.back()->Cast<LogicalWindow>();
+-
+-	MATCH_OPERATOR(window.children[0], LOGICAL_PROJECTION, 1);
+-	auto &inner_proj = window.children[0]->Cast<LogicalProjection>();
+-
+-	MATCH_OPERATOR(inner_proj.children[0], LOGICAL_CROSS_PRODUCT, 2);
+-	auto &cross_product = inner_proj.children[0]->Cast<LogicalCrossProduct>();
+-#undef MATCH_OPERATOR
+-
+-	// Extract the delim_get and the rhs_get
+-	unique_ptr<LogicalOperator> *delim_get_ptr;
+-	unique_ptr<LogicalOperator> *inner_get_ptr;
+-
+-	auto &cp_lhs = cross_product.children[0];
+-	auto &cp_rhs = cross_product.children[1];
+-	if (cp_lhs->type == LogicalOperatorType::LOGICAL_DELIM_GET && cp_rhs->type == LogicalOperatorType::LOGICAL_GET) {
+-		delim_get_ptr = &cp_lhs;
+-		inner_get_ptr = &cp_rhs;
+-	} else if (cp_rhs->type == LogicalOperatorType::LOGICAL_DELIM_GET &&
+-	           cp_lhs->type == LogicalOperatorType::LOGICAL_GET) {
+-		delim_get_ptr = &cp_rhs;
+-		inner_get_ptr = &cp_lhs;
+-	} else {
+-		return false;
+-	}
+-
+-	auto &delim_get = (*delim_get_ptr)->Cast<LogicalDelimGet>();
+-	auto &inner_get = (*inner_get_ptr)->Cast<LogicalGet>();
+-	if (inner_get.function.GetName() != "seq_scan") {
+-		return false;
++//! The projections on top of the scan of the target, outermost first
++static optional_ptr<LogicalGet> GetTargetScan(LogicalOperator &target_root,
++                                              vector<reference<LogicalProjection>> &projections) {
++	reference<LogicalOperator> target = target_root;
++	while (target.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
++		projections.push_back(target.get().Cast<LogicalProjection>());
++		target = *target.get().children[0];
+ 	}
+-
+-	//------------------------------------------------------------------------------
+-	// Match Expressions
+-	//------------------------------------------------------------------------------
+-
+-	// Verify that the filter is filtering on the window row number
+-	if (filter.expressions.size() != 1) {
+-		return false;
+-	}
+-	if (filter.expressions.back()->GetExpressionType() != ExpressionType::COMPARE_LESSTHANOREQUALTO) {
+-		return false;
+-	}
+-	const auto &compare_expr = filter.expressions.back()->Cast<BoundFunctionExpression>();
+-	if (BoundComparisonExpression::Right(compare_expr).GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+-		return false;
+-	}
+-	const auto &constant_expr = BoundComparisonExpression::Right(compare_expr).Cast<BoundConstantExpression>();
+-	if (constant_expr.GetReturnType() != LogicalType::BIGINT) {
+-		return false;
+-	}
+-	auto k_value = constant_expr.GetValue().GetValue<int64_t>();
+-	if (k_value < 0 || k_value >= STANDARD_VECTOR_SIZE) {
+-		// Can only optimize up to SVS
+-		return false;
+-	}
+-	if (BoundComparisonExpression::Left(compare_expr).GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+-		return false;
+-	}
+-	auto &filter_ref_expr = BoundComparisonExpression::Left(compare_expr).Cast<BoundColumnRefExpression>();
+-	if (filter_ref_expr.Binding().table_index != window.window_index) {
+-		return false;
+-	}
+-	if (filter_ref_expr.Binding().column_index != ProjectionIndex(0)) {
+-		return false;
+-	}
+-
+-	// Verify that the window is ordering on a distance function
+-	if (window.expressions.size() != 1) {
+-		return false;
+-	}
+-	if (window.expressions.back()->GetExpressionType() != ExpressionType::WINDOW_ROW_NUMBER) {
+-		return false;
+-	}
+-	auto &window_expr = window.expressions.back()->Cast<BoundWindowExpression>();
+-	if (window_expr.OrderBy().size() != 1) {
+-		return false;
+-	}
+-	if (window_expr.OrderBy().back().type != OrderType::ASCENDING) {
+-		return false;
+-	}
+-	if (window_expr.OrderBy().back().expression->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+-		return false;
+-	}
+-	const auto &distance_ref_expr = window_expr.OrderBy().back().expression->Cast<BoundColumnRefExpression>();
+-	// Verify that this column ref references the distance expression in the projection
+-	if (distance_ref_expr.Binding().table_index != inner_proj.table_index) {
+-		return false;
+-	}
+-	if (distance_ref_expr.Binding().column_index >= inner_proj.expressions.size()) {
+-		return false;
+-	}
+-	auto &distance_expr_ptr = *inner_proj.expressions[distance_ref_expr.Binding().column_index];
+-
+-	//------------------------------------------------------------------------------
+-	// Match the index
+-	//------------------------------------------------------------------------------
+-	auto &table = *inner_get.GetTable();
+-	if (!table.IsDuckTable()) {
+-		// We can only replace the scan if the table is a duck table
+-		return false;
++	if (target.get().type != LogicalOperatorType::LOGICAL_GET) {
++		return nullptr;
+ 	}
+-	auto &duck_table = table.Cast<DuckTableEntry>();
+-	auto &table_info = *table.GetStorage().GetDataTableInfo();
+-
+-	shared_ptr<IndexEntry> found_entry;
+-	vector<reference<Expression>> bindings;
+-
+-	table_info.BindIndexes(context, HNSWIndex::TYPE_NAME);
+-	for (auto index_entry : table_info.GetIndexes().IndexEntries()) {
+-		if (index_entry->GetBindState() != IndexBindState::BOUND ||
+-		    HNSWIndex::TYPE_NAME != index_entry->GetIndexType()) {
+-			continue;
+-		}
+-		auto guard = index_entry->GetReadHandle<HNSWIndex>();
++	return target.get().Cast<LogicalGet>();
++}
+ 
+-		// Reset the bindings
+-		bindings.clear();
+-		if (!guard->TryMatchDistanceFunction(distance_expr_ptr, bindings)) {
+-			continue;
+-		}
+-		unique_ptr<Expression> bound_index_expr = nullptr;
+-		if (!guard->TryBindIndexExpression(inner_get, bound_index_expr)) {
+-			continue;
+-		}
++PhysicalOperator &LogicalHNSWIndexJoin::CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) {
++	// the column bindings have been resolved: the arguments of the ranking refer to the columns of their side
++	vector<reference<LogicalProjection>> projections;
++	auto &get = *GetTargetScan(*children[1], projections);
++
++	// the index join fetches all column ids of the scan, the scan only outputs those in its projection ids
++	auto &column_ids = get.GetColumnIds();
++	auto fetched_column = [&](idx_t scan_column) {
++		return get.projection_ids.empty() ? scan_column : get.projection_ids[scan_column].GetIndex();
++	};
+ 
+-		// We also have to replace the outer table index here with the delim_get table index
+-		bound_index_expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+-		    std::move(bound_index_expr), [&](const BoundColumnRefExpression &bound_colref_expr)
+-		                                     -> unique_ptr<Expression> {
+-			    if (bound_colref_expr.Binding().table_index != outer_get.table_index) {
+-				    return nullptr;
+-			    }
+-			    return bound_colref_expr.WithBinding(
+-			        ColumnBinding(delim_get.table_index, bound_colref_expr.Binding().column_index));
+-		    });
+-
+-		auto &lhs_dist_expr = bindings[1];
+-		auto &rhs_dist_expr = bindings[2];
+-
+-		// Figure out which of the arguments to the distance function is the index expression (and move it to the rhs)
+-		// If the index expression is not part of this distance function, we can't optimize, return false.
+-		if (lhs_dist_expr.get().Equals(*bound_index_expr)) {
+-			if (!rhs_dist_expr.get().Equals(*bound_index_expr)) {
+-				std::swap(lhs_dist_expr, rhs_dist_expr);
+-			} else {
+-				return false;
++	auto &ranking = expressions[0]->Cast<BoundFunctionExpression>();
++	const auto query_column = ranking.GetChildren()[query_argument]->Cast<BoundReferenceExpression>().Index();
++	// trace the target column through the projections down to the output of the scan
++	idx_t scan_column = ranking.GetChildren()[target_argument]->Cast<BoundReferenceExpression>().Index();
++	for (auto &projection : projections) {
++		scan_column = projection.get().expressions[scan_column]->Cast<BoundReferenceExpression>().Index();
++	}
++
++	// plan the left side, left rows with a NULL query vector have no matches
++	auto &left = planner.CreatePlan(*children[0]);
++	const auto left_types = left.GetTypes();
++	vector<unique_ptr<Expression>> query_filters;
++	auto is_not_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN);
++	is_not_null->GetChildrenMutable().push_back(
++	    make_uniq<BoundReferenceExpression>(left_types[query_column], query_column));
++	query_filters.push_back(std::move(is_not_null));
++	auto &query_filter = planner.Make<PhysicalFilter>(left_types, std::move(query_filters), left.estimated_cardinality);
++	query_filter.children.push_back(left);
++
++	// the index join emits [fetched columns, row number, left columns]
++	vector<LogicalType> fetched_types;
++	for (auto &column_id : column_ids) {
++		fetched_types.push_back(get.GetColumnType(column_id));
++	}
++	vector<LogicalType> index_join_types = fetched_types;
++	index_join_types.push_back(LogicalType::BIGINT);
++	index_join_types.insert(index_join_types.end(), left_types.begin(), left_types.end());
++	auto &index_join =
++	    planner.Make<PhysicalHNSWIndexJoin>(index_join_types, estimated_cardinality, table, index_entry, limit);
++	auto &cast_index_join = index_join.Cast<PhysicalHNSWIndexJoin>();
++	for (auto &column_id : column_ids) {
++		cast_index_join.inner_column_ids.emplace_back(column_id.GetPrimaryIndex());
++	}
++	cast_index_join.outer_vector_column = query_column;
++	cast_index_join.inner_vector_column = fetched_column(scan_column);
++	index_join.children.push_back(query_filter);
++
++	// evaluate the projections of the target, passing the left columns through
++	reference<PhysicalOperator> plan = index_join;
++	idx_t left_offset = fetched_types.size() + 1;
++	for (idx_t i = projections.size(); i > 0; i--) {
++		auto &projection = projections[i - 1].get();
++		const bool on_scan = i == projections.size();
++		vector<LogicalType> projection_types;
++		vector<unique_ptr<Expression>> projection_expressions;
++		for (auto &expr : projection.expressions) {
++			projection_types.push_back(expr->GetReturnType());
++			auto copy = expr->Copy();
++			if (on_scan) {
++				// the lowest projection references the output of the scan
++				copy = ExpressionIterator::PreorderReplace<BoundReferenceExpression>(
++				    std::move(copy),
++				    [&](const BoundReferenceExpression &ref) { return ref.WithIndex(fetched_column(ref.Index())); });
+ 			}
++			projection_expressions.push_back(std::move(copy));
+ 		}
+-
+-		// Save the pointer to the index
+-		found_entry = index_entry;
+-		break;
+-	}
+-	if (!found_entry) {
+-		return false;
+-	}
+-
+-	// Fuck it, for now dont allow expressions on the index
+-	if (bindings[1].get().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+-		return false;
+-	}
+-	if (bindings[2].get().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+-		return false;
+-	}
+-	const auto &outer_ref_expr = bindings[1].get().Cast<BoundColumnRefExpression>();
+-	const auto &inner_ref_expr = bindings[2].get().Cast<BoundColumnRefExpression>();
+-
+-	// Sanity check
+-	if (inner_ref_expr.Binding().table_index != inner_get.table_index) {
+-		// Well, we have to reference the rhs
+-		return false;
+-	}
+-
+-	//------------------------------------------------------------------------------
+-	// Now create the HNSWIndexJoin operator
+-	//------------------------------------------------------------------------------
+-
+-	auto index_join = make_uniq<LogicalHNSWIndexJoin>(binder.GenerateTableIndex(), duck_table, found_entry, k_value);
+-	for (auto &column_id : inner_get.GetColumnIds()) {
+-		index_join->inner_column_ids.emplace_back(column_id.GetPrimaryIndex());
+-	}
+-	index_join->inner_projection_ids = inner_get.projection_ids;
+-	index_join->inner_returned_types = inner_get.returned_types;
+-
+-	// TODO: this is kind of unsafe, column_index != physical index
+-	index_join->outer_vector_column = outer_ref_expr.Binding().column_index;
+-	index_join->inner_vector_column = inner_ref_expr.Binding().column_index;
+-
+-	ColumnBindingReplacer replacer;
+-
+-	// Start by creating an new projection from the delim join
+-	// This projection will be the top projection of the new plan
+-	vector<unique_ptr<Expression>> projection_expressions;
+-	auto projection_table_index = binder.GenerateTableIndex();
+-	auto delim_bindings = delim_join.GetColumnBindings();
+-	auto delim_types = delim_join.types;
+-
+-	ProjectionIndex new_binding_idx(0);
+-	for (idx_t i = 0; i < delim_bindings.size(); i++) {
+-		auto &old_binding = delim_bindings[i];
+-
+-		if (old_binding.table_index == window.window_index) {
+-			// The window expression is never used past the filter. We can just skip it.
+-			// I think...?
+-			continue;
++		const auto right_width = projection_expressions.size();
++		for (idx_t col = 0; col < left_types.size(); col++) {
++			projection_types.push_back(left_types[col]);
++			projection_expressions.push_back(make_uniq<BoundReferenceExpression>(left_types[col], left_offset + col));
+ 		}
+-
+-		auto &old_type = delim_types[i];
+-		projection_expressions.push_back(make_uniq<BoundColumnRefExpression>(old_type, old_binding));
+-		replacer.replacement_bindings.emplace_back(old_binding,
+-		                                           ColumnBinding(projection_table_index, new_binding_idx++));
++		auto &physical_projection = planner.Make<PhysicalProjection>(
++		    std::move(projection_types), std::move(projection_expressions), estimated_cardinality);
++		physical_projection.children.push_back(plan);
++		plan = physical_projection;
++		left_offset = right_width;
+ 	}
+ 
+-	// Also add the window expression to the projection last. We will replace this with a reference to the index join
+-	// in the next inlining step
+-	ColumnBinding window_binding(window.window_index, ProjectionIndex(0));
+-	projection_expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, window_binding));
+-	replacer.replacement_bindings.emplace_back(window_binding,
+-	                                           ColumnBinding(projection_table_index, new_binding_idx++));
+-
+-	auto new_projection = make_uniq<LogicalProjection>(projection_table_index, std::move(projection_expressions));
+-
+-	// Replace all previous references with our new projection
+-	replacer.VisitOperator(*root);
+-	replacer.replacement_bindings.clear();
+-
+-	// Start inlining our expressions
+-	for (auto &expr : new_projection->expressions) {
+-		auto &ref = expr->Cast<BoundColumnRefExpression>();
+-		auto binding = ref.Binding();
+-
+-		// If this references the inner table scan, reference the index join instead
+-		if (binding.table_index == inner_get.table_index) {
+-			binding.table_index = index_join->table_index;
+-		}
+-
+-		// If this references the outer proj, replace it with the inner proj
+-		if (outer_proj_ptr) {
+-			auto &outer_proj = outer_proj_ptr->get()->Cast<LogicalProjection>();
+-			if (binding.table_index == outer_proj.table_index) {
+-				// assert that this can only be bound column ref
+-				const auto &outer_expr = outer_proj.GetExpression(binding);
+-				const auto &outer_ref = outer_expr.Cast<BoundColumnRefExpression>();
+-
+-				binding = outer_ref.Binding();
+-			}
+-		}
+-
+-		// If this references the inner proj, replace it with the actual expression
+-		if (binding.table_index == inner_proj.table_index) {
+-			const auto &inner_expr = inner_proj.GetExpression(binding);
+-			expr = inner_expr.Copy();
+-			// These can still reference the delim_get, but we replace them in the next step.
+-		}
+-
+-		// Special case: the window row number expression. Forward this to the index join
+-		else if (binding.table_index == window.window_index) {
+-			// The special "row_number" expression is always the last column of the index_join itself
+-			ColumnBinding index_row_number_binding(index_join->table_index,
+-			                                       ProjectionIndex(index_join->inner_column_ids.size()));
+-			expr = make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, index_row_number_binding);
+-		} else if (binding != ref.Binding()) {
+-			expr = ref.WithBinding(binding);
+-		}
++	// reorder the output to [left columns, right columns]
++	const auto right_types = children[1]->types;
++	vector<unique_ptr<Expression>> result_expressions;
++	for (idx_t col = 0; col < left_types.size(); col++) {
++		result_expressions.push_back(make_uniq<BoundReferenceExpression>(left_types[col], left_offset + col));
+ 	}
+-
+-	// Everything that used to reference the delim get now just reference the outer get
+-	for (const auto &old_binding : delim_get.GetColumnBindings()) {
+-		auto new_binding = ColumnBinding(outer_get.table_index, old_binding.column_index);
+-		replacer.replacement_bindings.emplace_back(old_binding, new_binding);
++	for (idx_t col = 0; col < right_types.size(); col++) {
++		auto index = projections.empty() ? fetched_column(col) : col;
++		result_expressions.push_back(make_uniq<BoundReferenceExpression>(right_types[col], index));
+ 	}
+-
+-	// Everything that used to reference the inner get now just reference the index join
+-	for (const auto &old_binding : inner_get.GetColumnBindings()) {
+-		auto new_binding = ColumnBinding(index_join->table_index, old_binding.column_index);
+-		replacer.replacement_bindings.emplace_back(old_binding, new_binding);
++	auto result_types = left_types;
++	result_types.insert(result_types.end(), right_types.begin(), right_types.end());
++	auto &result = planner.Make<PhysicalProjection>(result_types, std::move(result_expressions), estimated_cardinality);
++	result.children.push_back(plan);
++	if (!ranking_index.IsValid()) {
++		return result;
+ 	}
+ 
+-	replacer.VisitOperator(*new_projection);
+-
+-	// We are done!
+-
+-	// Add the outer get (LHS) of the cross product to the join
+-	index_join->children.emplace_back(std::move(*outer_get_ptr));
+-
+-	// Add the new projection on top of the join
+-	new_projection->children.emplace_back(std::move(index_join));
+-	new_projection->EstimateCardinality(context);
+-
+-	// Swap the plan
+-	plan = std::move(new_projection);
+-
+-	CardinalityResetter cardinality_resetter(context);
+-	cardinality_resetter.VisitOperator(*root);
+-
+-	return true;
++	// evaluate the ranking on top, its target argument is now found after the left columns
++	auto ranking_copy = expressions[0]->Copy();
++	auto &target = ranking_copy->Cast<BoundFunctionExpression>().GetChildrenMutable()[target_argument];
++	target = ExpressionIterator::PreorderReplace<BoundReferenceExpression>(
++	    std::move(target),
++	    [&](const BoundReferenceExpression &ref) { return ref.WithIndex(left_types.size() + ref.Index()); });
++	vector<unique_ptr<Expression>> ranking_expressions;
++	for (idx_t col = 0; col < result_types.size(); col++) {
++		ranking_expressions.push_back(make_uniq<BoundReferenceExpression>(result_types[col], col));
++	}
++	ranking_expressions.push_back(std::move(ranking_copy));
++	auto &ranking_projection =
++	    planner.Make<PhysicalProjection>(types, std::move(ranking_expressions), estimated_cardinality);
++	ranking_projection.children.push_back(result);
++	return ranking_projection;
+ }
+ 
+-// Origin of a column produced by the correlated subtree, traced back to the
+-// physical relation the HNSW index join will expose.
+-namespace {
+-struct ArgMinOrigin {
+-	enum class Kind { INNER, DELIM, OUTER, DISTANCE, UNKNOWN };
+-	Kind kind = Kind::UNKNOWN;
+-	ColumnBinding binding;
+-};
+-} // namespace
+-
+-bool HNSWIndexJoinOptimizer::TryOptimizeArgMin(Binder &binder, ClientContext &context,
+-                                               unique_ptr<LogicalOperator> &root, unique_ptr<LogicalOperator> &plan) {
+-	//------------------------------------------------------------------------------
+-	// Match the DuckDB >= 1.5 plan produced by TopNWindowElimination:
+-	//
+-	// delim_join
+-	//   -> get (outer/lhs)                              [either child]
+-	//   -> projection(s)
+-	//        -> [unnest]                                (only when k > 1)
+-	//          -> aggregate  arg_min(payload, distance, [k]) group by <corr>
+-	//            -> projection "inner" (computes the distance)
+-	//              -> cross_product
+-	//                -> delim_get
+-	//                -> get (rhs, seq_scan, indexed)
+-	//------------------------------------------------------------------------------
+-
+-	if (plan->type != LogicalOperatorType::LOGICAL_DELIM_JOIN || plan->children.size() != 2) {
+-		return false;
+-	}
+-	auto &delim_join = plan->Cast<LogicalJoin>();
+-
+-	// The outer side is a bare GET; the other side is the correlated subtree. In
+-	// DuckDB <= 1.4 the GET was children[1]; in >= 1.5 it is children[0].
+-	unique_ptr<LogicalOperator> *outer_get_ptr = nullptr;
+-	unique_ptr<LogicalOperator> *corr_ptr = nullptr;
+-	for (idx_t i = 0; i < 2; i++) {
+-		if (delim_join.children[i]->type == LogicalOperatorType::LOGICAL_GET &&
+-		    delim_join.children[i]->children.empty()) {
+-			outer_get_ptr = &delim_join.children[i];
+-			corr_ptr = &delim_join.children[1 - i];
+-			break;
+-		}
+-	}
+-	if (!outer_get_ptr) {
+-		return false;
+-	}
+-	auto &outer_get = (*outer_get_ptr)->Cast<LogicalGet>();
+-
+-	// Walk down the correlated side, collecting the projection/unnest chain until
+-	// we reach the aggregate.
+-	vector<reference<LogicalOperator>> corr_chain;
+-	LogicalOperator *cursor = corr_ptr->get();
+-	while (cursor && cursor->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+-		if ((cursor->type != LogicalOperatorType::LOGICAL_PROJECTION &&
+-		     cursor->type != LogicalOperatorType::LOGICAL_UNNEST) ||
+-		    cursor->children.size() != 1) {
+-			return false;
+-		}
+-		corr_chain.push_back(*cursor);
+-		cursor = cursor->children[0].get();
+-	}
+-	if (!cursor) {
+-		return false;
+-	}
+-	auto &aggregate = cursor->Cast<LogicalAggregate>();
++//------------------------------------------------------------------------------
++// Optimizer
++//------------------------------------------------------------------------------
+ 
+-	// A single arg_min aggregate over a single group (the correlation key).
+-	if (aggregate.expressions.size() != 1 || aggregate.groups.size() != 1) {
+-		return false;
+-	}
+-	if (aggregate.expressions[0]->GetExpressionType() != ExpressionType::BOUND_AGGREGATE) {
+-		return false;
+-	}
+-	auto &agg_expr = aggregate.expressions[0]->Cast<BoundAggregateExpression>();
+-	const auto agg_name = agg_expr.Function().GetName();
+-	// Only the "min" variants give nearest-neighbours (ascending distance).
+-	if (agg_name != "arg_min_nulls_last" && agg_name != "arg_min" && agg_name != "min_by") {
+-		return false;
+-	}
+-	if (agg_expr.GetChildren().size() < 2 || agg_expr.GetChildren().size() > 3) {
+-		return false;
++//! Replaces a LogicalNearestJoin by a LogicalHNSWIndexJoin if the ranking is the distance function of an HNSW index
++//! over a column of the target table:
++//!   <left> JOIN <table> NEAREST k BY DISTANCE <distance>(<left column>, <indexed column>)
++//! The target may be wrapped in projections.
++class HNSWIndexJoinOptimizer : public OptimizerExtension {
++public:
++	HNSWIndexJoinOptimizer() {
++		optimize_function = Optimize;
+ 	}
+ 
+-	// k is the optional 3rd argument; absent means LIMIT 1.
+-	int64_t k_value = 1;
+-	if (agg_expr.GetChildren().size() == 3) {
+-		if (agg_expr.GetChildren()[2]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
++	static bool TryOptimize(ClientContext &context, unique_ptr<LogicalOperator> &plan) {
++		if (plan->type != LogicalOperatorType::LOGICAL_NEAREST_JOIN) {
+ 			return false;
+ 		}
+-		k_value = agg_expr.GetChildren()[2]->Cast<BoundConstantExpression>().GetValue().GetValue<int64_t>();
+-	}
+-	if (k_value <= 0 || k_value >= STANDARD_VECTOR_SIZE) {
+-		return false;
+-	}
+-
+-	// The order argument (children[1]) is a reference to the distance column in inner_proj.
+-	if (agg_expr.GetChildren()[1]->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+-		return false;
+-	}
+-	auto &order_ref = agg_expr.GetChildren()[1]->Cast<BoundColumnRefExpression>();
+-
+-	// inner_proj -> cross_product -> {delim_get, get}
+-	if (aggregate.children.size() != 1 || aggregate.children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+-		return false;
+-	}
+-	auto &inner_proj = aggregate.children[0]->Cast<LogicalProjection>();
+-	if (inner_proj.children.size() != 1 || inner_proj.children[0]->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+-		return false;
+-	}
+-	auto &cross_product = inner_proj.children[0]->Cast<LogicalCrossProduct>();
+-
+-	unique_ptr<LogicalOperator> *delim_get_ptr = nullptr;
+-	unique_ptr<LogicalOperator> *inner_get_ptr = nullptr;
+-	auto &cp_lhs = cross_product.children[0];
+-	auto &cp_rhs = cross_product.children[1];
+-	if (cp_lhs->type == LogicalOperatorType::LOGICAL_DELIM_GET && cp_rhs->type == LogicalOperatorType::LOGICAL_GET) {
+-		delim_get_ptr = &cp_lhs;
+-		inner_get_ptr = &cp_rhs;
+-	} else if (cp_rhs->type == LogicalOperatorType::LOGICAL_DELIM_GET &&
+-	           cp_lhs->type == LogicalOperatorType::LOGICAL_GET) {
+-		delim_get_ptr = &cp_rhs;
+-		inner_get_ptr = &cp_lhs;
+-	} else {
+-		return false;
+-	}
+-	auto &delim_get = (*delim_get_ptr)->Cast<LogicalDelimGet>();
+-	auto &inner_get = (*inner_get_ptr)->Cast<LogicalGet>();
+-	if (inner_get.function.GetName() != "seq_scan") {
+-		return false;
+-	}
+-
+-	// The distance expression lives in inner_proj, referenced by the order argument.
+-	const auto inner_proj_bindings = inner_proj.GetColumnBindings();
+-	bool order_in_inner_proj = false;
+-	for (auto &b : inner_proj_bindings) {
+-		if (b == order_ref.Binding()) {
+-			order_in_inner_proj = true;
+-			break;
+-		}
+-	}
+-	if (!order_in_inner_proj || order_ref.Binding().column_index >= inner_proj.expressions.size()) {
+-		return false;
+-	}
+-	auto &distance_expr_ptr = *inner_proj.expressions[order_ref.Binding().column_index];
+-
+-	//------------------------------------------------------------------------------
+-	// Match the index (identical to the window-plan matcher).
+-	//------------------------------------------------------------------------------
+-	auto &table = *inner_get.GetTable();
+-	if (!table.IsDuckTable()) {
+-		return false;
+-	}
+-	auto &duck_table = table.Cast<DuckTableEntry>();
+-	auto &table_info = *table.GetStorage().GetDataTableInfo();
+-
+-	shared_ptr<IndexEntry> found_entry;
+-	vector<reference<Expression>> bindings;
+-
+-	table_info.BindIndexes(context, HNSWIndex::TYPE_NAME);
+-	for (auto index_entry : table_info.GetIndexes().IndexEntries()) {
+-		if (index_entry->GetBindState() != IndexBindState::BOUND ||
+-		    HNSWIndex::TYPE_NAME != index_entry->GetIndexType()) {
+-			continue;
+-		}
+-		auto guard = index_entry->GetReadHandle<HNSWIndex>();
+-		bindings.clear();
+-		if (!guard->TryMatchDistanceFunction(distance_expr_ptr, bindings)) {
+-			continue;
+-		}
+-		unique_ptr<Expression> bound_index_expr = nullptr;
+-		if (!guard->TryBindIndexExpression(inner_get, bound_index_expr)) {
+-			continue;
+-		}
+-		bound_index_expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+-		    std::move(bound_index_expr), [&](const BoundColumnRefExpression &bound_colref_expr)
+-		                                     -> unique_ptr<Expression> {
+-			    if (bound_colref_expr.Binding().table_index != outer_get.table_index) {
+-				    return nullptr;
+-			    }
+-			    return bound_colref_expr.WithBinding(
+-			        ColumnBinding(delim_get.table_index, bound_colref_expr.Binding().column_index));
+-		    });
+-		auto &lhs_dist_expr = bindings[1];
+-		auto &rhs_dist_expr = bindings[2];
+-		if (lhs_dist_expr.get().Equals(*bound_index_expr)) {
+-			if (!rhs_dist_expr.get().Equals(*bound_index_expr)) {
+-				std::swap(lhs_dist_expr, rhs_dist_expr);
+-			} else {
+-				return false;
+-			}
+-		}
+-		found_entry = index_entry;
+-		break;
+-	}
+-	if (!found_entry) {
+-		return false;
+-	}
+-	if (bindings[1].get().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+-		return false;
+-	}
+-	if (bindings[2].get().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+-		return false;
+-	}
+-	const auto &outer_ref_expr = bindings[1].get().Cast<BoundColumnRefExpression>();
+-	const auto &inner_ref_expr = bindings[2].get().Cast<BoundColumnRefExpression>();
+-	if (inner_ref_expr.Binding().table_index != inner_get.table_index) {
+-		return false;
+-	}
+-
+-	//------------------------------------------------------------------------------
+-	// Resolver: trace a column produced by the correlated subtree down to the
+-	// inner table column (INNER), the correlation column (DELIM), the outer table
+-	// (OUTER) or the distance expression (DISTANCE).
+-	//------------------------------------------------------------------------------
+-	const auto inner_get_bindings = inner_get.GetColumnBindings();
+-	const auto delim_get_bindings = delim_get.GetColumnBindings();
+-	const auto outer_get_bindings = outer_get.GetColumnBindings();
+-	const auto agg_bindings = aggregate.GetColumnBindings();
+-
+-	std::function<ArgMinOrigin(const ColumnBinding &)> resolve;
+-	std::function<ArgMinOrigin(Expression &)> resolve_expr;
+-
+-	resolve_expr = [&](Expression &e) -> ArgMinOrigin {
+-		if (e.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
+-			return resolve(e.Cast<BoundColumnRefExpression>().Binding());
+-		}
+-		if (e.GetExpressionType() == ExpressionType::BOUND_FUNCTION) {
+-			auto &fexpr = e.Cast<BoundFunctionExpression>();
+-			if (fexpr.Function().GetName() == "struct_extract" && fexpr.GetChildren().size() == 2 &&
+-			    fexpr.GetChildren()[1]->GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
+-				const auto field = fexpr.GetChildren()[1]->Cast<BoundConstantExpression>().GetValue().ToString();
+-				// The payload is a struct_pack; match the extracted field to a packed argument by name.
+-				if (agg_expr.GetChildren()[0]->GetExpressionType() == ExpressionType::BOUND_FUNCTION) {
+-					auto &pack = agg_expr.GetChildren()[0]->Cast<BoundFunctionExpression>();
+-					if (pack.Function().GetName() == "struct_pack") {
+-						for (auto &arg : pack.GetChildren()) {
+-							if (arg->ToString() == field) {
+-								return resolve_expr(*arg);
+-							}
+-						}
+-					}
+-				}
+-				return {ArgMinOrigin::Kind::UNKNOWN, {}};
+-			}
+-			// Any other function (e.g. array_distance) is treated as the distance.
+-			return {ArgMinOrigin::Kind::DISTANCE, {}};
+-		}
+-		return {ArgMinOrigin::Kind::UNKNOWN, {}};
+-	};
+-
+-	resolve = [&](const ColumnBinding &b) -> ArgMinOrigin {
+-		for (auto &ib : inner_get_bindings) {
+-			if (ib == b) {
+-				return {ArgMinOrigin::Kind::INNER, b};
+-			}
+-		}
+-		for (auto &db : delim_get_bindings) {
+-			if (db == b) {
+-				return {ArgMinOrigin::Kind::DELIM, b};
+-			}
+-		}
+-		for (auto &ob : outer_get_bindings) {
+-			if (ob == b) {
+-				return {ArgMinOrigin::Kind::OUTER, b};
+-			}
+-		}
+-		// inner_proj
+-		for (idx_t i = 0; i < inner_proj_bindings.size(); i++) {
+-			if (inner_proj_bindings[i] == b) {
+-				return resolve_expr(*inner_proj.expressions[i]);
+-			}
+-		}
+-		// aggregate: group columns first, then the (single) aggregate result.
+-		for (idx_t i = 0; i < aggregate.groups.size() && i < agg_bindings.size(); i++) {
+-			if (agg_bindings[i] == b) {
+-				return resolve_expr(*aggregate.groups[i]);
+-			}
+-		}
+-		for (idx_t i = aggregate.groups.size(); i < agg_bindings.size(); i++) {
+-			if (agg_bindings[i] == b) {
+-				// Single-column payload: resolve the packed expression directly.
+-				return resolve_expr(*agg_expr.GetChildren()[0]);
+-			}
+-		}
+-		// projections / unnest along the correlated chain.
+-		for (auto &op_ref : corr_chain) {
+-			auto &op = op_ref.get();
+-			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+-				auto &proj = op.Cast<LogicalProjection>();
+-				auto pbindings = proj.GetColumnBindings();
+-				for (idx_t i = 0; i < pbindings.size(); i++) {
+-					if (pbindings[i] == b) {
+-						return resolve_expr(*proj.expressions[i]);
+-					}
+-				}
+-			} else if (op.type == LogicalOperatorType::LOGICAL_UNNEST) {
+-				// The UNNEST flattens the arg_min top-k list. Passthrough columns are
+-				// resolved via the aggregate above; the newly produced (unnested) column
+-				// is one element of the list, i.e. the aggregate payload.
+-				auto ubindings = op.GetColumnBindings();
+-				auto child_bindings = op.children[0]->GetColumnBindings();
+-				for (auto &ub : ubindings) {
+-					if (!(ub == b)) {
+-						continue;
+-					}
+-					bool passthrough = false;
+-					for (auto &cb : child_bindings) {
+-						if (cb == b) {
+-							passthrough = true;
+-							break;
+-						}
+-					}
+-					if (!passthrough) {
+-						// Single-column payload: the element is the packed expression.
+-						// Struct payload is only ever read through struct_extract.
+-						return resolve_expr(*agg_expr.GetChildren()[0]);
+-					}
+-				}
+-			}
+-		}
+-		return {ArgMinOrigin::Kind::UNKNOWN, {}};
+-	};
+-
+-	//------------------------------------------------------------------------------
+-	// Build the HNSW index join (identical shape to the window-plan matcher).
+-	//------------------------------------------------------------------------------
+-	auto index_join = make_uniq<LogicalHNSWIndexJoin>(binder.GenerateTableIndex(), duck_table, found_entry, k_value);
+-	for (auto &column_id : inner_get.GetColumnIds()) {
+-		index_join->inner_column_ids.emplace_back(column_id.GetPrimaryIndex());
+-	}
+-	index_join->inner_projection_ids = inner_get.projection_ids;
+-	index_join->inner_returned_types = inner_get.returned_types;
+-	index_join->outer_vector_column = outer_ref_expr.Binding().column_index;
+-	index_join->inner_vector_column = inner_ref_expr.Binding().column_index;
+-
+-	ColumnBindingReplacer replacer;
+-
+-	auto delim_bindings = delim_join.GetColumnBindings();
+-	auto delim_types = delim_join.types;
+-
+-	// Resolve every delim_join output column to a physical origin BEFORE mutating the
+-	// plan, so that hitting an unaccountable column leaves the plan untouched.
+-	vector<ArgMinOrigin> origins;
+-	origins.reserve(delim_bindings.size());
+-	for (auto &db : delim_bindings) {
+-		auto origin = resolve(db);
+-		if (origin.kind == ArgMinOrigin::Kind::UNKNOWN) {
++		auto &join = plan->Cast<LogicalNearestJoin>();
++		// the index join ranks the whole table by ascending distance, and emits nothing for unmatched left rows
++		if (join.join_type != JoinType::INNER || join.include_null_rankings || join.HasKeys() ||
++		    join.order_type != OrderType::ASCENDING) {
+ 			return false;
+ 		}
+-		origins.push_back(origin);
+-	}
+-
+-	// Top projection reproducing the delim_join output columns, expressed in terms of
+-	// the index join / outer get (recomputing the distance where it is still needed).
+-	vector<unique_ptr<Expression>> projection_expressions;
+-	auto projection_table_index = binder.GenerateTableIndex();
+-	ProjectionIndex new_binding_idx(0);
+-	for (idx_t i = 0; i < delim_bindings.size(); i++) {
+-		if (origins[i].kind == ArgMinOrigin::Kind::DISTANCE) {
+-			// The index join does not materialise the distance; recompute it. The copy
+-			// references the delim_get / inner_get and is remapped below.
+-			projection_expressions.push_back(distance_expr_ptr.Copy());
+-		} else {
+-			projection_expressions.push_back(make_uniq<BoundColumnRefExpression>(delim_types[i], origins[i].binding));
+-		}
+-		replacer.replacement_bindings.emplace_back(delim_bindings[i],
+-		                                           ColumnBinding(projection_table_index, new_binding_idx++));
+-	}
+-	auto new_projection = make_uniq<LogicalProjection>(projection_table_index, std::move(projection_expressions));
+-
+-	// Redirect all references to the delim_join outputs to the new projection.
+-	replacer.VisitOperator(*root);
+-	replacer.replacement_bindings.clear();
+-
+-	// Everything that used to reference the delim_get now references the outer get.
+-	for (const auto &old_binding : delim_get.GetColumnBindings()) {
+-		replacer.replacement_bindings.emplace_back(old_binding,
+-		                                           ColumnBinding(outer_get.table_index, old_binding.column_index));
+-	}
+-	// Everything that used to reference the inner get now references the index join.
+-	for (const auto &old_binding : inner_get.GetColumnBindings()) {
+-		replacer.replacement_bindings.emplace_back(old_binding,
+-		                                           ColumnBinding(index_join->table_index, old_binding.column_index));
+-	}
+-	replacer.VisitOperator(*new_projection);
+-
+-	// Assemble: index join takes the outer get as its (only) child, new projection on top.
+-	index_join->children.emplace_back(std::move(*outer_get_ptr));
+-	new_projection->children.emplace_back(std::move(index_join));
+-	new_projection->EstimateCardinality(context);
+-
+-	plan = std::move(new_projection);
+-
+-	CardinalityResetter cardinality_resetter(context);
+-	cardinality_resetter.VisitOperator(*root);
+-
+-	return true;
+-}
+-
+-bool HNSWIndexJoinOptimizer::TryOptimizeArgMinCte(Binder &binder, ClientContext &context,
+-                                                  unique_ptr<LogicalOperator> &root,
+-                                                  unique_ptr<LogicalOperator> &plan) {
+-	//------------------------------------------------------------------------------
+-	// Match the DuckDB delim_join_as_cte plan. The dependent join is materialised as
+-	// a CTE, and the arg_min top-k subtree appears as one side of an INNER comparison
+-	// join, with the correlated keys arriving through a CTE_SCAN instead of a
+-	// DELIM_GET:
+-	//
+-	//   projection(s) / [unnest]                          <- `plan` (anchor)
+-	//     -> aggregate  arg_min(payload, distance, [k]) group by <corr>
+-	//       -> projection "inner" (computes the distance)
+-	//         -> cross_product
+-	//           -> get (rhs, seq_scan, indexed)
+-	//           -> corr_source (... -> cte_ref)            (correlated keys)
+-	//
+-	// We replace this subtree with an HNSW_INDEX_JOIN whose child is corr_source. The
+-	// surrounding CTE / comparison-join (which re-attaches the per-key result to the
+-	// outer rows) is left intact. The plain DELIM_JOIN shape is handled higher up by
+-	// TryOptimizeArgMin, so this only ever fires on the CTE rewrite.
+-	//------------------------------------------------------------------------------
+-
+-	// Walk down the projection/unnest chain to the aggregate.
+-	vector<reference<LogicalOperator>> corr_chain;
+-	LogicalOperator *cursor = plan.get();
+-	while (cursor && cursor->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+-		if ((cursor->type != LogicalOperatorType::LOGICAL_PROJECTION &&
+-		     cursor->type != LogicalOperatorType::LOGICAL_UNNEST) ||
+-		    cursor->children.size() != 1) {
++		if (join.nearest_count == 0 || join.nearest_count >= STANDARD_VECTOR_SIZE) {
+ 			return false;
+ 		}
+-		corr_chain.push_back(*cursor);
+-		cursor = cursor->children[0].get();
+-	}
+-	if (!cursor) {
+-		return false;
+-	}
+-	auto &aggregate = cursor->Cast<LogicalAggregate>();
+-
+-	// A single arg_min aggregate over a single group (the correlation key).
+-	if (aggregate.expressions.size() != 1 || aggregate.groups.size() != 1) {
+-		return false;
+-	}
+-	if (aggregate.expressions[0]->GetExpressionType() != ExpressionType::BOUND_AGGREGATE) {
+-		return false;
+-	}
+-	auto &agg_expr = aggregate.expressions[0]->Cast<BoundAggregateExpression>();
+-	const auto agg_name = agg_expr.Function().GetName();
+-	if (agg_name != "arg_min_nulls_last" && agg_name != "arg_min" && agg_name != "min_by") {
+-		return false;
+-	}
+-	if (agg_expr.GetChildren().size() < 2 || agg_expr.GetChildren().size() > 3) {
+-		return false;
+-	}
+ 
+-	int64_t k_value = 1;
+-	if (agg_expr.GetChildren().size() == 3) {
+-		if (agg_expr.GetChildren()[2]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
++		// the target has to be a (projected) scan of a DuckDB table without filters or a sample
++		vector<reference<LogicalProjection>> projections;
++		auto get_ptr = GetTargetScan(*join.children[1], projections);
++		if (!get_ptr) {
+ 			return false;
+ 		}
+-		k_value = agg_expr.GetChildren()[2]->Cast<BoundConstantExpression>().GetValue().GetValue<int64_t>();
+-	}
+-	if (k_value <= 0 || k_value >= STANDARD_VECTOR_SIZE) {
+-		return false;
+-	}
+-
+-	if (agg_expr.GetChildren()[1]->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+-		return false;
+-	}
+-	auto &order_ref = agg_expr.GetChildren()[1]->Cast<BoundColumnRefExpression>();
+-
+-	// inner_proj -> cross_product -> {get (seq_scan), corr_source}
+-	if (aggregate.children.size() != 1 || aggregate.children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+-		return false;
+-	}
+-	auto &inner_proj = aggregate.children[0]->Cast<LogicalProjection>();
+-	if (inner_proj.children.size() != 1 || inner_proj.children[0]->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+-		return false;
+-	}
+-	auto &cross_product = inner_proj.children[0]->Cast<LogicalCrossProduct>();
+-
+-	// One side of the cross product is the indexed seq_scan, the other is the
+-	// correlated-key source (a CTE_SCAN-rooted subtree, not a DELIM_GET).
+-	auto &cp_lhs = cross_product.children[0];
+-	auto &cp_rhs = cross_product.children[1];
+-	unique_ptr<LogicalOperator> *corr_source_ptr = nullptr;
+-	unique_ptr<LogicalOperator> *inner_get_ptr = nullptr;
+-	if (cp_lhs->type == LogicalOperatorType::LOGICAL_GET && cp_lhs->Cast<LogicalGet>().function.GetName() == "seq_scan") {
+-		inner_get_ptr = &cp_lhs;
+-		corr_source_ptr = &cp_rhs;
+-	} else if (cp_rhs->type == LogicalOperatorType::LOGICAL_GET &&
+-	           cp_rhs->Cast<LogicalGet>().function.GetName() == "seq_scan") {
+-		inner_get_ptr = &cp_rhs;
+-		corr_source_ptr = &cp_lhs;
+-	} else {
+-		return false;
+-	}
+-	auto &inner_get = (*inner_get_ptr)->Cast<LogicalGet>();
+-	auto &corr_source = **corr_source_ptr;
+-	// The DELIM_GET shape belongs to TryOptimizeArgMin; only fire for the CTE rewrite.
+-	if (corr_source.type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+-		return false;
+-	}
+-	std::function<bool(LogicalOperator &)> has_cte_ref = [&](LogicalOperator &op) -> bool {
+-		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+-			return true;
++		auto &get = *get_ptr;
++		if (get.function.GetName() != "seq_scan" || get.table_filters.HasFilters() || get.dynamic_filters ||
++		    get.extra_info.sample_options) {
++			return false;
+ 		}
+-		for (auto &c : op.children) {
+-			if (has_cte_ref(*c)) {
+-				return true;
++		// the index join fetches whole columns and row ids only
++		for (auto &column_id : get.GetColumnIds()) {
++			if (column_id.HasChildren() || (column_id.IsVirtualColumn() && !column_id.IsRowIdColumn())) {
++				return false;
+ 			}
+ 		}
+-		return false;
+-	};
+-	if (!has_cte_ref(corr_source)) {
+-		return false;
+-	}
+-
+-	// The distance expression lives in inner_proj, referenced by the order argument.
+-	const auto inner_proj_bindings = inner_proj.GetColumnBindings();
+-	bool order_in_inner_proj = false;
+-	for (auto &b : inner_proj_bindings) {
+-		if (b == order_ref.Binding()) {
+-			order_in_inner_proj = true;
+-			break;
++		auto table_ptr = get.GetTable();
++		if (!table_ptr || !table_ptr->IsDuckTable()) {
++			return false;
+ 		}
+-	}
+-	if (!order_in_inner_proj || order_ref.Binding().column_index >= inner_proj.expressions.size()) {
+-		return false;
+-	}
+-	auto &distance_expr_ptr = *inner_proj.expressions[order_ref.Binding().column_index];
+-
+-	//------------------------------------------------------------------------------
+-	// Match the index (identical to the other matchers).
+-	//------------------------------------------------------------------------------
+-	auto &table = *inner_get.GetTable();
+-	if (!table.IsDuckTable()) {
+-		return false;
+-	}
+-	auto &duck_table = table.Cast<DuckTableEntry>();
+-	auto &table_info = *table.GetStorage().GetDataTableInfo();
+-
+-	shared_ptr<IndexEntry> found_entry;
+-	vector<reference<Expression>> bindings;
++		auto &duck_table = table_ptr->Cast<DuckTableEntry>();
+ 
+-	table_info.BindIndexes(context, HNSWIndex::TYPE_NAME);
+-	for (auto index_entry : table_info.GetIndexes().IndexEntries()) {
+-		if (index_entry->GetBindState() != IndexBindState::BOUND ||
+-		    HNSWIndex::TYPE_NAME != index_entry->GetIndexType()) {
+-			continue;
+-		}
+-		auto guard = index_entry->GetReadHandle<HNSWIndex>();
+-		bindings.clear();
+-		if (!guard->TryMatchDistanceFunction(distance_expr_ptr, bindings)) {
+-			continue;
++		// the ranking has to be a distance between a column of the left side and a column of the target
++		idx_t query_argument, target_argument;
++		auto ranking = join.TrySplitRanking(query_argument, target_argument);
++		if (!ranking || ranking->GetChildren().size() != 2) {
++			return false;
+ 		}
+-		unique_ptr<Expression> bound_index_expr = nullptr;
+-		if (!guard->TryBindIndexExpression(inner_get, bound_index_expr)) {
+-			continue;
++		auto &query_expr = *ranking->GetChildren()[query_argument];
++		auto &target_expr = *ranking->GetChildren()[target_argument];
++		if (query_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
++		    target_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
++			return false;
+ 		}
+-		auto &lhs_dist_expr = bindings[1];
+-		auto &rhs_dist_expr = bindings[2];
+-		if (lhs_dist_expr.get().Equals(*bound_index_expr)) {
+-			if (!rhs_dist_expr.get().Equals(*bound_index_expr)) {
+-				std::swap(lhs_dist_expr, rhs_dist_expr);
+-			} else {
++		// trace the target column through the projections down to the scan
++		auto target_binding = target_expr.Cast<BoundColumnRefExpression>().Binding();
++		for (auto &projection_ref : projections) {
++			auto &projection = projection_ref.get();
++			if (target_binding.table_index != projection.table_index) {
+ 				return false;
+ 			}
+-		}
+-		found_entry = index_entry;
+-		break;
+-	}
+-	if (!found_entry) {
+-		return false;
+-	}
+-	if (bindings[1].get().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+-		return false;
+-	}
+-	if (bindings[2].get().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+-		return false;
+-	}
+-	const auto &outer_ref_expr = bindings[1].get().Cast<BoundColumnRefExpression>();
+-	const auto &inner_ref_expr = bindings[2].get().Cast<BoundColumnRefExpression>();
+-	if (inner_ref_expr.Binding().table_index != inner_get.table_index) {
+-		return false;
+-	}
+-
+-	// The query vector must be a column of corr_source (the index join's child).
+-	const auto corr_bindings = corr_source.GetColumnBindings();
+-	bool outer_in_corr = false;
+-	for (auto &b : corr_bindings) {
+-		if (b == outer_ref_expr.Binding()) {
+-			outer_in_corr = true;
+-			break;
+-		}
+-	}
+-	if (!outer_in_corr) {
+-		return false;
+-	}
+-
+-	//------------------------------------------------------------------------------
+-	// Build the HNSW index join, child = corr_source (correlated keys), and
+-	// resolve the old subtree outputs to exact replacement expressions.
+-	//------------------------------------------------------------------------------
+-	auto index_join = make_uniq<LogicalHNSWIndexJoin>(binder.GenerateTableIndex(), duck_table, found_entry, k_value);
+-	for (auto &column_id : inner_get.GetColumnIds()) {
+-		index_join->inner_column_ids.emplace_back(column_id.GetPrimaryIndex());
+-	}
+-	index_join->inner_projection_ids = inner_get.projection_ids;
+-	index_join->inner_returned_types = inner_get.returned_types;
+-	index_join->outer_vector_column = outer_ref_expr.Binding().column_index;
+-	index_join->inner_vector_column = inner_ref_expr.Binding().column_index;
+-
+-	const auto inner_get_bindings = inner_get.GetColumnBindings();
+-	const auto agg_bindings = aggregate.GetColumnBindings();
+-
+-	std::function<unique_ptr<Expression>(const ColumnBinding &)> resolve_binding;
+-	std::function<unique_ptr<Expression>(const Expression &)> resolve_expression;
+-
+-	resolve_expression = [&](const Expression &expression) -> unique_ptr<Expression> {
+-		auto result = expression.Copy();
+-		bool success = true;
+-		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+-		    result, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &expr_ptr) {
+-			    if (ref.Depth() != 0) {
+-				    success = false;
+-				    return;
+-			    }
+-			    auto replacement = resolve_binding(ref.Binding());
+-			    if (!replacement || replacement->GetReturnType() != ref.GetReturnType()) {
+-				    success = false;
+-				    return;
+-			    }
+-			    expr_ptr = std::move(replacement);
+-		    });
+-		if (!success) {
+-			return nullptr;
+-		}
+-		return result;
+-	};
+-
+-	resolve_binding = [&](const ColumnBinding &binding) -> unique_ptr<Expression> {
+-		// Indexed-table columns are produced by the HNSW index join.
+-		for (idx_t i = 0; i < inner_get_bindings.size(); i++) {
+-			if (inner_get_bindings[i] == binding) {
+-				if (i >= inner_get.types.size()) {
+-					return nullptr;
+-				}
+-				return make_uniq<BoundColumnRefExpression>(
+-				    inner_get.types[i], ColumnBinding(index_join->table_index, binding.column_index));
++			auto &expr = *projection.expressions[target_binding.column_index.GetIndex()];
++			if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
++				return false;
+ 			}
++			target_binding = expr.Cast<BoundColumnRefExpression>().Binding();
+ 		}
+-
+-		// The complete corr_source remains the index join's child, so all of its
+-		// outputs pass through with their original bindings and types.
+-		for (idx_t i = 0; i < corr_bindings.size(); i++) {
+-			if (corr_bindings[i] == binding) {
+-				if (i >= corr_source.types.size()) {
+-					return nullptr;
+-				}
+-				return make_uniq<BoundColumnRefExpression>(corr_source.types[i], binding);
+-			}
++		if (target_binding.table_index != get.table_index) {
++			return false;
+ 		}
+-
+-		// Inline the projection that computes the distance and payload columns.
+-		for (idx_t i = 0; i < inner_proj_bindings.size(); i++) {
+-			if (inner_proj_bindings[i] == binding) {
+-				if (i >= inner_proj.expressions.size()) {
+-					return nullptr;
+-				}
+-				return resolve_expression(*inner_proj.expressions[i]);
++		// find an HNSW index over the target column whose metric matches the ranking
++		shared_ptr<IndexEntry> found_entry;
++		auto &table_info = *duck_table.GetStorage().GetDataTableInfo();
++		table_info.BindIndexes(context, HNSWIndex::TYPE_NAME);
++		for (auto index_entry : table_info.GetIndexes().IndexEntries()) {
++			if (index_entry->GetBindState() != IndexBindState::BOUND ||
++			    HNSWIndex::TYPE_NAME != index_entry->GetIndexType()) {
++				continue;
+ 			}
+-		}
+-
+-		// Aggregate group outputs resolve to their group expressions. The sole
+-		// aggregate output resolves to the exact arg_min payload expression.
+-		for (idx_t i = 0; i < aggregate.groups.size() && i < agg_bindings.size(); i++) {
+-			if (agg_bindings[i] == binding) {
+-				return resolve_expression(*aggregate.groups[i]);
++			auto guard = index_entry->GetReadHandle<HNSWIndex>();
++			vector<reference<Expression>> bindings;
++			if (!guard->TryMatchDistanceFunction(*ranking, bindings)) {
++				continue;
+ 			}
+-		}
+-		for (idx_t i = aggregate.groups.size(); i < agg_bindings.size(); i++) {
+-			if (agg_bindings[i] == binding) {
+-				return resolve_expression(*agg_expr.GetChildren()[0]);
++			unique_ptr<Expression> index_expr;
++			if (!guard->TryBindIndexExpression(get, index_expr) ||
++			    index_expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
++				continue;
+ 			}
+-		}
+-
+-		// Inline each projection above the aggregate. For top-k arg_min, UNNEST
+-		// contributes one payload element per row; passthrough bindings are
+-		// resolved by the lower projection/aggregate entries in the chain.
+-		for (auto &op_ref : corr_chain) {
+-			auto &op = op_ref.get();
+-			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+-				auto &projection = op.Cast<LogicalProjection>();
+-				auto projection_bindings = projection.GetColumnBindings();
+-				for (idx_t i = 0; i < projection_bindings.size(); i++) {
+-					if (projection_bindings[i] == binding) {
+-						if (i >= projection.expressions.size()) {
+-							return nullptr;
+-						}
+-						return resolve_expression(*projection.expressions[i]);
+-					}
+-				}
+-			} else if (op.type == LogicalOperatorType::LOGICAL_UNNEST) {
+-				auto unnest_bindings = op.GetColumnBindings();
+-				auto child_bindings = op.children[0]->GetColumnBindings();
+-				for (auto &unnest_binding : unnest_bindings) {
+-					if (!(unnest_binding == binding)) {
+-						continue;
+-					}
+-					bool passthrough = false;
+-					for (auto &child_binding : child_bindings) {
+-						if (child_binding == binding) {
+-							passthrough = true;
+-							break;
+-						}
+-					}
+-					if (!passthrough) {
+-						return resolve_expression(*agg_expr.GetChildren()[0]);
+-					}
+-				}
++			if (index_expr->Cast<BoundColumnRefExpression>().Binding() != target_binding) {
++				continue;
+ 			}
++			found_entry = index_entry;
++			break;
+ 		}
+-		return nullptr;
+-	};
+-
+-	ColumnBindingReplacer replacer;
+-
+-	// Reproduce the subtree's output columns in terms of the index join and its
+-	// corr_source child. Resolve and type-check every expression before mutating
+-	// the existing plan so an unrecognised shape leaves it untouched.
+-	auto output_bindings = plan->GetColumnBindings();
+-	auto output_types = plan->types;
+-	if (output_bindings.size() != output_types.size()) {
+-		return false;
+-	}
+-	vector<unique_ptr<Expression>> projection_expressions;
+-	projection_expressions.reserve(output_bindings.size());
+-	for (idx_t i = 0; i < output_bindings.size(); i++) {
+-		auto replacement = resolve_binding(output_bindings[i]);
+-		if (!replacement || replacement->GetReturnType() != output_types[i]) {
++		if (!found_entry) {
+ 			return false;
+ 		}
+-		projection_expressions.push_back(std::move(replacement));
+-	}
+ 
+-	auto projection_table_index = binder.GenerateTableIndex();
+-	ProjectionIndex new_binding_idx(0);
+-	for (idx_t i = 0; i < output_bindings.size(); i++) {
+-		replacer.replacement_bindings.emplace_back(output_bindings[i],
+-		                                           ColumnBinding(projection_table_index, new_binding_idx++));
++		// the index join produces the same columns as the join it replaces
++		plan = make_uniq<LogicalHNSWIndexJoin>(join, duck_table, std::move(found_entry), query_argument,
++		                                       target_argument);
++		return true;
+ 	}
+-	auto new_projection = make_uniq<LogicalProjection>(projection_table_index, std::move(projection_expressions));
+-
+-	// Redirect all references to the subtree's outputs to the new projection.
+-	replacer.VisitOperator(*root);
+-	replacer.replacement_bindings.clear();
+ 
+-	// Assemble: index join takes corr_source as its (only) child, new projection on top.
+-	index_join->children.emplace_back(std::move(*corr_source_ptr));
+-	new_projection->children.emplace_back(std::move(index_join));
+-	new_projection->EstimateCardinality(context);
+-
+-	plan = std::move(new_projection);
+-
+-	CardinalityResetter cardinality_resetter(context);
+-	cardinality_resetter.VisitOperator(*root);
+-
+-	return true;
+-}
+-
+-void HNSWIndexJoinOptimizer::OptimizeRecursive(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &root,
+-                                               unique_ptr<LogicalOperator> &plan) {
+-	if (!TryOptimize(input.optimizer.binder, input.context, root, plan) &&
+-	    !TryOptimizeArgMin(input.optimizer.binder, input.context, root, plan) &&
+-	    !TryOptimizeArgMinCte(input.optimizer.binder, input.context, root, plan)) {
+-		// Recursively optimize the children
++	static void OptimizeRecursive(ClientContext &context, unique_ptr<LogicalOperator> &plan) {
++		TryOptimize(context, plan);
+ 		for (auto &child : plan->children) {
+-			OptimizeRecursive(input, root, child);
++			OptimizeRecursive(context, child);
+ 		}
+ 	}
+-}
+ 
+-void HNSWIndexJoinOptimizer::Optimize(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+-	OptimizeRecursive(input, plan, plan);
+-}
++	static void Optimize(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
++		OptimizeRecursive(input.context, plan);
++	}
++};
+ 
+ //------------------------------------------------------------------------------
+ // Register
+diff --git a/test/sql/hnsw/hnsw_lateral_join_plan.test b/test/sql/hnsw/hnsw_lateral_join_plan.test
+index 2c176f4..067e9af 100644
+--- a/test/sql/hnsw/hnsw_lateral_join_plan.test
++++ b/test/sql/hnsw/hnsw_lateral_join_plan.test
+@@ -2,13 +2,9 @@
+ # description: Regression test for issue #80's lateral HNSW index join planning.
+ # group: [hnsw]
+ 
+-# A batch (LATERAL) similarity search of the form `ORDER BY array_distance(...) LIMIT k`
+-# must be planned as HNSW_INDEX_JOIN. DuckDB 1.5 rewrites this pattern into an
+-# arg_min_nulls_last top-k aggregate (TopNWindowElimination), so the HNSW optimizer must
+-# recognise that plan shape, not just the older window/row_number shape. DuckDB's later
+-# `delim_join_as_cte` switch materialises the dependent join as a CTE, moving the arg_min
+-# subtree under an INNER comparison-join fed by a CTE_SCAN; the optimizer must match that
+-# shape too. Both settings are asserted below.
++# A batch (LATERAL) similarity search of the form `ORDER BY array_distance(...) LIMIT k` is planned as a
++# NEAREST BY join, which the HNSW extension plans as an HNSW_INDEX_JOIN. This must not depend on how the
++# lateral join would otherwise be decorrelated, so both settings of `delim_join_as_cte` are asserted below.
+ 
+ require vss
+ 
+@@ -107,3 +103,133 @@ ORDER BY a_id, b_str;
+ 1	b	4	B
+ 2	a	1	A
+ 2	b	4	B
++
++# NEAREST BY joins use the index as well
++query II
++EXPLAIN SELECT * FROM a JOIN b NEAREST 2 BY DISTANCE array_distance(a.a_vec, b.b_vec);
++----
++physical_plan	<REGEX>:.*HNSW_INDEX_JOIN.*
++
++query IT
++SELECT a_id, b_str FROM a JOIN b NEAREST 1 BY DISTANCE array_distance(a.a_vec, b.b_vec) ORDER BY a_id;
++----
++1	a
++2	b
++
++# The index does not answer filtered or LEFT joins, those use the regular plan
++query II
++EXPLAIN SELECT * FROM a JOIN (SELECT * FROM b WHERE b_str = 'b') t NEAREST 1 BY DISTANCE array_distance(a.a_vec, t.b_vec);
++----
++physical_plan	<!REGEX>:.*HNSW_INDEX_JOIN.*
++
++query IT
++SELECT a_id, b_str FROM a JOIN (SELECT * FROM b WHERE b_str = 'b') t NEAREST 1 BY DISTANCE array_distance(a.a_vec, t.b_vec)
++ORDER BY a_id;
++----
++1	b
++2	b
++
++query II
++EXPLAIN SELECT * FROM a LEFT JOIN b NEAREST 1 BY DISTANCE array_distance(a.a_vec, b.b_vec);
++----
++physical_plan	<!REGEX>:.*HNSW_INDEX_JOIN.*
++
++# Returning the distance and columns of the left side keeps using the index
++query II
++EXPLAIN SELECT * FROM a, LATERAL (SELECT array_distance(a.a_vec, b.b_vec) AS dist, *, a_id AS id_dup FROM b ORDER BY dist LIMIT 1);
++----
++physical_plan	<REGEX>:.*HNSW_INDEX_JOIN.*
++
++query RTI
++SELECT dist, b_str, id_dup FROM a, LATERAL (SELECT array_distance(a.a_vec, b.b_vec) AS dist, *, a_id AS id_dup FROM b ORDER BY dist LIMIT 1)
++ORDER BY a_id;
++----
++0.0	a	1
++0.0	b	2
++
++query II
++EXPLAIN SELECT a_id, b_str, array_distance(a.a_vec, b.b_vec) AS dist FROM a JOIN b NEAREST 1 BY DISTANCE array_distance(a.a_vec, b.b_vec);
++----
++physical_plan	<REGEX>:.*HNSW_INDEX_JOIN.*
++
++query ITR
++SELECT a_id, b_str, array_distance(a.a_vec, b.b_vec) AS dist FROM a JOIN b NEAREST 1 BY DISTANCE array_distance(a.a_vec, b.b_vec)
++ORDER BY a_id;
++----
++1	a	0.0
++2	b	0.0
++
++# Query vectors that are NULL have no neighbours
++statement ok
++INSERT INTO a VALUES (NULL, 3);
++
++query IT
++SELECT a_id, b_str FROM a JOIN b NEAREST 1 BY DISTANCE array_distance(a.a_vec, b.b_vec) ORDER BY a_id;
++----
++1	a
++2	b
++
++# The index join fetches whole columns and row ids only. Single fields of nested columns, sampled targets and
++# row numbers use the regular plan
++statement ok
++CREATE TABLE c AS
++SELECT i AS c_id, {'k': i}::VARIANT AS c_var, {'x': i} AS c_st, [i, i, i]::FLOAT[3] AS c_vec FROM range(1, 7) r(i);
++
++statement ok
++CREATE INDEX c_idx ON c USING HNSW (c_vec);
++
++query II
++EXPLAIN SELECT a_id, c.c_st.x FROM a JOIN c NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec);
++----
++physical_plan	<!REGEX>:.*HNSW_INDEX_JOIN.*
++
++query II
++SELECT a_id, c.c_st.x FROM a JOIN c NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec) ORDER BY a_id;
++----
++1	2
++2	5
++
++query II
++EXPLAIN SELECT a_id, c.c_var.k FROM a JOIN c NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec);
++----
++physical_plan	<!REGEX>:.*HNSW_INDEX_JOIN.*
++
++query IT
++SELECT a_id, c.c_var.k FROM a JOIN c NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec) ORDER BY a_id;
++----
++1	2
++2	5
++
++query II
++EXPLAIN SELECT a_id, c_id FROM a JOIN c TABLESAMPLE system(0%) NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec);
++----
++physical_plan	<!REGEX>:.*HNSW_INDEX_JOIN.*
++
++query II
++SELECT a_id, c_id FROM a JOIN c TABLESAMPLE system(0%) NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec);
++----
++
++query II
++EXPLAIN SELECT a_id, t.rn FROM a JOIN (SELECT row_number() OVER () AS rn, c_vec FROM c) t
++NEAREST 1 BY DISTANCE array_distance(a.a_vec, t.c_vec);
++----
++physical_plan	<!REGEX>:.*HNSW_INDEX_JOIN.*
++
++query II
++SELECT a_id, t.rn FROM a JOIN (SELECT row_number() OVER () AS rn, c_vec FROM c) t
++NEAREST 1 BY DISTANCE array_distance(a.a_vec, t.c_vec) ORDER BY a_id;
++----
++1	2
++2	5
++
++# Whole nested columns and row ids keep using the index
++query II
++EXPLAIN SELECT a_id, c.c_st, c.c_var, c.rowid FROM a JOIN c NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec);
++----
++physical_plan	<REGEX>:.*HNSW_INDEX_JOIN.*
++
++query ITTI
++SELECT a_id, c.c_st, c.c_var, c.rowid FROM a JOIN c NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec) ORDER BY a_id;
++----
++1	{'x': 2}	{'k': 2}	1
++2	{'x': 5}	{'k': 5}	4

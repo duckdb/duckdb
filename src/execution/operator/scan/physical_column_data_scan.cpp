@@ -325,7 +325,9 @@ InsertionOrderPreservingMap<string> PhysicalColumnDataScan::ParamsToString() con
 	case PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN:
 	case PhysicalOperatorType::CTE_SCAN:
 	case PhysicalOperatorType::RECURSIVE_CTE_SCAN: {
-		result["CTE Index"] = StringUtil::Format("%llu", cte_index.index);
+		if (cte_index.IsValid()) {
+			result["CTE Index"] = StringUtil::Format("%llu", cte_index.index);
+		}
 		break;
 	}
 	default:

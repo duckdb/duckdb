@@ -1,0 +1,293 @@
+# name: test/sql/join/nearest/nearest_operator.test
+# description: NEAREST BY joins are planned as a LogicalNearestJoin
+# group: [nearest]
+
+statement ok
+CREATE TABLE lnums(id INT, x INT);
+
+statement ok
+INSERT INTO lnums VALUES (1, 10), (2, 20), (3, NULL);
+
+statement ok
+CREATE TABLE rnums(y INT, tag VARCHAR);
+
+statement ok
+INSERT INTO rnums VALUES (11, 'a'), (19, 'b'), (25, 'c'), (100, 'd'), (NULL, 'e');
+
+statement ok
+CREATE TABLE big AS SELECT range::INT AS y FROM range(1000);
+
+statement ok
+SET explain_output='optimized_only';
+
+# The join survives optimization as a single operator
+query II
+EXPLAIN SELECT q.id, t.y FROM lnums q INNER JOIN rnums t NEAREST 2 BY DISTANCE abs(q.x - t.y);
+----
+logical_opt	<REGEX>:.*Nearest Join.*Count: 2.*
+
+# Filters on the left side are pushed below the join
+query II
+EXPLAIN SELECT q.id, t.y FROM lnums q INNER JOIN rnums t NEAREST 2 BY DISTANCE abs(q.x - t.y) WHERE q.id = 2;
+----
+logical_opt	<REGEX>:.*Nearest Join.*Filters: id = 2.*
+
+# Filters on the right side stay above the join
+query II
+EXPLAIN SELECT q.id, t.y FROM lnums q INNER JOIN rnums t NEAREST 2 BY DISTANCE abs(q.x - t.y) WHERE t.y > 15;
+----
+logical_opt	<REGEX>:.*Filter.*Nearest Join.*
+
+# A target that references the left side is ranked per left row
+query II
+EXPLAIN SELECT q.id, t.y FROM lnums q JOIN LATERAL (SELECT * FROM rnums WHERE y > q.x) t NEAREST 1 BY DISTANCE abs(q.x - t.y);
+----
+logical_opt	<REGEX>:.*Nearest Join.*Keys:.*IS NOT DISTINCT FROM.*
+
+# The order of the target is not used
+query II
+EXPLAIN SELECT q.id, t.y FROM lnums q JOIN (SELECT * FROM rnums ORDER BY y DESC) t NEAREST 1 BY DISTANCE abs(q.x - t.y);
+----
+logical_opt	<!REGEX>:.*Order By.*
+
+statement ok
+SET explain_output='physical_only';
+
+query II
+SELECT q.id, t.y FROM lnums q JOIN rnums t NEAREST 2 BY DISTANCE abs(q.x - t.y) WHERE t.y > 15 ORDER BY ALL;
+----
+1	19
+2	19
+2	25
+
+query II
+SELECT q.id, t.y FROM lnums q JOIN rnums t NEAREST 2 BY DISTANCE abs(q.x - t.y) WHERE q.id = 2 ORDER BY ALL;
+----
+2	19
+2	25
+
+# Both sides can be the materialized side of the fallback plan
+query II
+SELECT q.id, t.y FROM lnums q JOIN big t NEAREST 3 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
+----
+1	9
+1	10
+1	11
+2	19
+2	20
+2	21
+
+query II
+SELECT q.id, t.y FROM lnums q LEFT JOIN big t NEAREST 3 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
+----
+1	9
+1	10
+1	11
+2	19
+2	20
+2	21
+3	NULL
+
+query II
+SELECT q.y, t.id FROM big q LEFT JOIN lnums t NEAREST 1 BY DISTANCE abs(q.y - t.x) WHERE q.y < 3 ORDER BY ALL;
+----
+0	1
+1	1
+2	1
+
+query III
+SELECT q.id, t.y, t.tag FROM lnums q LEFT JOIN rnums t NEAREST 2 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
+----
+1	11	a
+1	19	b
+2	19	b
+2	25	c
+3	NULL	NULL
+
+# A NULL-rejecting filter above a LEFT join only keeps the unmatched rows
+query II
+SELECT q.id, t.y FROM lnums q LEFT JOIN rnums t NEAREST 1 BY DISTANCE abs(q.x - t.y) WHERE t.y IS NULL;
+----
+3	NULL
+
+# Correlated targets, correlated rankings and subqueries in the ranking are ranked per left row
+query II
+SELECT q.id, t.y FROM lnums q JOIN LATERAL (SELECT * FROM rnums WHERE y > q.x) t NEAREST 1 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
+----
+1	11
+2	25
+
+query II
+SELECT id, (SELECT t.y FROM (SELECT o.x AS x) q JOIN rnums t NEAREST 1 BY DISTANCE abs(q.x - t.y)) FROM lnums o ORDER BY ALL;
+----
+1	11
+2	19
+3	NULL
+
+query II
+SELECT id, (SELECT max(t.y) FROM rnums q JOIN rnums t NEAREST 1 BY DISTANCE abs(o.x - t.y)) FROM lnums o ORDER BY ALL;
+----
+1	11
+2	19
+3	NULL
+
+query II
+SELECT q.id, t.y FROM lnums q JOIN rnums t NEAREST 1 BY DISTANCE abs(q.x - t.y + (SELECT 0)) ORDER BY ALL;
+----
+1	11
+2	19
+
+# More neighbours requested than there are candidates
+query I
+SELECT count(*) FROM lnums q JOIN rnums t NEAREST 100 BY DISTANCE abs(q.x - t.y);
+----
+8
+
+# Non-numeric ranking
+query II
+SELECT q.id, t.tag FROM lnums q JOIN rnums t NEAREST 1 BY SIMILARITY t.tag ORDER BY ALL;
+----
+1	e
+2	e
+3	e
+
+# Hidden columns of the target are accessible
+query II
+SELECT q.id, t.rowid FROM lnums q JOIN rnums t NEAREST 1 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
+----
+1	0
+2	1
+
+# No target columns are needed
+query I
+SELECT count(*) FROM lnums q JOIN rnums t NEAREST 2 BY DISTANCE q.x;
+----
+4
+
+query I
+SELECT count(*) FROM lnums q LEFT JOIN rnums t NEAREST 2 BY DISTANCE q.x;
+----
+5
+
+# Chained NEAREST BY joins
+query III
+SELECT a.id, b.y, c.y FROM lnums a JOIN rnums b NEAREST 1 BY DISTANCE abs(a.x - b.y)
+  JOIN big c NEAREST 1 BY DISTANCE abs(b.y - c.y) ORDER BY ALL;
+----
+1	11	11
+2	19	19
+
+query II
+WITH cte AS (SELECT * FROM rnums) SELECT q.id, t.y FROM lnums q JOIN cte t NEAREST 1 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
+----
+1	11
+2	19
+
+query I
+SELECT count(*) FROM (SELECT * FROM lnums WHERE false) q LEFT JOIN rnums t NEAREST 1 BY DISTANCE abs(q.x - t.y);
+----
+0
+
+# Duplicate left rows each get their own neighbours
+query II
+SELECT q.x, t.y FROM (SELECT 10 AS x FROM range(3)) q JOIN rnums t NEAREST 1 BY DISTANCE abs(q.x - t.y);
+----
+10	11
+10	11
+10	11
+
+# Aggregates are not allowed in the ranking expression
+statement error
+SELECT 1 FROM lnums q JOIN rnums t NEAREST 1 BY DISTANCE sum(t.y);
+----
+cannot contain aggregates
+
+# Unqualified names in the ranking resolve to the target first
+query II
+SELECT a.y, b.y FROM rnums a JOIN rnums b NEAREST 1 BY DISTANCE y WHERE a.y = 25;
+----
+25	11
+
+# A ranking that does not reference the left side ranks the target once
+query II
+SELECT q.id, t.y FROM lnums q JOIN big t NEAREST 2 BY SIMILARITY t.y ORDER BY ALL;
+----
+1	998
+1	999
+2	998
+2	999
+3	998
+3	999
+
+query II
+SELECT q.id, t.y FROM lnums q JOIN big t NEAREST 2 BY DISTANCE t.y ORDER BY ALL;
+----
+1	0
+1	1
+2	0
+2	1
+3	0
+3	1
+
+query III
+SELECT q.id, t.y, abs(t.y - 20) FROM lnums q JOIN rnums t NEAREST 2 BY DISTANCE abs(t.y - 20) ORDER BY ALL;
+----
+1	19	1
+1	25	5
+2	19	1
+2	25	5
+3	19	1
+3	25	5
+
+# The neighbours are in the last row groups of the scan, and the ranking is mostly NULL
+statement ok
+CREATE TABLE sparse AS
+  SELECT CASE WHEN range % 3 = 0 THEN range END AS y, 'v' || lpad(range::VARCHAR, 6, '0') AS s FROM range(400000);
+
+query III
+SELECT q.id, t.y, t.s FROM lnums q JOIN sparse t NEAREST 2 BY SIMILARITY t.y WHERE q.id = 1 ORDER BY ALL;
+----
+1	399996	v399996
+1	399999	v399999
+
+query III
+SELECT q.id, t.y, t.s FROM lnums q JOIN sparse t NEAREST 2 BY SIMILARITY t.s WHERE q.id = 1 ORDER BY ALL;
+----
+1	399999	v399999
+1	NULL	v399998
+
+query III
+SELECT q.id, t.y, t.s FROM lnums q JOIN (SELECT * FROM sparse WHERE y % 2 = 1) t NEAREST 2 BY DISTANCE t.y
+  WHERE q.id = 1 ORDER BY ALL;
+----
+1	3	v000003
+1	9	v000009
+
+query II
+SELECT q.id, t.y FROM lnums q LEFT JOIN (SELECT * FROM big WHERE false) t NEAREST 2 BY SIMILARITY t.y ORDER BY ALL;
+----
+1	NULL
+2	NULL
+3	NULL
+
+query II
+SELECT q.id, t.tag FROM lnums q JOIN rnums t NEAREST 5 BY DISTANCE t.y WHERE q.id = 1 ORDER BY ALL;
+----
+1	a
+1	b
+1	c
+1	d
+
+query II
+SELECT q.id, t.s FROM lnums q JOIN (VALUES ('b'), ('A'), ('C')) t(s) NEAREST 1 BY SIMILARITY t.s COLLATE NOCASE
+  ORDER BY ALL;
+----
+1	C
+2	C
+3	C
+
+# More neighbours than a Top N keeps
+query III
+SELECT count(*), min(t.y), max(t.y) FROM lnums q JOIN range(100000) t(y) NEAREST 6000 BY SIMILARITY t.y;
+----
+18000	94000	99999

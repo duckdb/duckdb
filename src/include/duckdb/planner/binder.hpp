@@ -710,7 +710,7 @@ private:
 	BoundStatement Bind(BoundRefWrapper &ref);
 	BoundStatement Bind(JoinRef &ref);
 	BoundStatement Bind(MatchRecognizeRef &ref);
-	//! Rewrites a NEAREST BY join into a lateral join over a top-k subquery and binds the result
+	//! Binds a NEAREST BY join into a LogicalNearestJoin, or into a lateral join against the top-k rows of the target
 	BoundStatement BindNearestJoin(JoinRef &ref);
 	//! Warns or throws when a subquery written without LATERAL references an earlier item of its FROM clause
 	void CheckImplicitLateralSubquery(const SubqueryRef &ref, const Binder &subquery_binder);

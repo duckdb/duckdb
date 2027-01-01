@@ -77,6 +77,7 @@ void RemoveRedundantOrder::Optimize(unique_ptr<LogicalOperator> &op, bool order_
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+	case LogicalOperatorType::LOGICAL_NEAREST_JOIN:
 		// joins do not preserve the order of either input
 		for (auto &child : op->children) {
 			Optimize(child, true);

@@ -104,6 +104,7 @@ BaseTableColumnInfo FindBaseTableColumn(LogicalOperator &op, ColumnBinding bindi
 	case LogicalOperatorType::LOGICAL_JOIN:
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+	case LogicalOperatorType::LOGICAL_NEAREST_JOIN:
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 		// for any "pass-through" operators - search in children directly
 		for (auto &child : op.children) {
