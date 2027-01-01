@@ -44,14 +44,9 @@ shared_ptr<ColumnData> ColumnCheckpointState::GetFinalResult() {
 }
 
 void ColumnCheckpointState::FlushSegment(unique_ptr<ColumnSegment> segment, BufferHandle handle, idx_t segment_size) {
-	handle.Destroy();
-	FlushSegmentInternal(std::move(segment), segment_size);
-}
-
-void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segment, idx_t segment_size) {
 	auto block_size = partial_block_manager.GetBlockManager().GetBlockSize();
 	if (segment_size > block_size) {
-		throw InternalException("segment size exceeds block size in ColumnCheckpointState::FlushSegmentInternal");
+		throw InternalException("segment size exceeds block size in ColumnCheckpointState::FlushSegment");
 	}
 
 	auto tuple_count = segment->count.load();
@@ -73,22 +68,27 @@ void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segme
 
 	if (result_segment.GetStats().IsConstant()) {
 		// Constant block.
+		handle.Destroy();
 		result_segment.ConvertToPersistentConstant();
 	} else if (segment_size != 0) {
 		// Non-constant block with data that has to go to disk.
-		auto &db = original_column.GetDatabase();
-		auto &buffer_manager = BufferManager::GetBufferManager(db);
-		auto source = buffer_manager.Pin(result_segment.GetBlockHandle());
+		if (!handle.IsValid()) {
+			auto &db = original_column.GetDatabase();
+			auto &buffer_manager = BufferManager::GetBufferManager(db);
+			handle = buffer_manager.Pin(context, result_segment.GetBlockHandle());
+		}
+		D_ASSERT(handle.GetBlockHandle() == result_segment.GetBlockHandle());
 
 		// The pending block shares ownership of the result column, so the segment outlives the pending block.
 		shared_ptr<BlockPackable> packable(result_column, &result_segment);
 		if (auto new_block_ptr =
-		        partial_block_manager.Write(context, std::move(packable), std::move(source), byte_size)) {
+		        partial_block_manager.Write(context, std::move(packable), std::move(handle), byte_size)) {
 			block_ptr = *new_block_ptr;
-		};
+		}
 	} else {
 		// Empty segment, which does not have to go to disk.
 		// We still need to change its type to persistent, because we need to write its metadata.
+		handle.Destroy();
 		result_segment.SetSegmentType(ColumnSegmentType::PERSISTENT);
 		result_segment.GetBlockHandle().reset();
 	}
