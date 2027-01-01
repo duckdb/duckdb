@@ -1330,10 +1330,11 @@ PipelineBroadcastExchange::BufferedPushState PipelineBroadcastExchange::Append(D
 		return AdmissionToPushState(admission);
 	}
 
-	shared_ptr<DataChunk> copy;
+	shared_ptr<DataChunk> append_copy;
 	if (!reservation.shared_spool) {
 		LogTransitions(log_entries);
 		log_entries.clear();
+		shared_ptr<DataChunk> copy;
 		try {
 			copy = buffer->Copy(chunk);
 		} catch (...) {
@@ -1355,6 +1356,9 @@ PipelineBroadcastExchange::BufferedPushState PipelineBroadcastExchange::Append(D
 				}
 			} else {
 				admission = ReserveAppendLocked(batch_index, interrupt_state, reservation, log_entries);
+				if (admission == AppendAdmission::READY) {
+					append_copy = std::move(copy);
+				}
 			}
 		} catch (...) {
 			Cancel();
@@ -1373,7 +1377,7 @@ PipelineBroadcastExchange::BufferedPushState PipelineBroadcastExchange::Append(D
 	try {
 		LogTransitions(log_entries);
 		if (reservation.shared_spool) {
-			reservation.shared_spool->Append(copy ? *copy : chunk, reservation.exchange_batch_index);
+			reservation.shared_spool->Append(append_copy ? *append_copy : chunk, reservation.exchange_batch_index);
 		}
 	} catch (...) {
 		vector<InterruptState> readers;
