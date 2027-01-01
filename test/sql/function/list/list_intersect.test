@@ -79,6 +79,51 @@ NULL
 statement ok
 drop table list_of_strings;
 
+# Equivalent intervals compare equal without rewriting the returned left value.
+query TTI
+SELECT {f}([INTERVAL '1 day'], [INTERVAL '24 hours'])[1]::VARCHAR,
+       {f}([INTERVAL '24 hours'], [INTERVAL '1 day'])[1]::VARCHAR,
+       length({f}([INTERVAL '1 day'], [INTERVAL '25 hours']));
+----
+1 day	24:00:00	0
+
+query TTT
+SELECT {f}([INTERVAL '1 month'], [INTERVAL '30 days'])[1]::VARCHAR,
+       {f}([INTERVAL '1 month -4 days'], [INTERVAL '26 days'])[1]::VARCHAR,
+       {f}([INTERVAL '-24 hours'], [INTERVAL '-1 day'])[1]::VARCHAR;
+----
+1 month	1 month -4 days	-24:00:00
+
+# Both directions preserve the first left representation, regardless of which side is hashed.
+query TT
+SELECT {f}([INTERVAL '1 day', INTERVAL '24 hours'], [INTERVAL '1 day'])[1]::VARCHAR,
+       {f}([INTERVAL '1 day', INTERVAL '24 hours'], [INTERVAL '1 day', INTERVAL '2 days'])[1]::VARCHAR;
+----
+1 day	1 day
+
+# Top-level NULL leaves are skipped; nested NULL leaves remain structural values.
+query IT
+SELECT length({f}([INTERVAL '2 days', NULL], [INTERVAL '48 hours', INTERVAL '48 hours', NULL])),
+       {f}([[NULL, INTERVAL '2 days']], [[NULL, INTERVAL '48 hours']])[1][2]::VARCHAR;
+----
+1	2 days
+
+# Nested LIST, STRUCT and fixed ARRAY keep the original left interval and the shape of the element.
+query TTTI
+SELECT {f}([[INTERVAL '24 hours']], [[INTERVAL '1 day']])[1][1]::VARCHAR,
+       ({f}([{v: INTERVAL '24 hours', tag: 'x'}], [{v: INTERVAL '1 day', tag: 'x'}])[1]).v::VARCHAR,
+       {f}([[INTERVAL '24 hours']::INTERVAL[1]], [[INTERVAL '1 day']::INTERVAL[1]])[1][1]::VARCHAR,
+       length({f}([{v: INTERVAL '24 hours', tag: 'x'}], [{v: INTERVAL '1 day', tag: 'y'}]));
+----
+24:00:00	24:00:00	24:00:00	0
+
+# Use more than one vector's worth of interval leaves in one list.
+query IT
+SELECT length(result), result[1]::VARCHAR
+FROM (SELECT {f}(list_transform(range(1, 2301), lambda n: to_days(n::INTEGER)), [to_hours(55200)]) AS result);
+----
+1	2300 days
+
 endloop
 
 # test error cases
