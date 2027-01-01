@@ -475,6 +475,13 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	gstate.retained_arena_size += ht.GetAggregateAllocator()->AllocationSize();
 }
 
+//! The memory an arena allocates to import the exported states of a partition.
+//! This is deliberately conservative: under a binding memory limit, fewer finalize tasks are admitted than
+//! could sometimes fit, trading time for not running out of memory.
+static idx_t ImportedStateSize(const idx_t exported_size) {
+	return ArenaAllocator::EstimateAllocationSize(RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER * exported_size);
+}
+
 void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState &gstate_p) const {
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
 	D_ASSERT(!gstate.finalized);
@@ -528,10 +535,15 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 		gstate.size_before_combining += native_size;
 		auto size =
 		    native_size + GroupedAggregateHashTable::GetCapacityForCount(partition->Count()) * sizeof(ht_entry_t);
+		idx_t exported_size = 0;
 		for (auto &exported : partition->exported_data) {
 			gstate.count_before_combining += exported->Count();
-			gstate.size_before_combining += exported->SizeInBytes();
-			size += RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER * exported->SizeInBytes();
+			exported_size += exported->SizeInBytes();
+		}
+		gstate.size_before_combining += exported_size;
+		if (exported_size != 0) {
+			// The finalize task imports all exported states of the partition into one arena
+			size += ImportedStateSize(exported_size);
 		}
 		gstate.max_partition_size = MaxValue(gstate.max_partition_size, size);
 		if (single_ht && partition->exported_data.empty()) {
