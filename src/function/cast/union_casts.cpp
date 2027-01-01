@@ -52,7 +52,8 @@ static BoundCastInfo BindToUnionMemberCast(BindCastInput &input, const LogicalTy
 	for (idx_t member_idx = 0; member_idx < UnionType::GetMemberCount(target); member_idx++) {
 		auto member_type = UnionType::GetMemberType(target, member_idx);
 		auto member_name = UnionType::GetMemberName(target, member_idx);
-		auto member_cast_cost = input.function_set.ImplicitCastCost(nullptr, source, member_type);
+		auto member_cast_cost =
+		    input.function_set.ImplicitCastCost(nullptr, source, member_type, UnionMemberRule::IGNORE_EXPLICIT);
 		if (member_cast_cost >= 0 && member_cast_cost <= best_cost) {
 			if (member_cast_cost != best_cost) {
 				names.clear();

@@ -152,7 +152,7 @@ optional_ptr<const LogicalType> PromotedUnionMember(ClientContext &context, cons
 	bool ambiguous = false;
 	for (idx_t i = 0; i < UnionType::GetMemberCount(target); i++) {
 		auto &member = UnionType::GetMemberType(target, i);
-		const auto cost = CastFunctionSet::ImplicitCastCost(context, source, member);
+		const auto cost = CastFunctionSet::ImplicitCastCost(context, source, member, UnionMemberRule::IGNORE_EXPLICIT);
 		if (cost < 0 || cost > best_cost) {
 			continue;
 		}
