@@ -17,6 +17,20 @@ static duckdb_profiling_info FindChildWithKey(duckdb_profiling_info info, const 
 	return nullptr;
 }
 
+// Returns the query's total_rows_scanned, or an empty string if it is missing.
+static string GetTotalRowsScanned(duckdb_profiling_info info) {
+	auto query_group = FindChildWithKey(info, "total_rows_scanned");
+	if (!query_group) {
+		return "";
+	}
+	auto value = duckdb_profiling_info_get_value(query_group, "total_rows_scanned");
+	auto value_c_str = duckdb_get_varchar(value);
+	string result(value_c_str);
+	duckdb_free(value_c_str);
+	duckdb_destroy_value(&value);
+	return result;
+}
+
 void RetrieveMetrics(duckdb_profiling_info info, duckdb::map<string, double> &cumulative_counter,
                      duckdb::map<string, double> &cumulative_result, const idx_t depth) {
 	auto map = duckdb_profiling_info_get_metrics(info);
@@ -290,6 +304,59 @@ TEST_CASE("Test profiling after throwing an error", "[capi]") {
 	REQUIRE(!prepared_q2.Prepare(tester, "SELECT * FROM profiling_error.does_not_exist"));
 	info = duckdb_get_profiling_info(tester.connection);
 	REQUIRE(info == nullptr);
+
+	tester.Cleanup();
+}
+
+TEST_CASE("Test profiling info requested while the query is running", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE tbl AS SELECT range AS i FROM range(10000)"));
+	REQUIRE_NO_FAIL(tester.Query("PRAGMA enable_profiling = 'no_output'"));
+
+	CAPIPrepared prepared;
+	CAPIPending pending;
+	REQUIRE(prepared.Prepare(tester, "SELECT count(*) FROM tbl WHERE i % 7 = 0"));
+	REQUIRE(pending.Pending(prepared));
+	// the profile is not final until the query has finished
+	REQUIRE(duckdb_get_profiling_info(tester.connection) == nullptr);
+
+	auto result = pending.Execute();
+	REQUIRE(result);
+	REQUIRE(!result->HasError());
+
+	auto info = duckdb_get_profiling_info(tester.connection);
+	REQUIRE(info != nullptr);
+	REQUIRE(GetTotalRowsScanned(info) == "10000");
+
+	tester.Cleanup();
+}
+
+TEST_CASE("Test profiling info requested while a streaming result is open", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE tbl AS SELECT range AS i FROM range(10000)"));
+	REQUIRE_NO_FAIL(tester.Query("PRAGMA enable_profiling = 'no_output'"));
+
+	CAPIPrepared prepared;
+	CAPIPending pending;
+	REQUIRE(prepared.Prepare(tester, "SELECT i FROM tbl"));
+	REQUIRE(pending.PendingStreaming(prepared));
+	auto result = pending.Execute();
+	REQUIRE(result);
+	REQUIRE(!result->HasError());
+
+	auto chunk = result->NextChunk();
+	REQUIRE(chunk);
+	// the query has not finished until the whole result is read
+	REQUIRE(duckdb_get_profiling_info(tester.connection) == nullptr);
+	while (chunk) {
+		chunk = result->NextChunk();
+	}
+
+	auto info = duckdb_get_profiling_info(tester.connection);
+	REQUIRE(info != nullptr);
+	REQUIRE(GetTotalRowsScanned(info) == "10000");
 
 	tester.Cleanup();
 }

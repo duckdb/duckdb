@@ -161,7 +161,9 @@ functions:
         description: A connection object.
     return_type: profiling_info
     description: |
-      Returns the root node of the profiling information. Returns nullptr, if profiling is not enabled.
+      Returns the root node of the profiling information. Returns nullptr if profiling is not enabled, or if the query
+      has not finished yet: while it is pending, or while its streaming result has not been fetched to the end or
+      destroyed. The returned object stays valid until the next statement is prepared or run on the connection.
     return_description: A profiling information object.
   profiling_info_get_value:
     offset: 332
