@@ -1,0 +1,29 @@
+# name: test/sql/copy/csv/test_later_file_header_error.test
+# description: The errors for a later file whose header cannot be told from its rows
+# group: [csv]
+
+statement ok
+COPY (SELECT unnest(['# exported', 'name,place', 'pen,Rome'])) TO '{TEST_DIR}/header_error_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['', 'item,city', 'ink,Bonn'])) TO '{TEST_DIR}/header_error_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_later.csv'], columns = {'name': 'VARCHAR', 'place': 'VARCHAR'});
+----
+<REGEX>:.*Possible fixes:\s+\* Set comment .*\* Read the file on its own.*
+
+# a comment that the user gave is no fix
+foreach option parallel=true maximum_sample_files=1
+
+statement error
+FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_later.csv'], columns = {'name': 'VARCHAR', 'place': 'VARCHAR'}, comment = '#', {option});
+----
+<REGEX>:.*Possible fixes:\s+\* Read the file on its own.*
+
+endloop
+
+query II
+FROM read_csv('{TEST_DIR}/header_error_later.csv', columns = {'name': 'VARCHAR', 'place': 'VARCHAR'}, comment = '#');
+----
+ink	Bonn
