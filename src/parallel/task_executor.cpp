@@ -278,9 +278,9 @@ optional_ptr<Executor> TaskExecutor::AttachToCurrentQueryLocked(bool &attached) 
 	if (query_executor || type != TaskSchedulerType::REGULAR || !context) {
 		return query_executor;
 	}
-	auto current = Executor::GetCurrent();
+	auto current = Executor::GetCurrent(*context);
 	// Only a thread running a task of a query of this context attaches, e.g. not while binding or checkpointing
-	if (current && RefersToSameObject(current->context.GetContext(), *context)) {
+	if (current) {
 		query_executor = current;
 		attached = true;
 	}

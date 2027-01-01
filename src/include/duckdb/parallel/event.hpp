@@ -60,6 +60,9 @@ public:
 	virtual void PrintPipeline() {
 	}
 
+	Executor &GetExecutor() const {
+		return executor;
+	}
 	ClientContext &GetClientContext();
 
 	template <class TARGET>

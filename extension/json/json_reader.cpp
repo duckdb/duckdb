@@ -577,7 +577,8 @@ void JSONReader::ThrowErrorsIfPossible() {
 }
 
 bool JSONReader::HasThrown() {
-	if (context.GetExecutor().HasError()) {
+	auto owner = Executor::GetCurrent(context);
+	if (owner && owner->HasError()) {
 		return true;
 	}
 	lock_guard<mutex> guard(lock);
