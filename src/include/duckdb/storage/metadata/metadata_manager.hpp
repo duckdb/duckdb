@@ -91,6 +91,8 @@ public:
 	unordered_map<block_id_t, idx_t> MarkBlocksAsModified(bool has_readers);
 	//! Lets blocks that MarkBlocksAsModified returned be reused
 	void ReuseFreedBlocks(const unordered_map<block_id_t, idx_t> &freed_blocks);
+	//! Counts a handle allocated after MarkBlocksAsModified as used by this checkpoint, so the next one frees it
+	void MarkHandleAsModified(const MetadataHandle &handle);
 	void ClearModifiedBlocks(const vector<MetaBlockPointer> &pointers);
 	//! Sets the storage version of the file, which decides whether keeping a block also keeps its next block
 	void SetStorageVersion(StorageVersion storage_version);
