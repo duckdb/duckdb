@@ -162,9 +162,7 @@ void Pipeline::GetDetailedProgress(PipelineProgress &progress) {
 }
 
 void Pipeline::ScheduleSequentialTask(shared_ptr<Event> &event) {
-	vector<shared_ptr<Task>> tasks;
-	tasks.push_back(make_uniq<PipelineTask>(*this, event));
-	event->SetTasks(std::move(tasks));
+	event->Cast<PipelineEvent>().ScheduleScanTasks(1);
 }
 
 bool Pipeline::TryGetMaxThreads(idx_t &max_threads) {
@@ -387,12 +385,7 @@ bool Pipeline::LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads) {
 		return false;
 	}
 
-	// launch a task for every thread
-	vector<shared_ptr<Task>> tasks;
-	for (idx_t i = 0; i < max_threads; i++) {
-		tasks.push_back(make_uniq<PipelineTask>(*this, event));
-	}
-	event->SetTasks(std::move(tasks));
+	event->Cast<PipelineEvent>().ScheduleScanTasks(max_threads);
 	return true;
 }
 

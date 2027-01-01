@@ -121,6 +121,9 @@ void Executor::ScheduleEventsInternal(ScheduleEventData &event_data) {
 	for (auto &stage : schedule->stages) {
 		events.push_back(CreatePipelineScheduleEvent(stage, event_data.initial_schedule));
 	}
+	if (event_data.initial_schedule) {
+		PipelineEvent::GroupScanEvents(*schedule, events, TaskScheduler::GetScheduler(context).NumberOfThreads());
+	}
 	for (idx_t stage_idx = 0; stage_idx < schedule->stages.size(); stage_idx++) {
 		for (auto dependency : schedule->stages[stage_idx].dependencies) {
 			events[stage_idx]->AddDependency(*events[dependency]);

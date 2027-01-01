@@ -1,0 +1,70 @@
+# name: test/sql/setops/union_csv_group_by.test_slow
+# description: Group repeated CSV scans under a shared memory limit
+# group: [setops]
+
+require vector_size 2048
+
+statement ok
+SET threads=2
+
+statement ok
+SET memory_limit='2GB'
+
+statement ok
+COPY (SELECT 'type' || (i % 2) AS a, 'S' || (i % 50) AS b, lpad(i::VARCHAR, 11, '0') AS c,
+             '2024' AS d, (i % 4)::VARCHAR AS e, 'name ' || (i % 9000) AS f, (i * 1.5)::VARCHAR AS g
+      FROM range(5000000) t(i)) TO '{TEST_DIR}/union_group.csv' (HEADER);
+
+statement ok
+CREATE VIEW scan_branch AS
+SELECT a, b, c, d, e
+FROM read_csv('{TEST_DIR}/union_group.csv', header=true, auto_detect=false,
+              columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR'})
+
+statement ok
+CREATE VIEW branches AS
+FROM scan_branch UNION ALL FROM scan_branch UNION ALL FROM scan_branch UNION ALL FROM scan_branch UNION ALL FROM scan_branch
+
+query I
+SELECT count(*) FROM (FROM branches GROUP BY ALL HAVING count(*) = 5)
+----
+5000000
+
+statement ok
+CREATE TABLE dim AS SELECT range AS id, 'n' || range AS name FROM range(7, 12)
+
+# A join above the union adds a build dependency to every scan.
+query I
+SELECT count(*) FROM (
+    SELECT branches.*, name FROM branches JOIN dim ON length(c) = id GROUP BY ALL HAVING count(*) = 5
+)
+----
+5000000
+
+# The individual join builds can release their scans at different times.
+statement ok
+CREATE VIEW joined_branch AS SELECT scan_branch.*, name FROM scan_branch JOIN dim ON length(c) = id
+
+query I
+SELECT count(*) FROM (
+    FROM (FROM joined_branch UNION ALL FROM joined_branch UNION ALL FROM joined_branch
+          UNION ALL FROM joined_branch UNION ALL FROM joined_branch)
+    GROUP BY ALL HAVING count(*) = 5
+)
+----
+5000000
+
+query I
+SELECT count(*) FROM (
+    FROM branches WHERE length(c) > (SELECT min(id) FROM dim) GROUP BY ALL HAVING count(*) = 5
+)
+----
+5000000
+
+query I
+SELECT count(*) FROM (
+    FROM (FROM branches UNION ALL (FROM scan_branch UNION ALL FROM scan_branch))
+    GROUP BY ALL HAVING count(*) = 7
+)
+----
+5000000
