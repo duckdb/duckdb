@@ -119,6 +119,8 @@ public:
 
 	//! Returns all FixedSizeAllocator information for serialization
 	FixedSizeAllocatorInfo GetInfo() const;
+	//! Returns true if any buffer is modified, not yet on disk, or empty and needs pruning.
+	bool RequiresPersist() const;
 	//! Creates a checkpoint allocator, sharing clean buffers and independently persisting dirty ones.
 	//! The source must remain read-only until the checkpoint allocator is installed or discarded.
 	unsafe_unique_ptr<FixedSizeAllocator> Persist(PartialBlockManager &partial_block_manager);

@@ -617,37 +617,63 @@ idx_t IndexEntry::GetInMemorySize() const {
 	return owned_index->Cast<BoundIndex>().GetInMemorySize();
 }
 
-IndexCheckpointResult IndexEntry::Checkpoint(TableIndexWriter &index_writer) {
-	auto entry_lock = lock.GetExclusiveLock();
-	D_ASSERT(owned_index);
+static IndexCheckpointResult CheckpointDeferred(Index &index, TableIndexWriter &index_writer,
+                                                const StorageVersion storage_version) {
+	if (index.IsBound() && !index.Cast<BoundIndex>().SupportsDeltaIndexes()) {
+		throw InternalException("Deferred index checkpointing requires delta index support");
+	}
+	return index.Checkpoint(index_writer.GetSharedPartialBlockManager(), storage_version);
+}
 
-	auto storage_version = index_writer.GetStorageVersion();
-	if (owned_index->GetCheckpointMode() == IndexCheckpointMode::DEFERRED) {
-		if (owned_index->IsBound() && !owned_index->Cast<BoundIndex>().SupportsDeltaIndexes()) {
-			throw InternalException("Deferred index checkpointing requires delta index support");
+IndexCheckpointResult IndexEntry::Checkpoint(TableIndexWriter &index_writer) {
+	const auto storage_version = index_writer.GetStorageVersion();
+	{
+		auto entry_lock = lock.GetSharedLock();
+		D_ASSERT(owned_index);
+		if (owned_index->GetCheckpointMode() == IndexCheckpointMode::DEFERRED) {
+			return CheckpointDeferred(*owned_index, index_writer, storage_version);
 		}
-		return owned_index->Checkpoint(index_writer.GetSharedPartialBlockManager(), storage_version);
 	}
 
-	auto partial_block_manager = index_writer.CreatePerIndexPartialBlockManager();
-	auto checkpoint = owned_index->Checkpoint(partial_block_manager, storage_version);
-	partial_block_manager.FlushPartialBlocks(index_writer.GetContext());
+	unique_ptr<Index> old_index;
+	IndexCheckpointResult checkpoint;
+	{
+		auto entry_lock = lock.GetExclusiveLock();
+		D_ASSERT(owned_index);
+		// Re-check in case an unbound index was bound before acquiring the exclusive lock.
+		if (owned_index->GetCheckpointMode() == IndexCheckpointMode::DEFERRED) {
+			return CheckpointDeferred(*owned_index, index_writer, storage_version);
+		}
 
-	InstallShadowInternal(std::move(checkpoint.shadow_index));
+		auto partial_block_manager = index_writer.CreatePerIndexPartialBlockManager();
+		checkpoint = owned_index->Checkpoint(partial_block_manager, storage_version);
+		partial_block_manager.FlushPartialBlocks(index_writer.GetContext());
+
+		old_index = InstallShadowInternal(std::move(checkpoint.shadow_index));
+	}
 	return checkpoint;
 }
 
 void IndexEntry::InstallShadow(unique_ptr<BoundIndex> shadow_index) {
-	auto entry_lock = lock.GetExclusiveLock();
-	InstallShadowInternal(std::move(shadow_index));
-}
-
-void IndexEntry::InstallShadowInternal(unique_ptr<BoundIndex> shadow_index) {
 	if (!shadow_index) {
 		return;
 	}
+	// Destroy the replaced index after releasing the exclusive lock.
+	unique_ptr<Index> old_index;
+	{
+		auto entry_lock = lock.GetExclusiveLock();
+		old_index = InstallShadowInternal(std::move(shadow_index));
+	}
+}
+
+unique_ptr<Index> IndexEntry::InstallShadowInternal(unique_ptr<BoundIndex> shadow_index) {
+	if (!shadow_index) {
+		return nullptr;
+	}
 	D_ASSERT(owned_index && owned_index->IsBound());
+	auto old_index = std::move(owned_index);
 	owned_index = std::move(shadow_index);
+	return old_index;
 }
 
 IndexStorageInfo IndexEntry::SerializeToWAL(const StorageVersion version) {
