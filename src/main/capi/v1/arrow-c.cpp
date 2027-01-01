@@ -517,8 +517,7 @@ duckdb_state Ingest(duckdb_connection connection, const char *table_name, struct
 		if (cconn->context->IsConnected()) {
 			return DuckDBError;
 		}
-		// construct the `arrow_scan_dumb(...)` function expression: the caller's stream cannot apply a pushed down
-		// projection or filter, so the scan must not push them down
+		// construct the `arrow_scan_dumb(...)` function expression, as the stream cannot project or filter
 		auto factory = duckdb::make_shared_ptr<CArrowScanFactory>(*input);
 		auto scan = duckdb::make_uniq<duckdb::TableFunctionRef>();
 		scan->function = duckdb::make_uniq<duckdb::FunctionExpression>(

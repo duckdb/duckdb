@@ -83,11 +83,24 @@ unique_ptr<ArrowArrayStreamWrapper> ProduceArrowScan(const ArrowScanFunctionData
 	ArrowStreamParameters parameters;
 	D_ASSERT(!column_ids.empty());
 	auto &arrow_types = function.arrow_table.GetColumns();
-	for (idx_t idx = 0; idx < column_ids.size(); idx++) {
-		auto col_idx = column_ids[idx];
+	for (auto col_idx : column_ids) {
+		if (col_idx != COLUMN_IDENTIFIER_ROW_ID) {
+			arrow_types.at(col_idx)->ThrowIfInvalid();
+		}
+	}
+	// a stream that cannot project is asked for every column, and the scan converts only the ones it reads
+	vector<column_t> stream_column_ids;
+	if (function.projection_pushdown_enabled) {
+		stream_column_ids = column_ids;
+	} else {
+		for (column_t col_idx = 0; col_idx < function.all_types.size(); col_idx++) {
+			stream_column_ids.push_back(col_idx);
+		}
+	}
+	for (idx_t idx = 0; idx < stream_column_ids.size(); idx++) {
+		auto col_idx = stream_column_ids[idx];
 		if (col_idx != COLUMN_IDENTIFIER_ROW_ID) {
 			auto &schema = *function.schema_root.arrow_schema.children[col_idx];
-			arrow_types.at(col_idx)->ThrowIfInvalid();
 			parameters.projected_columns.projection_map[idx] = schema.name;
 			parameters.projected_columns.columns.emplace_back(schema.name);
 			parameters.projected_columns.filter_to_col[idx] = col_idx;
@@ -150,10 +163,7 @@ ArrowTableFunction::ArrowScanInitLocalInternal(ClientContext &context, TableFunc
 	auto result = make_uniq<ArrowScanLocalState>(std::move(current_chunk), context);
 	result->column_ids = input.column_ids;
 	result->filters = input.filters.get();
-	auto &bind_data = input.bind_data->Cast<ArrowScanFunctionData>();
-	if (!bind_data.projection_pushdown_enabled) {
-		result->column_ids.clear();
-	} else if (!input.projection_ids.empty()) {
+	if (!input.projection_ids.empty()) {
 		auto &asgs = global_state_p->Cast<ArrowScanGlobalState>();
 		result->all_columns.Initialize(context, asgs.scanned_types);
 	}
@@ -189,11 +199,11 @@ void ArrowTableFunction::ArrowScanFunction(ClientContext &context, TableFunction
 	if (global_state.CanRemoveFilterColumns()) {
 		state.all_columns.Reset();
 		state.all_columns.SetChildCardinality(output_size);
-		ArrowToDuckDB(state, data.arrow_table.GetColumns(), state.all_columns);
+		ArrowToDuckDB(state, data.arrow_table.GetColumns(), state.all_columns, data.projection_pushdown_enabled);
 		output.ReferenceColumns(state.all_columns, global_state.projection_ids);
 	} else {
 		output.SetChildCardinality(output_size);
-		ArrowToDuckDB(state, data.arrow_table.GetColumns(), output);
+		ArrowToDuckDB(state, data.arrow_table.GetColumns(), output, data.projection_pushdown_enabled);
 	}
 
 	output.Verify(context);
@@ -349,7 +359,7 @@ void ArrowTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	arrow_dumb.stability = FunctionStability::VOLATILE;
 	arrow_dumb.cardinality = ArrowScanCardinality;
 	arrow_dumb.get_partition_data = ArrowGetPartitionData;
-	arrow_dumb.projection_pushdown = false;
+	arrow_dumb.projection_pushdown = true;
 	arrow_dumb.filter_pushdown = false;
 	arrow_dumb.filter_prune = false;
 	arrow_dumb.parallelism = TableFunctionParallelism::SEQUENTIAL;
