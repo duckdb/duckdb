@@ -97,19 +97,29 @@ struct NumericStats {
 	DUCKDB_API static void SetFromStruct(BaseStatistics &stats, StatsStructFields &fields);
 
 	template <class T>
-	static inline void UpdateValue(const T &new_value, T &min, T &max) {
+	static inline void UpdateMin(const T &new_value, T &min) {
 		min = Min::Operation(new_value, min);
-		max = Max::Operation(new_value, max);
 		if constexpr (std::is_floating_point_v<T>) {
-			// -0.0 == 0.0: prefer -0.0 as min and 0.0 as max so IsConstant can detect mixed zeros
-			if (new_value == T(0)) {
-				if (std::signbit(new_value)) {
-					min = min == T(0) ? new_value : min;
-				} else {
-					max = max == T(0) ? new_value : max;
-				}
+			// -0.0 == 0.0: prefer -0.0 as min so IsConstant can detect mixed zeros
+			if (new_value == T(0) && std::signbit(new_value)) {
+				min = min == T(0) ? new_value : min;
 			}
 		}
+	}
+	template <class T>
+	static inline void UpdateMax(const T &new_value, T &max) {
+		max = Max::Operation(new_value, max);
+		if constexpr (std::is_floating_point_v<T>) {
+			// -0.0 == 0.0: prefer 0.0 as max so IsConstant can detect mixed zeros
+			if (new_value == T(0) && !std::signbit(new_value)) {
+				max = max == T(0) ? new_value : max;
+			}
+		}
+	}
+	template <class T>
+	static inline void UpdateValue(const T &new_value, T &min, T &max) {
+		UpdateMin<T>(new_value, min);
+		UpdateMax<T>(new_value, max);
 	}
 	template <class T>
 	static inline void Update(NumericStatsData &nstats, T new_value) {

@@ -9,6 +9,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/propagate_comparison_bounds.hpp"
 #include "duckdb/storage/statistics/stats_struct_fields.hpp"
 
 #include <limits>
@@ -224,28 +225,12 @@ static void MergeTemplated(BaseStatistics &stats, const BaseStatistics &other, N
 		return;
 	}
 	if (other_data.has_min && data.has_min) {
-		const auto other_min = NumericStats::GetMinUnsafe<T>(other);
-		const auto cur_min = NumericStats::GetMinUnsafe<T>(stats);
-		if (LessThan::Operation(other_min, cur_min)) {
-			data.min.GetReferenceUnsafe<T>() = other_min;
-		} else if constexpr (std::is_floating_point_v<T>) {
-			if (other_min == T(0) && cur_min == T(0) && std::signbit(other_min)) {
-				data.min.GetReferenceUnsafe<T>() = other_min;
-			}
-		}
+		NumericStats::UpdateMin<T>(NumericStats::GetMinUnsafe<T>(other), data.min.GetReferenceUnsafe<T>());
 	} else {
 		data.has_min = false;
 	}
 	if (other_data.has_max && data.has_max) {
-		const auto other_max = NumericStats::GetMaxUnsafe<T>(other);
-		const auto cur_max = NumericStats::GetMaxUnsafe<T>(stats);
-		if (GreaterThan::Operation(other_max, cur_max)) {
-			data.max.GetReferenceUnsafe<T>() = other_max;
-		} else if constexpr (std::is_floating_point_v<T>) {
-			if (other_max == T(0) && cur_max == T(0) && !std::signbit(other_max)) {
-				data.max.GetReferenceUnsafe<T>() = other_max;
-			}
-		}
+		NumericStats::UpdateMax<T>(NumericStats::GetMaxUnsafe<T>(other), data.max.GetReferenceUnsafe<T>());
 	} else {
 		data.has_max = false;
 	}
@@ -394,7 +379,7 @@ static FilterPropagateResult PropagateComparisonTemplated(const BaseStatistics &
 	if (!LessThanEquals::Operation(lmin, lmax) || !LessThanEquals::Operation(rmin, rmax)) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	return BaseStatistics::PropagateComparisonBounds(lmin, lmax, rmin, rmax, comparison, has_null);
+	return PropagateComparisonBounds(lmin, lmax, rmin, rmax, comparison, has_null);
 }
 
 FilterPropagateResult NumericStats::PropagateComparison(const BaseStatistics &lstats, const BaseStatistics &rstats,
@@ -409,9 +394,8 @@ FilterPropagateResult NumericStats::PropagateComparison(const BaseStatistics &ls
 		if (!NumericStats::HasMinMax(lstats) || !NumericStats::HasMinMax(rstats)) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
-		return BaseStatistics::PropagateComparisonBounds(NumericStats::Min(lstats), NumericStats::Max(lstats),
-		                                                 NumericStats::Min(rstats), NumericStats::Max(rstats),
-		                                                 comparison, has_null);
+		return PropagateComparisonBounds(NumericStats::Min(lstats), NumericStats::Max(lstats),
+		                                 NumericStats::Min(rstats), NumericStats::Max(rstats), comparison, has_null);
 	}
 	return DispatchNumericType(lstats.GetType().InternalType(), [&]([[maybe_unused]] auto tag) {
 		using T = typename decltype(tag)::type;

@@ -5,6 +5,7 @@
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/storage/statistics/propagate_comparison_bounds.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 
 namespace duckdb {
@@ -65,7 +66,7 @@ FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatis
 			rmax = GetStringStatsMax(rstats);
 		}
 		bool has_null = lstats.CanHaveNull() || rstats.CanHaveNull();
-		return BaseStatistics::PropagateComparisonBounds(lmin, lmax, rmin, rmax, comparison, has_null);
+		return PropagateComparisonBounds(lmin, lmax, rmin, rmax, comparison, has_null);
 	}
 	case StatisticsType::BIGNUM_STATS: {
 		if (lstats.GetType() != rstats.GetType() || !BignumStats::HasMinMax(lstats) ||
@@ -73,9 +74,8 @@ FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatis
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
 		bool has_null = lstats.CanHaveNull() || rstats.CanHaveNull();
-		return BaseStatistics::PropagateComparisonBounds(BignumStats::Min(lstats), BignumStats::Max(lstats),
-		                                                 BignumStats::Min(rstats), BignumStats::Max(rstats), comparison,
-		                                                 has_null);
+		return PropagateComparisonBounds(BignumStats::Min(lstats), BignumStats::Max(lstats), BignumStats::Min(rstats),
+		                                 BignumStats::Max(rstats), comparison, has_null);
 	}
 	default:
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
