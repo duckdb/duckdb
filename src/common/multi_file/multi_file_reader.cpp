@@ -803,7 +803,7 @@ void MultiFileReader::BindOptions(MultiFileOptions &options, MultiFileList &file
 				if (bind_data.file_row_number_idx == idx) {
 					throw BinderException(
 					    "Option file_row_number adds column \"file_row_number\", but a hive partition "
-					    "column with this name also exists");
+					    "column with this name also exists. Try disabling hive partitioning: hive_partitioning=false");
 				}
 				if (bind_data.filename_idx == idx) {
 					throw BinderException(

@@ -64,12 +64,12 @@ TO '{TEMP_DIR}/frn_partition' (FORMAT parquet, PARTITION_BY File_Row_Number)
 statement error
 SELECT * FROM read_parquet('{TEMP_DIR}/frn_partition/*/*.parquet', file_row_number=true, hive_partitioning=true)
 ----
-Binder Error: Option file_row_number adds column "file_row_number", but a hive partition column with this name also exists
+Binder Error: Option file_row_number adds column "file_row_number", but a hive partition column with this name also exists. Try disabling hive partitioning: hive_partitioning=false
 
 statement error
 SELECT * FROM read_parquet('{TEMP_DIR}/frn_partition/*/*.parquet', file_row_number=true)
 ----
-Binder Error: Option file_row_number adds column "file_row_number", but a hive partition column with this name also exists
+Binder Error: Option file_row_number adds column "file_row_number", but a hive partition column with this name also exists. Try disabling hive partitioning: hive_partitioning=false
 
 # The same filter selects different rows depending on which column is enabled.
 query I rowsort
