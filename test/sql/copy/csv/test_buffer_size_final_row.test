@@ -1,0 +1,280 @@
+# name: test/sql/copy/csv/test_buffer_size_final_row.test
+# description: Regression test for duckdb/duckdb#25825: read_csv with an explicit buffer_size silently dropped the final row of the file when that row exceeded buffer_size, instead of raising the proper Maximum line size error
+# group: [csv]
+
+# Exact error messages depend on the scanner boundary layout chosen by the sniffer
+require vector_size 2048
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, '2'), (3, '4'), (5, '666666666666666666')) t(a, b)) TO '{TEST_DIR}/bs_final_row.csv' (HEADER);
+
+# Without buffer_size the file reads correctly
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/bs_final_row.csv', header=true);
+----
+3
+
+# buffer_size large enough to hold the longest row: all three rows are returned, with their values
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/bs_final_row.csv', header=true, buffer_size=21) ORDER BY a;
+----
+1	2
+3	4
+5	666666666666666666
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/bs_final_row.csv', header=true, buffer_size=21, parallel=false) ORDER BY a;
+----
+1	2
+3	4
+5	666666666666666666
+
+# The final row exceeds max_line_size so reading must report the line size error
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/bs_final_row.csv', header=true, buffer_size=11);
+----
+Maximum line size of 11 bytes exceeded
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/bs_final_row.csv', header=true, buffer_size=12);
+----
+Maximum line size of 12 bytes exceeded
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/bs_final_row.csv', header=true, buffer_size=13);
+----
+Maximum line size of 13 bytes exceeded
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/bs_final_row.csv', header=true, buffer_size=16);
+----
+Maximum line size of 16 bytes exceeded
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/bs_final_row.csv', header=true, buffer_size=17);
+----
+Maximum line size of 17 bytes exceeded
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/bs_final_row.csv', header=true, buffer_size=20);
+----
+Maximum line size of 20 bytes exceeded
+
+# The same must hold without auto-detection, which scans the file in parallel right away
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/bs_final_row.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, header=true, buffer_size=10);
+----
+Maximum line size of 10 bytes exceeded
+
+# The error must name the oversized row and not the row before it
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/bs_final_row.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, header=true, buffer_size=10);
+----
+Original Line: 5,6666666666666666
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/bs_final_row.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, header=true, buffer_size=10, store_rejects=true);
+----
+2
+
+# The reject entry has the line number byte position and full line text of the oversized row
+query IIIIII
+SELECT line, line_byte_position, byte_position, error_type, csv_line, error_message FROM reject_errors;
+----
+4	13	13	LINE SIZE OVER MAXIMUM	5,6666666666666666	Maximum line size of 10 bytes exceeded. Actual Size:18 bytes.
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# With ignore_errors the oversized row is skipped and the other rows are returned
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/bs_final_row.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, header=true, buffer_size=11, ignore_errors=true) ORDER BY a;
+----
+1	2
+3	4
+
+# With store_rejects the oversized row is recorded in the rejects table
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/bs_final_row.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, header=true, buffer_size=11, store_rejects=true) ORDER BY a;
+----
+1	2
+3	4
+
+query IIIIIIIII
+SELECT * EXCLUDE (scan_id) FROM reject_errors order by all;
+----
+0	4	13	13	NULL	NULL	LINE SIZE OVER MAXIMUM	5,666666666666666666	Maximum line size of 11 bytes exceeded. Actual Size:20 bytes.
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# The scanner range ends inside the middle value so the row must be completed across the boundary
+query III
+SELECT a, b, c FROM read_csv('{DATA_DIR}/csv/buffer_size/final_row_moved_buffer.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, auto_detect=false, header=false, buffer_size=100, max_line_size=30, store_rejects=true);
+----
+AAAAAAAAAAAAAAAAAAAA	A	B
+AAAAAAAAAAAAAAAAAAAA	A	B
+AAAAAAAAAAAAAAAAAAAA	A	B
+CCCCCCCCCCCCCCCCCCCC	DDDDD	E
+
+query I
+SELECT count(*) FROM reject_errors;
+----
+0
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+query III
+SELECT a, b, c FROM read_csv('{DATA_DIR}/csv/buffer_size/final_row_moved_buffer.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, auto_detect=false, header=false, buffer_size=100, max_line_size=30, parallel=false);
+----
+AAAAAAAAAAAAAAAAAAAA	A	B
+AAAAAAAAAAAAAAAAAAAA	A	B
+AAAAAAAAAAAAAAAAAAAA	A	B
+CCCCCCCCCCCCCCCCCCCC	DDDDD	E
+
+# A row with an open first value at a buffer end must not be dropped
+statement ok
+COPY (SELECT * FROM (VALUES (repeat('A', 20), 'A', 'B'), (repeat('A', 20), 'A', 'B'), (repeat('A', 20), 'A', 'B'), (repeat('C', 25), 'D', 'E')) t(a, b, c)) TO '{TEST_DIR}/first_value.csv' (HEADER false);
+
+query III
+SELECT a, b, c FROM read_csv('{TEST_DIR}/first_value.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, auto_detect=false, header=false, buffer_size=100, max_line_size=30);
+----
+AAAAAAAAAAAAAAAAAAAA	A	B
+AAAAAAAAAAAAAAAAAAAA	A	B
+AAAAAAAAAAAAAAAAAAAA	A	B
+CCCCCCCCCCCCCCCCCCCCCCCCC	D	E
+
+# A row completed past a scanner range must not break validation for the next row
+statement ok
+COPY (SELECT * FROM (VALUES (repeat('A', 20), 'A', 'B'), (repeat('A', 20), 'A', 'B'), (repeat('A', 20), 'A', 'B'), (repeat('C', 20), 'DDDDD', 'E'), ('x', 'y', 'z')) t(a, b, c)) TO '{TEST_DIR}/moved_then_row.csv' (HEADER false);
+
+query III
+SELECT a, b, c FROM read_csv('{TEST_DIR}/moved_then_row.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, auto_detect=false, header=false, buffer_size=100, max_line_size=30);
+----
+AAAAAAAAAAAAAAAAAAAA	A	B
+AAAAAAAAAAAAAAAAAAAA	A	B
+AAAAAAAAAAAAAAAAAAAA	A	B
+CCCCCCCCCCCCCCCCCCCC	DDDDD	E
+x	y	z
+
+# Later rejects after an oversized row keep the correct line number
+statement ok
+COPY (SELECT * FROM (VALUES ('1', '2'), ('3', '4'), ('5', repeat('6', 30)), ('7', '8'), ('x', '10'), ('13', '14')) t(a, b)) TO '{TEST_DIR}/line_numbers.csv' (HEADER);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/line_numbers.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, auto_detect=false, header=true, buffer_size=10, store_rejects=true);
+----
+1	2
+3	4
+7	8
+13	14
+
+query II
+SELECT line, error_type FROM reject_errors ORDER BY line;
+----
+4	LINE SIZE OVER MAXIMUM
+6	CAST
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# A quoted oversized row gets only the line size error and no unterminated quote reject
+statement ok
+COPY (SELECT * FROM (VALUES ('1', '2'), ('3', '4'), ('5', repeat('6', 25)), ('7', '8')) t(a, b)) TO '{TEST_DIR}/quoted.csv' (HEADER, FORCE_QUOTE (b));
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/quoted.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, header=true, quote='"', buffer_size=10, store_rejects=true) ORDER BY a;
+----
+1	2
+3	4
+7	8
+
+query III
+SELECT line, byte_position, error_type FROM reject_errors;
+----
+4	19	LINE SIZE OVER MAXIMUM
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# A row with an inline comment that crosses a buffer end must not be dropped
+statement ok
+COPY (SELECT * FROM (VALUES (repeat('A', 24)), (repeat('A', 24)), (repeat('A', 24)), ('CCCCCCCCCC#' || repeat('x', 20))) t(a)) TO '{TEST_DIR}/comment_row.csv' (HEADER false, QUOTE '');
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/comment_row.csv', columns={'a': 'VARCHAR'}, auto_detect=false, header=false, comment='#', buffer_size=100, max_line_size=40) ORDER BY a;
+----
+AAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAA
+CCCCCCCCCC
+
+# A CRLF line end that crosses a buffer end must keep the following row
+statement ok
+COPY (SELECT * FROM (VALUES (repeat('A', 19), 'A', 'BB'), (repeat('A', 19), 'A', 'BB'), (repeat('A', 19), 'A', 'BB'), (repeat('C', 17), 'D', 'E'), ('x', 'y', 'z')) t(a, b, c)) TO '{TEST_DIR}/crlf_split.csv' (HEADER false, NEW_LINE '\r\n');
+
+query III
+SELECT a, b, c FROM read_csv('{TEST_DIR}/crlf_split.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, auto_detect=false, header=false, new_line='\r\n', buffer_size=100, max_line_size=40);
+----
+AAAAAAAAAAAAAAAAAAA	A	BB
+AAAAAAAAAAAAAAAAAAA	A	BB
+AAAAAAAAAAAAAAAAAAA	A	BB
+CCCCCCCCCCCCCCCCC	D	E
+x	y	z
+
+# A cast error in an oversized row keeps its line size reject and the later line numbers
+statement ok
+COPY (SELECT * FROM (VALUES ('1', '2'), ('3', '4'), ('x', repeat('6', 30)), ('7', '8'), ('y', '10'), ('13', '14')) t(a, b)) TO '{TEST_DIR}/pending_cast.csv' (HEADER);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/pending_cast.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, auto_detect=false, header=true, buffer_size=10, store_rejects=true) ORDER BY a;
+----
+1	2
+3	4
+7	8
+13	14
+
+query IIIIII
+SELECT line, line_byte_position, byte_position, error_type, csv_line, error_message FROM reject_errors ORDER BY line, error_type;
+----
+4	13	13	CAST	x,6666666666666666	Error when converting column "a". Could not convert string "x" to 'INTEGER'
+4	13	13	LINE SIZE OVER MAXIMUM	x,6666666666666666	Maximum line size of 10 bytes exceeded. Actual Size:18 bytes.
+6	50	50	CAST	y,10	Error when converting column "a". Could not convert string "y" to 'INTEGER'
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# An oversized row in the middle of a file reports the line size error under threads
+statement ok
+COPY (SELECT i AS a, CASE WHEN i = 30000 THEN repeat('z', 2500) ELSE 'b' END AS b FROM range(30051) t(i)) TO '{TEST_DIR}/late_long_row.csv' (HEADER);
+
+statement ok
+SET threads=8
+
+loop i 0 4
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/late_long_row.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, header=true, buffer_size=1000);
+----
+Maximum line size of 1000 bytes exceeded
+
+endloop

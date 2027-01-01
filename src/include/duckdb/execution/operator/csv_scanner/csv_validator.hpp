@@ -17,10 +17,13 @@ namespace duckdb {
 
 //! Information used to validate
 struct ValidatorLine {
-	ValidatorLine(idx_t start_pos_p, idx_t end_pos_p) : start_pos(start_pos_p), end_pos(end_pos_p) {
+	ValidatorLine(idx_t start_pos_p, idx_t end_pos_p, bool allow_gap_p = false)
+	    : start_pos(start_pos_p), end_pos(end_pos_p), allow_gap(allow_gap_p) {
 	}
 	const idx_t start_pos;
 	const idx_t end_pos;
+	//! Whether the scanner stopped early on an oversized row, so the next range may start after a gap
+	const bool allow_gap;
 };
 
 struct ThreadLines {

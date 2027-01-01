@@ -569,6 +569,8 @@ private:
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 
 	StringValueResult result;
+	//! Whether this scanner stopped early because the pending row exceeded max_line_size
+	bool stopped_for_oversized_row = false;
 	vector<LogicalType> types;
 	//! True Position where this scanner started scanning(i.e., after figuring out where the first line starts)
 	idx_t start_pos;

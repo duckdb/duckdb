@@ -122,6 +122,8 @@ public:
 	bool escaped = false;
 	//! Variable to keep track if we are in a comment row. Hence, won't add it
 	bool comment = false;
+	//! Whether the current comment follows a value on the same line
+	bool comment_after_value = false;
 	idx_t quoted_position = 0;
 
 	LinePosition last_position;
