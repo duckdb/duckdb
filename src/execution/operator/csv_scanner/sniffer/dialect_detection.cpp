@@ -815,6 +815,21 @@ bool CSVSniffer::RefineCandidateNextChunk(ColumnCountScanner &candidate, const b
 	return true;
 }
 
+//! If a candidate reads more rows than another one in the sample, or the same number in fewer bytes
+static bool ReadsMoreRows(ColumnCountScanner &candidate, ColumnCountScanner &other) {
+	const auto count_rows = [](ColumnCountScanner &scanner) {
+		idx_t rows = 0;
+		for (auto &row_count : scanner.GetResult().rows_per_column_count) {
+			rows += row_count.second;
+		}
+		return rows;
+	};
+	const idx_t rows = count_rows(candidate);
+	const idx_t other_rows = count_rows(other);
+	return rows > other_rows ||
+	       (rows == other_rows && IsBefore(candidate.GetIteratorPosition(), other.GetIteratorPosition()));
+}
+
 bool CSVSniffer::RefineCandidates() {
 	// It's very frequent that more than one dialect can parse a csv file; hence here we run one state machine
 	// fully on the whole sample dataset, when/if it fails, we go to the next one.
@@ -841,7 +856,14 @@ bool CSVSniffer::RefineCandidates() {
 			auto &machine_options = (*it)->GetStateMachine().state_machine_options;
 			const char quote = machine_options.quote.GetValue();
 			const bool is_repeated = kept_quotes.find(quote) != string::npos;
-			if ((is_repeated && !(keep_doubled_quotes && machine_options.escape == quote)) ||
+			// A quote that closes too late hides the next rows
+			const bool hides_rows =
+			    first_quotes.find(quote) != string::npos &&
+			    std::any_of(candidates.begin(), candidates.end(), [&](const unique_ptr<ColumnCountScanner> &candidate) {
+				    return candidate->GetStateMachine().state_machine_options.quote == quote &&
+				           ReadsMoreRows(*candidate, **it);
+			    });
+			if (hides_rows || (is_repeated && !(keep_doubled_quotes && machine_options.escape == quote)) ||
 			    (drop_unquoted && !(*it)->ever_quoted)) {
 				it = candidates.erase(it);
 				continue;

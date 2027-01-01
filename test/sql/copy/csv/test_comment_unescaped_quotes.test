@@ -1,0 +1,26 @@
+# name: test/sql/copy/csv/test_comment_unescaped_quotes.test
+# description: With a given comment, an escape that hides the rows behind a quoted value is not taken
+# group: [csv]
+
+# the sample ends at the end of the file or in front of it
+foreach size 300 3000 30000
+
+foreach escape " \
+
+statement ok
+COPY (SELECT CASE i WHEN 100 THEN '100,"screen 24{escape}"" ' WHEN 200 THEN '200,"#5 bolt"' ELSE i || ',pen' END FROM range({size}) t(i))
+TO '{TEST_DIR}/unescaped_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach unescaped_quote ignore error
+
+query TTT
+SELECT count(*) = {size}, max(name) FILTER (id = 100), max(name) FILTER (id = 200)
+FROM read_csv('{TEST_DIR}/unescaped_quotes.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = false, comment = '#', unescaped_quote = '{unescaped_quote}');
+----
+true	screen 24"	#5 bolt
+
+endloop
+
+endloop
+
+endloop
