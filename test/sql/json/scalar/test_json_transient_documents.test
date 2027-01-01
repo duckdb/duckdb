@@ -135,3 +135,20 @@ statement error
 SELECT count(j::JSON::STRUCT(a BIGINT, s VARCHAR, l BIGINT[], pad VARCHAR)) FROM padded_documents
 ----
 Failed to cast value to numerical: "first_bad"
+
+# The reader returns values of an array once they have 1 MiB of text
+statement ok
+COPY (SELECT '[' || string_agg('{"a":' || i || ',"pad":"' || repeat('p', 400000) || '"}', ' , ' ORDER BY i) || ' ]' FROM range(10) t(i)) TO '{TEST_DIR}/large_values.json' (FORMAT csv, HEADER false, QUOTE '')
+
+query III
+SELECT count(*), sum(a), min(length(pad)) FROM read_json('{TEST_DIR}/large_values.json', format='array', columns={a: 'BIGINT', pad: 'VARCHAR'})
+----
+10	45	400000
+
+statement ok
+COPY (SELECT '[' || repeat('{"pad":"' || repeat('p', 400000) || '"},', 2) || '{"pad":"' || repeat('p', 400000) || '"} {"pad":""}]') TO '{TEST_DIR}/large_values_missing_comma.json' (FORMAT csv, HEADER false, QUOTE '')
+
+statement error
+SELECT count(*) FROM read_json('{TEST_DIR}/large_values_missing_comma.json', format='array', columns={pad: 'VARCHAR'})
+----
+at byte 400011 in record/value
