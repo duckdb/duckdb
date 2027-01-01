@@ -1,0 +1,283 @@
+# name: test/sql/storage/wal/wal_delete_reinsert_pk.test
+# description: Test WAL replay of same-transaction DELETE + INSERT with matching PRIMARY KEY, UNIQUE, and FOREIGN KEY values
+# group: [wal]
+
+load {TEST_DIR}/wal_delete_reinsert_pk.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+# Part 1: Uncheckpointed table with PRIMARY KEY
+statement ok
+CREATE TABLE pk_tbl(id INTEGER PRIMARY KEY, val VARCHAR);
+
+statement ok
+INSERT INTO pk_tbl VALUES (1, 'v1'), (2, 'v2'), (3, 'v3');
+
+# Same-transaction DELETE + INSERT of the same PK
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM pk_tbl WHERE id = 1;
+
+statement ok
+INSERT INTO pk_tbl VALUES (1, 'v1_replaced');
+
+statement ok
+COMMIT;
+
+# Same-transaction indexed-column UPDATE (replayed as DELETE + INSERT)
+statement ok
+UPDATE pk_tbl SET id = 2, val = 'v2_updated' WHERE id = 2;
+
+# Delete-only transaction
+statement ok
+DELETE FROM pk_tbl WHERE id = 3;
+
+restart
+
+query IT
+SELECT id, val FROM pk_tbl ORDER BY id;
+----
+1	v1_replaced
+2	v2_updated
+
+query IT
+SELECT id, val FROM pk_tbl WHERE id = 1;
+----
+1	v1_replaced
+
+query IT
+SELECT id, val FROM pk_tbl WHERE id = 2;
+----
+2	v2_updated
+
+query IT
+SELECT id, val FROM pk_tbl WHERE id = 3;
+----
+
+statement error
+INSERT INTO pk_tbl VALUES (1, 'dup');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement error
+INSERT INTO pk_tbl VALUES (2, 'dup');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement ok
+INSERT INTO pk_tbl VALUES (3, 'v3_reinserted');
+
+query IT
+SELECT id, val FROM pk_tbl WHERE id = 3;
+----
+3	v3_reinserted
+
+# Part 2: Checkpointed tables with PK, UNIQUE, secondary unique index, FK, and multi-chunk rows
+statement ok
+CREATE TABLE parent(id INTEGER PRIMARY KEY, u INTEGER UNIQUE, s INTEGER, val VARCHAR);
+
+statement ok
+CREATE UNIQUE INDEX idx_parent_s ON parent(s);
+
+statement ok
+CREATE TABLE child(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent(id), val VARCHAR);
+
+statement ok
+INSERT INTO parent VALUES (1, 10, 100, 'p1'), (2, 20, 200, 'p2');
+
+statement ok
+INSERT INTO child VALUES (10, 1, 'c10'), (20, 2, 'c20');
+
+statement ok
+CREATE TABLE big_pk(id INTEGER PRIMARY KEY, val INTEGER);
+
+statement ok
+INSERT INTO big_pk SELECT range, range FROM range(3000);
+
+statement ok
+CREATE TABLE alter_pk(id INTEGER PRIMARY KEY, val VARCHAR);
+
+statement ok
+INSERT INTO alter_pk VALUES (1, 'a1'), (2, 'a2');
+
+statement ok
+CHECKPOINT;
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+# Delete child row first (still in the uncheckpointed WAL), then same-transaction DELETE + INSERT of parent and child
+statement ok
+DELETE FROM child WHERE id = 10;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM parent WHERE id = 1;
+
+statement ok
+INSERT INTO parent VALUES (1, 10, 100, 'p1_replaced');
+
+statement ok
+INSERT INTO child VALUES (10, 1, 'c10_replaced');
+
+statement ok
+COMMIT;
+
+# Multi-chunk (> 2048 rows) same-transaction DELETE + INSERT of matching PKs
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM big_pk WHERE id < 2500;
+
+statement ok
+INSERT INTO big_pk SELECT range, range + 10000 FROM range(2500);
+
+statement ok
+COMMIT;
+
+# Same-transaction DELETE + INSERT of matching PK across ALTER TABLE
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM alter_pk WHERE id = 1;
+
+statement ok
+INSERT INTO alter_pk VALUES (1, 'a1_replaced');
+
+statement ok
+ALTER TABLE alter_pk ADD COLUMN extra INTEGER DEFAULT 42;
+
+statement ok
+INSERT INTO alter_pk VALUES (3, 'a3_after_alter', 99);
+
+statement ok
+COMMIT;
+
+restart
+
+query IIIT
+SELECT id, u, s, val FROM parent ORDER BY id;
+----
+1	10	100	p1_replaced
+2	20	200	p2
+
+query IIIT
+SELECT id, u, s, val FROM parent WHERE id = 1;
+----
+1	10	100	p1_replaced
+
+query IIIT
+SELECT id, u, s, val FROM parent WHERE s = 100;
+----
+1	10	100	p1_replaced
+
+query IIT
+SELECT id, pid, val FROM child ORDER BY id;
+----
+10	1	c10_replaced
+20	2	c20
+
+query IIT
+SELECT id, pid, val FROM child WHERE id = 10;
+----
+10	1	c10_replaced
+
+statement error
+INSERT INTO parent VALUES (1, 11, 101, 'dup');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement error
+INSERT INTO parent VALUES (3, 10, 101, 'dup');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement error
+INSERT INTO parent VALUES (3, 30, 100, 'dup');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement error
+INSERT INTO child VALUES (10, 1, 'dup');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement error
+INSERT INTO child VALUES (30, 999, 'bad_fk');
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
+
+statement error
+DELETE FROM parent WHERE id = 1;
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
+
+query IIII
+SELECT count(*), min(val), max(val), sum(val) FROM big_pk;
+----
+3000	2500	12499	29498500
+
+query II
+SELECT id, val FROM big_pk WHERE id = 0;
+----
+0	10000
+
+query II
+SELECT id, val FROM big_pk WHERE id = 2499;
+----
+2499	12499
+
+query II
+SELECT id, val FROM big_pk WHERE id = 2500;
+----
+2500	2500
+
+statement error
+INSERT INTO big_pk VALUES (0, 0);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement error
+INSERT INTO big_pk VALUES (2499, 0);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement error
+INSERT INTO big_pk VALUES (2500, 0);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+query ITI
+SELECT id, val, extra FROM alter_pk ORDER BY id;
+----
+1	a1_replaced	42
+2	a2	42
+3	a3_after_alter	99
+
+query ITI
+SELECT id, val, extra FROM alter_pk WHERE id = 1;
+----
+1	a1_replaced	42
+
+statement error
+INSERT INTO alter_pk VALUES (1, 'dup', 0);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement error
+INSERT INTO alter_pk VALUES (3, 'dup', 0);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*

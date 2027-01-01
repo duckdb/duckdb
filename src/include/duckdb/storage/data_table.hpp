@@ -145,9 +145,8 @@ public:
 	//! Appends to the transaction-local storage of this table
 	void LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
 	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool unsafe = false);
-	//! Append a chunk to the transaction-local storage of this table.
-	void LocalWALAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
-	                    const vector<unique_ptr<BoundConstraint>> &bound_constraints);
+	//! Append a chunk to the transaction-local storage during WAL replay without constraint checking or local indexes
+	void LocalWALAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk);
 	//! Append a column data collection with default values to the transaction-local storage of this table.
 	void LocalAppend(DuckTableEntry &table, ClientContext &context, ColumnDataCollection &collection,
 	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints,
@@ -171,6 +170,8 @@ public:
 	//! carries their columns and fetched by row id otherwise
 	idx_t Delete(TableDeleteState &state, ClientContext &context, DuckTableEntry &table_entry, Vector &row_ids,
 	             idx_t count, optional_ptr<DataChunk> delete_chunk = nullptr);
+	//! Delete committed rows during WAL replay without verifying constraints or updating delete indexes
+	idx_t WALDelete(DuckTableEntry &table_entry, ClientContext &context, Vector &row_ids, idx_t count);
 
 	unique_ptr<TableUpdateState> InitializeUpdate(TableCatalogEntry &table, ClientContext &context,
 	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints);

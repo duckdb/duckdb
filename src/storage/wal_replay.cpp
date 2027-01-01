@@ -40,7 +40,6 @@
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
-#include "duckdb/storage/table/delete_state.hpp"
 #include "duckdb/storage/wal_entry.hpp"
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
@@ -1037,6 +1036,9 @@ void WriteAheadLogDeserializer::RemoveReplayedDeletesFromIndex(DataTable &storag
 }
 
 void WriteAheadLogDeserializer::RemoveDeletesFromReplayIndexes(DataTable &storage, Vector &row_ids, idx_t count) {
+	if (state.replay_index_infos.empty()) {
+		return;
+	}
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto table_types = storage.GetTypes();
 	for (auto &info : state.replay_index_infos) {
@@ -1460,12 +1462,11 @@ void WriteAheadLogDeserializer::ReplayInsert() {
 	}
 
 	// Append to the current table without constraint verification.
-	vector<unique_ptr<BoundConstraint>> bound_constraints;
 	auto &storage = state.current_table->GetStorage();
 	if (chunk.GetTypes() != storage.GetTypes()) {
 		throw DataCorruptionException("Corrupt WAL: insert chunk does not match the columns of the table");
 	}
-	storage.LocalWALAppend(*state.current_table, context, chunk, bound_constraints);
+	storage.LocalWALAppend(*state.current_table, context, chunk);
 }
 
 void WriteAheadLogDeserializer::ReplayRowGroupData() {
@@ -1536,15 +1537,14 @@ void WriteAheadLogDeserializer::ReplayDelete() {
 	auto &storage = state.current_table->GetStorage();
 	auto next_row_id = storage.GetNextRowId();
 	for (idx_t i = 0; i < chunk.size(); i++) {
-		if (source_ids[i] >= UnsafeNumericCast<row_t>(next_row_id)) {
+		if (source_ids[i] < 0 || source_ids[i] >= UnsafeNumericCast<row_t>(next_row_id)) {
 			throw DataCorruptionException("Corrupt WAL: row ID for delete out of bounds");
 		}
 	}
 	// the rows must still be visible to fetch their keys
 	RemoveDeletesFromReplayIndexes(storage, row_identifiers, chunk.size());
-	TableDeleteState delete_state;
 	try {
-		storage.Delete(delete_state, context, *state.current_table, row_identifiers, chunk.size());
+		storage.WALDelete(*state.current_table, context, row_identifiers, chunk.size());
 	} catch (TransactionException &) {
 		// nothing runs next to the replay, so the conflict is with an earlier entry of the WAL
 		throw DataCorruptionException("Corrupt WAL: delete of a row that is already deleted");
