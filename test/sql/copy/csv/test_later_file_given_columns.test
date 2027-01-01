@@ -232,6 +232,79 @@ FROM read_csv(['{TEST_DIR}/later_first_empty.csv', '{TEST_DIR}/later_title.csv']
 x	1
 y	2
 
+# behind a file without a header, only the given names are the header of a file with another dialect
+statement ok
+COPY (SELECT unnest(['1;pen', '2;ink'])) TO '{TEST_DIR}/later_first_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach row 007;cup +7;cup 7.0;cup 7e0;cup
+
+statement ok
+COPY (SELECT unnest(['{row}', '8;"red cup"'])) TO '{TEST_DIR}/later_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_rows.csv', '{TEST_DIR}/later_rows.csv'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'}) ORDER BY a;
+----
+1	pen
+2	ink
+7	cup
+8	red cup
+
+endloop
+
+# a title in the place of an empty line of the first file is skipped
+statement ok
+COPY (SELECT unnest(['', '1;pen', '2;ink'])) TO '{TEST_DIR}/later_first_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Report;May', '8;"red cup"'])) TO '{TEST_DIR}/later_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_empty.csv', '{TEST_DIR}/later_rows.csv'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'}) ORDER BY a;
+----
+1	pen
+2	ink
+8	red cup
+
+foreach row n/a;cup Report;May nr;product
+
+statement ok
+COPY (SELECT unnest(['{row}', '8;"red cup"'])) TO '{TEST_DIR}/later_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first_rows.csv', '{TEST_DIR}/later_rows.csv'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'});
+----
+CSV Error on Line: 1
+
+endloop
+
+statement ok
+COPY (SELECT unnest(['a;b', '8;"red cup"'])) TO '{TEST_DIR}/later_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_rows.csv', '{TEST_DIR}/later_rows.csv'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'}) ORDER BY a;
+----
+1	pen
+2	ink
+8	red cup
+
+# with a single column, an empty line in the place of the header is no row
+statement ok
+COPY (SELECT unnest(['note', 'a', '1'])) TO '{TEST_DIR}/later_first_skip.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['note', '', '2', '3'])) TO '{TEST_DIR}/later_empty_skip.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach type INTEGER VARCHAR
+
+query I
+FROM read_csv(['{TEST_DIR}/later_first_skip.csv', '{TEST_DIR}/later_empty_skip.csv'], columns = {'a': '{type}'}, skip = 1) ORDER BY a;
+----
+1
+2
+3
+
+endloop
+
 # the dates have the format of the first file
 statement ok
 COPY (SELECT unnest(['a;b', '01/31/2024;1'])) TO '{TEST_DIR}/later_first_date.csv' (HEADER false, QUOTE '', DELIMITER '|');

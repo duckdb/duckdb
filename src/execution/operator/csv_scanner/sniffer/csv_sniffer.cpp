@@ -451,10 +451,21 @@ bool CSVSniffer::SniffLaterFile(const DialectOptions &first_file) {
 		}
 		found_dialect = false;
 	}
+	auto &header = options.dialect_options.header;
+	const idx_t header_line = options.dialect_options.skip_rows.GetValue();
+	if (found_dialect && !header.IsSetByUser() && header.GetValue() != first_file.header.GetValue() &&
+	    header_line >= first_file.skip_rows.GetValue()) {
+		// Only one of the two files seems to have a header, the given names tell if this one does
+		const CSVStateMachine machine(options, options.dialect_options.state_machine_options, state_machine_cache);
+		// With a single column, an empty line in the place of the header is no value
+		const bool is_empty = header_line == first_file.skip_rows.GetValue() && best_header_row.size() == 1 &&
+		                      best_header_row[0].IsNull();
+		header.Set(is_empty || CompareWithSetColumns(machine, header_line) == SetColumnsRow::NAMES, false);
+	}
 	const bool skips_row = found_dialect && SkipsRowAsHeader(first_file);
 	if (skips_row && options.ignore_errors.GetValue()) {
 		// The scan would not tell about the row
-		options.dialect_options.header = false;
+		header = false;
 	} else if (!found_dialect || skips_row) {
 		// The dialect of the first file stays, the scan reports the rows that do not have the given columns
 		found_dialect = false;
