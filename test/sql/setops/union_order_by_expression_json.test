@@ -1,0 +1,42 @@
+# name: test/sql/setops/union_order_by_expression_json.test
+# description: ORDER BY expressions of a set operation do not run a query that a macro of the enclosing query contains
+# group: [setops]
+
+require json
+
+statement ok
+CREATE SEQUENCE seq;
+
+# only the later select contains f(b), and there f is another macro: the outer f is not bound, which would run nextval
+query II
+WITH MACRO f(x) AS x + (SELECT count(*) FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM range(nextval(''seq''))')))
+SELECT 1 AS a, 2 AS b UNION ALL (WITH MACRO f(x) AS -x SELECT f(b), a FROM (VALUES (5, 6)) t(a, b)) ORDER BY f(b);
+----
+-6	5
+1	2
+
+query I
+SELECT nextval('seq');
+----
+1
+
+# json_serialize_plan plans a query without a subquery, and binding a call with constant arguments already runs it
+query II
+WITH MACRO f(x) AS x + length(json_serialize_plan('SELECT * FROM range(nextval(''seq''))')::VARCHAR)
+SELECT 1 AS a, 2 AS b UNION ALL (WITH MACRO f(x) AS -x SELECT f(b), a FROM (VALUES (5, 6)) t(a, b)) ORDER BY f(b);
+----
+-6	5
+1	2
+
+# the same when a macro has the name of an operator
+query II
+WITH MACRO "+"(x, y) AS length(json_serialize_plan('SELECT * FROM range(nextval(''seq''))')::VARCHAR)
+SELECT 1 AS a, 2 AS b UNION ALL (WITH MACRO "+"(x, y) AS -x SELECT b + 1, a FROM (VALUES (5, 6)) t(a, b)) ORDER BY b + 1;
+----
+-6	5
+1	2
+
+query I
+SELECT nextval('seq');
+----
+2

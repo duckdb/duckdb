@@ -126,6 +126,781 @@ SELECT -i AS i, i + 1 AS y FROM (VALUES (1), (2)) t(i) UNION ALL SELECT 0 AS i, 
 -1	2
 -2	3
 
+# only a later child selects the expression: it is evaluated over the columns of the result
+statement ok
+CREATE TABLE t3(a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO t3 VALUES (100, 1);
+
+query II
+SELECT a, b FROM t3 UNION ALL SELECT b + 1, 20 FROM t3 ORDER BY b + 1
+----
+100	1
+2	20
+
+query II
+SELECT a, b FROM t3 UNION SELECT b + 1, 20 FROM t3 ORDER BY b + 1 DESC
+----
+2	20
+100	1
+
+query II
+SELECT a, b FROM t3 UNION ALL SELECT a, b FROM t3 UNION ALL SELECT b + 1, 20 FROM t3 ORDER BY b + 1, a
+----
+100	1
+100	1
+2	20
+
+query TT
+SELECT s, upper(s) AS u FROM t1 UNION ALL SELECT u || 'x', 'A' FROM (SELECT 'z' AS u) ORDER BY u || 'x', s
+----
+a	A
+zx	A
+b	B
+c	C
+
+# a list is built by a function, so this stays the column of the child
+query II
+SELECT [i] AS l, i FROM t1 WHERE i IS NOT NULL UNION ALL SELECT [i + 10], 2 FROM t1 WHERE i = 1 ORDER BY [i + 10]
+----
+[1]	1
+[3]	3
+[11]	2
+
+# UNION BY NAME takes its names from every child, so the expression stays the column of the child that selects it
+# and the order of the children does not matter
+query III
+SELECT a, b FROM t3 UNION ALL BY NAME SELECT b + 1 AS c, 20 AS b FROM t3 ORDER BY b + 1
+----
+NULL	20	2
+100	1	NULL
+
+query II
+SELECT -b AS b, b + 1 AS c FROM (VALUES (1), (2)) t(b) UNION ALL BY NAME SELECT 1000 AS b, 0 AS c ORDER BY b + 1
+----
+1000	0
+-1	2
+-2	3
+
+query II
+SELECT 1000 AS b, 0 AS c UNION ALL BY NAME SELECT -b AS b, b + 1 AS c FROM (VALUES (1), (2)) t(b) ORDER BY b + 1
+----
+1000	0
+-1	2
+-2	3
+
+# also inside another set operation
+query II
+(SELECT 1000 AS b, 0 AS c UNION ALL BY NAME SELECT -b AS b, b + 1 AS c FROM (VALUES (1), (2)) t(b)) UNION ALL SELECT 5, 5 ORDER BY b + 1
+----
+1000	0
+-1	2
+-2	3
+5	5
+
+query II
+(SELECT -b AS b, b + 1 AS c FROM (VALUES (1), (2)) t(b) UNION ALL BY NAME SELECT 1000 AS b, 0 AS c) UNION ALL SELECT 5, 5 ORDER BY b + 1
+----
+1000	0
+-1	2
+-2	3
+5	5
+
+# expressions that need the rows of the child stay the column of the child: aggregates, GROUPING, correlated
+# subqueries, unnest, window functions and macros over them
+query TI
+SELECT 'a' AS name, 2 AS n UNION ALL SELECT 'other', count(*) FROM range(5) ORDER BY count(*) DESC
+----
+other	5
+a	2
+
+statement ok
+CREATE MACRO count_rows() AS count(*);
+
+query TI
+SELECT 'a' AS name, 2 AS n UNION ALL SELECT 'other', count_rows() FROM range(5) ORDER BY count_rows() DESC
+----
+other	5
+a	2
+
+query I
+SELECT 1 AS k UNION ALL SELECT (SELECT i) FROM (VALUES (2)) t(i) ORDER BY (SELECT i)
+----
+1
+2
+
+query II
+SELECT 5 AS a, [3, 1] AS l UNION ALL SELECT unnest(l), [] FROM (VALUES ([3, 1])) t(l) ORDER BY unnest(l)
+----
+1	[]
+3	[]
+5	[3, 1]
+
+query II
+SELECT 9 AS a, 1 AS b UNION ALL SELECT row_number() OVER () + b, 0 FROM (VALUES (1)) t(b) ORDER BY row_number() OVER () + b
+----
+2	0
+9	1
+
+# the same when the expression reads a column of the child
+query II
+SELECT 100 AS a, 1 AS b UNION ALL SELECT sum(b), 20 FROM (VALUES (2), (3)) t(b) ORDER BY sum(b)
+----
+5	20
+100	1
+
+query II
+SELECT 100 AS a, 1 AS b UNION ALL SELECT sum(b), 20 FROM (VALUES (2), (3)) t(b) ORDER BY a LIMIT 1 BY sum(b)
+----
+5	20
+100	1
+
+query II
+SELECT 5 AS n, 1 AS a UNION ALL SELECT GROUPING(a), a FROM (VALUES (7)) t(a) GROUP BY a ORDER BY GROUPING(a)
+----
+0	7
+5	1
+
+query II
+WITH MACRO abs(x) AS sum(x) SELECT 100 AS a, 1 AS b UNION ALL SELECT abs(b), 20 FROM (VALUES (2), (3)) t(b) ORDER BY abs(b)
+----
+5	20
+100	1
+
+query II
+SELECT 1 AS a, 10 AS b UNION ALL SELECT (SELECT b + x FROM (VALUES (1)) s(x)), 0 FROM (VALUES (5)) t(b) ORDER BY (SELECT b + x FROM (VALUES (1)) s(x))
+----
+1	10
+6	0
+
+# also when another child or a nested set operation selects it
+query II
+SELECT 100 AS a, 1 AS b UNION ALL (SELECT 7, 7 UNION ALL SELECT sum(b), 20 FROM (VALUES (2), (3)) t(b)) ORDER BY sum(b)
+----
+5	20
+7	7
+100	1
+
+query II
+SELECT 100 AS a, 1 AS b UNION ALL SELECT row_number() OVER (ORDER BY b) * 10, b FROM (VALUES (5), (6)) t(b) ORDER BY row_number() OVER (ORDER BY b) * 10
+----
+10	5
+20	6
+100	1
+
+query II
+SELECT 1 AS a, 10 AS b UNION ALL SELECT (SELECT b + 1), 0 FROM (VALUES (5)) t(b) ORDER BY (SELECT b + 1)
+----
+1	10
+6	0
+
+query II
+SELECT 100 AS a, 1 AS b UNION ALL SELECT b + 1 + (random() * 0)::INT, 20 FROM (VALUES (1)) t(b) ORDER BY b + 1 + (random() * 0)::INT
+----
+2	20
+100	1
+
+query I
+SELECT 1 AS k UNION ALL SELECT 2 + 3 ORDER BY 2 + 3, k DESC
+----
+1
+5
+
+query II
+SELECT 100 AS a, 1 AS b UNION ALL (SELECT 7, 7 UNION ALL SELECT b + 1, 20 FROM (VALUES (2)) t(b)) ORDER BY b + 1
+----
+100	1
+7	7
+3	20
+
+# the expression is evaluated over the result only if it binds there: b is a VARCHAR in the result
+query I
+SELECT 'x' AS b UNION ALL SELECT b + 1 FROM t3 ORDER BY b + 1
+----
+2
+x
+
+# a wider result type still binds, so the expression is evaluated over the result
+query II
+SELECT a, b::BIGINT AS b FROM t3 UNION ALL SELECT b + 1, 20 FROM t3 ORDER BY b + 1
+----
+100	1
+2	20
+
+query II
+SELECT a, b FROM t3 UNION ALL SELECT b + 1, 20 + count(*) FROM t3 GROUP BY b ORDER BY b + 1
+----
+100	1
+2	21
+
+# an expression that does not bind over the result stays the column of the child that selects it: grouped unnest,
+# a subquery over a column of the child, a join with a column name that both sides have, and a child with a WITH clause
+query II
+SELECT 5 AS a, [3, 1] AS l UNION ALL SELECT unnest(l), [] FROM (VALUES ([3, 1])) t(l) GROUP BY 1 ORDER BY unnest(l)
+----
+1	[]
+3	[]
+5	[3, 1]
+
+query II
+SELECT 100 AS a, 1 AS b UNION ALL SELECT b + (SELECT z), 20 FROM (VALUES (1, 1)) t(b, z) GROUP BY 1 ORDER BY b + (SELECT z)
+----
+2	20
+100	1
+
+statement ok
+CREATE TABLE emp(id INTEGER, manager INTEGER);
+
+statement ok
+INSERT INTO emp VALUES (1, NULL), (2, 1);
+
+query II
+SELECT id, manager FROM emp UNION ALL SELECT id * 10, 0 FROM emp UNION ALL SELECT e.id + 5, m.id FROM emp e JOIN emp m ON e.manager = m.id ORDER BY id * 10
+----
+1	NULL
+2	1
+7	1
+10	0
+20	0
+
+query II
+SELECT a, b FROM t3 UNION ALL (WITH c AS (SELECT 1) SELECT sum(b), 20 FROM t3) ORDER BY sum(b)
+----
+1	20
+100	1
+
+query II
+SELECT a, b FROM t3 UNION ALL (WITH MACRO g(x) AS x + 1 SELECT g(b), 20 FROM t3) ORDER BY g(b)
+----
+2	20
+100	1
+
+statement ok
+CREATE TABLE lists(a INTEGER, l INTEGER[]);
+
+statement ok
+INSERT INTO lists VALUES (2, [3, 1]);
+
+query II
+SELECT a, l FROM lists UNION ALL (WITH c AS (SELECT 1) SELECT unnest(l), [] FROM lists) ORDER BY unnest(l)
+----
+1	[]
+2	[3, 1]
+3	[]
+
+# an expression with a subquery stays the column of the child, also when the subquery comes from a macro
+query II
+SELECT 100 AS a, 1 AS b UNION ALL SELECT b + (SELECT 1), 20 FROM t3 ORDER BY b + (SELECT 1)
+----
+2	20
+100	1
+
+query II
+SELECT 100 AS a, 1 AS b UNION ALL SELECT (b IN (SELECT 1))::INT, 20 FROM t3 ORDER BY (b IN (SELECT 1))::INT
+----
+1	20
+100	1
+
+query II
+WITH MACRO f(x) AS x + (SELECT 1)
+SELECT 100 AS a, 1 AS b UNION ALL SELECT f(b), 20 FROM t3 ORDER BY f(b)
+----
+2	20
+100	1
+
+# an expression that reads a column of an outer query stays the column of the child
+query I
+SELECT (SELECT a FROM (SELECT 5 AS a, 100 AS b UNION ALL SELECT b + c, 7 FROM t3 ORDER BY b + c LIMIT 1)) FROM (SELECT 1000 AS c)
+----
+5
+
+# when another key moves the clause to the result, an expression over the result columns is bound there as before
+statement error
+SELECT 'x' AS b, 1 AS a UNION ALL SELECT b + 1, a FROM t3 ORDER BY a + 1, b + 1
+----
+No function matches
+
+# only built-in operators are evaluated over the result: an expression with a function, a cast or a macro stays the
+# column of the child, as binding it can run code
+statement ok
+CREATE MACRO plus_one(x) AS x + 1;
+
+foreach call plus_one(b) greatest(b,2) (b+1)::BIGINT
+
+query II
+SELECT a, b FROM t3 UNION ALL SELECT {call}, 20 FROM t3 ORDER BY {call}
+----
+2	20
+100	1
+
+endloop
+
+# built-in operators, checked against the same expression over a subquery: the column would give 2, 1, 3
+foreach key b+1 -b b||'' b=1 b<>1 (b>1)OR(b<0) NOT(b=1) b/**/IS/**/NULL b/**/IS/**/NOT/**/NULL b/**/IN/**/(1,2) b/**/BETWEEN/**/1/**/AND/**/5
+
+query II
+SELECT over_result = over_subquery, over_result = [2, 1, 3] FROM
+(SELECT list(b) AS over_result FROM (SELECT 'y'::VARCHAR AS a, 1 AS b UNION ALL SELECT 'z', 3 UNION ALL SELECT {key}, b + 1 FROM t3 ORDER BY {key}, b)),
+(SELECT list(b) AS over_subquery FROM (SELECT * FROM (SELECT 'y'::VARCHAR AS a, 1 AS b UNION ALL SELECT 'z', 3 UNION ALL SELECT {key}, b + 1 FROM t3) ORDER BY {key}, b))
+----
+true	false
+
+endloop
+
+# a macro with the name of an operator is a macro
+query II
+WITH MACRO "+"(x, y) AS x * 1000
+SELECT a, b FROM t3 UNION ALL SELECT b + 1, 20 FROM t3 ORDER BY b + 1
+----
+100	1
+1000	20
+
+# an expression without columns stays the column of the child
+query I
+SELECT 1 AS k UNION ALL SELECT 2 + 0 * random() FROM range(1) ORDER BY 2 + 0 * random() DESC
+----
+2.0
+1.0
+
+# an expression that the first child selects stays its column next to one that is evaluated over the result
+query II
+SELECT -i AS i, i + 1 AS y FROM (VALUES (1), (2)) t(i) UNION ALL SELECT i * 0, 0 FROM (VALUES (0)) t(i) ORDER BY i + 1, i * 0
+----
+0	0
+-1	2
+-2	3
+
+query II
+SELECT a, b FROM t3 UNION ALL SELECT b + 1, b - 1 FROM t3 UNION ALL SELECT 50, 0 ORDER BY b - 1, a DESC
+----
+50	0
+2	0
+100	1
+
+# an expression that the first child selects twice is ambiguous
+foreach key b*3 b*0
+
+statement error
+SELECT b + 1 AS x, b + 1 AS y, b FROM (VALUES (1), (2)) t(b) UNION ALL SELECT 0, 0, {key} FROM (VALUES (1)) t(b) ORDER BY {key}, b + 1
+----
+Ambiguous reference to column
+
+endloop
+
+# the other expressions keep their meaning next to an expression that is evaluated over the result
+query II
+SELECT a, b FROM (VALUES (100, 1)) t(a, b) UNION ALL SELECT b + 1, 20 FROM (VALUES (1)) t(b) ORDER BY t.*, b + 1
+----
+2	20
+100	1
+
+query II
+SELECT b, a FROM (VALUES (1, 9), (2, 5)) t(a, b) UNION ALL SELECT b + 1, 3 FROM (VALUES (6)) t(b) ORDER BY *, b + 1
+----
+9	1
+5	2
+7	3
+
+query II
+SELECT a, b FROM (VALUES (100, 1), (3, 50)) t(a, b) UNION ALL SELECT b + 1, 20 FROM (VALUES (1)) t(b) ORDER BY COLUMNS('^a$'), b + 1
+----
+2	20
+3	50
+100	1
+
+query III
+SELECT x.b COLLATE nocase AS a, x.b, x.d FROM (VALUES ('a', 1)) x(b, d) UNION ALL SELECT 'A', 'z', d + 1 FROM (VALUES (1)) x(d) ORDER BY d + 1 LIMIT 1 BY x.b COLLATE nocase
+----
+a	a	1
+
+# a function call with the name of an operator stays the column of the later child
+query II
+SELECT 9 AS id, 1 AS b UNION ALL SELECT b + 1, 1 FROM (SELECT 2 AS b) t ORDER BY b + 1, id DESC LIMIT 1 BY "+"(b, 1)
+----
+9	1
+3	1
+
+# a column name that is ambiguous in the first child is still a column of the result
+query II
+SELECT t.a, t.b FROM (VALUES (100, 1), (3, 50)) t(a, b) JOIN (VALUES (1), (50)) u(b) ON t.b = u.b UNION ALL SELECT b + 1, 20 FROM (VALUES (1)) v(b) ORDER BY b + 1
+----
+100	1
+2	20
+3	50
+
+# a WITH clause hides what the first child selects after expanding it
+query II
+(WITH w AS (SELECT * FROM (VALUES (1), (7)) t(b)) SELECT COLUMNS('b') + 1 AS x, -b AS b FROM w) UNION ALL SELECT b + 1, 20 FROM (VALUES (4)) t(b) ORDER BY b + 1
+----
+2	-1
+5	20
+8	-7
+
+query II
+(WITH w AS (SELECT * FROM (VALUES (1, 1), (7, 7)) t(x, b)) SELECT * REPLACE (b + 1 AS x, -b AS b) FROM w) UNION ALL SELECT b + 1, 20 FROM (VALUES (4)) t(b) ORDER BY b + 1
+----
+2	-1
+5	20
+8	-7
+
+# and so does an ORDER BY that is evaluated over the result of a nested set operation
+query II
+(SELECT COLUMNS('b') + 1 AS x, -b AS b FROM (VALUES (1), (7)) t(b) UNION ALL SELECT 3, 30 ORDER BY x IS NULL) UNION ALL SELECT b + 1, 20 FROM (SELECT 4 AS b) ORDER BY b + 1
+----
+2	-1
+3	30
+5	20
+8	-7
+
+# the row number of LIMIT BY is not returned when the optimizer simplifies an expression
+statement ok
+CREATE TABLE limited AS SELECT * FROM (VALUES (1, 30), (9, 20)) t(a, b)
+
+query II
+SELECT v.b + 1 AS a, v.b + 1 AS b FROM (VALUES (1, 2), (6, 3)) v(a, b) UNION ALL SELECT b * 3, b BETWEEN 1 AND 4 FROM limited ORDER BY 1, 2 LIMIT 1 BY b BETWEEN 1 AND 4
+----
+3	3
+60	0
+
+query II
+SELECT v.b + 1 AS a, v.b + 1 AS b FROM (VALUES (1, 2), (6, 3)) v(a, b) UNION ALL SELECT b * 3, b BETWEEN 1 AND 4 FROM limited ORDER BY 1, 2 LIMIT 1 BY a, b
+----
+3	3
+4	4
+60	0
+90	0
+
+# an expression that is NULL for the types of the result
+query II
+SELECT a, b FROM (VALUES (2, 1), (1, 2)) t(a, b) UNION ALL SELECT b + NULL, 20 FROM (VALUES (1)) t(b) ORDER BY b + NULL, b DESC
+----
+NULL	20
+1	2
+2	1
+
+# when another expression is evaluated over the result already, every expression over the result columns is
+query II
+SELECT 100 AS a, 1 AS b UNION ALL SELECT NULLIF(b, 0), 20 FROM (VALUES (1)) t(b) ORDER BY a IS NULL, NULLIF(b, 0)
+----
+100	1
+1	20
+
+query II
+SELECT 100 AS a, 1 AS b UNION ALL SELECT b + (SELECT 1), 20 FROM (VALUES (1)) t(b) ORDER BY a IS NULL, b + (SELECT 1)
+----
+100	1
+2	20
+
+query III
+SELECT b + 1 AS x, b, b + 1 AS y FROM (VALUES (1), (2)) t(b) UNION ALL SELECT 0, 5, 0 ORDER BY b IS NULL, b + 1
+----
+2	1	2
+3	2	3
+0	5	0
+
+query II
+SELECT b + 1 AS a, b FROM (VALUES (1), (5)) t(b) UNION ALL SELECT b * 10, b FROM (VALUES (2), (3)) t(b) ORDER BY a IS NULL, b + 1
+----
+2	1
+20	2
+30	3
+6	5
+
+# nested set operations
+statement ok
+CREATE TABLE t4(a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO t4 VALUES (1, 9), (4, 2);
+
+query II
+(SELECT 5 AS a, 1 AS b UNION ALL SELECT b + 1 AS c, 0 FROM (VALUES (1)) t(b) ORDER BY b + 1 LIMIT 9) UNION ALL SELECT 3, 3 ORDER BY c
+----
+2	0
+3	3
+5	1
+
+query II
+(SELECT 1 AS a, 5 AS b UNION ALL SELECT b + 1, 0 FROM (VALUES (3)) t(b) ORDER BY b + 1 LIMIT 1) UNION ALL SELECT 2, 2 ORDER BY a
+----
+2	2
+4	0
+
+# an inner ORDER BY that no select contains hides the select lists of the inner set operation from the outer one
+query II
+SELECT a + 1, 3 FROM t4 UNION ALL (SELECT b, a + 1 AS g FROM t4 UNION ALL SELECT 0, 0 ORDER BY b IS NULL, b) ORDER BY a + 1, 2
+----
+0	0
+2	3
+2	5
+5	3
+9	2
+
+query II
+(SELECT a, b FROM t4 UNION ALL SELECT b AS x, a AS y FROM t4 ORDER BY a IS NULL, a, b) UNION ALL SELECT a AS y, b AS x FROM t4 ORDER BY y, 1, 2 LIMIT 3
+----
+1	9
+1	9
+2	4
+
+# the first select contains the expression in another spelling: it stays that column
+statement ok
+CREATE TABLE t5(a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO t5 VALUES (100, 1), (50, 7);
+
+query II
+SELECT t5.b + 1 AS x, -b AS b FROM t5
+UNION ALL
+SELECT b + 1, 20 FROM t5
+ORDER BY b + 1, 2
+----
+2	-1
+2	20
+8	-7
+8	20
+
+query II
+SELECT v.b + 1 AS x, -b AS b FROM t5 v
+UNION ALL
+SELECT b + 1, 20 FROM t5
+ORDER BY b + 1, 2
+----
+2	-1
+2	20
+8	-7
+8	20
+
+query II
+SELECT COLUMNS('b') + 1 AS x, -b AS b FROM t5
+UNION ALL
+SELECT b + 1, 20 FROM t5
+ORDER BY b + 1, 2
+----
+2	-1
+2	20
+8	-7
+8	20
+
+query II
+SELECT t5.b + 1 AS x, -t5.b AS b FROM t5 JOIN (SELECT 100 AS k UNION ALL SELECT 50) o ON a = k
+UNION ALL
+SELECT b + 1, 20 FROM t5
+ORDER BY b + 1, 2
+----
+2	-1
+2	20
+8	-7
+8	20
+
+query II
+SELECT t5.b + 1 AS x, -b AS b FROM t5
+UNION ALL
+SELECT b + 1, 20 FROM t5
+ORDER BY b + 1, 2 DESC
+LIMIT 1
+----
+2	20
+
+query II
+(SELECT t5.b + 1 AS x, -b AS b FROM t5 UNION ALL SELECT 0, 0)
+UNION ALL
+SELECT b + 1, 20 FROM t5
+ORDER BY b + 1, 2
+----
+0	0
+2	-1
+2	20
+8	-7
+8	20
+
+# also when the tables differ
+query II
+(SELECT t5.b + 1 AS x, -b AS b FROM t5 UNION ALL SELECT 0, 0)
+UNION ALL
+SELECT b + 1, 20 FROM (SELECT b FROM t5) other
+ORDER BY b + 1, 2
+----
+0	0
+2	-1
+2	20
+8	-7
+8	20
+
+# binding replaces a generated column by its expression
+statement ok
+CREATE TABLE t6(a INTEGER, b INTEGER, g INTEGER AS (b * 2));
+
+statement ok
+INSERT INTO t6 VALUES (5, 1), (6, 7), (7, 4);
+
+query II
+SELECT COLUMNS('^g$') + 1 AS x, -b AS g FROM t6 UNION ALL SELECT g + 1, 20 FROM t6 ORDER BY g + 1, 2 LIMIT 2
+----
+3	-1
+3	20
+
+query III
+SELECT * REPLACE (g + 1 AS a) FROM t6 UNION ALL SELECT g + 1, 20, 30 FROM t6 ORDER BY g + 1, 2 LIMIT 2
+----
+3	1	2
+3	20	30
+
+query II
+SELECT COLUMNS('^g$') + 1 AS x, -b AS g FROM t6 UNION ALL SELECT g + 1, 20 FROM t6 ORDER BY 1, 2 LIMIT 1 BY g + 1
+----
+3	-1
+9	-4
+15	-7
+
+# and the column of a full join by the COALESCE of both sides
+statement ok
+CREATE TABLE t7(b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO t7 VALUES (1, 5), (7, 6), (9, 2);
+
+query II
+SELECT COLUMNS('^b$') + 1 AS x, -b AS b FROM t6 FULL JOIN t7 USING (b)
+UNION ALL
+SELECT b + 1, 20 FROM t6
+ORDER BY b + 1, 2 LIMIT 3
+----
+2	-1
+2	20
+5	-4
+
+query II
+SELECT COLUMNS('^b$') + 1 AS x, -b AS b FROM (SELECT b FROM t6) t NATURAL FULL JOIN (SELECT b FROM t7) u
+UNION ALL
+SELECT b + 1, 20 FROM t6
+ORDER BY b + 1, 2 LIMIT 3
+----
+2	-1
+2	20
+5	-4
+
+# the same in a nested set operation
+query III
+(SELECT * REPLACE (b + 1 AS a) FROM (SELECT a, b FROM t6) t FULL JOIN t7 USING (b) UNION ALL SELECT 0, 0, 0)
+UNION ALL
+SELECT b + 1, 20, 0 FROM t6
+ORDER BY b + 1, 2 LIMIT 4
+----
+0	0	0
+2	1	5
+2	20	0
+5	4	NULL
+
+# a column name that is ambiguous in the first select of a nested set operation
+statement ok
+CREATE TABLE names_t(a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO names_t VALUES (100, 1), (50, 7), (3, 4);
+
+statement ok
+CREATE TABLE names_o(b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO names_o VALUES (3, 8);
+
+query II
+(SELECT names_t.a, names_t.b FROM names_t, names_o UNION ALL SELECT 1, 2)
+UNION ALL
+SELECT b + 1, 20 FROM names_t
+ORDER BY b + 1, 1
+----
+100	1
+1	2
+3	4
+50	7
+2	20
+5	20
+8	20
+
+# a function stays the later select's column
+query II
+(SELECT names_t.a, names_t.b FROM names_t, names_o UNION ALL SELECT 1, 2)
+UNION ALL
+SELECT abs(b), 20 FROM names_t
+ORDER BY abs(b), 2
+----
+1	2
+1	20
+3	4
+4	20
+7	20
+50	7
+100	1
+
+# a replaced column
+query II
+SELECT * REPLACE (b + 1 AS a) FROM t5 UNION ALL SELECT b + 1, 20 FROM t5 ORDER BY b + 1, 2
+----
+2	1
+2	20
+8	7
+8	20
+
+# an ORDER BY of the first select is not part of its select list
+query II
+(SELECT a, b FROM t5 ORDER BY b + 1 LIMIT 1) UNION ALL SELECT b + 1, 20 FROM t5 ORDER BY b + 1, 1
+----
+100	1
+2	20
+8	20
+
+# any select of a UNION BY NAME names the result
+query II
+SELECT -b AS b, 5 AS x FROM t5
+UNION ALL BY NAME
+SELECT t5.b + 1 AS x, 0 AS b FROM t5
+UNION ALL BY NAME
+SELECT b + 1 AS x, 20 AS b FROM t5
+ORDER BY b + 1, b
+----
+0	2
+20	2
+-7	5
+-1	5
+0	8
+20	8
+
+query II
+SELECT -b AS b, t5.b + 1 AS x FROM t5
+UNION ALL
+SELECT 20, b + 1 FROM t5
+ORDER BY 1, 2
+LIMIT 1 BY b + 1
+----
+-7	8
+-1	2
+
+# LIMIT BY targets follow the same rules: b % 2 is evaluated over the result, where b is always 1
+query II
+SELECT 10 AS a, 1 AS b UNION ALL SELECT b % 2, 1 FROM (VALUES (0), (1)) t(b) ORDER BY a LIMIT 1 BY b % 2
+----
+0	1
+
+query II
+SELECT * FROM (SELECT 10 AS a, 1 AS b UNION ALL SELECT b % 2, 1 FROM (VALUES (0), (1)) t(b)) ORDER BY a LIMIT 1 BY b % 2
+----
+0	1
+
+# an expression over a name that is not a column of the result still resolves to the column of the child
+query I
+SELECT i AS k FROM t1 UNION ALL SELECT i * 2 FROM t1 ORDER BY i * 2
+----
+1
+2
+3
+6
+NULL
+NULL
+
 # a child that unnests a struct has more columns than select list entries
 query III
 SELECT unnest({'a': 0, 'b': i}), -i AS x FROM (VALUES (1), (2)) t(i) UNION ALL SELECT unnest({'a': 0, 'b': i}), -i AS x FROM (VALUES (3)) t(i) ORDER BY -i
@@ -164,3 +939,192 @@ statement error
 SELECT i FROM t1 UNION ALL SELECT i FROM t2 ORDER BY s IS NULL
 ----
 <REGEX>:Binder Error.*
+
+# names that the result does not have are not looked up in an enclosing query, which would change that query
+statement ok
+CREATE TABLE enclosing(x INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO enclosing VALUES (1, 10), (2, 20);
+
+statement ok
+CREATE TABLE later(b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO later VALUES (3, 4), (5, 6);
+
+query I
+SELECT (SELECT list(a) FROM (SELECT 5 AS a, 100 AS b UNION ALL SELECT sum(c), 7 FROM later ORDER BY sum(c))) FROM enclosing
+----
+[5, 10]
+[5, 10]
+
+query II
+SELECT count(*), (SELECT list(a) FROM (SELECT 5 AS a, 100 AS b UNION ALL SELECT b + c, 7 FROM later ORDER BY b + c)) FROM enclosing
+----
+2	[5, 7, 11]
+
+query II
+SELECT count(*), (SELECT list(a) FROM (SELECT 100 AS a, 1 AS z UNION ALL SELECT later.b + 1, 20 FROM later ORDER BY later.b + 1)) FROM later
+----
+2	[4, 6, 100]
+
+statement ok
+CREATE TABLE written(l INTEGER[]);
+
+query I
+INSERT INTO written SELECT (SELECT list(a) FROM (SELECT 5 AS a, 100 AS b UNION ALL SELECT sum(c), 7 FROM later ORDER BY sum(c))) FROM enclosing
+----
+2
+
+# an expression that moves to the result next to a key that reads a column of an enclosing query
+query II
+SELECT x, (SELECT a FROM (SELECT 1 AS a UNION ALL SELECT 2 ORDER BY a * x DESC LIMIT 1)) FROM (VALUES (1), (-1)) o(x) ORDER BY x
+----
+-1	1
+1	2
+
+# functions that reject the type of the result with an error other than a binder error
+query II
+SELECT 100 AS a, 1 AS b UNION ALL SELECT struct_insert(b, y := 2).y, 20 FROM (VALUES ({'x': 1})) t(b) ORDER BY struct_insert(b, y := 2).y
+----
+2	20
+100	1
+
+query II
+SELECT [100] AS a, 1 AS b UNION ALL SELECT map_keys(map_concat(b, MAP {2: 2})), 20 FROM (VALUES (MAP {1: 1})) t(b) ORDER BY map_keys(map_concat(b, MAP {2: 2}))
+----
+[1, 2]	20
+[100]	1
+
+# a common table expression that does not bind can still be left unused
+query II
+WITH broken AS (SELECT missing_column), MACRO f(x) AS x + (SELECT 1 FROM broken)
+SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b)
+----
+2	20
+100	1
+
+query II
+WITH broken AS (SELECT missing_column), MACRO f(x) AS x + (SELECT 1 FROM broken)
+SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b) LIMIT 1 BY f(b)
+----
+2	20
+100	1
+
+# deciding where an expression is evaluated does not count as a use of a common table expression
+query II
+WITH RECURSIVE r(a, b) AS (
+	SELECT 0, 's'
+	UNION ALL
+	(WITH MACRO f(x INTEGER) AS x + 1, (x VARCHAR) AS (SELECT count(*) FROM r)
+	SELECT 100 AS a, 'q' AS b UNION ALL SELECT f(b), 'r' FROM (VALUES (1)) t(b) ORDER BY f(b))
+)
+SELECT * FROM r LIMIT 9
+----
+0	s
+2	r
+100	q
+
+query I
+SELECT (
+	WITH c AS (SELECT sum(o.x) AS y), MACRO f(x) AS (SELECT max(y) FROM c)
+	SELECT list(a) FROM (SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b))
+) FROM (VALUES (1), (2)) o(x)
+----
+[2, 100]
+[2, 100]
+
+query II
+WITH c AS (SELECT 1 AS y)
+SELECT 100 AS a, 1 AS b UNION ALL SELECT b + (SELECT max(y) FROM c), 20 FROM (VALUES (1)) t(b) ORDER BY b + (SELECT max(y) FROM c)
+----
+2	20
+100	1
+
+# deciding where an expression is evaluated does not set the type of a prepared statement parameter
+statement ok
+PREPARE param AS SELECT 100 AS a, 'q' AS b UNION ALL SELECT x + coalesce(b, $1), 'z' FROM (VALUES (1, 2)) t(b, x) ORDER BY x + coalesce(b, $1)
+
+query I
+SELECT result_types FROM duckdb_prepared_statements() WHERE name = 'param'
+----
+[INTEGER, VARCHAR]
+
+query II
+EXECUTE param(5)
+----
+3	z
+100	q
+
+# ... or a write to a database
+statement ok
+CREATE SEQUENCE seq_read_only
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+query II
+WITH MACRO f(x) AS x + nextval('seq_read_only')
+SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b)
+----
+2	20
+100	1
+
+statement ok
+COMMIT
+
+# binding a table function evaluates its arguments: deciding where the expression is evaluated cannot do that, as
+# what a volatile function changes would remain
+statement ok
+CREATE SEQUENCE seq_bind
+
+foreach call nextval('seq_bind') setval('seq_bind',5)
+
+query II
+WITH MACRO f(x) AS (SELECT count(*) FROM range({call}))
+SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b)
+----
+2	20
+100	1
+
+endloop
+
+# the sequence did not advance
+query I
+SELECT nextval('seq_bind')
+----
+1
+
+# currval only reads, but it is in a subquery as well
+query II
+WITH MACRO f(x) AS x + (SELECT count(*) FROM range(currval('seq_bind')))
+SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS -x SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b)
+----
+-1	20
+100	1
+
+# the random seed does not change either
+statement ok
+SET threads = 1
+
+statement ok
+SELECT setseed(0.1)
+
+statement ok
+CREATE TEMP TABLE expected_random AS SELECT random() AS value
+
+statement ok
+SELECT setseed(0.1)
+
+query II
+WITH MACRO f(x) AS x + random() * 0 + (SELECT count(*) FROM range(coalesce(setseed(0.9)::BIGINT, 0)))
+SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b)
+----
+2	20
+100	1
+
+query I
+SELECT random() = value FROM expected_random
+----
+true

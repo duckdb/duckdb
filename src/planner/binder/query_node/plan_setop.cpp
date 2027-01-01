@@ -111,7 +111,23 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSetOperationNode &node) {
 	default:
 		throw InternalException("Unsupported logical operator type for set-operation");
 	}
-	return VisitQueryNode(node, std::move(root));
+	root = VisitQueryNode(node, std::move(root));
+	bool has_limit_by = false;
+	for (auto &modifier : node.modifiers) {
+		has_limit_by = has_limit_by || modifier->type == ResultModifierType::LIMIT_BY_MODIFIER;
+	}
+	if (!has_limit_by) {
+		return root;
+	}
+	// LIMIT BY adds a row number: only return the columns of the set operation
+	auto select_list = vector<unique_ptr<Expression>>::WithCapacity(node.types.size());
+	for (idx_t i = 0; i < node.types.size(); i++) {
+		select_list.push_back(
+		    make_uniq<BoundColumnRefExpression>(node.types[i], ColumnBinding(node.setop_index, ProjectionIndex(i))));
+	}
+	auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(select_list));
+	projection->AddChild(std::move(root));
+	return std::move(projection);
 }
 
 } // namespace duckdb

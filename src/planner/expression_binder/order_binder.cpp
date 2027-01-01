@@ -161,7 +161,17 @@ optional_idx OrderBinder::TryGetProjection(const ParsedExpression &expr) {
 	return FindProjection(copy);
 }
 
+void OrderBinder::AddBoundExpression(unique_ptr<ParsedExpression> expr, unique_ptr<Expression> bound_expr) {
+	bound_expressions.emplace_back(std::move(expr), std::move(bound_expr));
+}
+
 unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
+	for (auto &entry : bound_expressions) {
+		// "+"(b, 1) equals b + 1, but is not an operator
+		if (entry.first->Equals(*expr) && entry.first->ToString() == expr->ToString()) {
+			return entry.second->Copy();
+		}
+	}
 	// in the ORDER BY clause we do not bind children
 	// we bind ONLY to the select list
 	// if there is no matching entry in the SELECT list already, we add the expression to the SELECT list and refer the
