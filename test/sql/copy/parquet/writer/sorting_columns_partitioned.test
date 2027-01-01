@@ -1,0 +1,115 @@
+# name: test/sql/copy/parquet/writer/sorting_columns_partitioned.test
+# description: Parquet writer sorting_columns metadata for partitioned writes
+# group: [writer]
+
+require parquet
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE quotes(symbol VARCHAR, ts TIMESTAMP, bid BIGINT)
+
+statement ok
+INSERT INTO quotes VALUES
+	('AAPL', '2024-01-01 09:00:00', 100),
+	('MSFT', '2024-01-01 09:00:01', 200),
+	('AAPL', '2024-01-01 09:00:02', 101),
+	('MSFT', '2024-01-01 09:00:03', 201),
+	('AAPL', '2024-01-01 09:00:04', 102)
+
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_partitioned' (FORMAT parquet, PARTITION_BY (symbol), ORDER_BY (ts))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 0, 'path': 'ts', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_partitioned/**/*.parquet')
+----
+true
+
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_partitioned_drop' (FORMAT parquet, PARTITION_BY (symbol), ORDER_BY (symbol, ts))
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 0, 'path': 'ts', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_partitioned_drop/**/*.parquet')
+----
+true
+
+statement ok
+COPY (SELECT * FROM quotes) TO '{TEST_DIR}/sorting_columns_partitioned_written' (FORMAT parquet, PARTITION_BY (symbol), ORDER_BY (symbol, ts), WRITE_PARTITION_COLUMNS true)
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+	{'column_ordinal': 0, 'path': 'symbol', 'descending': false, 'nulls_first': false},
+	{'column_ordinal': 1, 'path': 'ts', 'descending': false, 'nulls_first': false}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_partitioned_written/**/*.parquet')
+----
+true
+
+statement ok
+SET threads=4
+
+statement ok
+CREATE TABLE quotes_big AS
+SELECT (['AAPL', 'MSFT'])[1 + (i % 2)] AS symbol,
+	   CASE WHEN i % 997 = 0 THEN NULL ELSE TIMESTAMP '2024-01-01 09:00:00' + INTERVAL (i) SECOND END AS ts
+FROM range(20000) t(i)
+
+statement ok
+COPY (SELECT * FROM quotes_big) TO '{TEST_DIR}/sorting_columns_partitioned_big' (FORMAT parquet, PARTITION_BY (symbol), ORDER_BY (ts DESC NULLS FIRST), ROW_GROUP_SIZE 2048)
+
+query I
+SELECT DISTINCT sorting_columns IS NOT DISTINCT FROM [
+    {'column_ordinal': 0, 'path': 'ts', 'descending': true, 'nulls_first': true}
+]
+FROM parquet_metadata('{TEST_DIR}/sorting_columns_partitioned_big/**/*.parquet')
+----
+true
+
+query I
+SELECT min(row_groups) > 1 FROM (
+	SELECT file_name, count(DISTINCT row_group_id) AS row_groups
+	FROM parquet_metadata('{TEST_DIR}/sorting_columns_partitioned_big/**/*.parquet')
+	GROUP BY file_name
+)
+----
+true
+
+query I
+WITH per_file AS (
+	SELECT file_row_number, ts, lag(ts) OVER (PARTITION BY filename ORDER BY file_row_number) AS prev_ts
+	FROM read_parquet('{TEST_DIR}/sorting_columns_partitioned_big/**/*.parquet', filename = true, file_row_number = true, hive_partitioning = true)
+)
+SELECT count(*) FROM per_file
+WHERE file_row_number > 0
+	AND (prev_ts IS NOT NULL AND (ts IS NULL OR ts > prev_ts))
+----
+0
+
+# the rows of every row group of every file are sorted by ts DESC, NULLS FIRST
+query I
+WITH rows_in_groups AS (
+	SELECT r.filename, m.row_group_id, r.file_row_number, r.ts
+	FROM read_parquet('{TEST_DIR}/sorting_columns_partitioned_big/**/*.parquet', filename = true, file_row_number = true, hive_partitioning = true) r
+	ASOF JOIN (
+		SELECT file_name, row_group_id,
+			   sum(row_group_num_rows) OVER (PARTITION BY file_name ORDER BY row_group_id) - row_group_num_rows AS first_row
+		FROM parquet_metadata('{TEST_DIR}/sorting_columns_partitioned_big/**/*.parquet')
+	) m ON r.filename = m.file_name AND r.file_row_number >= m.first_row
+), per_group AS (
+	SELECT ts, lag(ts) OVER (PARTITION BY filename, row_group_id ORDER BY file_row_number) AS prev_ts
+	FROM rows_in_groups
+)
+SELECT count(*) FROM per_group
+WHERE prev_ts IS NOT NULL AND (ts IS NULL OR ts > prev_ts)
+----
+0
+
+statement ok
+RESET threads
