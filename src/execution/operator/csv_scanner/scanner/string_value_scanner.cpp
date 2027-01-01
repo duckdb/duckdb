@@ -2431,8 +2431,7 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	} else {
 		const auto &options = state_machine_strict->state_machine_options;
 		const bool open_quote_is_error = !options.UnterminatedAsValue() && !options.LineRecords();
-		if (result.EndsInsideQuotes(end_states) && open_quote_is_error &&
-		    !state_machine->options.ignore_errors.GetValue()) {
+		if (result.EndsInsideQuotes(end_states) && open_quote_is_error && !state_machine->options.IgnoreErrors()) {
 			// An unfinished quoted try does not establish a row boundary
 			return {false, start_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos, quoted};
 		}

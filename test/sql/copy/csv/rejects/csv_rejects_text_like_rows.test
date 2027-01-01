@@ -41,3 +41,27 @@ statement ok
 DELETE FROM mails
 
 endloop
+
+# a row with an error at the start of the last range is one reject and does not take the rows behind it
+statement ok
+COPY (SELECT if(i = 95, 'seven', 'pipe,' || (100 + i)) FROM range(100) t(i)) TO '{TEST_DIR}/rejects_last_range.csv' (HEADER false, QUOTE '', DELIMITER '|')
+
+foreach size 312 424 488
+
+query II
+SELECT count(*), sum(amount) FROM read_csv('{TEST_DIR}/rejects_last_range.csv', auto_detect = false, delim = ',', quote = '"', escape = '"', new_line = '\n', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, store_rejects = true, buffer_size = {size}, max_line_size = 32)
+----
+99	14755
+
+query II
+SELECT count(*), min(csv_line) FROM reject_errors
+----
+1	seven
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+endloop
