@@ -139,6 +139,9 @@ functions:
     description: |
       Retrieves the type of the argument at the given index.
 
+      An `ANY` parameter reports the type the caller passed. For an argument that a table function's operator receives
+      as input rows, this is the type of that input column, as `[[table_function_bind_get_input_column_type]]` reports.
+
       Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
       `[[logical_type_destroy]]`.
     parameters:

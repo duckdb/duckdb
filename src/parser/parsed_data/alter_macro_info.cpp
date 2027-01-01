@@ -1,4 +1,5 @@
 #include "duckdb/parser/parsed_data/alter_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
 
 namespace duckdb {
 
@@ -77,6 +78,27 @@ string RemoveMacroOverloadInfo::ToString() const {
 	}
 	result += ");";
 	return result;
+}
+
+//===--------------------------------------------------------------------===//
+// AddMacroOverloadsInfo
+//===--------------------------------------------------------------------===//
+AddMacroOverloadsInfo::AddMacroOverloadsInfo(const AlterEntryData &data, unique_ptr<CreateMacroInfo> new_overloads_p)
+    : AlterMacroInfo(AlterMacroType::ADD_OVERLOADS, data, new_overloads_p->type),
+      new_overloads(std::move(new_overloads_p)) {
+	this->allow_internal = true;
+}
+
+AddMacroOverloadsInfo::~AddMacroOverloadsInfo() {
+}
+
+unique_ptr<AlterInfo> AddMacroOverloadsInfo::Copy() const {
+	return make_uniq_base<AlterInfo, AddMacroOverloadsInfo>(
+	    GetAlterEntryData(), unique_ptr_cast<CreateInfo, CreateMacroInfo>(new_overloads->Copy()));
+}
+
+string AddMacroOverloadsInfo::ToString() const {
+	throw NotImplementedException("NOT PARSABLE CURRENTLY");
 }
 
 } // namespace duckdb

@@ -278,6 +278,10 @@ public:
 	virtual optional_ptr<ClientContext> TryGetClientContext() = 0;
 	//! Runs `fn` with a transaction active on the client, for catalog lookups.
 	virtual void WithTransaction(const std::function<void(ClientContext &)> &fn) = 0;
+	//! The widest DECIMAL the types parsed through this factory may have, or nullptr for the setting of the client.
+	virtual optional_ptr<const DecimalWidthLimit> GetDecimalWidthLimit() {
+		return nullptr;
+	}
 };
 
 inline auto Convert(duckdb_v2_factory_handle factory) -> CV2Factory * {
@@ -442,6 +446,7 @@ public:
 	DatabaseInstance &GetDatabase() override;
 	optional_ptr<ClientContext> TryGetClientContext() override;
 	void WithTransaction(const std::function<void(ClientContext &)> &fn) override;
+	optional_ptr<const DecimalWidthLimit> GetDecimalWidthLimit() override;
 
 private:
 	CV2Context &context;
@@ -458,8 +463,15 @@ public:
 
 	//! Runs `fn` with a transaction active on the context.
 	virtual void WithContext(const std::function<void(ClientContext &)> &fn) = 0;
+	//! Whether WithContext takes the client's lock, which only callers outside the client's queries may do.
+	virtual bool LocksClient() const {
+		return false;
+	}
 
 	ClientContext &context;
+	//! The decimal width limit of the bind this context was handed to (if any): types parsed through the context's
+	//! factory stay within it, like the type names the bind parses itself.
+	optional_ptr<const DecimalWidthLimit> decimal_width_limit;
 	CV2ContextFactory factory;
 	CV2ClientConfig config_handle;
 	CV2FileSystem file_system;
@@ -473,6 +485,10 @@ inline optional_ptr<ClientContext> CV2ContextFactory::TryGetClientContext() {
 	return &context.context;
 }
 
+inline optional_ptr<const DecimalWidthLimit> CV2ContextFactory::GetDecimalWidthLimit() {
+	return context.decimal_width_limit;
+}
+
 inline void CV2ContextFactory::WithTransaction(const std::function<void(ClientContext &)> &fn) {
 	context.WithContext(fn);
 }
@@ -481,6 +497,10 @@ inline void CV2ContextFactory::WithTransaction(const std::function<void(ClientCo
 class CV2CallbackContext final : public CV2Context {
 public:
 	explicit CV2CallbackContext(ClientContext &context) : CV2Context(context) {
+	}
+	//! A context handed to a bind callback: `limit` outlives the context
+	CV2CallbackContext(ClientContext &context, const DecimalWidthLimit &limit) : CV2Context(context) {
+		decimal_width_limit = &limit;
 	}
 
 	void WithContext(const std::function<void(ClientContext &)> &fn) override {
@@ -498,7 +518,13 @@ public:
 	void WithContext(const std::function<void(ClientContext &)> &fn) override {
 		context.RunFunctionInTransaction([&]() { fn(context); });
 	}
+	bool LocksClient() const override {
+		return true;
+	}
 };
+
+//! Runs `fn` in the client's transaction, or in one of its own if it has none, without taking the client's lock.
+void RunInClientTransaction(ClientContext &context, const std::function<void()> &fn);
 
 inline auto Convert(duckdb_v2_context_handle ctx) -> CV2Context * {
 	return reinterpret_cast<CV2Context *>(ctx);

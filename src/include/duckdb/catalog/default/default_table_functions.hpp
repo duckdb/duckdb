@@ -38,6 +38,8 @@ public:
 	vector<Identifier> GetDefaultEntries() override;
 
 	static unique_ptr<CreateMacroInfo> CreateTableMacroInfo(const DefaultTableMacro &default_macro);
+	//! The built-in table macro of this name in this schema, or nullptr when there is none
+	static unique_ptr<CreateMacroInfo> GetDefaultTableMacroInfo(const Identifier &schema, const Identifier &name);
 	//! Finds a macro in a nullptr-terminated list
 	static optional_ptr<const DefaultTableMacro> FindTableMacro(const DefaultTableMacro macros[],
 	                                                            const Identifier &name,

@@ -212,8 +212,43 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	RegisterRefusedMacro(extension, context, "cpp_demo_not_a_query", true,
 	                     [&](MacroFunction &macro) { macro.SetBody("CREATE TABLE t (i INTEGER)"); });
 	RegisterRefusedMacro(extension, context, "cpp_demo_no_body", false, [&](MacroFunction &) {});
-	RegisterRefusedMacro(extension, context, "cpp_demo_scale", false,
-	                     [&](MacroFunction &macro) { macro.SetBody("1"); });
+	RegisterRefusedMacro(extension, context, "cpp_demo_scale", false, [&](MacroFunction &macro) {
+		macro.SetBody("1").GetSignature().AddParameter("x", factory.ParseType("INTEGER"));
+		macro.GetSignature().AddParameter("shift", factory.CreateType(LogicalTypeId::ANY));
+		macro.GetSignature().AddParameter("factor", factory.ParseType("INTEGER"), Value::Create(factory, int32_t {2}));
+	});
+	// An overload per parameter type: a call runs the one its argument matches best.
+	auto kind = MacroFunction::CreateScalar(factory);
+	kind.SetName("cpp_demo_kind")
+	    .SetBody("'other'")
+	    .GetSignature()
+	    .AddParameter("x", factory.CreateType(LogicalTypeId::ANY));
+	extension.Register(kind);
+	auto date_kind = MacroFunction::CreateScalar(factory);
+	date_kind.SetName("cpp_demo_kind").SetBody("'date'").GetSignature().AddParameter("x", factory.ParseType("DATE"));
+	extension.Register(date_kind);
+	// ... but not two with the same parameter types
+	RegisterRefusedMacro(extension, context, "cpp_demo_kind", false, [&](MacroFunction &macro) {
+		macro.SetBody("'again'").GetSignature().AddParameter("y", factory.ParseType("DATE"));
+	});
+	// ... nor overloads of a built-in function that is not a macro
+	RegisterRefusedMacro(extension, context, "abs", false, [&](MacroFunction &macro) { macro.SetBody("42"); });
+	RegisterRefusedMacro(extension, context, "sum", false, [&](MacroFunction &macro) { macro.SetBody("42"); });
+	RegisterRefusedMacro(extension, context, "range", true,
+	                     [&](MacroFunction &macro) { macro.SetBody("SELECT 42 AS i"); });
+	// A built-in macro gains overloads too, also before a query used it
+	const auto any = factory.CreateType(LogicalTypeId::ANY);
+	auto append_two = MacroFunction::CreateScalar(factory);
+	append_two.SetName("list_append").SetBody("list_concat(l, [e, f])");
+	append_two.GetSignature().AddParameter("l", any).AddParameter("e", any).AddParameter("f", any);
+	extension.Register(append_two);
+	RegisterRefusedMacro(extension, context, "list_append", false, [&](MacroFunction &macro) {
+		macro.SetBody("l").GetSignature().AddParameter("l", any).AddParameter("e", any);
+	});
+	RegisterRefusedMacro(extension, context, "histogram_values", true, [&](MacroFunction &macro) {
+		macro.SetBody("SELECT 42 AS i").GetSignature().AddParameter("source", any).AddParameter("col_name", any);
+		macro.GetSignature().AddParameter("bin_count", any).AddParameter("technique", any);
+	});
 
 	RegisterCelsius(extension, factory);
 

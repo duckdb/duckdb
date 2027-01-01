@@ -44,6 +44,11 @@ public:
 	//! Whether the filter pushdown callback accepted filters, which then live only in the bind data
 	bool accepted_filters = false;
 
+	//! Copies what the data source needs, which every call of the function shares
+	void CopyTo(CV2TableFunctionData &other) const {
+		CV2DataSourceBindData::CopyTo(other);
+	}
+
 	auto Copy() const -> unique_ptr<FunctionData> override {
 		auto copy = make_uniq<CV2TableFunctionData>();
 		CopyTo(*copy);
@@ -71,6 +76,7 @@ public:
 	//! The columns of the input of the function's operator
 	optional_ptr<const vector<LogicalType>> in_input_types;
 	optional_ptr<const vector<Identifier>> in_input_names;
+	//! The columns the caller expects the call to produce, if it knows them
 	optional_ptr<const vector<LogicalType>> in_expected_types;
 	optional_ptr<const vector<Identifier>> in_expected_names;
 
@@ -80,6 +86,10 @@ public:
 	bool out_cardinality_is_exact = false;
 	bool out_cardinality_set = false;
 	OrderPreservationType out_order_preservation = OrderPreservationType::INSERTION_ORDER;
+	//! Whether the bind must run again at every execution of a prepared statement
+	bool out_require_rebind = false;
+	//! The bind data that determined the expected schema, if it came from this function
+	void *in_expected_bind_data = nullptr;
 };
 
 static auto Convert(duckdb_v2_table_function_bind_info_handle info) -> CV2TableBindInfo * {
@@ -228,6 +238,83 @@ static auto CV2TableToString(TableFunctionToStringInput &input) -> InsertionOrde
 	return std::move(args.out_entries);
 }
 
+//! What the "combine schema" callback combines the schemas of several bound files with
+class CV2MultiFileCombineSchemaInfo {
+public:
+	void *in_user_data = nullptr;
+	optional_ptr<const vector<reference<const FunctionData>>> in_bind_data;
+	bool in_union_by_name = false;
+	//! The columns the files combine to by name
+	optional_ptr<const vector<LogicalType>> in_types;
+	optional_ptr<const vector<Identifier>> in_names;
+
+	//! The columns the callback declared, which replace the combined ones when it declared any
+	vector<LogicalType> out_types;
+	vector<Identifier> out_names;
+	shared_ptr<CV2UserData> out_bind_data;
+};
+
+static auto Convert(duckdb_v2_multi_file_function_combine_schema_info_handle info) -> CV2MultiFileCombineSchemaInfo * {
+	return reinterpret_cast<CV2MultiFileCombineSchemaInfo *>(info);
+}
+static auto Convert(CV2MultiFileCombineSchemaInfo *info) -> duckdb_v2_multi_file_function_combine_schema_info_handle {
+	return reinterpret_cast<duckdb_v2_multi_file_function_combine_schema_info_handle>(info);
+}
+
+//! The callback a multi-file function combines the schemas of its files with, which its scan gives back to it
+class CV2CombineSchemaCallbackInfo : public TableFunctionInfo {
+public:
+	CV2CombineSchemaCallbackInfo(duckdb_v2_multi_file_function_combine_schema_callback_fn callback_p,
+	                             shared_ptr<CV2UserData> user_data_p)
+	    : callback(callback_p), user_data(std::move(user_data_p)) {
+	}
+
+	duckdb_v2_multi_file_function_combine_schema_callback_fn callback;
+	shared_ptr<CV2UserData> user_data;
+};
+
+//! Combines the schemas of the files a multi-file function sampled, with the callback of the function
+static auto CV2TableCombineSchema(ClientContext &context, TableFunctionCombineSchemaInput &input,
+                                  vector<LogicalType> &return_types, vector<Identifier> &names)
+    -> unique_ptr<FunctionData> {
+	if (input.bind_data.empty() || !input.info) {
+		return nullptr;
+	}
+	const auto &combine_schema_info = input.info->Cast<CV2CombineSchemaCallbackInfo>();
+	const auto &first = input.bind_data[0].get().Cast<CV2TableFunctionData>();
+
+	CV2MultiFileCombineSchemaInfo args;
+	args.in_user_data = combine_schema_info.user_data ? combine_schema_info.user_data->GetData() : nullptr;
+	args.in_bind_data = &input.bind_data;
+	args.in_union_by_name = input.union_by_name;
+	args.in_types = &return_types;
+	args.in_names = &names;
+
+	CV2ErrorInfo err = {};
+	auto err_ptr = Convert(&err);
+	CV2CallbackContext callback_context(context);
+	combine_schema_info.callback(Convert(&args), Convert(&callback_context), &err_ptr);
+	if (err.HasError()) {
+		err.ThrowAsException();
+	}
+
+	if (!args.out_types.empty()) {
+		return_types = std::move(args.out_types);
+		names = std::move(args.out_names);
+	}
+	if (!args.out_bind_data) {
+		return nullptr;
+	}
+	// the combined bind data describes how every file of the scan is read, like the bind data of a file does
+	auto result = make_uniq<CV2TableFunctionData>();
+	first.CopyTo(*result);
+	result->info = first.info;
+	result->handle = std::move(args.out_bind_data);
+	result->column_types = return_types;
+	result->column_names = names;
+	return std::move(result);
+}
+
 static auto CV2TableBind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
                          vector<Identifier> &names) -> unique_ptr<FunctionData> {
 	const auto &info = input.info->Cast<CV2TableFunctionInfo>();
@@ -235,12 +322,17 @@ static auto CV2TableBind(ClientContext &context, TableFunctionBindInput &input, 
 	// the binder places every argument in its signature slot, defaults included, so the call reads them as-is
 	CV2ConstantBindInfo bind_info(input.table_function, input.table_function.GetSignature(),
 	                              info.user_data ? info.user_data->GetData() : nullptr, input.inputs,
-	                              input.named_parameters);
+	                              input.named_parameters, &input.input_table_types);
 	CV2TableBindInfo args = {};
 	args.in_input_types = &input.input_table_types;
 	args.in_input_names = &input.input_table_names;
 	args.in_expected_types = input.expected_types.get();
 	args.in_expected_names = input.expected_names.get();
+	auto &file_input = TableFunctionFileBindInput::Get(input);
+	if (file_input.HasExpectedSchema() && file_input.expected_bind_data) {
+		auto &expected = file_input.expected_bind_data->Cast<CV2TableFunctionData>();
+		args.in_expected_bind_data = expected.handle ? expected.handle->GetData() : nullptr;
+	}
 
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
@@ -273,6 +365,7 @@ static auto CV2TableBind(ClientContext &context, TableFunctionBindInput &input, 
 	// The binder hands each call site its own copy of the function, so this does not leak into other calls.
 	input.table_function.order_preservation_type = args.out_order_preservation;
 
+	result->require_rebind = args.out_require_rebind;
 	result->column_types = args.out_column_types;
 	result->column_names = args.out_column_names;
 	return_types = std::move(args.out_column_types);
@@ -943,7 +1036,14 @@ public:
 		if (name.empty()) {
 			throw InvalidInputException("Function name cannot be empty.");
 		}
-		if (single_file_function.empty()) {
+		if (single_file_table) {
+			// the function is built for this registration only: it is not registered on its own
+			CheckRegistrationTarget(single_file_table->db, target, "single-file function");
+			auto single_file = make_uniq<TableFunctionSet>(single_file_table->name);
+			CV2TableFunction copy(*single_file_table);
+			single_file->AddFunction(copy.Build(target));
+			single_file_overloads = std::move(single_file);
+		} else if (single_file_function.empty()) {
 			throw InvalidInputException("The single-file function must be set for the multi-file function.");
 		}
 		TableFunctionMultiFileSettings settings;
@@ -953,10 +1053,21 @@ public:
 		}
 		auto single_file = SelectSingleFileFunction(std::move(single_file_overloads));
 		if (single_file.function == CV2DataSourceExec && single_file.function_info) {
+			auto &single_file_info = single_file.function_info->Cast<CV2TableFunctionInfo>();
 			// the multi-file scan claims the batches of a C API function that scans one batch at a time
-			if (single_file.function_info->Cast<CV2TableFunctionInfo>().source.claim_batch_cb) {
+			if (single_file_info.source.claim_batch_cb) {
 				settings.claim_batch = CV2DataSourceClaimBatch;
 			}
+		}
+		if (combine_schema_cb) {
+			if (single_file.function != CV2DataSourceExec || !single_file.function_info) {
+				throw InvalidInputException("The combine schema callback of multi-file function %s requires a "
+				                            "single-file function created with the C API that has a data source, "
+				                            "but %s is not one.",
+				                            name, single_file.name);
+			}
+			settings.combine_schema = CV2TableCombineSchema;
+			settings.combine_schema_info = make_shared_ptr<CV2CombineSchemaCallbackInfo>(combine_schema_cb, user_data);
 		}
 		auto function = TableFunctionMultiFileWrapper::CreateFunctionSet(std::move(single_file), name, settings);
 		return function;
@@ -977,7 +1088,7 @@ private:
 		throw InvalidInputException(
 		    "Table function %s cannot read single files: it must take the file to read as its only positional "
 		    "parameter, of type ANY (or VARCHAR).",
-		    single_file_function);
+		    overloads->name);
 	}
 
 public:
@@ -985,6 +1096,11 @@ public:
 	DatabaseInstance &db;
 	Identifier name;
 	Identifier single_file_function;
+	shared_ptr<CV2UserData> user_data = nullptr;
+	//! The callback that combines the schemas of the files of a scan, if set
+	duckdb_v2_multi_file_function_combine_schema_callback_fn combine_schema_cb = nullptr;
+	//! The single-file function when it was handed over rather than named
+	unique_ptr<CV2TableFunction> single_file_table;
 	string reader_type;
 	string file_extension;
 };
@@ -1165,6 +1281,12 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_bind_set_order_preservation(duckdb_v2_t
                                                                      duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	return WithErrorHandler(err, [&]() { Convert(info)->out_order_preservation = CV2ConvertOrderPreservation(order); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_table_function_bind_set_require_rebind(duckdb_v2_table_function_bind_info_handle info,
+                                                                 duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	return WithErrorHandler(err, [&]() { Convert(info)->out_require_rebind = true; });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_table_function_stats_get_user_data(duckdb_v2_table_function_stats_info_handle info,
@@ -1630,8 +1752,34 @@ DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_single_file_function(duckdb_v2
                                                                        duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(function);
 	DUCKDB_CHECK_STR_ARG(name, name_length);
-	return WithErrorHandler(
-	    err, [&]() { Convert(function)->single_file_function = duckdb::Identifier(Convert(name, name_length)); });
+	return WithErrorHandler(err, [&]() {
+		Convert(function)->single_file_function = duckdb::Identifier(Convert(name, name_length));
+		Convert(function)->single_file_table.reset();
+	});
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_multi_file_function_set_single_file_table_function(duckdb_v2_multi_file_function_handle function,
+                                                             duckdb_v2_table_function_handle table_function,
+                                                             duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(function);
+	DUCKDB_CHECK_ARG(table_function);
+	return WithErrorHandler(err, [&]() {
+		auto &self = *Convert(function);
+		auto &source = *Convert(table_function);
+		CheckRegistrationTarget(source.db, self.db, "single-file function");
+		self.single_file_table = duckdb::make_uniq<CV2TableFunction>(source);
+		self.single_file_function = duckdb::Identifier();
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_user_data(duckdb_v2_multi_file_function_handle function,
+                                                            duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(function);
+	DUCKDB_CHECK_ARG(data);
+	return WithErrorHandler(err, [&]() {
+		Convert(function)->user_data = duckdb::make_shared_ptr<CV2UserData>(data->ptr, data->destroy, data->equals);
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_reader_type(duckdb_v2_multi_file_function_handle function,
@@ -1668,9 +1816,12 @@ DUCKDB_V2_ERROR duckdb_v2_connection_register_multi_file_function(duckdb_v2_conn
 		auto &context = *Convert(conn)->context;
 		context.RunFunctionInTransaction([&]() {
 			auto &catalog = duckdb::Catalog::GetSystemCatalog(context);
-			auto single_file = catalog.GetEntry(context, duckdb::CatalogType::TABLE_FUNCTION_ENTRY,
-			                                    duckdb::Identifier::DefaultSchema(), self.single_file_function,
-			                                    duckdb::OnEntryNotFound::RETURN_NULL);
+			duckdb::optional_ptr<duckdb::CatalogEntry> single_file;
+			if (!self.single_file_table) {
+				single_file = catalog.GetEntry(context, duckdb::CatalogType::TABLE_FUNCTION_ENTRY,
+				                               duckdb::Identifier::DefaultSchema(), self.single_file_function,
+				                               duckdb::OnEntryNotFound::RETURN_NULL);
+			}
 			duckdb::CreateTableFunctionInfo info(self.Build(*context.db, CopyTableFunctions(single_file)));
 			info.on_conflict = duckdb::OnCreateConflict::ALTER_ON_CONFLICT;
 			// CreateFunction, unlike CreateTableFunction, adds the overloads to an existing function.
@@ -1687,7 +1838,9 @@ DUCKDB_V2_ERROR duckdb_v2_extension_register_multi_file_function(duckdb_v2_exten
 	return WithErrorHandler(err, [&]() {
 		auto &self = *Convert(function);
 		auto &loader = GetExtensionLoader(extension);
-		auto single_file = CopyTableFunctions(loader.TryGetTableFunction(self.single_file_function));
+		auto single_file = self.single_file_table
+		                       ? nullptr
+		                       : CopyTableFunctions(loader.TryGetTableFunction(self.single_file_function));
 		loader.RegisterFunction(self.Build(loader.GetDatabaseInstance(), std::move(single_file)));
 	});
 }
@@ -1703,3 +1856,146 @@ DUCKDB_V2_ERROR duckdb_v2_multi_file_function_destroy(duckdb_v2_multi_file_funct
 		}
 	});
 }
+
+//----------------------------------------------------------------------------------------------------------------------
+// Expected schema of a bind
+//----------------------------------------------------------------------------------------------------------------------
+
+DUCKDB_V2_ERROR
+duckdb_v2_table_function_bind_get_expected_bind_data(duckdb_v2_table_function_bind_info_handle info, void **data,
+                                                     duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(data);
+	return WithErrorHandler(err, [&]() { *data = Convert(info)->in_expected_bind_data; });
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+// Combine schema
+//----------------------------------------------------------------------------------------------------------------------
+
+DUCKDB_V2_ERROR
+duckdb_v2_multi_file_function_set_combine_schema_callback(
+    duckdb_v2_multi_file_function_handle function, duckdb_v2_multi_file_function_combine_schema_callback_fn callback,
+    duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(function);
+	return WithErrorHandler(err, [&]() { Convert(function)->combine_schema_cb = callback; });
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_multi_file_function_combine_schema_get_user_data(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, void **data, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(data);
+	return WithErrorHandler(err, [&]() { *data = Convert(info)->in_user_data; });
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_multi_file_function_combine_schema_get_file_count(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(count);
+	return WithErrorHandler(err, [&]() { *count = Convert(info)->in_bind_data->size(); });
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_multi_file_function_combine_schema_get_bind_data(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t index, void **data,
+    duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(data);
+	return WithErrorHandler(err, [&]() {
+		auto &files = *Convert(info)->in_bind_data;
+		if (index >= files.size()) {
+			throw duckdb::InvalidInputException(
+			    "Index out of bounds in duckdb_v2_multi_file_function_combine_schema_get_bind_data");
+		}
+		auto &handle = files[index].get().Cast<CV2TableFunctionData>().handle;
+		*data = handle ? handle->GetData() : nullptr;
+	});
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_multi_file_function_combine_schema_get_union_by_name(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, bool *union_by_name,
+    duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(union_by_name);
+	return WithErrorHandler(err, [&]() { *union_by_name = Convert(info)->in_union_by_name; });
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_multi_file_function_combine_schema_get_combined_column_count(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(count);
+	return WithErrorHandler(err, [&]() { *count = Convert(info)->in_types->size(); });
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_multi_file_function_combine_schema_get_combined_column_type(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
+    duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(type);
+	*type = nullptr;
+	return WithErrorHandler(err, [&]() {
+		auto &types = *Convert(info)->in_types;
+		if (index >= types.size()) {
+			throw duckdb::InvalidInputException(
+			    "Index out of bounds in duckdb_v2_multi_file_function_combine_schema_get_combined_column_type");
+		}
+		*type = Convert(types[index]);
+	});
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_multi_file_function_combine_schema_get_combined_column_name(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t index, const char **name, idx_t *name_length,
+    duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(name);
+	DUCKDB_CHECK_ARG(name_length);
+	return WithErrorHandler(err, [&]() {
+		auto &names = *Convert(info)->in_names;
+		if (index >= names.size()) {
+			throw duckdb::InvalidInputException(
+			    "Index out of bounds in duckdb_v2_multi_file_function_combine_schema_get_combined_column_name");
+		}
+		SetStringOut(name, name_length, names[index]);
+	});
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_multi_file_function_combine_schema_add_result_column(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, const char *name, idx_t name_length,
+    duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_STR_ARG(name, name_length);
+	DUCKDB_CHECK_ARG(type);
+	return WithErrorHandler(err, [&]() {
+		auto column_type_ref = Convert(type);
+		const auto &column_type = *column_type_ref;
+		if (!column_type.IsComplete()) {
+			throw duckdb::InvalidInputException("Result column type must be a fully defined concrete type");
+		}
+		auto &combine_info = *Convert(info);
+		combine_info.out_names.emplace_back(ConvertIdentifierName(name, name_length));
+		combine_info.out_types.push_back(column_type);
+	});
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_multi_file_function_combine_schema_set_bind_data(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, duckdb_v2_opaque *data,
+    duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(data);
+	return WithErrorHandler(err, [&]() {
+		Convert(info)->out_bind_data =
+		    data->ptr ? duckdb::make_shared_ptr<CV2UserData>(data->ptr, data->destroy, data->equals) : nullptr;
+	});
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+// Multi-file functions
+//----------------------------------------------------------------------------------------------------------------------

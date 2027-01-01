@@ -16,6 +16,7 @@
 #include "duckdb/catalog/catalog_entry/dependency/dependency_entry.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/database.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -112,6 +113,10 @@ bool CatalogSet::StartChain(CatalogTransaction transaction, const Identifier &na
 	// check if there is a default entry
 	auto entry = CreateDefaultEntry(transaction, name, read_lock);
 	if (entry) {
+		return false;
+	}
+	if (map.GetEntry(name)) {
+		// another thread created the entry while the default lookup released the lock
 		return false;
 	}
 
@@ -419,11 +424,17 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
 		CountWrite(transaction);
-	} else {
-		// if we don't have a transaction this alter is non-transactional
-		// in that case we are able to just directly destroy the child (if there is any)
+	} else if (!catalog.IsSystemCatalog()) {
+		// a non-transactional alter can destroy the old entry right away
 		entry_to_destroy = new_entry->TakeChild();
+	} else if (!transaction.db.StartupFinished()) {
+		// a query of the opening thread may still reference the old entry: the database keeps it until opening ends
+		auto old_entry = new_entry->TakeChild();
+		if (old_entry && !transaction.db.RetainUntilStartup(old_entry)) {
+			new_entry->SetChild(std::move(old_entry));
+		}
 	}
+	// after startup, extension loads alter system catalog entries while queries run, so the old entry stays
 
 	// Update shared entry state only after the alter is installed and rollbackable.
 	if (new_entry->name != entry->name) {

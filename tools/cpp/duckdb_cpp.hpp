@@ -133,6 +133,10 @@ class Secret;
 class SecretFunction;
 class ContextState;
 class Context;
+class MemoryReservation;
+class FileDecompressor;
+class FileCompressor;
+class FileFrameScanner;
 class MultiFileFunction;
 class ScalarFunction;
 class AggregateFunction;
@@ -733,6 +737,31 @@ public:
 	/// The file system this context reads and writes through. Borrowed, and valid only while the context is.
 	auto GetFileSystem() const -> FileSystem;
 
+	/// Reserves memory the caller allocates itself in the buffer manager of the database, so that it counts against
+	/// `memory_limit` and shows up as `EXTENSION` in `duckdb_memory()`. Reserve before allocating: when the bytes do
+	/// not fit, DuckDB first evicts what it can. Unstable API.
+	/// @param size The number of bytes to reserve. May be 0.
+	/// @return The reservation, which releases the bytes when destroyed. It must not outlive the database.
+	/// @throws Exception With the out of memory error code when the memory does not fit within the memory limit.
+	auto ReserveMemory(idx_t size) const -> MemoryReservation;
+
+	/// A decompressor of the compression of a file, to decompress its bytes yourself. Unstable API.
+	/// @param compression As the file system takes it: `auto` finds the codec by the extension
+	/// of `path`.
+	/// @return The decompressor, or nothing if the file is not compressed. It must not outlive the context.
+	auto CreateFileDecompressor(std::string_view compression, std::string_view path) const
+	    -> std::optional<FileDecompressor>;
+
+	/// A compressor of the compression of a file to write. Unstable API.
+	/// @return The compressor, or nothing if the file is not compressed.
+	auto CreateFileCompressor(std::string_view compression, std::string_view path) const
+	    -> std::optional<FileCompressor>;
+
+	/// A scanner for the frames of the compressed file, to decompress them in parallel. Unstable API.
+	/// @return The scanner, or nothing if the file is not compressed or its codec cannot find frames.
+	auto CreateFileFrameScanner(std::string_view compression, std::string_view path) const
+	    -> std::optional<FileFrameScanner>;
+
 	/// The factory values, types and data chunks are created through in this context.
 	auto GetFactory() -> Factory & {
 		return factory;
@@ -823,6 +852,107 @@ private:
 
 	Factory factory;
 	Config config;
+};
+
+/// Memory reserved with `Context::ReserveMemory`, released when the reservation is destroyed. A reservation only
+/// accounts for memory the owner allocates itself: it counts against `memory_limit` and shows up as `EXTENSION` in
+/// `duckdb_memory()`. Unstable API.
+class MemoryReservation final : public detail::Handle<MemoryReservation> {
+	friend detail::HandleFactory;
+
+public:
+	MemoryReservation(MemoryReservation &&) noexcept = default;
+	MemoryReservation &operator=(MemoryReservation &&) noexcept = default;
+
+	~MemoryReservation() override;
+
+	/// The number of bytes the reservation holds.
+	auto GetSize() const -> idx_t;
+
+	/// Grows or shrinks the reservation to `size` bytes in all. Growing can fail like `Context::ReserveMemory`, in
+	/// which case the reservation is left as it was; shrinking cannot fail.
+	/// @throws Exception With the out of memory error code when the additional memory does not fit.
+	auto Resize(idx_t size) -> void;
+
+private:
+	explicit MemoryReservation(void *impl);
+};
+
+/// The progress of one `FileDecompressor::Decode` call.
+struct DecodeResult {
+	/// How many bytes of the input were used.
+	idx_t consumed = 0;
+	/// How many bytes were written to the output.
+	idx_t written = 0;
+};
+
+/// Decompresses one stream at a time, fed in pieces and in order. One decompressor is used by one thread. Unstable API.
+class FileDecompressor final : public detail::Handle<FileDecompressor> {
+	friend detail::HandleFactory;
+
+public:
+	FileDecompressor(FileDecompressor &&) noexcept = default;
+	FileDecompressor &operator=(FileDecompressor &&) noexcept = default;
+
+	~FileDecompressor() override;
+
+	/// The next `Decode` call starts a new stream.
+	auto StartStream() -> void;
+
+	/// Decompresses a prefix of `in` into `out`. With `is_last` the input ends the stream, which is then verified.
+	/// @throws Exception If the data is not a valid stream, or is truncated.
+	auto Decode(const uint8_t *in, idx_t in_size, uint8_t *out, idx_t out_capacity, bool is_last) -> DecodeResult;
+
+	/// Whether the stream was decoded to its end and verified.
+	auto IsFinished() const -> bool;
+
+private:
+	explicit FileDecompressor(void *impl);
+};
+
+/// A frame of a compressed stream: a part decompressed without the data before it.
+struct CompressionFrame {
+	/// The offset in the stream at which the frame ends.
+	idx_t compressed_end = 0;
+	/// The decompressed size, if the format stores it.
+	std::optional<idx_t> decompressed_size;
+};
+
+/// Compresses data into streams that concatenate into one compressed file. One compressor is used by one thread.
+/// Unstable API.
+class FileCompressor final : public detail::Handle<FileCompressor> {
+	friend detail::HandleFactory;
+
+public:
+	FileCompressor(FileCompressor &&) noexcept = default;
+	FileCompressor &operator=(FileCompressor &&) noexcept = default;
+
+	~FileCompressor() override;
+
+	/// Compresses the data as a stream of its own and returns the compressed bytes, which stay valid until the next
+	/// call. The data is compressed as frames of the codec's frame size, which a reader can decompress in parallel.
+	auto Compress(const uint8_t *data, idx_t size) -> std::pair<const uint8_t *, idx_t>;
+
+private:
+	explicit FileCompressor(void *impl);
+};
+
+/// Finds the frames of a compressed stream, fed in pieces and in order. Unstable API.
+class FileFrameScanner final : public detail::Handle<FileFrameScanner> {
+	friend detail::HandleFactory;
+
+public:
+	FileFrameScanner(FileFrameScanner &&) noexcept = default;
+	FileFrameScanner &operator=(FileFrameScanner &&) noexcept = default;
+
+	~FileFrameScanner() override;
+
+	/// Scans the next bytes of the stream, appending the frames that end in them.
+	/// @return False once the stream is not made of frames the codec knows.
+	auto Scan(const uint8_t *data, idx_t size, std::vector<CompressionFrame> &frames) -> bool;
+
+private:
+	explicit FileFrameScanner(void *impl);
 };
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -1731,7 +1861,9 @@ public:
 	auto Register(PragmaFunction &pragma_function) -> void;
 	/// Registers the macro function. The function object remains valid.
 	/// @throws InvalidInputException When the name or the body is missing, the body does not parse, the signature has
-	/// a parameter that is not a standard one or declares a return type, or a function of the same name exists.
+	/// a parameter that is not a standard one or declares a return type, a function of the same name that is not a
+	/// macro of the same kind exists, or an overload has the parameter types of an overload registered already. The
+	/// overloads of a macro of the same kind and name that exists already, a built-in one included, are kept.
 	auto Register(MacroFunction &macro_function) -> void;
 	/// Registers the option on the database, visible to every connection. Not transactional: it takes effect at once,
 	/// also inside an explicit transaction, and a rollback does not undo it. The option object remains valid; user
@@ -1835,6 +1967,7 @@ enum class LogicalTypeId : uint32_t {
 	HUGEINT = 50,
 	UUID = 54,
 	GEOMETRY = 60,
+	GEOGRAPHY = 61,
 	STRUCT = 100,
 	LIST = 101,
 	MAP = 102,
@@ -1892,7 +2025,7 @@ public:
 	/// - UNION one per member
 	/// - ENUM one per dictionary entry;
 	/// - VARCHAR 1 when a collation is set;
-	/// - GEOMETRY 1 when a coordinate system is set;
+	/// - GEOMETRY and GEOGRAPHY 1 when a coordinate system is set;
 	/// anything else 0.
 	auto GetParamCount() const -> idx_t;
 
@@ -3993,7 +4126,8 @@ public:
 	/// The sizes of the four parts of the argument list.
 	auto GetArgumentCounts() const -> ArgumentCounts;
 
-	/// The resolved type of one argument. An ANY parameter reports the type the caller passed.
+	/// The resolved type of one argument. An ANY parameter reports the type the caller passed. For an argument that a
+	/// table function's operator receives as input rows, the type of that input column (see `GetInputColumnType`).
 	/// @param index Argument index in [0, GetArgCount()).
 	/// @throws InvalidInputException When the index is out of range.
 	auto GetArgType(idx_t index) const -> LogicalType;
@@ -4335,7 +4469,8 @@ public:
 			return *static_cast<T *>(GetUserDataInternal());
 		}
 
-		/// Resolves the declared return type; required, and only permitted, when the signature declared it as ANY.
+		/// Resolves the return type of this bound call; required when the signature declared it as ANY, and overrides
+		/// a declared concrete type otherwise.
 		/// @param type The concrete return type of this bound call.
 		auto SetReturnType(const LogicalType &type) -> void;
 
@@ -5158,6 +5293,7 @@ class TableFunction final : public detail::Handle<TableFunction> {
 	friend class Connection;
 	friend class Extension;
 	friend class VirtualScanFunction;
+	friend class MultiFileFunction;
 
 public:
 	class BindInput;
@@ -5192,7 +5328,8 @@ public:
 	using InitGlobalCallback = void (*)(InitGlobalInput &input);
 	/// Called once per scanning thread, before the first `ExecCallback` on it. Optional.
 	using InitLocalCallback = void (*)(InitLocalInput &input);
-	/// Called repeatedly to produce the next batch of rows; an empty batch ends the scan. Required.
+	/// Called repeatedly to produce the next batch of rows; an empty batch ends the scan. Required, unless the function
+	/// has an operator (`SetOperator`).
 	using ExecCallback = void (*)(ExecInput &input);
 	/// Called on demand during execution to report how far the scan has advanced. Optional.
 	using ProgressCallback = void (*)(ProgressInput &input);
@@ -5409,7 +5546,7 @@ public:
 		}
 
 		/// How many columns the input of the function's operator has (see `TableFunction::SetOperator`): the vectors of
-		/// the input chunks the operator receives. Unlike `GetArgType`, this also describes arguments that are not
+		/// the input chunks the operator receives. Unlike `GetArgValue`, this also describes arguments that are not
 		/// constant. 0 for a function without an operator. Unstable API.
 		auto GetInputColumnCount() const -> idx_t;
 
@@ -5426,7 +5563,8 @@ public:
 		/// target table of a `COPY ... FROM` reading through the function, or the columns of the scan a
 		/// `MultiFileFunction` wrapping the function reads its files with. Outside of `COPY ... FROM`, a
 		/// `MultiFileFunction` binds its first file without expected columns, as that file determines the columns
-		/// of the scan. Unstable API.
+		/// of the scan; once the schema of the scan was determined (see `MultiFileFunction::CombineSchemaCallback`),
+		/// the remaining files should be read using it instead of determining one of their own. Unstable API.
 		auto GetExpectedColumnCount() const -> idx_t;
 
 		/// The name of an expected column.
@@ -5450,6 +5588,19 @@ public:
 		/// @throws InvalidInputException When order is not a declared enum value.
 		auto SetOrderPreservation(OrderPreservation order) -> void;
 
+		/// Declares that this bind must not be reused: a prepared statement binds the call again at every execution.
+		/// For a bind that reads state that can change between executions, e.g. the schema of a file. Unstable API.
+		auto RequireRebind() -> void;
+
+		/// The bind data that determined the expected schema, when it is of this function: the bind data set by a
+		/// `MultiFileFunction::CombineSchemaInput::SetBindData` of this function, or the bind data of the first file of
+		/// the scan. Shared with the other binds of the scan: copy what is needed beyond the callback. Null when there
+		/// is no expected schema, or when it did not come from a bind of this function (e.g. `COPY`'s target table).
+		template <class T>
+		auto TryGetExpectedBindData() const -> const T * {
+			return static_cast<const T *>(GetExpectedBindDataInternal());
+		}
+
 	private:
 		BindInput(void *args, void *result, void *context) : FunctionBindInput(args, context), result(result) {
 		}
@@ -5457,6 +5608,7 @@ public:
 		void *result;
 
 		void *GetUserDataInternal() const;
+		void *GetExpectedBindDataInternal() const;
 	};
 
 	/// What the global init callback works with. Borrowed, valid only for the callback duration.
@@ -5656,6 +5808,58 @@ public:
 		void *GetBindDataInternal() const;
 		void *GetGlobalStateInternal() const;
 		void *GetLocalStateInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the metrics callback works with. Borrowed, valid only for the callback duration. Unstable API.
+	///
+	/// The callback runs when the engine collects the metrics of the scan, which can be while the scan is still
+	/// running, and possibly more than once: it adds up what it is told.
+	class MetricsInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The user data set via `TableFunction::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The global state set via `InitGlobalInput::SetGlobalState`, or nullptr when the scan has not been
+		/// initialized or set none. The scan can be running, so the state must be read in a thread-safe way.
+		template <class T>
+		auto GetGlobalState() const -> T * {
+			return static_cast<T *>(GetGlobalStateInternal());
+		}
+
+		/// Reports an operator metric of the scan by its profiler name: "operator.rows_scanned",
+		/// "operator.row_groups_scanned", "operator.total_row_groups_to_scan" or "operator.bytes_scanned". Reporting
+		/// "operator.bytes_scanned" also makes the query's total bytes scanned count this scan.
+		/// @param name The name of the metric.
+		/// @param value The value since the metrics were last collected ("operator.total_row_groups_to_scan": in all).
+		/// @throws InvalidInputException When the name is not a metric a table function can report.
+		auto SetMetric(std::string_view name, uint64_t value) -> void;
+
+		/// The query's context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		MetricsInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void *GetBindDataInternal() const;
+		void *GetGlobalStateInternal() const;
 		void *GetUserDataInternal() const;
 	};
 
@@ -6060,57 +6264,6 @@ public:
 		void *GetUserDataInternal() const;
 	};
 
-	/// What the metrics callback works with. Borrowed, valid only for the callback duration. Unstable API.
-	///
-	/// The callback runs when the engine collects the metrics of the scan, which can be while the scan is still
-	/// running, and possibly more than once: it adds up what it is told.
-	class MetricsInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// The bind data set via `BindInput::SetBindData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetBindData() const -> const T & {
-			return *static_cast<const T *>(GetBindDataInternal());
-		}
-
-		/// The user data set via `TableFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// The global state set via `InitGlobalInput::SetGlobalState`, or nullptr when the scan has not been
-		/// initialized or set none. The scan can be running, so the state must be read in a thread-safe way.
-		template <class T>
-		auto GetGlobalState() const -> T * {
-			return static_cast<T *>(GetGlobalStateInternal());
-		}
-
-		/// Reports an operator metric of the scan by its profiler name, e.g. "operator.row_groups_scanned" or
-		/// "operator.total_row_groups_to_scan". See `duckdb_v2_data_source_metrics_set` for the accepted names.
-		/// @param name The name of the metric.
-		/// @param value The value since the metrics were last collected ("operator.total_row_groups_to_scan": in all).
-		/// @throws InvalidInputException When the name is not a metric a table function can report.
-		auto SetMetric(std::string_view name, uint64_t value) -> void;
-
-		/// The query's context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		MetricsInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void *GetBindDataInternal() const;
-		void *GetGlobalStateInternal() const;
-		void *GetUserDataInternal() const;
-	};
-
 	/// What the to string callback works with. Borrowed, valid only for the callback duration. Unstable API.
 	class ToStringInput {
 		friend detail::HandleFactory;
@@ -6473,6 +6626,21 @@ class MultiFileFunction final : public detail::Handle<MultiFileFunction> {
 	friend class Extension;
 
 public:
+	class CombineSchemaInput;
+
+	/// Called with the schemas of the files a scan sampled, to combine them into one. A scan samples several files only
+	/// with `union_by_name`, which binds every file, also a single one, or when `maximum_sample_files` is above 1, or
+	/// -1, and the scan reads more than one file, which binds that many of the first files. The callback reads the bind
+	/// data of each sampled file and can declare the combined columns and the bind data every file of the scan is then
+	/// bound with. The bind callback of each file finds them as its expected schema
+	/// (`TableFunction::BindInput::GetExpectedColumnCount`, `TableFunction::BindInput::TryGetExpectedBindData`) and
+	/// reads its file accordingly instead of determining a schema of its own. Without a callback, or when it sets no
+	/// bind data, every file is bound on its own and its columns are reconciled by name with the combined columns,
+	/// which are the columns the callback declared if it declared any. A scan without `union_by_name` that samples a
+	/// single file, as by default, does not call it. The other files are read with the columns and the bind data of
+	/// the first file. Optional. Unstable API.
+	using CombineSchemaCallback = void (*)(CombineSchemaInput &input);
+
 	MultiFileFunction(MultiFileFunction &&) noexcept = default;
 	MultiFileFunction &operator=(MultiFileFunction &&) noexcept = default;
 
@@ -6487,6 +6655,9 @@ public:
 
 	/// Sets the name of the registered table function that reads a single file.
 	auto SetSingleFileFunction(const std::string &name) & -> MultiFileFunction &;
+	/// Sets the table function that reads a single file without registering it: it is not callable from SQL on its
+	/// own. Its configuration is copied, user data included (set it again before reusing `function`). Unstable API.
+	auto SetSingleFileFunction(TableFunction &function) & -> MultiFileFunction &;
 
 	/// Sets how the files are referred to in messages, e.g. "Avro". Defaults to the name of the function.
 	auto SetReaderType(const std::string &reader_type) & -> MultiFileFunction &;
@@ -6494,6 +6665,72 @@ public:
 	/// Sets the extension of the files the function reads, without a leading dot, e.g. "avro". A path naming a
 	/// directory then reads the files with that extension inside it.
 	auto SetFileExtension(const std::string &extension) & -> MultiFileFunction &;
+
+	/// Lets the function combine the schemas of the files it samples: see `CombineSchemaCallback`. Registration fails
+	/// unless the single-file function is a `TableFunction` with a data source. Unstable API.
+	auto SetCombineSchemaCallback(CombineSchemaCallback callback) & -> MultiFileFunction &;
+
+	/// What the combine schema callback works with. Borrowed, valid only for the callback duration. Unstable API.
+	class CombineSchemaInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The number of files whose schemas are combined, in the order of the scan.
+		auto GetFileCount() const -> idx_t;
+
+		/// The bind data set via `TableFunction::BindInput::SetBindData` when the file at `index` was bound.
+		/// @throws InvalidInputException When the index is out of bounds or the bind callback set no bind data.
+		template <class T>
+		auto GetBindData(idx_t index) const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal(index));
+		}
+
+		/// Whether the schemas are combined because the scan unifies the columns of its files by name
+		/// (`union_by_name`): the files are then expected to have different columns. Otherwise they are expected to
+		/// have the same columns, and are combined to determine the schema of the scan more accurately.
+		auto GetUnionByName() const -> bool;
+
+		/// The number of columns the schemas of the files combine to by name. The callback keeps these unless it
+		/// declares columns of its own with `AddResultColumn`.
+		auto GetCombinedColumnCount() const -> idx_t;
+
+		/// The name of a column the files combine to by name.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetCombinedColumnName(idx_t index) const -> std::string;
+
+		/// The type of a column the files combine to by name.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetCombinedColumnType(idx_t index) const -> LogicalType;
+
+		/// Declares one of the columns the files combine to; call it once per column, in order. The first call
+		/// discards the columns combined by name.
+		/// @param type Must be a fully defined concrete type; ANY is rejected.
+		auto AddResultColumn(const std::string &name, const LogicalType &type) -> void;
+
+		/// Constructs the bind data describing the combined schema. Every file of the scan is bound with it as the
+		/// expected bind data (`TableFunction::BindInput::TryGetExpectedBindData`), the files that were bound to
+		/// combine their schemas included. Without it, every file is bound on its own and reconciled with the combined
+		/// schema by name. The engine compares bind data by `operator==` when `T` has one, by identity otherwise.
+		template <class T, class... ARGS>
+		void SetBindData(ARGS &&...args) {
+			auto ptr = new T(std::forward<ARGS>(args)...);
+			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
+		}
+
+		/// The context of the query the files are bound for. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		CombineSchemaInput(void *args, void *context)
+		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void *GetBindDataInternal(idx_t index) const;
+		void SetBindDataInternal(void *data, bool (*equals)(void *a, void *b), void (*destructor)(void *));
+	};
 
 private:
 	explicit MultiFileFunction(void *impl);

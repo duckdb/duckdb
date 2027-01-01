@@ -137,7 +137,8 @@ private:
 class CV2ConstantBindInfo final : public CV2FunctionBindInfo {
 public:
 	CV2ConstantBindInfo(const BoundSimpleFunction &function, const FunctionSignature &signature, void *user_data,
-	                    const vector<Value> &positional, const named_argument_map_t &named);
+	                    const vector<Value> &positional, const named_argument_map_t &named,
+	                    optional_ptr<const vector<LogicalType>> input_row_types = nullptr);
 
 	LogicalType GetArgType(idx_t index) const override;
 	Value GetArgValue(idx_t index) const override;
@@ -147,6 +148,8 @@ private:
 
 	const vector<Value> &positional;
 	const named_argument_map_t &named;
+	//! The column types of the input rows that take the place of positional arguments
+	optional_ptr<const vector<LogicalType>> input_row_types;
 };
 
 //! The statistics a stats callback reads or narrows, or statistics a function builds itself with

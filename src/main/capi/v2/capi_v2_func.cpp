@@ -35,8 +35,10 @@ Value CV2ExpressionBindInfo::GetArgValue(idx_t index) const {
 
 CV2ConstantBindInfo::CV2ConstantBindInfo(const BoundSimpleFunction &function, const FunctionSignature &signature,
                                          void *user_data, const vector<Value> &positional,
-                                         const named_argument_map_t &named)
-    : CV2FunctionBindInfo(function, signature, user_data), positional(positional), named(named) {
+                                         const named_argument_map_t &named,
+                                         optional_ptr<const vector<LogicalType>> input_row_types)
+    : CV2FunctionBindInfo(function, signature, user_data), positional(positional), named(named),
+      input_row_types(input_row_types) {
 	// a table in-out function that takes its input from its arguments receives them as input rows, not here
 	D_ASSERT(positional.empty() || function.GetPositionalArgumentCount() == positional.size());
 }
@@ -60,6 +62,13 @@ const Value &CV2ConstantBindInfo::GetArg(idx_t index) const {
 }
 
 LogicalType CV2ConstantBindInfo::GetArgType(idx_t index) const {
+	if (index >= positional.size() && index < function.GetPositionalArgumentCount()) {
+		// an input row of the function has a known column type but no value
+		if (input_row_types && index < input_row_types->size()) {
+			return (*input_row_types)[index];
+		}
+		return function.GetArguments()[index];
+	}
 	return GetArg(index).type();
 }
 

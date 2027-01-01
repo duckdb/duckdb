@@ -66,6 +66,11 @@ set_source_files_properties(${CAPI_V2_FUNCTION_CALLBACKS}
 set_source_files_properties(capi_v2_func_table.cpp
                             PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 
+set_source_files_properties(capi_v2_compression.cpp PROPERTIES UNITY_GROUP
+                                                               compression)
+
+set_source_files_properties(capi_v2_memory.cpp PROPERTIES UNITY_GROUP memory)
+
 add_library_unity(
   duckdb_main_capi_v2
   OBJECT
@@ -77,6 +82,8 @@ add_library_unity(
   ${CAPI_V2_IO}
   ${CAPI_V2_FUNCTION_METADATA}
   ${CAPI_V2_FUNCTION_CALLBACKS}
+  capi_v2_compression.cpp
+  capi_v2_memory.cpp
   capi_v2_func_table.cpp)
 
 set(ALL_OBJECT_FILES

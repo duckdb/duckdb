@@ -74,6 +74,12 @@ public:
 	optional_ptr<const CV2ScanOptions> scan;
 	//! The declared columns the data source produces
 	vector<LogicalType> column_types;
+	//! Whether a prepared statement must bind the call again at every execution
+	bool require_rebind = false;
+
+	auto SupportStatementCache() const -> bool override {
+		return !require_rebind;
+	}
 
 	auto Equals(const FunctionData &other) const -> bool override {
 		const auto &other_data = other.Cast<CV2DataSourceBindData>();
@@ -86,6 +92,7 @@ protected:
 		other.source = source;
 		other.scan = scan;
 		other.column_types = column_types;
+		other.require_rebind = require_rebind;
 	}
 };
 

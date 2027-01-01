@@ -388,4 +388,102 @@ TEST_CASE("V2 multi-file function: COPY FROM through a multi-file function", "[c
 	REQUIRE(make_copy("mf_copy_missing", "no_such_reader") != DUCKDB_V2_ERROR_NONE);
 }
 
+// ===========================================================================
+// Registration refuses a single-file function it cannot wrap, and a combine schema callback it cannot invoke.
+// ===========================================================================
+
+namespace {
+
+void UnusedCombineCb(duckdb_v2_multi_file_function_combine_schema_info_handle, duckdb_v2_context_handle,
+                     duckdb_v2_error_info_handle *) {
+}
+
+// Registers a multi-file function configured by `configure`; `message` receives the error text on failure.
+template <class F>
+DUCKDB_V2_ERROR RegisterConfiguredMultiFile(EnvFixture &fx, std::string_view name, F &&configure,
+                                            std::string &message) {
+	duckdb_v2_multi_file_function_handle multi = nullptr;
+	REQUIRE(duckdb_v2_multi_file_function_create(fx.factory, &multi, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_multi_file_function_set_name(multi, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+	configure(multi);
+	duckdb_v2_error_info_handle err = nullptr;
+	auto rc = duckdb_v2_connection_register_multi_file_function(fx.conn, multi, &err);
+	duckdb_v2_multi_file_function_destroy(&multi);
+	message.clear();
+	if (rc != DUCKDB_V2_ERROR_NONE && err) {
+		const char *text = nullptr;
+		idx_t text_length = 0;
+		duckdb_v2_error_info_get_text(err, &text, &text_length);
+		message = std::string(text, text_length);
+		duckdb_v2_error_info_destroy(&err);
+	}
+	return rc;
+}
+
+} // namespace
+
+TEST_CASE("V2 multi-file function: unsupported single-file functions and callbacks are refused",
+          "[capi_v2][multi_file_function]") {
+	EnvFixture fx;
+	std::string message;
+
+	// A handed-over function whose only parameter is an INTEGER is reported by its name.
+	auto integer = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+	duckdb_v2_table_function_handle single = nullptr;
+	REQUIRE(TestCreateTable(fx.factory, &single, nullptr) == DUCKDB_V2_ERROR_NONE);
+	std::string_view single_name = "mf_int_single";
+	REQUIRE(duckdb_v2_table_function_set_name(single, single_name.data(), single_name.size(), nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_function_signature_handle sig = nullptr;
+	REQUIRE(duckdb_v2_table_function_get_signature(single, &sig, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, "n", 1, integer, nullptr,
+	                                                   DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
+	                                                   nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_set_bind_callback(single, MultiFileRowsBindCb, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_data_source_set_init_global_callback(TestSourceOf(single), MultiFileRowsInitGlobalCb, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_data_source_set_exec_callback(TestSourceOf(single), MultiFileRowsExecCb, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	TestAttachSource(single);
+	auto rc = RegisterConfiguredMultiFile(
+	    fx, "read_mf_int",
+	    [&](duckdb_v2_multi_file_function_handle multi) {
+		    REQUIRE(duckdb_v2_multi_file_function_set_single_file_table_function(multi, single, nullptr) ==
+		            DUCKDB_V2_ERROR_NONE);
+	    },
+	    message);
+	INFO(message);
+	REQUIRE(rc != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(message.find("Table function \"mf_int_single\" cannot read single files") != std::string::npos);
+	TestDestroyTable(&single);
+	duckdb_v2_logical_type_destroy(&integer);
+
+	// A combine schema callback needs a single-file function created with the C API.
+	rc = RegisterConfiguredMultiFile(
+	    fx, "read_mf_csv",
+	    [&](duckdb_v2_multi_file_function_handle multi) {
+		    std::string_view csv = "read_single_csv_file";
+		    REQUIRE(duckdb_v2_multi_file_function_set_single_file_function(multi, csv.data(), csv.size(), nullptr) ==
+		            DUCKDB_V2_ERROR_NONE);
+		    REQUIRE(duckdb_v2_multi_file_function_set_combine_schema_callback(multi, UnusedCombineCb, nullptr) ==
+		            DUCKDB_V2_ERROR_NONE);
+	    },
+	    message);
+	INFO(message);
+	REQUIRE(rc != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(message.find("The combine schema callback of multi-file function \"read_mf_csv\" requires") !=
+	        std::string::npos);
+	// Without the callback, the same function registers.
+	rc = RegisterConfiguredMultiFile(
+	    fx, "read_mf_csv",
+	    [&](duckdb_v2_multi_file_function_handle multi) {
+		    std::string_view csv = "read_single_csv_file";
+		    REQUIRE(duckdb_v2_multi_file_function_set_single_file_function(multi, csv.data(), csv.size(), nullptr) ==
+		            DUCKDB_V2_ERROR_NONE);
+	    },
+	    message);
+	INFO(message);
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
+}
+
 } // namespace test_capi_v2

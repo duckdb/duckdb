@@ -161,3 +161,52 @@ TEST_CASE("Stable C++API: PreparedStatement error paths", "[cpp_api][prepared_st
 		REQUIRE(CollectPreparedBigints(prepared.Execute()) == std::vector<int64_t> {1});
 	}
 }
+
+namespace {
+
+int rebind_probe_binds = 0;
+
+void RebindProbeBind(TableFunction::BindInput &input) {
+	rebind_probe_binds++;
+	input.AddResultColumn("v", input.GetContext().GetFactory().ParseType("BIGINT"));
+	if (input.GetUserData<bool>()) {
+		input.RequireRebind();
+	}
+}
+
+void RebindProbeExec(TableFunction::ExecInput &input) {
+	input.GetOutputChunk().GetVector(0).SetSize(0);
+}
+
+} // namespace
+
+TEST_CASE("Stable C++API: a table function bind can require a rebind", "[cpp_api][prepared_statement]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	for (const bool rebind : {true, false}) {
+		auto function = TableFunction::Create(conn.GetFactory());
+		function.SetName(rebind ? "cpp_rebind_fn" : "cpp_plain_fn")
+		    .SetBindCallback(RebindProbeBind)
+		    .SetExecCallback(RebindProbeExec)
+		    .SetUserData<bool>(rebind);
+		conn.Register(function);
+	}
+	auto BindsOverExecutions = [&conn](const char *sql, bool &reuses_plan) {
+		auto iter = conn.ParseSQL(sql);
+		auto stmt = iter.Next();
+		auto prepared = conn.Prepare(stmt);
+		reuses_plan = prepared.ReusesPlan();
+		rebind_probe_binds = 0;
+		for (int i = 0; i < 3; i++) {
+			prepared.Execute().Drain();
+		}
+		return rebind_probe_binds;
+	};
+
+	bool reuses_plan = false;
+	REQUIRE(BindsOverExecutions("SELECT v FROM cpp_plain_fn()", reuses_plan) == 0);
+	REQUIRE(reuses_plan);
+	// every execution binds the call again
+	REQUIRE(BindsOverExecutions("SELECT v FROM cpp_rebind_fn()", reuses_plan) >= 3);
+	REQUIRE_FALSE(reuses_plan);
+}
