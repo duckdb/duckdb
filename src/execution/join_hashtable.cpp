@@ -69,6 +69,38 @@ using ScanStructure = JoinHashTable::ScanStructure;
 using ProbeSpill = JoinHashTable::ProbeSpill;
 using ProbeSpillLocalState = JoinHashTable::ProbeSpillLocalAppendState;
 
+static inline void EnsurePointerVector(Vector &vec) {
+	if (!vec.GetBufferRef()) {
+		vec.Initialize();
+	}
+}
+
+static inline void EnsureSelectionVector(SelectionVector &sel) {
+	if (!sel.IsSet()) {
+		sel.Initialize(STANDARD_VECTOR_SIZE);
+	}
+}
+
+static inline void EnsureFoundMatch(unsafe_unique_array<bool> &found_match) {
+	if (!found_match) {
+		found_match = make_unsafe_uniq_array_uninitialized<bool>(STANDARD_VECTOR_SIZE);
+	}
+}
+
+static inline bool NeedsFoundMatch(const JoinHashTable &ht) {
+	switch (ht.join_type) {
+	case JoinType::SEMI:
+	case JoinType::ANTI:
+	case JoinType::MARK:
+	case JoinType::OUTER:
+		return true;
+	case JoinType::LEFT:
+		return ht.chains_longer_than_one.load(std::memory_order_relaxed);
+	default:
+		return false;
+	}
+}
+
 const buffer_ptr<DictionaryEntry> &DictionaryOwnershipCache::GetEntry(idx_t column,
                                                                       const buffer_ptr<DictionaryEntry> &entry) {
 	D_ASSERT(column < column_count);
@@ -634,6 +666,8 @@ void JoinHashTable::GetRowPointers(DataChunk &keys, TupleDataChunkState &key_sta
                                    optional_ptr<Vector> precomputed_hashes, optional_ptr<const SelectionVector> sel,
                                    idx_t &count, Vector &pointers_result_v, SelectionVector &match_sel, bool has_sel) {
 	if (perfect_hash_table) {
+		EnsurePointerVector(pointers_result_v);
+		EnsureSelectionVector(match_sel);
 		perfect_hash_table->GetRowPointers(keys.data[0], sel, count, pointers_result_v, match_sel);
 		return;
 	}
@@ -663,6 +697,8 @@ void JoinHashTable::GetRowPointers(DataChunk &keys, TupleDataChunkState &key_sta
 			Hash(keys, state.hash_executor, hashes);
 		}
 	}
+	EnsurePointerVector(pointers_result_v);
+	EnsureSelectionVector(match_sel);
 	auto entries = GetEntries();
 	if (UseSalt()) {
 		GetRowPointersInternal<true>(keys, key_state, state, hashes, sel, count, *this, entries, pointers_result_v,
@@ -1053,6 +1089,7 @@ idx_t JoinHashTable::PrepareKeys(DataChunk &keys, vector<TupleDataVectorFormat> 
 		if (col_key_data.validity.CannotHaveNull()) {
 			continue;
 		}
+		EnsureSelectionVector(sel);
 		added_count = FilterNullValues(col_key_data, *current_sel, added_count, sel);
 		// null values are NOT equal for this column, filter them out
 		current_sel = sel;
@@ -1862,8 +1899,10 @@ void JoinHashTable::InitializeScanStructure(ScanStructure &scan_structure, DataC
 	// set up the scan structure
 	scan_structure.is_null = false;
 	scan_structure.finished = false;
-	if (join_type != JoinType::INNER) {
-		memset(scan_structure.found_match.get(), 0, sizeof(bool) * STANDARD_VECTOR_SIZE);
+	if (NeedsFoundMatch(*this)) {
+		D_ASSERT(keys.size() <= STANDARD_VECTOR_SIZE);
+		EnsureFoundMatch(scan_structure.found_match);
+		memset(scan_structure.found_match.get(), 0, sizeof(bool) * keys.size());
 	}
 
 	// first prepare the keys for probing
@@ -1898,6 +1937,7 @@ bool JoinHashTable::TryProbePerfectHashTable(ScanStructure &scan_structure, Data
 	case PerfectHashJoinTable::Type::ROWS:
 		return false;
 	case PerfectHashJoinTable::Type::DICTIONARY:
+		EnsureSelectionVector(scan_structure.sel_vector);
 		if (!scan_structure.dictionary_selection) {
 			scan_structure.dictionary_selection = make_uniq<SelectionVector>(STANDARD_VECTOR_SIZE);
 		}
@@ -1908,6 +1948,7 @@ bool JoinHashTable::TryProbePerfectHashTable(ScanStructure &scan_structure, Data
 		scan_structure.local_probe_matches += scan_structure.count;
 		return true;
 	case PerfectHashJoinTable::Type::BITMAP:
+		EnsureFoundMatch(scan_structure.found_match);
 		scan_structure.is_null = false;
 		scan_structure.finished = false;
 		scan_structure.count = 0;
@@ -1946,6 +1987,7 @@ bool JoinHashTable::TryEnableExactMembershipLookup() {
 void JoinHashTable::Probe(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state,
                           ProbeState &probe_state, optional_ptr<Vector> precomputed_hashes) {
 	if (membership_lookup == MembershipLookup::ENABLED) {
+		EnsureSelectionVector(scan_structure.sel_vector);
 		scan_structure.is_null = false;
 		scan_structure.finished = false;
 		scan_structure.count =
@@ -2139,6 +2181,7 @@ void JoinHashTable::ResolveProbeKeys(ScanStructure &scan, DataChunk &keys, Probe
 		break;
 	}
 	case PerfectHashJoinTable::Type::DICTIONARY:
+		EnsureSelectionVector(scan.sel_vector);
 		if (!scan.dictionary_selection) {
 			scan.dictionary_selection = make_uniq<SelectionVector>(STANDARD_VECTOR_SIZE);
 		}
@@ -2148,6 +2191,7 @@ void JoinHashTable::ResolveProbeKeys(ScanStructure &scan, DataChunk &keys, Probe
 		}
 		break;
 	case PerfectHashJoinTable::Type::BITMAP:
+		EnsureFoundMatch(scan.found_match);
 		perfect_hash_table->ProbeMembership(keys.data[0], scan.found_match);
 		for (idx_t i = 0; i < count; i++) {
 			results[result_sel.get_index(i)] = scan.found_match[i];
@@ -2165,6 +2209,7 @@ void JoinHashTable::ExpandProbeResults(ScanStructure &scan, DataChunk &keys, Tup
 	D_ASSERT(!CONSTANT || GetProbeResultType() == PerfectHashJoinTable::Type::ROWS);
 	switch (GetProbeResultType()) {
 	case PerfectHashJoinTable::Type::BITMAP: {
+		EnsureFoundMatch(scan.found_match);
 		scan.count = 0;
 		idx_t matches = 0;
 		for (idx_t i = 0; i < keys.size(); i++) {
@@ -2175,6 +2220,7 @@ void JoinHashTable::ExpandProbeResults(ScanStructure &scan, DataChunk &keys, Tup
 		return;
 	}
 	case PerfectHashJoinTable::Type::DICTIONARY:
+		EnsureSelectionVector(scan.sel_vector);
 		if (!scan.dictionary_selection) {
 			scan.dictionary_selection = make_uniq<SelectionVector>(STANDARD_VECTOR_SIZE);
 		}
@@ -2194,10 +2240,12 @@ void JoinHashTable::ExpandProbeResults(ScanStructure &scan, DataChunk &keys, Tup
 
 	optional_ptr<const SelectionVector> current_sel;
 	InitializeScanStructure(scan, keys, key_state, current_sel);
-	if (CONSTANT && !constant_result) {
+	if ((CONSTANT && !constant_result) || scan.count == 0) {
 		scan.count = 0;
 		return;
 	}
+	EnsurePointerVector(scan.pointers);
+	EnsureSelectionVector(scan.sel_vector);
 	auto pointers = FlatVector::GetDataMutable<data_ptr_t>(scan.pointers);
 	idx_t count = 0;
 	for (idx_t i = 0; i < scan.count; i++) {
@@ -2211,49 +2259,49 @@ void JoinHashTable::ExpandProbeResults(ScanStructure &scan, DataChunk &keys, Tup
 }
 
 ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state_p)
-    : key_state(key_state_p), pointers(LogicalType::POINTER), count(0), sel_vector(STANDARD_VECTOR_SIZE),
-      chain_match_sel_vector(STANDARD_VECTOR_SIZE), chain_no_match_sel_vector(STANDARD_VECTOR_SIZE),
-      found_match(make_unsafe_uniq_array_uninitialized<bool>(STANDARD_VECTOR_SIZE)), ht(ht_p), finished(false),
-      is_null(true), rhs_pointers(LogicalType::POINTER), lhs_sel_vector(STANDARD_VECTOR_SIZE), last_match_count(0),
-      last_sel_vector(STANDARD_VECTOR_SIZE), dictionary_gather_state(ht.output_columns.size()) {
-	if (ht.residual_predicate) {
-		residual_executor = make_uniq<ExpressionExecutor>(ht.context);
-		residual_executor->AddExpression(*ht.residual_predicate);
+    : key_state(key_state_p), pointers(LogicalType::POINTER, nullptr), count(0), ht(ht_p), finished(false),
+      is_null(true), rhs_pointers(LogicalType::POINTER, nullptr), last_match_count(0),
+      dictionary_gather_state(ht.output_columns.size()) {
+}
 
-		// initialize residual state
-		residual_state = make_uniq<ResidualPredicateProbeState>();
+void ScanStructure::InitializeResidualState() {
+	D_ASSERT(ht.residual_predicate && ht.residual_info);
+	residual_executor = make_uniq<ExpressionExecutor>(ht.context);
+	residual_executor->AddExpression(*ht.residual_predicate);
 
-		// determine column types needed
-		idx_t total_columns = 0;
-		for (const auto &entry : ht.residual_info->probe_input_to_probe_map) {
-			total_columns = MaxValue(total_columns, entry.first + 1);
-		}
-		for (const auto &entry : ht.residual_info->build_input_to_layout_map) {
-			total_columns = MaxValue(total_columns, entry.first + 1);
-		}
+	// initialize residual state
+	residual_state = make_uniq<ResidualPredicateProbeState>();
 
-		vector<LogicalType> eval_types(total_columns, LogicalType::INVALID);
-		vector<bool> initialize_columns(total_columns, false);
-
-		// fill in probe types
-		for (const auto &entry : ht.residual_info->probe_input_to_probe_map) {
-			idx_t orig_idx = entry.first;
-			idx_t probe_data_col = entry.second;
-			eval_types[orig_idx] = ht.residual_info->probe_types[probe_data_col];
-			initialize_columns[orig_idx] = true;
-		}
-
-		// fill in build types
-		for (const auto &entry : ht.residual_info->build_input_to_layout_map) {
-			idx_t col_with_offset = entry.first;
-			idx_t layout_col = entry.second;
-			eval_types[col_with_offset] = ht.layout_ptr->GetTypes()[layout_col];
-			initialize_columns[col_with_offset] = true;
-		}
-
-		// initialize chunks ONCE
-		residual_state->Initialize(Allocator::Get(ht.context), eval_types, initialize_columns);
+	// determine column types needed
+	idx_t total_columns = 0;
+	for (const auto &entry : ht.residual_info->probe_input_to_probe_map) {
+		total_columns = MaxValue(total_columns, entry.first + 1);
 	}
+	for (const auto &entry : ht.residual_info->build_input_to_layout_map) {
+		total_columns = MaxValue(total_columns, entry.first + 1);
+	}
+
+	vector<LogicalType> eval_types(total_columns, LogicalType::INVALID);
+	vector<bool> initialize_columns(total_columns, false);
+
+	// fill in probe types
+	for (const auto &entry : ht.residual_info->probe_input_to_probe_map) {
+		idx_t orig_idx = entry.first;
+		idx_t probe_data_col = entry.second;
+		eval_types[orig_idx] = ht.residual_info->probe_types[probe_data_col];
+		initialize_columns[orig_idx] = true;
+	}
+
+	// fill in build types
+	for (const auto &entry : ht.residual_info->build_input_to_layout_map) {
+		idx_t col_with_offset = entry.first;
+		idx_t layout_col = entry.second;
+		eval_types[col_with_offset] = ht.layout_ptr->GetTypes()[layout_col];
+		initialize_columns[col_with_offset] = true;
+	}
+
+	// initialize chunks ONCE
+	residual_state->Initialize(Allocator::Get(ht.context), eval_types, initialize_columns);
 }
 
 void ScanStructure::Reset() {
@@ -2328,7 +2376,8 @@ bool ScanStructure::PointersExhausted() const {
 
 idx_t ScanStructure::ResolvePredicates(DataChunk &keys, DataChunk &probe_data, SelectionVector &match_sel,
                                        optional_ptr<SelectionVector> no_match_sel) {
-	// Initialize the found_match array to the current sel_vector
+	EnsureSelectionVector(match_sel);
+	// Initialize match_sel to the current sel_vector
 	for (idx_t i = 0; i < this->count; ++i) {
 		match_sel.set_index(i, this->sel_vector.get_index(i));
 	}
@@ -2337,6 +2386,9 @@ idx_t ScanStructure::ResolvePredicates(DataChunk &keys, DataChunk &probe_data, S
 	idx_t result_count;
 	idx_t no_match_count = 0;
 	if (ht.needs_chain_matcher) {
+		if (no_match_sel) {
+			EnsureSelectionVector(*no_match_sel);
+		}
 		auto &matcher = no_match_sel ? ht.row_matcher_probe_no_match_sel : ht.row_matcher_probe;
 		D_ASSERT(matcher);
 
@@ -2375,6 +2427,9 @@ idx_t JoinHashTable::GetTotalProbeMatches() const {
 
 idx_t ScanStructure::ApplyResidualPredicate(DataChunk &probe_data, SelectionVector &match_sel, idx_t match_count,
                                             optional_ptr<SelectionVector> no_match_sel, idx_t no_match_offset) {
+	if (!residual_state) {
+		InitializeResidualState();
+	}
 	D_ASSERT(residual_state);
 	D_ASSERT(residual_executor);
 
@@ -2407,9 +2462,12 @@ idx_t ScanStructure::ApplyResidualPredicate(DataChunk &probe_data, SelectionVect
 
 	if (no_match_sel) {
 		idx_t residual_no_match_count = match_count - new_match_count;
-		for (idx_t i = 0; i < residual_no_match_count; i++) {
-			idx_t dense_idx = remaining_sel.get_index(i);
-			no_match_sel->set_index(no_match_offset + i, match_sel.get_index(dense_idx));
+		if (residual_no_match_count > 0) {
+			EnsureSelectionVector(*no_match_sel);
+			for (idx_t i = 0; i < residual_no_match_count; i++) {
+				idx_t dense_idx = remaining_sel.get_index(i);
+				no_match_sel->set_index(no_match_offset + i, match_sel.get_index(dense_idx));
+			}
 		}
 	}
 
@@ -2612,6 +2670,8 @@ static bool SelectionIsFullIdentity(const SelectionVector &sel, idx_t count, idx
 }
 
 void ScanStructure::UpdateCompactionBuffer(idx_t base_count, SelectionVector &result_vector, idx_t result_count) {
+	EnsureSelectionVector(lhs_sel_vector);
+	EnsurePointerVector(rhs_pointers);
 	// matches were found
 	// record the result
 	// on the LHS, we store result vector
@@ -2733,6 +2793,7 @@ void ScanStructure::ScanKeyMatches(DataChunk &keys, DataChunk &probe_data) {
 	// for every pointer, we keep chasing pointers and doing comparisons.
 	// this results in a boolean array indicating whether or not the tuple has a match
 	// Start with the scan selection
+	D_ASSERT(found_match);
 
 	while (this->count > 0) {
 		// resolve the equality_predicates for the current set of pointers
@@ -3072,6 +3133,7 @@ void ScanStructure::NextLeftJoin(DataChunk &keys, DataChunk &probe_data, DataChu
 	NextInnerJoin(keys, probe_data, result);
 
 	if (result.size() == 0) {
+		D_ASSERT(found_match);
 		// no entries left from the normal join
 		// fill in the result of the remaining left tuples
 		// together with NULL values on the right-hand side
@@ -3104,11 +3166,10 @@ void ScanStructure::NextSingleJoin(DataChunk &keys, DataChunk &probe_data, DataC
 		idx_t match_count = ResolvePredicates(keys, probe_data, chain_match_sel_vector, &chain_no_match_sel_vector);
 		idx_t no_match_count = this->count - match_count;
 
-		// Mark each of the matches as found
+		// Collect each matched probe index
 		for (idx_t i = 0; i < match_count; i++) {
 			// found a match for this index
 			auto index = chain_match_sel_vector.get_index(i);
-			found_match[index] = true;
 			result_sel.set_index(result_count++, index);
 		}
 
