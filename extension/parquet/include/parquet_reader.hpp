@@ -86,6 +86,8 @@ class BaseStatistics;
 class TableFilterSet;
 class ParquetEncryptionConfig;
 class ParquetReader;
+class VariantColumnReader;
+using VariantReaders = unordered_map<idx_t, reference<VariantColumnReader>>;
 class DataChunk;
 class Deserializer;
 class EncryptionUtil;
@@ -520,7 +522,8 @@ private:
 	ParquetColumnSchema FinishSchemaElement(ParseSchemaFrame &frame, idx_t next_file_idx);
 
 	unique_ptr<ColumnReader> CreateReaderRecursive(ClientContext &context, const ColumnIndex &index,
-	                                               const ParquetColumnSchema &schema) const;
+	                                               const ParquetColumnSchema &schema,
+	                                               optional_ptr<VariantReaders> variants = nullptr) const;
 	const duckdb_parquet::RowGroup &GetGroup(ParquetReaderScanState &state);
 	uint64_t GetGroupCompressedSize(ParquetReaderScanState &state);
 	idx_t GetGroupOffset(ParquetReaderScanState &state);

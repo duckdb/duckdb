@@ -1,0 +1,21 @@
+name variant_view_projection_${LAYOUT}
+group variant
+
+require parquet
+
+init
+SET threads=1;
+
+load
+CREATE TABLE t AS
+SELECT {'k0': i, 'k1': i, 'k2': i, 'k3': i, 'k4': i, 'k5': i, 'k6': i, 'k7': i,
+        'payload': repeat(md5(i::VARCHAR), 128)}::VARIANT AS data
+FROM range(50000) r(i);
+${SETUP}
+
+run
+SELECT sum(data.k0::BIGINT + data.k1::BIGINT + data.k2::BIGINT + data.k3::BIGINT
+         + data.k4::BIGINT + data.k5::BIGINT + data.k6::BIGINT + data.k7::BIGINT) FROM v;
+
+result I
+9999800000

@@ -94,7 +94,8 @@ private:
 	void CreateScanStates(ColumnScanState &state);
 	idx_t ScanWithCallback(ColumnScanState &state, Vector &result, idx_t target_count,
 	                       const std::function<idx_t(ColumnData &column, ColumnScanState &child_state,
-	                                                 Vector &target_vector, idx_t count)> &callback) const;
+	                                                 Vector &target_vector, idx_t count)> &callback,
+	                       optional_idx vector_index = optional_idx());
 	LogicalType GetShreddedType();
 };
 

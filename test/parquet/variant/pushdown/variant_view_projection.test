@@ -1,0 +1,94 @@
+# name: test/parquet/variant/pushdown/variant_view_projection.test
+# description: Push VARIANT field extracts through a view into the Parquet scan
+# group: [pushdown]
+
+require parquet
+
+statement ok
+COPY (
+    SELECT id, {'x': x, 'info': {'label': label}}::VARIANT AS data
+    FROM (VALUES (1, '42', NULL), (2, NULL, 'two'), (3, 'bad', 'three')) t(id, x, label)
+) TO '{TEST_DIR}/variant_view_projection.parquet';
+
+statement ok
+CREATE TEMP VIEW v AS SELECT * FROM read_parquet('{TEST_DIR}/variant_view_projection.parquet');
+
+query II
+EXPLAIN SELECT try_cast(data.x AS INTEGER), try_cast(data.info.label AS VARCHAR) FROM v;
+----
+physical_plan	<REGEX>:.*Projections: data\.x.*data\.info\.label.*
+
+query IIT
+SELECT id, try_cast(data.x AS INTEGER), try_cast(data.info.label AS VARCHAR) FROM v ORDER BY id;
+----
+1	42	NULL
+2	NULL	two
+3	NULL	three
+
+# A shredded column can still lack a requested path.
+query II
+EXPLAIN SELECT data.x, data.missing FROM v;
+----
+physical_plan	<REGEX>:.*Projections: data\.x.*data\.missing.*
+
+# Keep the full object when it is also referenced.
+query II
+SELECT data.x::VARCHAR, data::VARCHAR LIKE '%three%' FROM v WHERE id = 3;
+----
+bad	true
+
+# The scan shares the unshredded VARIANT between projected paths.
+statement ok
+CREATE TEMP TABLE variant_input AS
+SELECT * FROM (VALUES
+    (1, NULL::VARIANT),
+    (2, {'other': 1}::VARIANT),
+    (3, {'x': NULL, 'info': NULL}::VARIANT),
+    (4, {'x': '42', 'info': {'label': 'ok'}}::VARIANT),
+    (5, {'x': 'bad', 'info': {'label': NULL}}::VARIANT)
+) t(id, data);
+
+statement ok
+COPY variant_input TO '{TEST_DIR}/variant_view_unshredded.parquet' (SHREDDING {'data': 'NULL'});
+
+statement ok
+CREATE TEMP VIEW v_unshredded AS SELECT * FROM read_parquet('{TEST_DIR}/variant_view_unshredded.parquet');
+
+statement ok
+CREATE TEMP VIEW v_table AS SELECT * FROM variant_input;
+
+foreach source v_unshredded v_table
+
+query II
+EXPLAIN SELECT try_cast(data.x AS INTEGER), try_cast(data.info.label AS VARCHAR) FROM {source};
+----
+physical_plan	<REGEX>:.*Projections: data\.x.*data\.info\.label.*
+
+query II
+EXPLAIN SELECT try_cast(data.x AS INTEGER) FROM {source};
+----
+physical_plan	<REGEX>:.*Projections: data\.x.*
+
+query IIT
+SELECT id, try_cast(data.x AS INTEGER), try_cast(data.info.label AS VARCHAR) FROM {source} ORDER BY id;
+----
+1	NULL	NULL
+2	NULL	NULL
+3	NULL	NULL
+4	42	ok
+5	NULL	NULL
+
+endloop
+
+# Filter on one fallback key and evaluate a sibling expression at the selected row positions.
+query II
+SELECT id, try_cast(data.x AS INTEGER) FROM v_unshredded WHERE data.info.label IS NOT NULL ORDER BY id;
+----
+4	42
+
+# The same scan can use typed fields in one file and shared fallback reads in another.
+query III
+SELECT count(*), sum(try_cast(data.x AS INTEGER)), count(data.info.label::VARCHAR)
+FROM read_parquet(['{TEST_DIR}/variant_view_projection.parquet', '{TEST_DIR}/variant_view_unshredded.parquet']);
+----
+8	84	3

@@ -1,0 +1,7 @@
+# name: benchmark/micro/variant/variant_view_projection_unshredded.benchmark
+# description: Extract eight VARIANT keys through a view over unshredded Parquet
+# group: [variant]
+
+template benchmark/micro/variant/variant_view_projection.benchmark.in
+LAYOUT=unshredded
+SETUP=COPY t TO '${BENCHMARK_DIR}/variant_view_unshredded.parquet' (SHREDDING {'data': 'NULL'}); CREATE VIEW v AS FROM '${BENCHMARK_DIR}/variant_view_unshredded.parquet';
