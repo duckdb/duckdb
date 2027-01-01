@@ -1,12 +1,14 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/function/function_serialization.hpp"
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -439,6 +441,71 @@ idx_t LogicalGet::EstimateCardinality(ClientContext &context) {
 
 idx_t LogicalGet::EstimateSourceCardinality(ClientContext &context) {
 	return EstimateSourceStatistics(context).estimated_cardinality;
+}
+
+static unique_ptr<TableFilterSet> ZonemapFilters(const LogicalGet &get, vector<StorageIndex> &column_ids) {
+	auto table = get.GetTable();
+	if (!table || !table->IsDuckTable() || !get.table_filters.HasFilters()) {
+		return nullptr;
+	}
+	column_ids.assign(get.GetColumnIds().size(), StorageIndex());
+	auto filters = make_uniq<TableFilterSet>();
+	for (auto &entry : get.table_filters.ColumnFilters()) {
+		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "LogicalGet::EstimateZonemapCardinality");
+		if (ExpressionFilter::IsOptionalFilter(filter) || filter.expr->HasParameter()) {
+			continue;
+		}
+		const auto column_idx = entry.GetIndex().GetIndex();
+		if (column_idx >= get.GetColumnIds().size()) {
+			continue;
+		}
+		StorageIndex storage_index;
+		if (!get.TryGetStorageIndex(get.GetColumnIds()[column_idx], storage_index)) {
+			continue;
+		}
+		column_ids[column_idx] = std::move(storage_index);
+		filters->PushFilter(entry.GetIndex(), filter.Copy());
+	}
+	for (const auto &entry : get.table_filters.GetMultiColumnFilters()) {
+		auto &filter = ExpressionFilter::GetExpressionFilter(*entry, "LogicalGet::EstimateZonemapCardinality");
+		if (ExpressionFilter::IsOptionalFilter(filter) || filter.expr->HasParameter()) {
+			continue;
+		}
+		bool mapped = true;
+		for (auto col_idx : filter.GetColumnIndexes()) {
+			const auto column_idx = col_idx.GetIndex();
+			if (column_idx >= get.GetColumnIds().size()) {
+				mapped = false;
+				break;
+			}
+			StorageIndex storage_index;
+			if (!get.TryGetStorageIndex(get.GetColumnIds()[column_idx], storage_index)) {
+				mapped = false;
+				break;
+			}
+			column_ids[column_idx] = std::move(storage_index);
+		}
+		if (mapped) {
+			filters->PushFilter(filter.Copy());
+		}
+	}
+	if (!filters->HasFilters()) {
+		return nullptr;
+	}
+	return filters;
+}
+
+optional_idx LogicalGet::EstimateZonemapCardinality(ClientContext &context, idx_t cardinality_limit) {
+	if (context.transaction.IsInSharedTransaction()) {
+		return optional_idx();
+	}
+	vector<StorageIndex> column_ids;
+	auto zonemap_filters = ZonemapFilters(*this, column_ids);
+	if (!zonemap_filters) {
+		return optional_idx();
+	}
+	auto &storage = GetTable()->Cast<DuckTableEntry>().GetStorage();
+	return storage.GetZonemapCardinality(context, *zonemap_filters, column_ids, cardinality_limit);
 }
 
 NodeStatistics LogicalGet::EstimateSourceStatistics(ClientContext &context) {

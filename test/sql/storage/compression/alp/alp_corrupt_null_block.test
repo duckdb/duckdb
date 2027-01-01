@@ -16,6 +16,11 @@ SELECT sum(a) FROM t;
 ----
 Data Corruption Error: Persistent ALP segment is missing its data block
 
+statement error
+SELECT sum(a) FROM t;
+----
+Data Corruption Error: Persistent ALP segment is missing its data block
+
 restart
 
 statement ok

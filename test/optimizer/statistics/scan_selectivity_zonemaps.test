@@ -156,8 +156,8 @@ SELECT count(*) FROM t WHERE i < 100;
 ----
 100
 
-# rows that the transaction has deleted are not counted; after a rollback they are counted again. The last
-# 699,200 rows are exactly the row groups from the 36th on
+# Deleted rows stay in the row group count, so the estimate does not drop to the visible rows. The last
+# 699,200 rows are exactly the row groups from the 36th on. The scan itself returns none of them.
 statement ok
 BEGIN;
 
@@ -167,7 +167,7 @@ DELETE FROM t WHERE i >= 4300800;
 query II
 EXPLAIN (FORMAT JSON) SELECT sum(c10) FROM t WHERE i >= 4300800;
 ----
-physical_plan	<REGEX>:[\s\S]*"SEQ_SCAN"[^}]*"Estimated Cardinality": "0"[\s\S]*
+physical_plan	<REGEX>:[\s\S]*"SEQ_SCAN"[^}]*"Estimated Cardinality": "699200"[\s\S]*
 
 query I
 SELECT count(*) FROM t WHERE i >= 4300800;

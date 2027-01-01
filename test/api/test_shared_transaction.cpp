@@ -1510,4 +1510,27 @@ TEST_CASE("ALTER TABLE ADD PRIMARY KEY completes when binding the new table writ
 	REQUIRE_NO_FAIL(con->Query("INSERT INTO p VALUES (2, 20)"));
 	RequireValue(*con, "SELECT count(*) FROM p", 2);
 }
+
+TEST_CASE("Shared transaction withholds zonemap cardinality bound", "[api][shared-transaction]") {
+	auto db_path = TestCreatePath("shared_transaction_zonemap_bound.db");
+	DuckDB db(nullptr);
+	Connection con(db), sibling(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads = 1"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + db_path + "' AS w (ROW_GROUP_SIZE 2048)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE w.big AS SELECT i::INTEGER AS id, (i % 2)::INTEGER AS k, "
+	                          "1::DECIMAL(34,0) AS v FROM range(20480) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	auto share_id = con.Query("SELECT share_transaction()")->Collection().GetValue(0, 0).ToString();
+	REQUIRE_NO_FAIL(sibling.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto result = con.Submit("SELECT d.k, a.s FROM (VALUES (0), (1)) d(k) LEFT JOIN ("
+	                         "SELECT big.k, sum(v) AS s FROM w.big WHERE big.id < 2048 AND big.k IN (0, 1) "
+	                         "GROUP BY big.k) a USING (k) ORDER BY k");
+	REQUIRE_NO_FAIL(
+	    sibling.Query("INSERT INTO w.big SELECT 0, 2, 9999999999999999999999999999999999 FROM range(20000)"));
+	result->Complete();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {0, 1}));
+	REQUIRE(CHECK_COLUMN(result, 1, {1024, 1024}));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+}
 #endif
