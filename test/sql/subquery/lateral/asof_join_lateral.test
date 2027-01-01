@@ -365,6 +365,43 @@ SELECT o1.x, o2.y, q.v, q.sv FROM (VALUES (10), (20)) o1(x), LATERAL (
 10	10	22	21
 20	20	22	21
 
+# an enclosing column inside a right ON operand keeps the comparison a join condition
+query III
+SELECT o.x, q.v, q.sv FROM (VALUES (0), (1)) o(x), LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES (1, 11)) t(id, v)
+    ASOF JOIN LATERAL (SELECT * FROM (VALUES (1, 10), (1, 11)) u(id, v) WHERE u.id = t.id) s
+    ON t.v >= s.v + o.x
+) q ORDER BY ALL;
+----
+0	11	11
+1	11	10
+
+query III
+SELECT o.x, q.v, q.sv FROM (VALUES (0), (1)) o(x), LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES (1, 11), (2, 5)) t(id, v)
+    ASOF LEFT JOIN LATERAL (SELECT * FROM (VALUES (1, 10), (1, 11)) u(id, v) WHERE u.id = t.id) s
+    ON t.v >= s.v + o.x
+) q ORDER BY ALL;
+----
+0	5	NULL
+0	11	11
+1	5	NULL
+1	11	10
+
+# an ON clause reading a column from two scopes up
+query IIII
+SELECT o.x, q.z, q.v, q.sv FROM (VALUES (10), (20)) o(x), LATERAL (
+    SELECT p.z, q1.* FROM (VALUES (1)) p(z), LATERAL (
+        SELECT t.v, s.v AS sv FROM (VALUES (1, 11), (2, 22)) t(id, v)
+        ASOF JOIN LATERAL (SELECT * FROM (VALUES (1, 10), (1, 11), (2, 20), (2, 21)) u(id, v) WHERE u.id = t.id) s
+        ON t.v >= s.v AND s.v > o.x
+    ) q1
+) q ORDER BY ALL;
+----
+10	1	11	11
+10	1	22	21
+20	1	22	21
+
 # STRUCT and ARRAY keys with an enclosing-query right-side ON predicate succeed without an arbitrary join predicate
 query III
 SELECT o.x, q.v, q.sv FROM (VALUES (10), (20)) o(x), LATERAL (

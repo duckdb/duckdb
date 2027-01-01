@@ -378,14 +378,7 @@ static void RebaseRightLateralFilter(unique_ptr<Expression> &expr, CorrelatedCol
 		    }
 		    auto rebased = colref.WithDepth(colref.Depth() + 1);
 		    CorrelatedColumnInfo info(rebased->Cast<BoundColumnRefExpression>());
-		    bool found = false;
-		    for (const auto &existing : correlated_columns) {
-			    if (existing == info) {
-				    found = true;
-				    break;
-			    }
-		    }
-		    if (!found) {
+		    if (std::find(correlated_columns.begin(), correlated_columns.end(), info) == correlated_columns.end()) {
 			    correlated_columns.AddColumn(std::move(info));
 		    }
 		    return rebased;
