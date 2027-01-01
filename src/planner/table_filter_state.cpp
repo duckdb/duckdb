@@ -141,9 +141,12 @@ void TableFilterCache::FilterDictionary(const buffer_ptr<DictionaryEntry> &dicti
 		return;
 	}
 	if (single_matching_value_index.IsValid()) {
-		auto &values = dictionary->data;
-		ConstantVector::Reference(result, count_t(input_row_count), values, single_matching_value_index.GetIndex(),
-		                          values.size());
+		if (!single_matching_constant || single_matching_constant->Size() != input_row_count) {
+			auto &values = dictionary->data;
+			single_matching_constant = VectorBuffer::ConstantReference(values, single_matching_value_index.GetIndex(),
+			                                                           count_t(input_row_count));
+		}
+		result.SetBuffer(single_matching_constant);
 	} else {
 		result.Dictionary(dictionary, value_indices, input_row_count);
 	}
