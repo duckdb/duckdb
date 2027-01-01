@@ -248,17 +248,59 @@ optional_idx MultiFileList::EstimateRowsPerFile(idx_t bytes_per_row) const {
 	idx_t file_count = 0;
 	idx_t row_count = 0;
 	while (Scan(scan_data, file)) {
-		idx_t file_size;
-		if (!file.extended_info || !file.extended_info->TryGetOption("file_size", file_size)) {
+		auto file_size = GetFileSize(file);
+		if (!file_size.IsValid()) {
 			return optional_idx();
 		}
-		row_count += MaxValue<idx_t>(file_size / bytes_per_row, 1);
+		row_count += MaxValue<idx_t>(file_size.GetIndex() / bytes_per_row, 1);
 		file_count++;
 	}
 	if (file_count == 0) {
 		return optional_idx();
 	}
 	return row_count / file_count;
+}
+
+MultiFileSizes MultiFileList::GetListedFileSizes() const {
+	const auto listed = GetFileCount().count;
+	lock_guard<mutex> guard(listed_sizes_lock);
+	if (listed_sizes_count.IsValid() && listed_sizes_count.GetIndex() == listed) {
+		return listed_sizes;
+	}
+	listed_sizes_count = listed;
+	listed_sizes = MultiFileSizes();
+	MultiFileSizes sizes;
+	MultiFileListScanData scan_data;
+	scan_data.scan_type = MultiFileListScanType::FETCH_IF_AVAILABLE;
+	InitializeScan(scan_data);
+	OpenFileInfo file;
+	while (Scan(scan_data, file)) {
+		auto file_size = GetFileSize(file);
+		if (!file_size.IsValid()) {
+			return listed_sizes;
+		}
+		auto size = file_size.GetIndex();
+		if (sizes.count == 0 || size < sizes.min) {
+			sizes.min = size;
+		}
+		if (sizes.count == 0 || size > sizes.max) {
+			sizes.max = size;
+			sizes.largest = file;
+		}
+		sizes.total += double(size);
+		sizes.count++;
+	}
+	sizes.has_sizes = sizes.count > 0;
+	listed_sizes = sizes;
+	return listed_sizes;
+}
+
+optional_idx MultiFileList::GetFileSize(const OpenFileInfo &file) {
+	idx_t file_size;
+	if (!file.extended_info || !file.extended_info->TryGetOption("file_size", file_size)) {
+		return optional_idx();
+	}
+	return optional_idx(file_size);
 }
 
 unique_ptr<MultiFileList> MultiFileList::Copy() const {

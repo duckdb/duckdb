@@ -14,6 +14,7 @@
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/enums/file_glob_options.hpp"
+#include "duckdb/common/mutex.hpp"
 
 namespace duckdb {
 class MultiFileList;
@@ -73,6 +74,17 @@ public:
 	MultiFileListIterator end();   // NOLINT: match stl API
 };
 
+//! The sizes of the files a list has listed so far
+struct MultiFileSizes {
+	//! Whether every listed file has a size, else the fields below are unset
+	bool has_sizes = false;
+	idx_t count = 0;
+	double total = 0;
+	idx_t min = 0;
+	idx_t max = 0;
+	OpenFileInfo largest;
+};
+
 struct MultiFilePushdownInfo {
 	MultiFilePushdownInfo(TableIndex table_index, const vector<Identifier> &column_names,
 	                      const vector<ColumnIndex> &column_indexes, ExtraOperatorInfo &extra_info);
@@ -107,6 +119,10 @@ public:
 	//! from the "file_size" its extended info carries at bytes_per_row, and at least one row. Invalid when there is no
 	//! such file, or when one of them has no file_size
 	optional_idx EstimateRowsPerFile(idx_t bytes_per_row) const;
+	//! The sizes of the files listed so far, computed again only when the list has listed more
+	MultiFileSizes GetListedFileSizes() const;
+	//! The "file_size" the extended info of a file carries, if any
+	static optional_idx GetFileSize(const OpenFileInfo &file);
 
 	//! Virtual functions for subclasses
 public:
@@ -126,6 +142,13 @@ public:
 
 	virtual unique_ptr<NodeStatistics> GetCardinality(ClientContext &context) const;
 	virtual unique_ptr<MultiFileList> Copy() const;
+
+private:
+	//! Guards the cached sizes
+	mutable mutex listed_sizes_lock;
+	mutable MultiFileSizes listed_sizes;
+	//! The file count the cached sizes were taken over
+	mutable optional_idx listed_sizes_count;
 
 protected:
 	//! Whether or not the file at the index is available instantly - or if this requires additional I/O
