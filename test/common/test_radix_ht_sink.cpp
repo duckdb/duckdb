@@ -107,7 +107,9 @@ public:
 	}
 
 	idx_t ScanGroupCount(optional_ptr<const Value> expected_aggregate = nullptr) {
-		radix->Finalize(*con.context, *global);
+		if (!Global().finalized) {
+			radix->Finalize(*con.context, *global);
+		}
 		radix->MaxThreads(*global);
 		auto source = radix->GetGlobalSourceState(*con.context);
 		auto local_source = radix->GetLocalSourceState(context);
@@ -230,30 +232,53 @@ TEST_CASE("Sequential scheduling preserves aggregates without a state type", "[r
 }
 
 TEST_CASE("Sequential sinks split ordered fixed-width groups for the source", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("512MB", true, LogicalType::BIGINT, 4, "count(i::VARCHAR)");
+	// The unpartitioned collection depends on the number of new groups per vector.
+	if (STANDARD_VECTOR_SIZE != 2048) {
+		return;
+	}
+	constexpr idx_t THREADS = 16;
+	RadixSinkFixture fixture("512MB", true, LogicalType::BIGINT, THREADS, "count(i::VARCHAR)");
 	auto &global = fixture.Global();
 	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
 	REQUIRE(global.sink_worker_count == 1);
+	const auto initial_bits = global.config.GetRadixBits();
 	fixture.SetPayload(Value("value"));
 
-	constexpr idx_t ROWS = 2048000;
+	// Vectors that hold only new keys are partitioned. The ordered keys behind them stay unpartitioned.
 	constexpr idx_t ROWS_PER_GROUP = 32;
+	constexpr idx_t PARTITIONED_GROUPS = 2 * STANDARD_VECTOR_SIZE;
+	constexpr idx_t PARTITIONED_ROWS = PARTITIONED_GROUPS * ROWS_PER_GROUP;
+	constexpr idx_t ROWS = PARTITIONED_ROWS + 1024000;
+	constexpr idx_t GROUPS = ROWS / ROWS_PER_GROUP;
 	for (idx_t row = 0; row < ROWS; row += STANDARD_VECTOR_SIZE) {
 		fixture.chunk.Reset();
 		{
 			auto writer = FlatVector::Writer<int64_t>(fixture.chunk.data[0], STANDARD_VECTOR_SIZE);
-			for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
-				writer.WriteValue(UnsafeNumericCast<int64_t>((row + i) / ROWS_PER_GROUP));
+			for (idx_t i = row; i < row + STANDARD_VECTOR_SIZE; i++) {
+				const auto key = i < PARTITIONED_ROWS ? i % PARTITIONED_GROUPS : i / ROWS_PER_GROUP;
+				writer.WriteValue(UnsafeNumericCast<int64_t>(key));
 			}
 		}
 		fixture.chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
 		fixture.Sink();
 	}
+	REQUIRE(!global.external);
 	fixture.Combine(0);
+	// Only the size of the unpartitioned collection asks for the split.
+	REQUIRE(global.config.GetRadixBits() == initial_bits);
+	REQUIRE(global.contributions.size() == 1);
+	const auto &contribution = *global.contributions.front();
+	REQUIRE(contribution.MaximumRadixBits() == initial_bits);
+	REQUIRE(!contribution.native[0].empty());
+	REQUIRE(!contribution.native[0][0].empty());
+	REQUIRE(contribution.native[0][0].front()->Rows().SizeInBytes() >= RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD);
+	fixture.radix->Finalize(*fixture.con.context, *fixture.global);
+	// One worker scans each collection, so none may hold more than one thread's share of the groups.
+	for (auto &partition : global.partitions) {
+		REQUIRE(partition->Count() * THREADS <= GROUPS);
+	}
 	const auto expected = Value::BIGINT(ROWS_PER_GROUP);
-	REQUIRE(fixture.ScanGroupCount(expected) == ROWS / ROWS_PER_GROUP);
-	// One thread reads each partition, so a single partition keeps the pipeline above on one thread.
-	REQUIRE(global.partitions.size() > 1);
+	REQUIRE(fixture.ScanGroupCount(expected) == GROUPS);
 }
 
 TEST_CASE("Sequential sinks split partitioned string groups for the source", "[radix_ht_sink]") {
@@ -282,6 +307,71 @@ TEST_CASE("Sequential sinks split partitioned string groups for the source", "[r
 	const auto expected = Value::BIGINT(2);
 	REQUIRE(fixture.ScanGroupCount(expected) == GROUPS);
 	REQUIRE(global.partitions.size() > RadixPartitioning::NumberOfPartitions(initial_bits));
+}
+
+TEST_CASE("Sequential sinks allow all threads above a result that fills their first table", "[radix_ht_sink]") {
+	// The size of the rows depends on the vector size.
+	if (STANDARD_VECTOR_SIZE != 2048) {
+		return;
+	}
+	RadixSinkFixture fixture("2GB", true, LogicalType::BIGINT, 8, "count(*)");
+	auto &global = fixture.Global();
+	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
+	REQUIRE(global.sink_worker_count == 1);
+
+	constexpr idx_t GROUPS = 22528;
+	REQUIRE(GROUPS >= GroupedAggregateHashTable::ResizeThreshold(global.config.sink_capacity));
+	for (idx_t row = 0; row < GROUPS; row += STANDARD_VECTOR_SIZE) {
+		fixture.chunk.Reset();
+		{
+			auto writer = FlatVector::Writer<int64_t>(fixture.chunk.data[0], STANDARD_VECTOR_SIZE);
+			for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+				writer.WriteValue(UnsafeNumericCast<int64_t>(row + i));
+			}
+		}
+		fixture.chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+	}
+	REQUIRE(!global.external);
+	fixture.Combine(0);
+	fixture.radix->Finalize(*fixture.con.context, *fixture.global);
+	// These rows have less than 256 KiB for each thread, but several workers would have left more of them.
+	REQUIRE(global.size_before_combining < global.number_of_threads * RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD);
+	REQUIRE(fixture.radix->MaxThreads(*fixture.global) == global.number_of_threads);
+	const auto expected = Value::BIGINT(1);
+	REQUIRE(fixture.ScanGroupCount(expected) == GROUPS);
+}
+
+TEST_CASE("Sequential sinks leave results that fit into their first table in place", "[radix_ht_sink]") {
+	// The size of the rows depends on the vector size.
+	if (STANDARD_VECTOR_SIZE != 2048) {
+		return;
+	}
+	RadixSinkFixture fixture("2GB", true, LogicalType::VARCHAR, 4, "count(*)");
+	auto &global = fixture.Global();
+	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
+	REQUIRE(global.sink_worker_count == 1);
+	const auto initial_bits = global.config.GetRadixBits();
+
+	constexpr idx_t GROUPS = 16384;
+	REQUIRE(GROUPS + STANDARD_VECTOR_SIZE < GroupedAggregateHashTable::ResizeThreshold(global.config.sink_capacity));
+	for (idx_t row = 0; row < GROUPS; row += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(row, GROUPS);
+		fixture.Sink();
+	}
+	REQUIRE(!global.external);
+	fixture.Combine(0);
+	REQUIRE(global.config.GetRadixBits() > initial_bits);
+	fixture.radix->Finalize(*fixture.con.context, *fixture.global);
+	// More partitions would need four times as many blocks, all of them nearly empty.
+	REQUIRE(global.partitions.size() == RadixPartitioning::NumberOfPartitions(initial_bits));
+	// Keep the existing source size policy below the first-table threshold.
+	const auto data_size = global.size_before_combining + global.retained_arena_size.load();
+	const auto threads_for_size = MaxValue<idx_t>(data_size / RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD, 1);
+	REQUIRE(threads_for_size < global.number_of_threads);
+	REQUIRE(fixture.radix->MaxThreads(*fixture.global) <= threads_for_size);
+	const auto expected = Value::BIGINT(1);
+	REQUIRE(fixture.ScanGroupCount(expected) == GROUPS);
 }
 
 TEST_CASE("Sequential sinks split the last groups of random fixed-width keys", "[radix_ht_sink]") {

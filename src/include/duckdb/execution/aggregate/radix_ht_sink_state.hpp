@@ -46,6 +46,11 @@ public:
 		return (reservation - MinValue(reservation, retained)) / sink_worker_count / 10 * 8;
 	}
 
+	//! An estimate of whether this many groups fill the initial hash table, including one vector of headroom.
+	bool FillsFirstTable(const idx_t count) const {
+		return count + STANDARD_VECTOR_SIZE >= GroupedAggregateHashTable::ResizeThreshold(config.sink_capacity);
+	}
+
 	//! Whether the aggregate arena may exceed the thread memory limit before the next check
 	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
 	//! HT size without the arena when there is no spill plan: the arena then stays in memory whatever the sink does
