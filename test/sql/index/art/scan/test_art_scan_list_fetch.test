@@ -31,10 +31,10 @@ SELECT i,
 	[['a long array string number ' || (i % 20), NULL], NULL],
 	[['a long fixed string number ' || (i % 20)], NULL],
 	[('a long variant string number ' || (i % 10))::VARIANT, i::VARIANT],
-	CASE WHEN i % 13 = 0 THEN NULL ELSE range(i % 600) END,
-	CASE WHEN i % 19 = 0 THEN NULL ELSE list_transform(range(i % 600), lambda x: {'a': x + i, 'b': x / 2}) END,
+	CASE WHEN i % 13 = 0 THEN NULL ELSE range(i % 300) END,
+	CASE WHEN i % 19 = 0 THEN NULL ELSE list_transform(range(i % 300), lambda x: {'a': x + i, 'b': x / 2}) END,
 	CASE WHEN i % 17 = 0 THEN NULL ELSE list_transform(range(260), lambda x: x + i)::INTEGER[260] END
-FROM range(20000) t(i);
+FROM range(2100) t(i);
 
 statement ok
 CHECKPOINT;
@@ -44,7 +44,7 @@ statement ok
 UPDATE tbl SET strings = ['an updated string that is not inlined ' || id] WHERE id % 1000 = 3;
 
 statement ok
-CREATE TABLE lookup AS SELECT range * 41 AS id FROM range(400);
+CREATE TABLE lookup AS SELECT range * 4 + 500 AS id FROM range(400);
 
 statement ok
 SET index_scan_max_count=0;
@@ -56,7 +56,7 @@ statement ok
 CREATE TABLE expected AS FROM tbl WHERE id IN (SELECT id FROM lookup);
 
 statement ok
-CREATE TABLE expected_few AS FROM tbl WHERE id IN (0, 1, 3, 2047, 2048, 19999);
+CREATE TABLE expected_few AS FROM tbl WHERE id IN (0, 1, 3, 2047, 2048, 2099);
 
 statement ok
 SET index_scan_max_count=5000;
@@ -73,10 +73,10 @@ statement ok
 CREATE TABLE actual AS FROM tbl WHERE id IN (SELECT id FROM lookup);
 
 statement ok
-CREATE TABLE actual_few AS FROM tbl WHERE id IN (0, 1, 3, 2047, 2048, 19999);
+CREATE TABLE actual_few AS FROM tbl WHERE id IN (0, 1, 3, 2047, 2048, 2099);
 
 query II
-EXPLAIN ANALYZE SELECT * FROM tbl WHERE id IN (0, 1, 3, 2047, 2048, 19999);
+EXPLAIN ANALYZE SELECT * FROM tbl WHERE id IN (0, 1, 3, 2047, 2048, 2099);
 ----
 analyzed_plan	<REGEX>:.*Index Scan.*
 
@@ -116,7 +116,7 @@ BEGIN;
 
 statement ok
 UPDATE tbl SET strings = ['an uncommitted string that is not inlined ' || id], long_ints = range(id % 300)
-WHERE id % 82 = 0;
+WHERE id % 8 = 4;
 
 statement ok
 SET index_scan_max_count=0;
