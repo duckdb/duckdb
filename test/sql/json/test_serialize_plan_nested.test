@@ -1,0 +1,99 @@
+# name: test/sql/json/test_serialize_plan_nested.test
+# description: json_serialize_plan calls that plan a statement containing such a call again are bounded
+# group: [json]
+
+require json
+
+set query_timeout 120
+
+statement ok
+CREATE TABLE t AS SELECT 42 AS i;
+
+# a call inside the statement of a call: both are planned
+statement ok
+CREATE VIEW inner_plan AS SELECT json_serialize_plan('SELECT * FROM t', optimize := true) AS j;
+
+statement ok
+CREATE VIEW outer_plan AS SELECT json_serialize_plan('SELECT * FROM inner_plan', optimize := true) AS j;
+
+query II
+SELECT j::JSON->>'error', j LIKE '%nested too deeply%' FROM outer_plan;
+----
+false	false
+
+query I
+SELECT count(*) FROM range(length(json_serialize_plan('SELECT * FROM range(length(json_serialize_plan(''SELECT * FROM t'')))'))) WHERE range < 1;
+----
+1
+
+# a view that reads itself through a call that the optimizer folds
+statement ok
+CREATE VIEW folded AS SELECT 1 AS j;
+
+statement ok
+CREATE OR REPLACE VIEW folded AS SELECT json_serialize_plan('SELECT * FROM folded', optimize := true) AS j;
+
+query II
+SELECT count(*), bool_and(j LIKE '%json_serialize_plan statements are nested too deeply (maximum depth 8)%') FROM folded;
+----
+1	true
+
+query I
+SELECT 42;
+----
+42
+
+# a view that reads itself through a call in an argument of a table function, which is evaluated when the function is bound
+statement ok
+CREATE VIEW argument AS SELECT 1 AS i;
+
+statement ok
+CREATE OR REPLACE VIEW argument AS SELECT * FROM range(length(json_serialize_plan('SELECT * FROM argument')));
+
+query I
+SELECT count(*) > 0 FROM argument;
+----
+true
+
+query I
+SELECT 42;
+----
+42
+
+# the same through json_execute_serialized_sql
+statement ok
+CREATE VIEW mixed AS SELECT 1 AS i;
+
+statement ok
+CREATE OR REPLACE VIEW mixed AS
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT length(json_serialize_plan(''SELECT * FROM mixed'', optimize := true)) AS i'));
+
+query I
+SELECT count(*) FROM mixed;
+----
+1
+
+# a prepared statement planned before the view read itself
+statement ok
+CREATE VIEW late AS SELECT 1 AS j;
+
+statement ok
+PREPARE read_late AS SELECT count(*) FROM late;
+
+query I
+EXECUTE read_late;
+----
+1
+
+statement ok
+CREATE OR REPLACE VIEW late AS SELECT json_serialize_plan('SELECT * FROM late', optimize := true) AS j;
+
+query I
+EXECUTE read_late;
+----
+1
+
+query I
+SELECT 42;
+----
+42

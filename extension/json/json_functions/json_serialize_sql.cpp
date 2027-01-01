@@ -9,6 +9,7 @@
 #include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
@@ -319,7 +320,22 @@ PragmaFunctionSet JSONFunctions::GetExecuteJsonSerializedSqlPragmaFunction() {
 //----------------------------------------------------------------------
 // JSON EXECUTE SERIALIZED SQL (TABLE FUNCTION)
 //----------------------------------------------------------------------
+//! The statement of a call can call the function itself, directly or through a view or macro - bound the nesting
+//! before it exhausts the stack
+static constexpr idx_t MAX_EXECUTE_SERIALIZED_SQL_DEPTH = 16;
+
 struct ExecuteSqlTableFunction {
+	//! Names the binder of the call on the client that binds the statement of the call, for the duration of that bind
+	struct EnclosingBinderScope {
+		EnclosingBinderScope(ClientContext &nested_p, optional_ptr<Binder> binder) : nested(nested_p) {
+			nested.enclosing_binder = binder;
+		}
+		~EnclosingBinderScope() {
+			nested.enclosing_binder = nullptr;
+		}
+		ClientContext &nested;
+	};
+
 	struct BindData : public TableFunctionData {
 		unique_ptr<QueryNode> node;
 		string query;
@@ -349,7 +365,23 @@ struct ExecuteSqlTableFunction {
 
 		auto result = make_uniq<BindData>();
 
+		if (context.internal_depth + 1 > MAX_EXECUTE_SERIALIZED_SQL_DEPTH) {
+			throw BinderException("json_execute_serialized_sql statements are nested too deeply (maximum depth %llu) - "
+			                      "does a view or macro read itself through json_execute_serialized_sql?",
+			                      MAX_EXECUTE_SERIALIZED_SQL_DEPTH);
+		}
+		// the statement runs on a connection of its own, one level below this client. The connection does not take
+		// this client as its base: the bind data can live in a prepared statement of this client, which a reference
+		// from there would keep alive
 		result->con = make_uniq<Connection>(*context.db);
+		auto &nested_context = *result->con->context;
+		nested_context.internal_depth = context.internal_depth + 1;
+		// the statement is bound on the stack of the statement around it, so it is bound under the limit of this client
+		auto max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(context);
+		if (max_expression_depth != Settings::Get<MaxExpressionDepthSetting>(nested_context)) {
+			Settings::Set<MaxExpressionDepthSetting>(nested_context, SetScope::SESSION,
+			                                         Value::UBIGINT(max_expression_depth));
+		}
 		if (input.inputs[0].IsNull()) {
 			throw BinderException("json_execute_serialized_sql cannot execute NULL plan");
 		}
@@ -364,6 +396,8 @@ struct ExecuteSqlTableFunction {
 		// without query text, a prepare error keeps its position for the outer query to report
 		auto statement = make_uniq<SelectStatement>();
 		statement->node = result->node->Copy();
+		// the binder depth and the expression depth of the call continue in the statement
+		EnclosingBinderScope enclosing_binder(nested_context, input.binder);
 		auto prepared = result->con->Prepare(std::move(statement));
 		if (prepared->HasError()) {
 			prepared->GetErrorObject().Throw();

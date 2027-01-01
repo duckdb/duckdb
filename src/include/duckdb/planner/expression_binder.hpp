@@ -268,6 +268,10 @@ public:
 
 	//! Continues the expression depth of the binder this one binds a nested expression for
 	void ContinueStackDepth(const ExpressionBinder &parent);
+	//! The depth of the expression this binder is binding
+	idx_t GetStackDepth() const {
+		return stack_depth;
+	}
 
 	//! While set, scalar subqueries bound by this binder are lowered with an exposed error flag, which
 	//! the TRY subquery lowering of the enclosing select node consumes

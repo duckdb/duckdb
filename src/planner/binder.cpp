@@ -46,6 +46,17 @@ idx_t Binder::GetBinderDepth() const {
 	return depth;
 }
 
+idx_t Binder::GetExpressionDepth() {
+	return HasEnclosingScope() ? GetInnermostScope().GetStackDepth() : initial_expression_depth;
+}
+
+void Binder::ContinueDepth(Binder &enclosing) {
+	D_ASSERT(!parent);
+	depth = enclosing.GetBinderDepth();
+	initial_expression_depth = enclosing.GetExpressionDepth();
+	IncreaseDepth();
+}
+
 void Binder::IncreaseDepth() {
 	depth++;
 	auto max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(context);
@@ -66,6 +77,7 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
       entry_retriever(context), depth(parent ? parent->GetBinderDepth() : 1) {
 	IncreaseDepth();
 	if (parent) {
+		initial_expression_depth = parent->initial_expression_depth;
 		entry_retriever.Inherit(parent->entry_retriever);
 		inside_subquery = parent->inside_subquery;
 
