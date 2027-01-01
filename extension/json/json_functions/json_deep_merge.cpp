@@ -33,7 +33,18 @@ static yyjson_mut_val *DeepMerge(yyjson_mut_doc *doc, yyjson_mut_val *orig_root,
 
 		auto builder = nodes.builder;
 
-		// Copy orig keys not in patch or where patch value is null
+		// Drop the null entries of the patch: a null means that the key is absent. The same key can occur more than
+		// once, so this has to happen before looking up keys in the patch. The patch is a copy that only we use.
+		{
+			auto iter = yyjson_mut_obj_iter_with(nodes.patch_node);
+			while (auto key = yyjson_mut_obj_iter_next(&iter)) {
+				if (unsafe_yyjson_is_null(yyjson_mut_obj_iter_get_val(key))) {
+					yyjson_mut_obj_iter_remove(&iter);
+				}
+			}
+		}
+
+		// Copy orig keys not in patch
 		{
 			idx_t idx, max;
 			yyjson_mut_val *key, *orig_val;
@@ -41,7 +52,7 @@ static yyjson_mut_val *DeepMerge(yyjson_mut_doc *doc, yyjson_mut_val *orig_root,
 			yyjson_mut_obj_foreach(nodes.orig_node, idx, max, key, orig_val) {
 				auto patch_val =
 				    yyjson_mut_obj_getn(nodes.patch_node, unsafe_yyjson_get_str(key), unsafe_yyjson_get_len(key));
-				if (!patch_val || unsafe_yyjson_is_null(patch_val)) {
+				if (!patch_val) {
 					auto mut_key = JSONCommon::MutValMutCopy(doc, key);
 					auto mut_val = JSONCommon::MutValMutCopy(doc, orig_val);
 					yyjson_mut_obj_add(builder, mut_key, mut_val);
@@ -49,33 +60,19 @@ static yyjson_mut_val *DeepMerge(yyjson_mut_doc *doc, yyjson_mut_val *orig_root,
 			}
 		}
 
-		// Merge non-null items from patch
+		// Merge items from patch
 		{
 			idx_t idx, max;
 			yyjson_mut_val *key, *patch_val;
 			// NOLINTNEXTLINE(cppcoreguidelines-pro-type-cstyle-cast): yyjson iteration macro
 			yyjson_mut_obj_foreach(nodes.patch_node, idx, max, key, patch_val) {
-				if (unsafe_yyjson_is_null(patch_val)) {
-					continue; // null entries handled in the first pass
-				}
-
 				auto orig_val =
 				    yyjson_mut_obj_getn(nodes.orig_node, unsafe_yyjson_get_str(key), unsafe_yyjson_get_len(key));
 				auto mut_key = JSONCommon::MutValMutCopy(doc, key);
 
-				// at least one of (patch_val, orig_val) is not an object, then we copy the patch if it's not null, and
-				// the original otherwise
+				// at least one of (patch_val, orig_val) is not an object, then we copy the patch
 				if (!yyjson_mut_is_obj(patch_val) || !yyjson_mut_is_obj(orig_val)) {
-					if (unsafe_yyjson_is_null(patch_val) && !orig_val) {
-						continue;
-					}
-
-					yyjson_mut_val *mut_val;
-					if (unsafe_yyjson_is_null(patch_val) && orig_val) {
-						mut_val = JSONCommon::MutValMutCopy(doc, orig_val);
-					} else {
-						mut_val = JSONCommon::MutValMutCopy(doc, patch_val);
-					}
+					auto mut_val = JSONCommon::MutValMutCopy(doc, patch_val);
 					yyjson_mut_obj_add(builder, mut_key, mut_val);
 				} else {
 					auto child_builder = yyjson_mut_obj(doc);

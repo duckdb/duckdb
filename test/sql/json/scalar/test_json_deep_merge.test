@@ -322,3 +322,31 @@ query T
 SELECT json_deep_merge('{"a":1,"b":2}', '{"a":null}')
 ----
 {"a":1,"b":2}
+
+# A key that is null and then set again in the patch is overwritten once (issue #30298)
+query TT
+SELECT json_deep_merge('{"a":1}', '{"a":null,"a":2}'), json_deep_merge('{"a":1}', '{"a":2,"a":null}')
+----
+{"a":2}	{"a":2}
+
+query T
+SELECT json_deep_merge('{"b":1,"a":{"x":1}}', '{"a":null,"c":3,"a":{"y":2}}')
+----
+{"b":1,"c":3,"a":{"x":1,"y":2}}
+
+query T
+SELECT json_deep_merge('{"o":{"a":1}}', '{"o":{"a":null,"a":null,"a":[2]}}')
+----
+{"o":{"a":[2]}}
+
+# two values for the same key are both kept, like in json_merge_patch
+query TT
+SELECT json_deep_merge('{"a":1}', '{"a":null,"a":2,"a":3}'), json_merge_patch('{"a":1}', '{"a":2,"a":3}')
+----
+{"a":2,"a":3}	{"a":2,"a":3}
+
+# only nulls: the original is kept
+query T
+SELECT json_deep_merge('{"a":1}', '{"a":null,"a":null}')
+----
+{"a":1}
