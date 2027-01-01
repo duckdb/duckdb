@@ -67,6 +67,7 @@ protected:
 	bool HasCompoundGroups() override;
 	unique_ptr<Expression> TryBindCasePredicate(const ParsedExpression &predicate, idx_t depth) override;
 	bool ClaimsAlias(const ColumnRefExpression &colref) override;
+	bool TryBindAliasGroup(const ParsedExpression &expr, idx_t alias_index, idx_t depth, BindResult &result) override;
 	BindResult BindGroup(const ParsedExpression &expr, idx_t depth, ProjectionIndex group_index);
 
 protected:

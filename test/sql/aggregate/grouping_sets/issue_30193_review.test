@@ -1,0 +1,93 @@
+# name: test/sql/aggregate/grouping_sets/issue_30193_review.test
+# description: Issue #30193 follow-up review regressions: constant grouping aliases, subquery GROUPING(), typed literals and coverage
+# group: [grouping_sets]
+
+statement ok
+CREATE TABLE i(v INTEGER);
+
+statement ok
+INSERT INTO i VALUES (7), (8);
+
+# blocker 1: the alias of a constant grouping column follows the group
+query IT
+SELECT 1 AS g, CASE WHEN g IS NULL THEN 'true' ELSE 'false' END AS is_total
+FROM i GROUP BY ROLLUP (1) ORDER BY ALL;
+----
+1	false
+NULL	true
+
+query IT
+SELECT 1 AS g, COUNT(*) AS c FROM i GROUP BY ROLLUP (1) HAVING g IS NULL;
+----
+NULL	2
+
+query TTI
+SELECT 'all' AS region, COALESCE(region, 'total') AS label, SUM(v) AS s
+FROM i GROUP BY ROLLUP (1) ORDER BY ALL;
+----
+all	all	15
+NULL	total	15
+
+# blocker 2: GROUPING() of a constant group binds inside a subquery
+query I
+SELECT (SELECT GROUPING('a')) AS gr
+FROM i GROUP BY GROUPING SETS (('a'), ()) ORDER BY gr;
+----
+0
+1
+
+# typed literals (casts over constants) must behave like constants in the total row
+statement ok
+CREATE TABLE d(dt DATE);
+
+statement ok
+INSERT INTO d VALUES (DATE '2024-05-01'), (DATE '2025-05-01');
+
+query TT
+SELECT DATE '2024-01-01' AS g,
+       CASE WHEN MAX(dt) > DATE '2024-01-01' THEN 'true' ELSE 'false' END AS res
+FROM d GROUP BY ROLLUP (1) ORDER BY ALL;
+----
+2024-01-01	true
+NULL	true
+
+query IT
+SELECT 1::BIGINT AS g,
+       CASE WHEN MAX(v) > 1::BIGINT THEN 'true' ELSE 'false' END AS res
+FROM i GROUP BY ROLLUP (1) ORDER BY ALL;
+----
+1	true
+NULL	true
+
+# intended behavior: a literal SELECT item keeps its value in the total row when
+# GROUP BY repeats the constant literal (documented in the PR description)
+query TI
+SELECT 'x' AS g, SUM(v) AS s FROM i GROUP BY ROLLUP ('x') ORDER BY ALL;
+----
+x	15
+x	15
+
+statement ok
+CREATE MACRO totals(label) AS TABLE
+SELECT label AS g, SUM(v) AS s FROM i GROUP BY ROLLUP (label);
+
+query TI
+SELECT * FROM totals('x') ORDER BY ALL;
+----
+x	15
+x	15
+
+# HAVING literal fixes
+query II
+SELECT 1 AS g, COUNT(*) AS c FROM i GROUP BY ROLLUP (1) HAVING COUNT(*) > 1 ORDER BY ALL;
+----
+1	2
+NULL	2
+
+# QUALIFY literal fixes: the literal predicate keeps its value in the total row
+query II
+SELECT 1 AS g, ROW_NUMBER() OVER () AS rn
+FROM i GROUP BY ROLLUP (1) QUALIFY 1 = 1 ORDER BY ALL;
+----
+1	2
+NULL	1

@@ -3,6 +3,8 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
@@ -24,6 +26,42 @@ static bool IsRepeatableGroup(const BoundSelectNode &node, ProjectionIndex index
 	       !groups[index]->IsVolatile();
 }
 
+static bool IsConstantLiteral(const ParsedExpression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::CONSTANT:
+	case ExpressionClass::PARAMETER:
+		return true;
+	case ExpressionClass::CAST:
+		return IsConstantLiteral(expr.Cast<CastExpression>().Child());
+	case ExpressionClass::OPERATOR: {
+		auto &op = expr.Cast<OperatorExpression>();
+		if (op.GetExpressionType() != ExpressionType::ARRAY_CONSTRUCTOR) {
+			return false;
+		}
+		for (auto &child : op.GetChildren()) {
+			if (!IsConstantLiteral(*child)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	case ExpressionClass::FUNCTION: {
+		auto &func = expr.Cast<FunctionExpression>();
+		if (func.FunctionName() != "list_value" && func.FunctionName() != "struct_pack") {
+			return false;
+		}
+		for (auto &child : func.GetArguments()) {
+			if (!IsConstantLiteral(child.GetExpression())) {
+				return false;
+			}
+		}
+		return true;
+	}
+	default:
+		return false;
+	}
+}
+
 unique_ptr<Expression> BaseSelectBinder::TryBindCasePredicate(const ParsedExpression &predicate, idx_t depth) {
 	auto index = TryBindGroup(predicate);
 	if (!IsRepeatableGroup(node, index)) {
@@ -42,7 +80,12 @@ unique_ptr<Expression> BaseSelectBinder::BindGroupReference(const ParsedExpressi
 
 BindResult BaseSelectBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	// check if the expression binds to one of the groups
-	auto group_index = root_expression && root_group.IsValid() ? root_group : TryBindGroup(expr);
+	ProjectionIndex group_index;
+	if (root_expression && root_group.IsValid()) {
+		group_index = root_group;
+	} else if (!IsConstantLiteral(expr)) {
+		group_index = TryBindGroup(expr);
+	}
 	if (group_index.IsValid()) {
 		return BindGroup(expr, depth, group_index);
 	}
@@ -177,6 +220,22 @@ BindResult BaseSelectBinder::BindGroupingFunction(const OperatorExpression &op, 
 	node.grouping_functions.push_back(std::move(group_indexes));
 	return BindResult(make_uniq<BoundColumnRefExpression>(Identifier(op.GetName()), LogicalType::BIGINT,
 	                                                      ColumnBinding(node.groupings_index, col_idx), depth));
+}
+
+bool BaseSelectBinder::TryBindAliasGroup(const ParsedExpression &expr, idx_t alias_index, idx_t depth,
+                                         BindResult &result) {
+	if (inside_aggregate) {
+		return false;
+	}
+	auto entry = node.bind_state.used_group_aliases.find(alias_index);
+	if (entry == node.bind_state.used_group_aliases.end()) {
+		return false;
+	}
+	auto saved_root_group = root_group;
+	root_group = entry->second;
+	result = BindExpression(expr, depth, true);
+	root_group = saved_root_group;
+	return true;
 }
 
 BindResult BaseSelectBinder::BindGroup(const ParsedExpression &expr, idx_t depth, ProjectionIndex group_index) {
