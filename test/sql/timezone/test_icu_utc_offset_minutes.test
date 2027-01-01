@@ -1,0 +1,169 @@
+# name: test/sql/timezone/test_icu_utc_offset_minutes.test
+# description: Test UTC±HH:MM time zones with a non-zero minute part
+# group: [timezone]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# the offset is the same as the one of the numeric suffix
+foreach tz UTC+05:30 UTC+0530 UTC+5:30 UTC+530
+
+query II
+SELECT '2024-01-01 00:00:00 {tz}'::TIMESTAMPTZ, '2024-01-01 00:00:00+05:30'::TIMESTAMPTZ;
+----
+2023-12-31 18:30:00+00	2023-12-31 18:30:00+00
+
+query I
+SELECT timezone('{tz}', TIMESTAMP '2024-01-01 00:00:00');
+----
+2023-12-31 18:30:00+00
+
+query I
+SELECT TIMESTAMPTZ '2023-12-31 18:30:00+00' AT TIME ZONE '{tz}';
+----
+2024-01-01 00:00:00
+
+query I
+SELECT strptime('2024-01-01 00:00:00 {tz}', '%Y-%m-%d %H:%M:%S %Z');
+----
+2023-12-31 18:30:00+00
+
+query I
+SELECT make_timestamptz(2024, 1, 1, 0, 0, 0, '{tz}');
+----
+2023-12-31 18:30:00+00
+
+query I
+SELECT time_bucket(INTERVAL '1 day', TIMESTAMPTZ '2024-01-01 00:00:00+00', '{tz}');
+----
+2023-12-31 18:30:00+00
+
+endloop
+
+query II
+SELECT '2024-01-01 00:00:00 UTC-03:30'::TIMESTAMPTZ, '2024-01-01 00:00:00 UTC+12:45'::TIMESTAMPTZ;
+----
+2024-01-01 03:30:00+00	2023-12-31 11:15:00+00
+
+# less than an hour
+foreach tz UTC-00:30 UTC-0030
+
+query I
+SELECT '2024-01-01 00:00:00 {tz}'::TIMESTAMPTZ;
+----
+2024-01-01 00:30:00+00
+
+endloop
+
+# a zero hour keeps its minutes instead of reading them as hours
+query III
+SELECT '2024-01-01 00:00:00 UTC+0005'::TIMESTAMPTZ, '2024-01-01 00:00:00 UTC+00:05'::TIMESTAMPTZ, '2024-01-01 00:00:00 UTC+0012'::TIMESTAMPTZ;
+----
+2023-12-31 23:55:00+00	2023-12-31 23:55:00+00	2023-12-31 23:48:00+00
+
+# three digits with a leading zero are hours and minutes, the same as for GMT
+query II
+SELECT '2024-01-01 00:00:00 UTC+005'::TIMESTAMPTZ, '2024-01-01 00:00:00 GMT+005'::TIMESTAMPTZ;
+----
+2023-12-31 23:55:00+00	2023-12-31 23:55:00+00
+
+# invalid minutes are rejected, and so is a colon with no minutes, the same as for GMT
+foreach tz UTC+05:60 UTC+05:99 UTC+05:3 UTC+0599 UTC+05: GMT+05:
+
+statement error
+SELECT '2024-01-01 00:00:00 {tz}'::TIMESTAMPTZ;
+----
+Unknown TimeZone
+
+endloop
+
+# Etc/GMT covers whole hours from UTC-12 to UTC+14, and whole hours outside it keep their GMT zone
+query II
+SELECT '2024-01-01 00:00:00 UTC+14'::TIMESTAMPTZ, '2024-01-01 00:00:00 UTC-12'::TIMESTAMPTZ;
+----
+2023-12-31 10:00:00+00	2024-01-01 12:00:00+00
+
+query II
+SELECT '2024-01-01 00:00:00 UTC+15'::TIMESTAMPTZ, '2024-01-01 00:00:00 UTC-13'::TIMESTAMPTZ;
+----
+2023-12-31 09:00:00+00	2024-01-01 13:00:00+00
+
+# the session time zone has one name for every spelling of an offset
+foreach tz UTC+05:30 UTC+0530 UTC+5:30 UTC+530
+
+statement ok
+SET TimeZone = '{tz}';
+
+query I
+SELECT current_setting('TimeZone');
+----
+GMT+05:30
+
+query I
+SELECT '2024-01-01 00:00:00+00'::TIMESTAMPTZ;
+----
+2024-01-01 05:30:00+05:30
+
+endloop
+
+foreach tz UTC+05:30:15 UTC+053015
+
+statement ok
+SET TimeZone = '{tz}';
+
+query I
+SELECT current_setting('TimeZone');
+----
+GMT+05:30:15
+
+endloop
+
+statement ok
+SET TimeZone = 'UTC+0005';
+
+query I
+SELECT current_setting('TimeZone');
+----
+GMT+00:05
+
+statement ok
+SET TimeZone = 'UTC+15';
+
+query I
+SELECT current_setting('TimeZone');
+----
+GMT+15
+
+statement ok
+SET TimeZone = 'UTC-13';
+
+query I
+SELECT current_setting('TimeZone');
+----
+GMT-13
+
+statement ok
+SET TimeZone = 'UTC+05:00:15';
+
+query I
+SELECT current_setting('TimeZone');
+----
+GMT+05:00:15
+
+statement ok
+SET TimeZone = 'UTC-00:30';
+
+query I
+SELECT current_setting('TimeZone');
+----
+GMT-00:30
+
+statement ok
+SET TimeZone = 'UTC+14';
+
+query I
+SELECT current_setting('TimeZone');
+----
+Etc/GMT-14
