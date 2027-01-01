@@ -1,0 +1,121 @@
+# name: test/sql/optimizer/temporal_filter_statistics.test
+# description: Propagate temporal bounds through filters and push join ranges into scans
+# group: [optimizer]
+
+statement ok
+CREATE TABLE events(d DATE, ts TIMESTAMP);
+
+statement ok
+INSERT INTO events VALUES
+    ('2025-01-01', '2025-01-01 09:00:00'),
+    ('2025-01-02', '2025-01-01 10:00:00'),
+    ('2025-01-03', '2025-01-01 11:00:00'),
+    ('2025-01-04', '2025-01-01 12:00:00'),
+    ('2025-01-05', '2025-01-01 13:00:00'),
+    (NULL, NULL);
+
+query II
+SELECT stats(d).min::DATE, stats(d).has_null::BOOLEAN FROM events WHERE d >= DATE '2025-01-03' LIMIT 1;
+----
+2025-01-03	0
+
+query II
+SELECT stats(ts).min::TIMESTAMP, stats(ts).max::TIMESTAMP FROM events
+WHERE ts BETWEEN TIMESTAMP '2025-01-01 10:00:00' AND TIMESTAMP '2025-01-01 12:00:00' LIMIT 1;
+----
+2025-01-01 10:00:00	2025-01-01 12:00:00
+
+statement ok
+CREATE TABLE windows(d DATE, ts TIMESTAMP);
+
+statement ok
+INSERT INTO windows VALUES ('2025-01-02', '2025-01-01 10:00:00'), ('2025-01-04', '2025-01-01 12:00:00');
+
+# The inner join restricts the scan of events to the range of the matching dates.
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM events e JOIN windows w ON e.d = w.d;
+----
+physical_plan	<REGEX>:.*"Table":\s*"[^}]*\.events"[^}]*"Filters":\s*"[^"]*d >= '2025-01-02'[^"]*d <= '2025-01-04'.*
+
+query I
+SELECT count(*) FROM events e JOIN windows w ON e.d = w.d;
+----
+2
+
+# The upper bound must reach the events scan even for a non-equality join.
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM events e JOIN windows w ON e.ts < w.ts;
+----
+physical_plan	<REGEX>:.*"Table":\s*"[^}]*\.events"[^}]*"Filters":\s*"[^"]*ts <= '2025-01-01 12:00:00'.*
+
+query I
+SELECT stats(e.ts).max::TIMESTAMP FROM events e JOIN windows w ON e.ts < w.ts LIMIT 1;
+----
+2025-01-01 12:00:00
+
+query I
+SELECT count(*) FROM events e JOIN windows w ON e.ts < w.ts;
+----
+4
+
+# The preserved side keeps unmatched rows, including the NULL key.
+query II
+SELECT count(*), count(w.d) FROM events e LEFT JOIN windows w ON e.d = w.d;
+----
+6	2
+
+# Redundant filters must not widen the bounds used to choose a GROUP BY implementation.
+statement ok
+CREATE TABLE dates AS SELECT DATE '2020-01-01' + i::INT AS d, i::INT AS n FROM range(100) r(i);
+
+query II
+SELECT stats(d).min::DATE, stats(d).max::DATE FROM dates
+WHERE d BETWEEN DATE '2000-01-01' AND DATE '2040-01-01' LIMIT 1;
+----
+2020-01-01	2020-04-09
+
+query II
+SELECT stats(n).min::INT, stats(n).max::INT FROM dates WHERE n > -1 AND n < 100 LIMIT 1;
+----
+0	99
+
+# Both the date and the time increase so the same inputs work for all temporal types.
+foreach type DATE TIME TIME_NS TIMESTAMP TIMESTAMP_S TIMESTAMP_MS TIMESTAMP_NS TIMESTAMPTZ TIMESTAMPTZ_NS
+
+statement ok
+CREATE OR REPLACE TABLE samples(v {type});
+
+statement ok
+INSERT INTO samples VALUES ('2025-01-01 01:00:00'), ('2025-01-02 02:00:00'),
+                           ('2025-01-03 03:00:00'), ('2025-01-04 04:00:00');
+
+query II
+SELECT stats(v).min::{type} = '2025-01-02 02:00:00'::{type},
+       stats(v).max::{type} = '2025-01-03 03:00:00'::{type}
+FROM samples WHERE v BETWEEN '2025-01-02 02:00:00'::{type} AND '2025-01-03 03:00:00'::{type} LIMIT 1;
+----
+1	1
+
+statement ok
+CREATE OR REPLACE TABLE bounds(v {type});
+
+statement ok
+INSERT INTO bounds VALUES ('2025-01-02 02:00:00'), ('2025-01-03 03:00:00');
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM samples s JOIN bounds b ON s.v = b.v;
+----
+physical_plan	<REGEX>:.*"Table":\s*"[^}]*\.samples"[^}]*"Filters":\s*"[^"]*v >= [^"]*v <= .*
+
+query I
+SELECT count(*) FROM samples s JOIN bounds b ON s.v = b.v;
+----
+2
+
+endloop
+
+statement ok
+DROP TABLE samples;
+
+statement ok
+DROP TABLE bounds;
