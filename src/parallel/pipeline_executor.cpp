@@ -132,6 +132,11 @@ void PipelineExecutor::Reset() {
 		} else {
 			local_source_state->Reset(context, *global_source_state);
 		}
+		auto &source_chunk = pipeline.operators.empty() ? final_chunk : *intermediate_chunks[0];
+		if (source_chunk.GetCapacity() < pipeline.source->OutputChunkCapacity()) {
+			source_chunk.Destroy();
+			pipeline.source->InitializeOutputChunk(BufferAllocator::Get(context.client), source_chunk);
+		}
 	}
 
 	// Recreate intermediate operator states (finalized in previous execution)

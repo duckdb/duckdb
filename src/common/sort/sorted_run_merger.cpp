@@ -404,12 +404,16 @@ public:
 //===--------------------------------------------------------------------===//
 // Local State Implementation
 //===--------------------------------------------------------------------===//
+static idx_t ScanCapacity(idx_t total_count) {
+	return ClampValue<idx_t>(total_count, 1, STANDARD_VECTOR_SIZE);
+}
+
 SortedRunMergerLocalState::SortedRunMergerLocalState(SortedRunMergerGlobalState &gstate)
     : iterator_state_type(gstate.iterator_state_type), sort_key_type(gstate.sort_key_type),
       task(SortedRunMergerTask::FINISHED), run_boundaries(gstate.num_runs),
       merged_partition_count(DConstants::INVALID_INDEX), merged_partition_index(DConstants::INVALID_INDEX),
-      progress_scanned(0), sort_key_pointers(LogicalType::POINTER),
-      sorted_run_scan_state(gstate.context, gstate.merger.sort) {
+      progress_scanned(0), sort_key_pointers(LogicalType::POINTER, ScanCapacity(gstate.merger.total_count)),
+      sorted_run_scan_state(gstate.context, gstate.merger.sort, ScanCapacity(gstate.merger.total_count)) {
 	for (const auto &run : gstate.merger.sorted_runs) {
 		auto &key_data = *run->key_data;
 		switch (iterator_state_type) {
@@ -826,7 +830,9 @@ void SortedRunMergerLocalState::ScanPartition(SortedRunMergerGlobalState &gstate
 template <SortKeyType SORT_KEY_TYPE>
 void SortedRunMergerLocalState::TemplatedScanPartition(SortedRunMergerGlobalState &gstate, DataChunk &chunk) {
 	using SORT_KEY = SortKey<SORT_KEY_TYPE>;
-	const auto count = MinValue<idx_t>(merged_partition_count - merged_partition_index, STANDARD_VECTOR_SIZE);
+	const auto max_count = MinValue<idx_t>(chunk.GetCapacity(), FlatVector::GetCapacity(sort_key_pointers));
+	D_ASSERT(max_count > 0);
+	const auto count = MinValue<idx_t>(merged_partition_count - merged_partition_index, max_count);
 
 	// Grab pointers to sort keys
 	const auto merged_partition_keys = reinterpret_cast<SORT_KEY *>(merged_partition.get()) + merged_partition_index;

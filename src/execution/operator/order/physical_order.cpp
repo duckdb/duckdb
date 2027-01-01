@@ -23,6 +23,7 @@ public:
 public:
 	Sort sort;
 	unique_ptr<GlobalSinkState> state;
+	optional_idx total_count;
 };
 
 class OrderLocalSinkState : public LocalSinkState {
@@ -66,7 +67,9 @@ SinkFinalizeType PhysicalOrder::Finalize(Pipeline &pipeline, Event &event, Clien
                                          OperatorSinkFinalizeInput &input) const {
 	auto &gstate = input.global_state.Cast<OrderGlobalSinkState>();
 	OperatorSinkFinalizeInput sort_input {*gstate.state, input.interrupt_state};
-	return gstate.sort.Finalize(context, sort_input);
+	auto res = gstate.sort.Finalize(context, sort_input);
+	gstate.total_count = gstate.sort.GetSortedCount(*gstate.state);
+	return res;
 }
 
 ProgressData PhysicalOrder::GetSinkProgress(ClientContext &context, GlobalSinkState &gstate_p,
@@ -103,6 +106,16 @@ public:
 public:
 	unique_ptr<LocalSourceState> state;
 };
+
+idx_t PhysicalOrder::OutputChunkCapacity() const {
+	if (sink_state) {
+		auto &gstate = sink_state->Cast<OrderGlobalSinkState>();
+		if (gstate.total_count.IsValid()) {
+			return ClampValue<idx_t>(gstate.total_count.GetIndex(), 1, STANDARD_VECTOR_SIZE);
+		}
+	}
+	return STANDARD_VECTOR_SIZE;
+}
 
 unique_ptr<LocalSourceState> PhysicalOrder::GetLocalSourceState(ExecutionContext &context,
                                                                 GlobalSourceState &gstate_p) const {

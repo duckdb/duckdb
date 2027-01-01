@@ -33,6 +33,7 @@ public:
 	//===--------------------------------------------------------------------===//
 	// Source Interface
 	//===--------------------------------------------------------------------===//
+	idx_t OutputChunkCapacity() const override;
 	unique_ptr<LocalSourceState> GetLocalSourceState(ExecutionContext &context,
 	                                                 GlobalSourceState &gstate) const override;
 	unique_ptr<GlobalSourceState> GetGlobalSourceState(ClientContext &context) const override;

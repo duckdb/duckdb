@@ -28,10 +28,11 @@ void ThrowSortKeyExceedsFixedSize(idx_t key_size, idx_t fixed_size) {
 //===--------------------------------------------------------------------===//
 // SortedRunScanState
 //===--------------------------------------------------------------------===//
-SortedRunScanState::SortedRunScanState(ClientContext &context, const Sort &sort_p)
+SortedRunScanState::SortedRunScanState(ClientContext &context, const Sort &sort_p, idx_t capacity)
     : sort(sort_p), key_executor(context, *sort.decode_sort_key) {
-	key.Initialize(context, {sort.key_layout->GetTypes()[0]});
-	decoded_key.Initialize(context, {sort.decode_sort_key->GetReturnType()});
+	capacity = ClampValue<idx_t>(capacity, 1, STANDARD_VECTOR_SIZE);
+	key.Initialize(context, {sort.key_layout->GetTypes()[0]}, capacity);
+	decoded_key.Initialize(context, {sort.decode_sort_key->GetReturnType()}, capacity);
 }
 
 void SortedRunScanState::Scan(const SortedRun &sorted_run, const Vector &sort_key_pointers, DataChunk &chunk) {
@@ -86,6 +87,7 @@ template <SortKeyType SORT_KEY_TYPE>
 void SortedRunScanState::TemplatedScan(const SortedRun &sorted_run, const Vector &sort_key_pointers, DataChunk &chunk) {
 	using SORT_KEY = SortKey<SORT_KEY_TYPE>;
 	const idx_t count = sort_key_pointers.size();
+	D_ASSERT(count <= chunk.GetCapacity());
 
 	const auto &output_projection_columns = sort.output_projection_columns;
 	idx_t opc_idx = 0;
@@ -96,6 +98,7 @@ void SortedRunScanState::TemplatedScan(const SortedRun &sorted_run, const Vector
 
 	// Decode from key
 	if (!output_projection_columns[0].is_payload) {
+		D_ASSERT(count <= key.GetCapacity());
 		key.Reset();
 		key_buffer.resize(count * sizeof(SORT_KEY));
 		auto temp_keys = reinterpret_cast<SORT_KEY *>(key_buffer.data());

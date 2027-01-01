@@ -23,7 +23,7 @@ class TupleDataLayout;
 
 class SortedRunScanState {
 public:
-	SortedRunScanState(ClientContext &context, const Sort &sort);
+	SortedRunScanState(ClientContext &context, const Sort &sort, idx_t capacity = STANDARD_VECTOR_SIZE);
 
 public:
 	void Scan(const SortedRun &sorted_run, const Vector &sort_key_pointers, DataChunk &chunk);
