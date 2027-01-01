@@ -259,6 +259,9 @@ static int64_t ImplicitCastEnum(const LogicalType &to) {
 static int64_t ImplicitCastTimestampSec(const LogicalType &to) {
 	switch (to.id()) {
 	case LogicalTypeId::TIMESTAMP:
+		// below TIMESTAMP_NS, whose range is far smaller (1677..2262), while keeping
+		// TIMESTAMP_S -> TIMESTAMP_NS below lossy TIMESTAMP_NS -> TIMESTAMP for composite casts
+		return TargetTypeCost(LogicalType::TIMESTAMP_NS) - 1;
 	case LogicalTypeId::TIMESTAMP_MS:
 	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::TIMESTAMP_TZ:
@@ -272,6 +275,9 @@ static int64_t ImplicitCastTimestampSec(const LogicalType &to) {
 static int64_t ImplicitCastTimestampMS(const LogicalType &to) {
 	switch (to.id()) {
 	case LogicalTypeId::TIMESTAMP:
+		// below TIMESTAMP_NS, whose range is far smaller (1677..2262), while keeping
+		// TIMESTAMP_MS -> TIMESTAMP_NS below lossy TIMESTAMP_NS -> TIMESTAMP for composite casts
+		return TargetTypeCost(LogicalType::TIMESTAMP_NS) - 1;
 	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::TIMESTAMP_TZ:
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
