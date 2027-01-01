@@ -37,7 +37,7 @@ private:
 private:
 	Binder &binder;
 	bool cte_deliminator_enabled;
-	vector<TableIndex> generated_dedup_cte_indexes;
+	unordered_map<TableIndex, vector<ColumnBinding>> generated_dedup_source_bindings;
 	set<TableIndex> marker_indexes;
 	set<TableIndex> preserve_marker_indexes;
 	set<TableIndex> preserve_nested_marker_indexes;

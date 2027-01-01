@@ -55,18 +55,6 @@ static vector<Identifier> GenerateCTEColumnNames(idx_t column_count, const strin
 	return result;
 }
 
-static BindingReplacementGraph CreateConstructedBindingReplacements(const vector<ColumnBinding> &old_bindings,
-                                                                    const vector<ColumnBinding> &new_bindings) {
-	D_ASSERT(old_bindings.size() == new_bindings.size());
-	BindingReplacementGraph result;
-	for (idx_t i = 0; i < old_bindings.size(); i++) {
-		if (old_bindings[i] != new_bindings[i]) {
-			result.Add(old_bindings[i], new_bindings[i]);
-		}
-	}
-	return result;
-}
-
 static idx_t RewriteDelimScanReferences(unique_ptr<LogicalOperator> &op, TableIndex delim_scan_index) {
 	if (op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
 		if (!op->children.empty()) {
@@ -816,20 +804,6 @@ public:
 		D_ASSERT(bindings.size() == expressions.size());
 	}
 
-	ExpressionBindingReplacer(const vector<ColumnBinding> &bindings, const vector<unique_ptr<Expression>> &expressions,
-	                          optional_ptr<LogicalOperator> stop_operator)
-	    : bindings(bindings), expressions(expressions), stop_operator(stop_operator) {
-		D_ASSERT(bindings.size() == expressions.size());
-	}
-
-	void VisitOperator(LogicalOperator &op) override {
-		if (stop_operator && stop_operator.get() == &op) {
-			return;
-		}
-		VisitOperatorChildren(op);
-		VisitOperatorExpressions(op);
-	}
-
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override {
 		if (expr.Depth() != 0) {
 			return nullptr;
@@ -845,7 +819,6 @@ public:
 private:
 	const vector<ColumnBinding> &bindings;
 	const vector<unique_ptr<Expression>> &expressions;
-	optional_ptr<LogicalOperator> stop_operator;
 };
 
 static void ReplaceExpressionBindings(unique_ptr<Expression> &expr, const vector<ColumnBinding> &bindings,
@@ -867,18 +840,6 @@ static bool GetBoundColumnRefBinding(const Expression &expr, ColumnBinding &bind
 	}
 	binding = colref.Binding();
 	return true;
-}
-
-static void MergeBindingExpressionReplacements(BindingReplacementGraph &replacements,
-                                               const vector<ColumnBinding> &bindings,
-                                               const vector<unique_ptr<Expression>> &expressions) {
-	D_ASSERT(bindings.size() == expressions.size());
-	for (idx_t i = 0; i < bindings.size(); i++) {
-		ColumnBinding target;
-		if (GetBoundColumnRefBinding(*expressions[i], target)) {
-			replacements.Add(ReplacementBinding(bindings[i], target, expressions[i]->GetReturnType()));
-		}
-	}
 }
 
 static bool ExpressionReferencesBinding(Expression &expr, const vector<ColumnBinding> &bindings) {
@@ -921,16 +882,6 @@ static bool AddExpressionReplacement(vector<ColumnBinding> &bindings, vector<uni
 	bindings.push_back(binding);
 	expressions.push_back(std::move(expression));
 	return true;
-}
-
-static void ReplaceOperatorBindings(LogicalOperator &op, const vector<ColumnBinding> &bindings,
-                                    const vector<unique_ptr<Expression>> &expressions,
-                                    optional_ptr<LogicalOperator> stop_operator) {
-	if (bindings.empty()) {
-		return;
-	}
-	ExpressionBindingReplacer replacer(bindings, expressions, stop_operator);
-	replacer.VisitOperator(op);
 }
 
 enum class GeneratedDomainAction { REMOVE, PRESERVE };
@@ -1126,17 +1077,20 @@ static bool CanEvaluateUnmatchedRows(const LogicalOperator &op, bool allow_aggre
 
 struct GeneratedDomainReplacement {
 	BindingReplacementGraph bindings;
-	vector<unique_ptr<Expression>> outputs;
+	vector<ColumnBinding> expression_bindings;
+	vector<unique_ptr<Expression>> expression_outputs;
 	vector<unique_ptr<Expression>> filters;
 	bool all_equality = true;
 
 	// Each candidate is analyzed once; successful analysis consumes its copied filters.
 	bool Analyze(const vector<JoinCondition> &conditions, GeneratedDomainRef &domain, GeneratedDomainAction action,
-	             bool floating_keys_unobserved = false) {
+	             bool floating_keys_unobserved = false,
+	             optional_ptr<const vector<ColumnBinding>> expected_base_bindings = nullptr) {
 		vector<ColumnBinding> source_bindings;
 		vector<unique_ptr<Expression>> source_expressions;
 		vector<ColumnBinding> covered_bindings;
 		vector<unique_ptr<Expression>> comparisons;
+		vector<unique_ptr<Expression>> outputs;
 		for (auto &condition : conditions) {
 			if (!condition.IsComparison()) {
 				return false;
@@ -1173,10 +1127,27 @@ struct GeneratedDomainReplacement {
 		if (!CoversAllBindings(domain.source_bindings, covered_bindings)) {
 			return false;
 		}
+		bool base_domain_contained = false;
+		if (all_equality && expected_base_bindings && !expected_base_bindings->empty() &&
+		    expected_base_bindings->size() == domain.source_bindings.size()) {
+			base_domain_contained = true;
+			for (idx_t i = 0; i < source_bindings.size(); i++) {
+				auto src_idx = FindBindingIndex(domain.source_bindings, source_bindings[i]);
+				ColumnBinding base_binding;
+				if (!src_idx.IsValid() || !GetBoundColumnRefBinding(*source_expressions[i], base_binding) ||
+				    base_binding != (*expected_base_bindings)[src_idx.GetIndex()]) {
+					base_domain_contained = false;
+					break;
+				}
+			}
+		}
 		for (auto &expression : domain.output_expressions) {
 			auto output = expression->Copy();
 			ReplaceExpressionBindings(output, source_bindings, source_expressions);
-			if (ReferencesDomain(*output, domain) || output->IsVolatile()) {
+			// Removing the domain evaluates derived outputs on base rows unless the base keys are proven to come from
+			// the domain's own source CTE.
+			if (ReferencesDomain(*output, domain) || output->IsVolatile() ||
+			    (action == GeneratedDomainAction::REMOVE && !base_domain_contained && output->CanThrow())) {
 				return false;
 			}
 			outputs.push_back(std::move(output));
@@ -1191,6 +1162,9 @@ struct GeneratedDomainReplacement {
 			filters.push_back(std::move(filter));
 		}
 		if (!all_equality) {
+			if (domain.has_projection) {
+				return false;
+			}
 			for (auto &condition : conditions) {
 				if (condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM ||
 				    condition.GetComparisonType() == ExpressionType::COMPARE_DISTINCT_FROM) {
@@ -1202,7 +1176,8 @@ struct GeneratedDomainReplacement {
 				                                                     LogicalType::BOOLEAN, base_expression.Copy());
 				filters.push_back(std::move(null_check));
 			}
-			return !domain.has_projection;
+			FinalizeReplacements(domain, outputs);
+			return true;
 		}
 		for (auto &comparison : comparisons) {
 			ReplaceExpressionBindings(comparison, domain.output_bindings, outputs);
@@ -1226,64 +1201,72 @@ struct GeneratedDomainReplacement {
 			}
 			filters.push_back(std::move(comparison));
 		}
+		FinalizeReplacements(domain, outputs);
 		return true;
 	}
 
-	void Apply(Binder &binder, unique_ptr<LogicalOperator> &op, idx_t base_side, const GeneratedDomainRef &domain,
-	           GeneratedDomainAction action, LogicalOperator &root, BindingReplacementGraph &replacements) {
-		if (!op->HasProjectionMap()) {
-			ApplyUnprojected(op, base_side, domain, action, root, replacements);
+	void Apply(Binder &binder, unique_ptr<LogicalOperator> &op, idx_t base_side, GeneratedDomainAction action,
+	           BindingReplacementGraph &replacements) {
+		auto &join = op->Cast<LogicalComparisonJoin>();
+		D_ASSERT(join.join_type != JoinType::SEMI || base_side == 0);
+		const bool need_projection =
+		    op->HasProjectionMap() || (join.join_type != JoinType::SEMI && !expression_outputs.empty());
+		if (!need_projection) {
+			ApplyLocalStructure(op, base_side, action);
+			replacements.Merge(bindings);
 			return;
 		}
-		D_ASSERT(action == GeneratedDomainAction::REMOVE);
-		const auto replaces_root = &root == op.get();
 		auto old_bindings = op->GetColumnBindings();
 		// Preserve the published column order and width while substituting generated output expressions.
 		op = LogicalProjection::CreateIdentity(binder.GenerateTableIndex(), std::move(op));
-		auto boundary_replacements = CreateConstructedBindingReplacements(old_bindings, op->GetColumnBindings());
-		auto &join = op->children[0]->Cast<LogicalComparisonJoin>();
-		join.left_projection_map.clear();
-		join.right_projection_map.clear();
-		BindingReplacementGraph inner_replacements;
-		ApplyUnprojected(op->children[0], base_side, domain, action, *op, inner_replacements);
-		ColumnBindingReplacer replacer;
-		boundary_replacements.AddTo(replacer);
-		replacer.BuildIndex();
-		replacer.stop_operator = op.get();
-		replacer.VisitOperator(replaces_root ? *op : root);
-		replacements.Merge(boundary_replacements);
+		auto &child_join = op->children[0]->Cast<LogicalComparisonJoin>();
+		child_join.left_projection_map.clear();
+		child_join.right_projection_map.clear();
+		ApplyLocalStructure(op->children[0], base_side, action);
+		ColumnBindingRewrite::ApplyToOperatorBindings(*op, bindings);
+		if (!expression_outputs.empty()) {
+			for (auto &expr : op->expressions) {
+				ReplaceExpressionBindings(expr, expression_bindings, expression_outputs);
+			}
+		}
+		op->ResolveOperatorTypesFromChildren();
+		ColumnBindingRewrite::ReplaceOutputBindings(op, old_bindings, replacements);
 	}
 
-	void ApplyUnprojected(unique_ptr<LogicalOperator> &op, idx_t base_side, const GeneratedDomainRef &domain,
-	                      GeneratedDomainAction action, LogicalOperator &root, BindingReplacementGraph &replacements) {
-		const auto replaces_root = &root == op.get();
-		optional_ptr<LogicalOperator> stop;
+private:
+	void FinalizeReplacements(const GeneratedDomainRef &domain, vector<unique_ptr<Expression>> &outputs) {
+		D_ASSERT(domain.output_bindings.size() == outputs.size());
+		for (idx_t i = 0; i < domain.output_bindings.size(); i++) {
+			if (bindings.Find(domain.output_bindings[i])) {
+				continue;
+			}
+			ColumnBinding target;
+			if (GetBoundColumnRefBinding(*outputs[i], target)) {
+				bindings.Add(ReplacementBinding(domain.output_bindings[i], target, outputs[i]->GetReturnType()));
+			} else {
+				expression_bindings.push_back(domain.output_bindings[i]);
+				expression_outputs.push_back(std::move(outputs[i]));
+			}
+		}
+	}
+
+	void ApplyLocalStructure(unique_ptr<LogicalOperator> &op, idx_t base_side, GeneratedDomainAction action) {
 		if (action == GeneratedDomainAction::REMOVE) {
 			op = std::move(op->children[base_side]);
 			for (auto &filter : filters) {
 				AddFilterToOperator(op, std::move(filter));
 			}
-		} else {
-			auto &join = op->Cast<LogicalComparisonJoin>();
-			if (base_side == 1) {
-				std::swap(join.children[0], join.children[1]);
-				for (auto &condition : join.conditions) {
-					condition.Swap();
-				}
-			}
-			join.join_type = JoinType::SEMI;
-			join.ResolveOperatorTypes();
-			stop = op.get();
+			return;
 		}
-		ColumnBindingReplacer replacer;
-		bindings.AddTo(replacer);
-		replacer.BuildIndex();
-		replacer.stop_operator = stop;
-		auto &replacement_root = replaces_root ? *op : root;
-		replacer.VisitOperator(replacement_root);
-		ReplaceOperatorBindings(replacement_root, domain.output_bindings, outputs, stop);
-		replacements.Merge(bindings);
-		MergeBindingExpressionReplacements(replacements, domain.output_bindings, outputs);
+		auto &join = op->Cast<LogicalComparisonJoin>();
+		if (base_side == 1) {
+			std::swap(join.children[0], join.children[1]);
+			for (auto &condition : join.conditions) {
+				condition.Swap();
+			}
+		}
+		join.join_type = JoinType::SEMI;
+		join.ResolveOperatorTypes();
 	}
 };
 
@@ -1388,11 +1371,10 @@ ReadGeneratedDomainRef(LogicalOperator &op,
 }
 
 static unique_ptr<GeneratedDomainRef> GetGeneratedDedupRef(LogicalOperator &op,
-                                                           const vector<TableIndex> &dedup_cte_indexes,
+                                                           const std::function<bool(TableIndex)> &matches_cte,
                                                            bool collect_filters, bool allow_projection) {
 	auto resolve = [&](LogicalCTERef &cteref) -> unique_ptr<GeneratedDomainRef> {
-		if (std::find(dedup_cte_indexes.begin(), dedup_cte_indexes.end(), cteref.cte_index) ==
-		    dedup_cte_indexes.end()) {
+		if (!matches_cte(cteref.cte_index)) {
 			return nullptr;
 		}
 		auto result = make_uniq<GeneratedDomainRef>();
@@ -1411,21 +1393,15 @@ static unique_ptr<GeneratedDomainRef> GetGeneratedDedupRef(LogicalOperator &op,
 unique_ptr<GeneratedDomainRef> GeneratedDedupRefEliminator::GetGeneratedDedupRef(LogicalOperator &op,
                                                                                  bool collect_filters,
                                                                                  bool allow_projection) const {
-	return duckdb::GetGeneratedDedupRef(op, {dedup_cte_index}, collect_filters, allow_projection);
+	return duckdb::GetGeneratedDedupRef(
+	    op, [&](TableIndex cte_index) { return cte_index == dedup_cte_index; }, collect_filters, allow_projection);
 }
 
 bool GeneratedDedupRefEliminator::RewriteSubtree(unique_ptr<LogicalOperator> &op, bool preserve_selected_domain,
                                                  BindingReplacementGraph &replacements, bool under_aggregate,
                                                  bool under_evidence_side) {
 	if (op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
-		if (!op->children.empty()) {
-			consumer_path.emplace_back(*op, 0);
-			auto rewritten = RewriteSubtree(op->children[0], preserve_selected_domain, replacements, under_aggregate,
-			                                under_evidence_side);
-			consumer_path.pop_back();
-			return rewritten;
-		}
-		return false;
+		throw InternalException("Unexpected LOGICAL_DELIM_JOIN in GeneratedDedupRefEliminator");
 	}
 
 	bool rewritten = false;
@@ -1749,16 +1725,13 @@ bool GeneratedDedupRefEliminator::RewriteJoin(unique_ptr<LogicalOperator> &op, B
 				remaining.push_back(std::move(filter->expressions[index]));
 			}
 		}
-		// Restore the complete tree before applying binding replacements to its ancestors.
-		// Rewrite no further than the delim join: consumers above it still hold bindings whose replacement edges
-		// from enclosed CTE materializations are pending, so they are rewritten at their own boundary instead.
 		op = std::move(join);
-		replacement.Apply(binder, op, 1 - domain_side, *domain, action, *delim_join_op, replacements);
+		replacement.Apply(binder, op, 1 - domain_side, action, replacements);
 		for (auto &expression : remaining) {
 			AddFilterToOperator(op, std::move(expression));
 		}
 	} else {
-		replacement.Apply(binder, op, 1 - domain_side, *domain, action, *delim_join_op, replacements);
+		replacement.Apply(binder, op, 1 - domain_side, action, replacements);
 	}
 	return true;
 }
@@ -1785,16 +1758,17 @@ idx_t GeneratedDedupRefEliminator::Remove(BindingReplacementGraph &exported_repl
 
 class GeneratedDomainJoinEliminator {
 public:
-	GeneratedDomainJoinEliminator(Binder &binder, unique_ptr<LogicalOperator> &rewrite_root,
-	                              const vector<TableIndex> &generated_dedup_cte_indexes,
-	                              const set<TableIndex> &preserve_marker_indexes);
+	GeneratedDomainJoinEliminator(
+	    Binder &binder, unique_ptr<LogicalOperator> &rewrite_root,
+	    const unordered_map<TableIndex, vector<ColumnBinding>> &generated_dedup_source_bindings,
+	    const set<TableIndex> &preserve_marker_indexes);
 
 	bool Rewrite();
 
 private:
 	void CollectCTEs(LogicalOperator &op);
 	optional_ptr<LogicalCTE> FindCTE(TableIndex cte_index) const;
-	bool TryRewriteOnce(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements,
+	bool RewriteSubtree(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements,
 	                    bool under_aggregate = false, bool under_evidence_side = false,
 	                    bool negated_marker_filter_above = false);
 
@@ -1815,22 +1789,24 @@ private:
 private:
 	Binder &binder;
 	unique_ptr<LogicalOperator> &rewrite_root;
-	const vector<TableIndex> &generated_dedup_cte_indexes;
+	const unordered_map<TableIndex, vector<ColumnBinding>> &generated_dedup_source_bindings;
 	const set<TableIndex> &preserve_marker_indexes;
-	vector<reference<LogicalCTE>> ctes;
+	unordered_map<TableIndex, reference<LogicalCTE>> ctes;
 };
 
-GeneratedDomainJoinEliminator::GeneratedDomainJoinEliminator(Binder &binder, unique_ptr<LogicalOperator> &rewrite_root,
-                                                             const vector<TableIndex> &generated_dedup_cte_indexes,
-                                                             const set<TableIndex> &preserve_marker_indexes)
-    : binder(binder), rewrite_root(rewrite_root), generated_dedup_cte_indexes(generated_dedup_cte_indexes),
+GeneratedDomainJoinEliminator::GeneratedDomainJoinEliminator(
+    Binder &binder, unique_ptr<LogicalOperator> &rewrite_root,
+    const unordered_map<TableIndex, vector<ColumnBinding>> &generated_dedup_source_bindings,
+    const set<TableIndex> &preserve_marker_indexes)
+    : binder(binder), rewrite_root(rewrite_root), generated_dedup_source_bindings(generated_dedup_source_bindings),
       preserve_marker_indexes(preserve_marker_indexes) {
 }
 
 void GeneratedDomainJoinEliminator::CollectCTEs(LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
 	    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-		ctes.push_back(op.Cast<LogicalCTE>());
+		auto &cte = op.Cast<LogicalCTE>();
+		ctes.emplace(cte.table_index, cte);
 	}
 	for (auto &child : op.children) {
 		CollectCTEs(*child);
@@ -1838,12 +1814,11 @@ void GeneratedDomainJoinEliminator::CollectCTEs(LogicalOperator &op) {
 }
 
 optional_ptr<LogicalCTE> GeneratedDomainJoinEliminator::FindCTE(TableIndex cte_index) const {
-	for (auto &cte : ctes) {
-		if (cte.get().table_index == cte_index) {
-			return cte.get();
-		}
+	auto entry = ctes.find(cte_index);
+	if (entry == ctes.end()) {
+		return nullptr;
 	}
-	return nullptr;
+	return entry->second.get();
 }
 
 bool GeneratedDomainJoinEliminator::CTEHasSelection(TableIndex cte_index, vector<TableIndex> &seen_ctes) const {
@@ -1884,13 +1859,14 @@ bool GeneratedDomainJoinEliminator::GeneratedDedupRefHasSelection(const Generate
 unique_ptr<GeneratedDomainRef> GeneratedDomainJoinEliminator::GetGeneratedDedupRef(LogicalOperator &op,
                                                                                    bool collect_filters,
                                                                                    bool allow_projection) const {
-	return duckdb::GetGeneratedDedupRef(op, generated_dedup_cte_indexes, collect_filters, allow_projection);
+	return duckdb::GetGeneratedDedupRef(
+	    op, [&](TableIndex cte_index) { return generated_dedup_source_bindings.count(cte_index) > 0; }, collect_filters,
+	    allow_projection);
 }
 
 unique_ptr<GeneratedDomainRef> GeneratedDomainJoinEliminator::GetGeneratedDomainRef(LogicalOperator &op) const {
 	auto resolve = [&](LogicalCTERef &cteref) -> unique_ptr<GeneratedDomainRef> {
-		if (std::find(generated_dedup_cte_indexes.begin(), generated_dedup_cte_indexes.end(), cteref.cte_index) !=
-		    generated_dedup_cte_indexes.end()) {
+		if (generated_dedup_source_bindings.count(cteref.cte_index) > 0) {
 			return nullptr;
 		}
 
@@ -1918,10 +1894,9 @@ unique_ptr<GeneratedDomainRef> GeneratedDomainJoinEliminator::GetGeneratedDomain
 bool GeneratedDomainJoinEliminator::ContainsRecursiveCTERef(LogicalOperator &op) const {
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &cteref = op.Cast<LogicalCTERef>();
-		for (auto &cte : ctes) {
-			if (cte.get().table_index == cteref.cte_index) {
-				return cte.get().type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
-			}
+		auto cte = FindCTE(cteref.cte_index);
+		if (cte) {
+			return cte->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
 		}
 	}
 	for (auto &child : op.children) {
@@ -1957,13 +1932,20 @@ bool GeneratedDomainJoinEliminator::RemoveGeneratedDedupJoin(unique_ptr<LogicalO
 		return false;
 	}
 
+	optional_ptr<const vector<ColumnBinding>> expected_base_bindings;
+	if (dedup_ref->cte_ref && join->children[1 - dedup_idx]->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		auto entry = generated_dedup_source_bindings.find(dedup_ref->cte_ref->cte_index);
+		if (entry != generated_dedup_source_bindings.end()) {
+			expected_base_bindings = entry->second;
+		}
+	}
 	GeneratedDomainReplacement replacement;
-	if (!replacement.Analyze(comparison_join.conditions, *dedup_ref, GeneratedDomainAction::REMOVE) ||
+	if (!replacement.Analyze(comparison_join.conditions, *dedup_ref, GeneratedDomainAction::REMOVE, false,
+	                         expected_base_bindings) ||
 	    !replacement.all_equality) {
 		return false;
 	}
-	replacement.Apply(binder, join, 1 - dedup_idx, *dedup_ref, GeneratedDomainAction::REMOVE, *rewrite_root,
-	                  replacements);
+	replacement.Apply(binder, join, 1 - dedup_idx, GeneratedDomainAction::REMOVE, replacements);
 	return true;
 }
 
@@ -2007,14 +1989,14 @@ bool GeneratedDomainJoinEliminator::RemoveGeneratedDomainJoin(unique_ptr<Logical
 	    !replacement.all_equality) {
 		return false;
 	}
-	replacement.Apply(binder, join, generated_idx, *domain_ref, GeneratedDomainAction::REMOVE, *rewrite_root,
-	                  replacements);
+	replacement.Apply(binder, join, generated_idx, GeneratedDomainAction::REMOVE, replacements);
 	return true;
 }
 
-bool GeneratedDomainJoinEliminator::TryRewriteOnce(unique_ptr<LogicalOperator> &op,
+bool GeneratedDomainJoinEliminator::RewriteSubtree(unique_ptr<LogicalOperator> &op,
                                                    BindingReplacementGraph &replacements, bool under_aggregate,
                                                    bool under_evidence_side, bool negated_marker_filter_above) {
+	bool rewritten = false;
 	auto child_under_aggregate = under_aggregate || op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 	for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
 		auto &child = op->children[child_idx];
@@ -2043,22 +2025,28 @@ bool GeneratedDomainJoinEliminator::TryRewriteOnce(unique_ptr<LogicalOperator> &
 		}
 
 		BindingReplacementGraph child_replacements;
-		if (TryRewriteOnce(child, child_replacements, child_under_aggregate, child_under_evidence_side,
+		if (RewriteSubtree(child, child_replacements, child_under_aggregate, child_under_evidence_side,
 		                   child_negated_marker_filter_above)) {
 			ColumnBindingRewrite::ApplyToChild(op, child_idx, std::move(old_child_bindings), child_replacements);
 			replacements.Merge(child_replacements.ScopedToBoundary(op->children[child_idx]->GetColumnBindings()));
-			return true;
+			rewritten = true;
 		}
 	}
 	if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-		return false;
+		return rewritten;
 	}
-	return RemoveGeneratedDomainJoin(op, replacements, under_aggregate, under_evidence_side) ||
-	       RemoveGeneratedDedupJoin(op, replacements, under_aggregate, under_evidence_side);
+	BindingReplacementGraph local_replacements;
+	const bool local_rewrite =
+	    RemoveGeneratedDomainJoin(op, local_replacements, under_aggregate, under_evidence_side) ||
+	    RemoveGeneratedDedupJoin(op, local_replacements, under_aggregate, under_evidence_side);
+	if (local_rewrite) {
+		replacements.Merge(local_replacements);
+	}
+	return rewritten || local_rewrite;
 }
 
 bool GeneratedDomainJoinEliminator::Rewrite() {
-	if (generated_dedup_cte_indexes.empty()) {
+	if (generated_dedup_source_bindings.empty()) {
 		return false;
 	}
 
@@ -2067,7 +2055,7 @@ bool GeneratedDomainJoinEliminator::Rewrite() {
 		ctes.clear();
 		CollectCTEs(*rewrite_root);
 		BindingReplacementGraph replacements;
-		if (!TryRewriteOnce(rewrite_root, replacements)) {
+		if (!RewriteSubtree(rewrite_root, replacements)) {
 			break;
 		}
 		changed = true;
@@ -2285,7 +2273,6 @@ DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_ptr<LogicalOperator> &pla
 		result.mark_domain = input_domain;
 		return result;
 	}
-	generated_dedup_cte_indexes.push_back(dedup_cte_index);
 	auto left_bindings = plan->children[0]->GetColumnBindings();
 	auto visible_left_column_count = left_bindings.size();
 
@@ -2318,17 +2305,18 @@ DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_ptr<LogicalOperator> &pla
 		for (auto &expr : extra_left_expressions) {
 			projection->expressions.push_back(std::move(expr));
 		}
+		projection->ResolveOperatorTypesFromChildren();
 		plan->children[0] = std::move(projection);
+		auto projected_bindings = plan->children[0]->GetColumnBindings();
+		auto extended_old_bindings = old_left_bindings;
+		extended_old_bindings.insert(extended_old_bindings.end(),
+		                             projected_bindings.begin() +
+		                                 NumericCast<vector<ColumnBinding>::difference_type>(old_left_bindings.size()),
+		                             projected_bindings.end());
+		BindingReplacementGraph projection_replacements;
+		ColumnBindingRewrite::ReplaceOutputBindings(plan->children[0], extended_old_bindings, projection_replacements);
 		left_bindings = plan->children[0]->GetColumnBindings();
-		vector<ColumnBinding> projected_left_bindings(
-		    left_bindings.begin(),
-		    left_bindings.begin() + NumericCast<vector<ColumnBinding>::difference_type>(old_left_bindings.size()));
-		auto projection_replacements = CreateConstructedBindingReplacements(old_left_bindings, projected_left_bindings);
-		CorrelatedColumnBindingReplacer projection_replacer;
-		projection_replacements.AddTo(projection_replacer);
-		projection_replacer.BuildIndex();
-		projection_replacer.stop_operator = plan->children[1];
-		projection_replacer.VisitOperator(*plan);
+		ColumnBindingRewrite::ApplyToOperatorBindings(*plan, projection_replacements);
 		result.replacements.Merge(projection_replacements);
 		if (join.left_projection_map.empty()) {
 			join.left_projection_map.reserve(visible_left_column_count);
@@ -2351,15 +2339,19 @@ DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_ptr<LogicalOperator> &pla
 	auto left_cte_ref = make_uniq<LogicalCTERef>(left_cte_ref_index, cte_index, left_types,
 	                                             GenerateCTEColumnNames(left_column_count, "__duckdb_delim_col_"));
 	auto new_left_bindings = left_cte_ref->GetColumnBindings();
-	auto binding_replacements = CreateConstructedBindingReplacements(cte_source_bindings, new_left_bindings);
-	result.replacements.Merge(binding_replacements);
+	vector<ColumnBinding> dedup_source_bindings;
+	dedup_source_bindings.reserve(dedup_column_indices.size());
+	for (auto col_idx : dedup_column_indices) {
+		dedup_source_bindings.push_back(new_left_bindings[col_idx]);
+	}
+	generated_dedup_source_bindings.emplace(dedup_cte_index, std::move(dedup_source_bindings));
 
 	plan->children[0] = std::move(left_cte_ref);
-	ColumnBindingReplacer replacer;
-	binding_replacements.AddTo(replacer);
-	replacer.BuildIndex();
-	replacer.stop_operator = plan->children[1];
-	replacer.VisitOperator(*plan);
+	plan->children[0]->ResolveOperatorTypesFromChildren();
+	BindingReplacementGraph binding_replacements;
+	ColumnBindingRewrite::ReplaceOutputBindings(plan->children[0], cte_source_bindings, binding_replacements);
+	result.replacements.Merge(binding_replacements);
+	ColumnBindingRewrite::ApplyToOperatorBindings(*plan, binding_replacements);
 
 	join.duplicate_eliminated_columns.clear();
 
@@ -2495,6 +2487,7 @@ void DelimJoinCTERewriter::Rewrite(Binder &binder, unique_ptr<LogicalOperator> &
 }
 
 void DelimJoinCTERewriter::Rewrite(unique_ptr<LogicalOperator> &plan) {
+	generated_dedup_source_bindings.clear();
 	marker_indexes.clear();
 	preserve_marker_indexes.clear();
 	preserve_nested_marker_indexes.clear();
@@ -2512,7 +2505,7 @@ void DelimJoinCTERewriter::Rewrite(unique_ptr<LogicalOperator> &plan) {
 	if (cte_deliminator_enabled) {
 		auto cte_deliminator_timer =
 		    QueryProfiler::Get(binder.context).StartTimerInternal(CTE_DELIMINATOR_PROFILER_KEY);
-		GeneratedDomainJoinEliminator generated_domain_join_eliminator(binder, plan, generated_dedup_cte_indexes,
+		GeneratedDomainJoinEliminator generated_domain_join_eliminator(binder, plan, generated_dedup_source_bindings,
 		                                                               preserve_marker_indexes);
 		generated_domain_join_eliminator.Rewrite();
 	}

@@ -1,0 +1,520 @@
+# name: test/optimizer/deliminator_cte_rewriter_scope.test
+# description: Test scoped bottom-up binding replacement in DelimJoinCTERewriter
+# group: [optimizer]
+
+statement ok
+SET explain_output = 'optimized_only';
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE resources AS SELECT * FROM (VALUES
+	(1, 'ak0'),
+	(2, 'bk1'),
+	(3, NULL),
+	(4, 'z')
+) t(id, resource);
+
+statement ok
+CREATE TABLE rhs_vals AS SELECT * FROM (VALUES
+	(1, 100),
+	(2, 200),
+	(2, 201),
+	(5, 500)
+) t(id, val);
+
+statement ok
+CREATE TABLE pairs AS SELECT * FROM (VALUES
+	(1, 2),
+	(2, 4),
+	(3, 4),
+	(4, NULL)
+) t(x, y);
+
+# Multi-branch UNION ALL with chained CROSS JOIN LATERAL and EXISTS (issue #28181 shape).
+# All generated delimiter CTE joins are eliminated cleanly across both branches.
+query II
+EXPLAIN SELECT * FROM (
+	SELECT r.id, _l0_0.c0_v AS col0, _l0_1.c1_v AS col1
+	FROM resources r
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k0%' THEN 'v0' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c0_v
+	) AS _l0_0
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k1%' THEN 'v1' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c1_v
+	) AS _l0_1
+	WHERE EXISTS (SELECT 1 FROM resources r2 WHERE r2.id = r.id)
+	UNION ALL
+	SELECT r.id + 10, _l1_0.c0_v AS col0, _l1_1.c1_v AS col1
+	FROM resources r
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k0%' THEN 'w0' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c0_v
+	) AS _l1_0
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k1%' THEN 'w1' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c1_v
+	) AS _l1_1
+	WHERE EXISTS (SELECT 1 FROM resources r2 WHERE r2.id = r.id)
+) u;
+----
+logical_opt	<!REGEX>:.*__duckdb_delim.*
+
+query ITT
+SELECT * FROM (
+	SELECT r.id, _l0_0.c0_v AS col0, _l0_1.c1_v AS col1
+	FROM resources r
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k0%' THEN 'v0' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c0_v
+	) AS _l0_0
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k1%' THEN 'v1' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c1_v
+	) AS _l0_1
+	WHERE EXISTS (SELECT 1 FROM resources r2 WHERE r2.id = r.id)
+	UNION ALL
+	SELECT r.id + 10, _l1_0.c0_v AS col0, _l1_1.c1_v AS col1
+	FROM resources r
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k0%' THEN 'w0' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c0_v
+	) AS _l1_0
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k1%' THEN 'w1' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c1_v
+	) AS _l1_1
+	WHERE EXISTS (SELECT 1 FROM resources r2 WHERE r2.id = r.id)
+) u
+ORDER BY id;
+----
+1	V0AK0	~
+2	~	V1BK1
+3	short	short
+4	short	short
+11	W0AK0	~
+12	~	W1BK1
+13	short	short
+14	short	short
+
+# Projection-mapped LATERAL join with both derived expression output and duplicate column-ref aliases.
+query ITTTT
+SELECT *
+FROM resources r
+CROSS JOIN LATERAL (
+	SELECT upper(r.resource) || '_tag' AS c_expr, r.resource AS r_a, r.resource AS r_b
+) _l
+ORDER BY r.id;
+----
+1	ak0	AK0_tag	ak0	ak0
+2	bk1	BK1_tag	bk1	bk1
+3	NULL	NULL	NULL	NULL
+4	z	Z_tag	z	z
+
+# Unprojected join (no projection map) with a non-throwing derived domain expression (REMOVE path).
+query II
+EXPLAIN SELECT r.id, q.derived_val, q.val
+FROM resources r
+CROSS JOIN LATERAL (
+	SELECT sub.derived_val, v.val
+	FROM (SELECT r.id AS k, r.id::DOUBLE * 10.0 + 1.0 AS derived_val) sub
+	JOIN rhs_vals v ON v.id = sub.k
+) q;
+----
+logical_opt	<!REGEX>:.*__duckdb_delim.*
+
+query IRI
+SELECT r.id, q.derived_val, q.val
+FROM resources r
+CROSS JOIN LATERAL (
+	SELECT sub.derived_val, v.val
+	FROM (SELECT r.id AS k, r.id::DOUBLE * 10.0 + 1.0 AS derived_val) sub
+	JOIN rhs_vals v ON v.id = sub.k
+) q
+ORDER BY r.id, q.val;
+----
+1	11.0	100
+2	21.0	200
+2	21.0	201
+
+# Right-hand dedup elimination (dedup_ref_count == 0) must propagate replacements above the delim join.
+query III
+SELECT r.id, s.rid, s.val
+FROM resources r
+CROSS JOIN LATERAL (
+	SELECT r.id AS rid, v.val FROM rhs_vals v WHERE v.id = r.id
+) s
+ORDER BY r.id, s.val;
+----
+1	1	100
+2	2	200
+2	2	201
+
+# Equality join against a derived domain expression must retain the predicate filter.
+query III
+SELECT p.x, p.y, l.x_plus_1
+FROM pairs p
+JOIN LATERAL (SELECT p.x + 1 AS x_plus_1, p.x AS k) l ON p.y = l.x_plus_1
+ORDER BY p.x;
+----
+1	2	2
+3	4	4
+
+# Nested correlated EXISTS / NOT EXISTS inside LATERAL (filter-path REMOVE).
+query IT
+SELECT r.id, l.tag
+FROM resources r
+CROSS JOIN LATERAL (
+	SELECT upper(coalesce(r.resource, 'none')) AS tag
+	WHERE EXISTS (
+		SELECT 1 FROM rhs_vals v
+		WHERE v.id = r.id
+		  AND NOT EXISTS (SELECT 1 FROM pairs p WHERE p.x = v.id AND p.y = r.id + 1)
+	)
+) l
+ORDER BY r.id;
+----
+2	BK1
+
+# Filtered outer input with LEFT JOIN LATERAL + projected NOT EXISTS (PRESERVE path without derived outputs).
+query ITT
+SELECT r.id, l.tag, NOT EXISTS (SELECT 1 FROM rhs_vals v WHERE v.id = r.id) AS missing_rhs
+FROM (SELECT * FROM resources WHERE id <= 3) r
+LEFT JOIN LATERAL (
+	SELECT upper(r.resource) || '_ok' AS tag
+	WHERE EXISTS (SELECT 1 FROM rhs_vals v WHERE v.id = r.id)
+) l ON true
+ORDER BY r.id;
+----
+1	AK0_ok	false
+2	BK1_ok	false
+3	NULL	true
+
+# Filtered outer input with correlated aggregate over a derived domain expression (PRESERVE path with derived outputs).
+query II
+SELECT r.id, (
+	SELECT sum(sub.derived_val + v.val)
+	FROM (SELECT r.id AS k, r.id * 10 + 1 AS derived_val) sub
+	JOIN rhs_vals v ON v.id = sub.k
+) AS total
+FROM (SELECT * FROM resources WHERE id <= 3) r
+ORDER BY r.id;
+----
+1	111
+2	443
+3	NULL
+
+# Filtered outer input with NOT EXISTS over a derived domain expression (PRESERVE + SEMI shortcut with derived outputs).
+query I
+SELECT r.id
+FROM (SELECT * FROM resources WHERE id <= 3) r
+WHERE NOT EXISTS (
+	SELECT 1
+	FROM (SELECT r.id AS k, r.id * 100 AS k1) sub
+	JOIN rhs_vals v ON v.id = sub.k
+	WHERE v.val > sub.k1
+)
+ORDER BY r.id;
+----
+1
+3
+
+# Keeping CanThrow derived outputs at the projection above the preserved SEMI join prevents
+# pushing overflow-prone expressions onto unmatched RHS rows before the SEMI join filters them.
+statement ok
+CREATE TABLE overflow_lhs AS SELECT * FROM (VALUES (1), (2), (3), (4), (50000000)) t(id);
+
+statement ok
+CREATE TABLE overflow_rhs AS SELECT * FROM (VALUES (1, 500), (25000000, 500)) t(id, val);
+
+query I
+SELECT count(*)
+FROM (SELECT * FROM overflow_lhs WHERE id <= 30000000) r
+WHERE NOT EXISTS (
+	SELECT 1
+	FROM (SELECT r.id AS k, r.id * 100 AS k1) sub
+	JOIN overflow_rhs v ON v.id = sub.k
+	WHERE v.val > sub.k1
+);
+----
+3
+
+# Non-CanThrow derived outputs (e.g. DOUBLE multiplication) still inline through the local projection
+# and push down into the RHS scan.
+query I
+SELECT r.id
+FROM (SELECT * FROM resources WHERE id <= 3) r
+WHERE NOT EXISTS (
+	SELECT 1
+	FROM (SELECT r.id AS k, r.id::DOUBLE * 100.0 AS k1) sub
+	JOIN rhs_vals v ON v.id = sub.k
+	WHERE v.val::DOUBLE > sub.k1
+)
+ORDER BY r.id;
+----
+1
+3
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT r.id
+FROM (SELECT * FROM resources WHERE id <= 3) r
+WHERE NOT EXISTS (
+	SELECT 1
+	FROM (SELECT r.id AS k, r.id::DOUBLE * 100.0 AS k1) sub
+	JOIN rhs_vals v ON v.id = sub.k
+	WHERE v.val::DOUBLE > sub.k1
+);
+----
+logical_opt	<REGEX>:.*"Filters": "[^"]*CAST\(val AS DOUBLE\) > \(CAST\(id AS DOUBLE\) \* 100\.0\)[^"]*"[^}]*"Table": "[^"]*rhs_vals".*
+
+# CanThrow derived domain outputs must not be evaluated on unrelated base rows when removing a domain join.
+statement ok
+CREATE TABLE valid_dates AS
+SELECT strftime(DATE '2024-01-01' + INTERVAL (i) DAY, '%Y-%m-%d') AS s
+FROM range(0, 366) t(i);
+
+statement ok
+CREATE TABLE dirty_dates_a AS
+SELECT * FROM (VALUES ('2024-01-05', 1), ('2024-03-07', 2), ('2024-02-30', 5000)) t(s, w_id);
+
+statement ok
+CREATE TABLE dirty_dates_b AS
+SELECT * FROM (VALUES ('2024-01-05', 1), ('2024-03-07', 2), ('2024-02-30', 1)) t(s, w_id);
+
+statement ok
+CREATE TABLE valid_w AS
+SELECT i::INTEGER AS id FROM range(1, 1001) t(i)
+UNION ALL SELECT 10000::INTEGER;
+
+query TT
+SELECT r.s, l.d
+FROM valid_dates r, LATERAL (
+	SELECT sub.d
+	FROM (SELECT r.s AS k, CAST(r.s AS DATE) AS d) sub
+	JOIN dirty_dates_a v ON v.s = sub.k
+	JOIN valid_w w ON w.id = v.w_id
+) l
+ORDER BY r.s;
+----
+2024-01-05	2024-01-05
+2024-03-07	2024-03-07
+
+statement ok
+SET disabled_optimizers = 'statistics_propagation';
+
+query TT
+SELECT r.s, l.d
+FROM valid_dates r, LATERAL (
+	SELECT sub.d
+	FROM (SELECT r.s AS k, CAST(r.s AS DATE) AS d) sub
+	JOIN dirty_dates_a v ON v.s = sub.k
+	JOIN valid_w w ON w.id = v.w_id
+) l
+ORDER BY r.s;
+----
+2024-01-05	2024-01-05
+2024-03-07	2024-03-07
+
+query TT
+SELECT r.s, l.d
+FROM valid_dates r, LATERAL (
+	SELECT sub.d
+	FROM (SELECT r.s AS k, CAST(r.s AS DATE) AS d) sub
+	JOIN dirty_dates_b v ON v.s = sub.k
+	JOIN valid_w w ON w.id = v.w_id
+) l
+ORDER BY r.s;
+----
+2024-01-05	2024-01-05
+2024-03-07	2024-03-07
+
+statement ok
+RESET disabled_optimizers;
+
+# CanThrow derived outputs in REMOVE must not fail on unmatched dirty rows even under CASE filters.
+statement ok
+CREATE TABLE nonzero_keys AS SELECT * FROM (VALUES (-1), (1), (2)) t(id);
+
+statement ok
+CREATE TABLE dirty_div_rhs AS SELECT * FROM (VALUES (1, 100, true), (2, 200, false), (0, 10, false), (0, 20, true)) t(id, val, flag);
+
+query II
+SELECT r.id, l.val
+FROM nonzero_keys r, LATERAL (
+	SELECT v.val
+	FROM (SELECT r.id AS k, 100 // r.id AS inv) sub
+	JOIN dirty_div_rhs v ON v.id = sub.k
+	WHERE CASE WHEN v.flag THEN sub.inv > 1 ELSE true END
+) l
+ORDER BY r.id, l.val;
+----
+1	100
+2	200
+
+# Explicit JOIN with a CanThrow derived domain output must not evaluate on unrelated RHS rows.
+statement ok
+CREATE TABLE text_keys_outer(k VARCHAR);
+
+statement ok
+INSERT INTO text_keys_outer VALUES ('1'), ('2');
+
+statement ok
+CREATE TABLE text_keys_inner(k VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO text_keys_inner VALUES ('1', 10), ('2', 20), ('bad', 99);
+
+statement ok
+SET disabled_optimizers = 'filter_pullup,filter_pushdown,join_filter_pushdown';
+
+query TI
+SELECT d.k, (
+	SELECT sum(f.v + keys.n)
+	FROM text_keys_inner f
+	JOIN (SELECT d.k AS k, CAST(d.k AS INTEGER) AS n) keys ON f.k = keys.k
+) AS total
+FROM text_keys_outer d
+ORDER BY d.k;
+----
+1	11
+2	22
+
+statement ok
+RESET disabled_optimizers;
+
+# Overflow-prone arithmetic derived output on an unrelated RHS with an overflowing unmatched key
+# must not rely on statistics propagation to avoid evaluating the expression on unmatched rows.
+statement ok
+CREATE TABLE overflow_remove_rhs AS SELECT * FROM (VALUES (1, 100), (2, 200), (500000000, 999)) t(id, val);
+
+statement ok
+SET disabled_optimizers = 'statistics_propagation';
+
+query III
+SELECT r.id, q.derived_val, q.val
+FROM resources r
+CROSS JOIN LATERAL (
+	SELECT sub.derived_val, v.val
+	FROM (SELECT r.id AS k, r.id * 10 + 1 AS derived_val) sub
+	JOIN overflow_remove_rhs v ON v.id = sub.k
+) q
+ORDER BY r.id, q.val;
+----
+1	11	100
+2	21	200
+
+statement ok
+RESET disabled_optimizers;
+
+# Same-source, same-key LATERAL with a CanThrow derived output (even without a projection map) still eliminates the CTE.
+query II
+EXPLAIN SELECT d.k, x.k2, x.v
+FROM (VALUES (1), (2), (3)) d(k), LATERAL (SELECT d.k AS k2, d.k + 1 AS v) x;
+----
+logical_opt	<!REGEX>:.*__duckdb_delim.*
+
+query III
+SELECT d.k, x.k2, x.v
+FROM (VALUES (1), (2), (3)) d(k), LATERAL (SELECT d.k AS k2, d.k + 1 AS v) x
+ORDER BY d.k;
+----
+1	1	2
+2	2	3
+3	3	4
+
+# Same-source JOIN LATERAL with an extra equality on another column containing out-of-domain values
+# must not evaluate CanThrow derived outputs on that column.
+statement ok
+CREATE TABLE two_col_source AS SELECT * FROM (VALUES ('1', '1'), ('2', 'bad')) t(k, other);
+
+query TI
+SELECT d.k, l.n
+FROM two_col_source d
+JOIN LATERAL (SELECT d.k AS k, CAST(d.k AS INTEGER) AS n) l ON d.other = l.k
+ORDER BY d.k;
+----
+1	1
+
+# Repeated column bindings exposed by a projection-mapped join below a derived-output join
+# must preserve repeated binding identity instead of conflicting in BindingReplacementGraph (REMOVE and PRESERVE).
+statement ok
+CREATE TABLE dup_bind_w AS SELECT * FROM (VALUES (1, 1000), (2, 2000)) t(id, wval);
+
+query IRI
+SELECT r.id, l.d, l.wval
+FROM resources r, LATERAL (
+	SELECT sub2.d, l3.wval
+	FROM rhs_vals v
+	JOIN (SELECT r.id AS k1) sub1 ON v.id = sub1.k1
+	CROSS JOIN LATERAL (SELECT w.wval FROM dup_bind_w w WHERE w.id = sub1.k1) l3
+	CROSS JOIN (SELECT r.id AS m, r.id::DOUBLE * 2.0 AS d) sub2
+) l
+ORDER BY r.id, l.wval, l.d;
+----
+1	2.0	1000
+2	4.0	2000
+2	4.0	2000
+
+query IRRI
+SELECT r.id, l.d2, l.d3, l.wval
+FROM resources r, LATERAL (
+	SELECT sub2.d2, sub3.d3, l3.wval
+	FROM rhs_vals v
+	JOIN (SELECT r.id AS k1, r.id AS k2) sub1 ON v.id = sub1.k1
+	CROSS JOIN LATERAL (SELECT w.wval FROM dup_bind_w w WHERE w.id = sub1.k1) l3
+	CROSS JOIN (SELECT r.id AS m2, r.id::DOUBLE * 2.0 AS d2) sub2
+	CROSS JOIN (SELECT r.id AS m3, r.id::DOUBLE * 3.0 AS d3) sub3
+) l
+ORDER BY r.id, l.wval;
+----
+1	2.0	3.0	1000
+2	4.0	6.0	2000
+2	4.0	6.0	2000
+
+query IR
+SELECT r.id, (
+	SELECT sum(sub2.d + l3.wval)
+	FROM rhs_vals v
+	JOIN (SELECT r.id AS k1) sub1 ON v.id = sub1.k1
+	CROSS JOIN LATERAL (SELECT w.wval FROM dup_bind_w w WHERE w.id = sub1.k1) l3
+	CROSS JOIN (SELECT r.id AS m, r.id::DOUBLE * 2.0 AS d) sub2
+) AS total
+FROM (SELECT * FROM resources WHERE id <= 3) r
+ORDER BY r.id;
+----
+1	1002.0
+2	4008.0
+3	NULL
+
+query I
+SELECT r.id
+FROM (SELECT * FROM resources WHERE id <= 3) r
+WHERE NOT EXISTS (
+	SELECT 1
+	FROM overflow_remove_rhs v
+	JOIN (SELECT r.id AS k1, r.id AS k2) sub1 ON v.id = sub1.k1
+	CROSS JOIN LATERAL (SELECT w.wval FROM dup_bind_w w WHERE w.id = sub1.k1) l3
+	CROSS JOIN (SELECT r.id AS m, r.id * 100 AS d) sub2
+	WHERE v.val > sub2.d
+)
+ORDER BY r.id;
+----
+1
+2
+3
+
+# Repeated column bindings flowing into an outer delim join that materializes a CTE
+# must preserve repeated binding identity in MaterializeDelimJoinAsCTE.
+query IRII
+SELECT r.id, sub2.d, l3.wval, l4.wval2
+FROM resources r
+CROSS JOIN (
+	rhs_vals v
+	JOIN LATERAL (SELECT r.id AS k1) sub1 ON v.id = sub1.k1
+	CROSS JOIN LATERAL (SELECT w.wval FROM dup_bind_w w WHERE w.id = sub1.k1) l3
+	CROSS JOIN LATERAL (SELECT r.id AS m, r.id::DOUBLE * 2.0 AS d) sub2
+)
+LEFT JOIN LATERAL (
+	SELECT sum(w2.wval) AS wval2 FROM dup_bind_w w2 WHERE w2.id = sub1.k1 AND w2.wval > r.id
+) l4 ON true
+ORDER BY r.id, l3.wval;
+----
+1	2.0	1000	1000
+2	4.0	2000	2000
+2	4.0	2000	2000
