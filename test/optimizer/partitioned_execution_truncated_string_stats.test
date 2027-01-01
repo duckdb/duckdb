@@ -1,0 +1,36 @@
+# name: test/optimizer/partitioned_execution_truncated_string_stats.test
+# description: Fast plan check that PartitionedExecution does not skip truncated string stats with equal prefixes
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output = 'optimized_only';
+
+# The optimizer's split size depends on the number of active threads.
+statement ok
+SET threads = 1;
+
+# Strings exceed 16 bytes so compressed_materialization leaves the column reference intact.
+statement ok
+CREATE TABLE t AS
+SELECT
+	i::INTEGER AS b,
+	CASE
+		WHEN i % 2 = 0 THEN 'aaaaaaaaaaaa0000000001'
+		ELSE 'aaaaaaaaaaaa5555555555'
+	END AS shared_prefix
+FROM range(5_000_000) r(i);
+
+# Truncated string stats sharing a 12-byte prefix must not be dropped from ORDER BY
+query II
+EXPLAIN SELECT shared_prefix, b FROM t ORDER BY shared_prefix, b;
+----
+logical_opt	<!REGEX>:.*UNION.*
+
+# Control: ORDER BY b alone still partitions into a UNION
+query II
+EXPLAIN SELECT shared_prefix, b FROM t ORDER BY b;
+----
+logical_opt	<REGEX>:.*UNION.*

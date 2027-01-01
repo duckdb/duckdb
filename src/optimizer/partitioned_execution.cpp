@@ -208,6 +208,21 @@ static bool PartitionedExecutionMinMaxEqual(const BaseStatistics &stats) {
 	return min == max;
 }
 
+static bool PartitionedExecutionMinMaxIsExact(const BaseStatistics &stats) {
+	switch (stats.GetStatsType()) {
+	case StatisticsType::NUMERIC_STATS:
+		return true;
+	case StatisticsType::BIGNUM_STATS:
+		return BignumStats::MinIsExact(stats) && BignumStats::MaxIsExact(stats);
+	case StatisticsType::STRING_STATS:
+		return StringStats::GetMinType(stats) == StringStatsType::EXACT_STATS &&
+		       StringStats::GetMaxType(stats) == StringStatsType::EXACT_STATS;
+	default:
+		throw NotImplementedException("PartitionedExecutionMinMaxIsExact for %s",
+		                              EnumUtil::ToString(stats.GetStatsType()));
+	}
+}
+
 static void PartitionedExecutionHandleGlobalStats(Optimizer &optimizer, LogicalOperator &op, LogicalGet &get,
                                                   vector<PartitionedExecutionColumn> &columns) {
 	for (auto it = columns.begin(); it != columns.end();) {
@@ -221,7 +236,11 @@ static void PartitionedExecutionHandleGlobalStats(Optimizer &optimizer, LogicalO
 		if (!PartitionedExecutionCanUseStats(stats)) {
 			it = PartitionedExecutionHandleColumnRemoval(op.type, columns, it);
 		} else if (PartitionedExecutionMinMaxEqual(*stats)) {
-			it = columns.erase(it); // This column will never matter
+			if (PartitionedExecutionMinMaxIsExact(*stats)) {
+				it = columns.erase(it); // This column will never matter
+			} else {
+				it = PartitionedExecutionHandleColumnRemoval(op.type, columns, it); // Cannot split on a shared prefix
+			}
 		} else {
 			it++;
 		}
