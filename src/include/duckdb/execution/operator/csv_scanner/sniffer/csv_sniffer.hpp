@@ -171,9 +171,9 @@ private:
 	bool SkipsRowAsHeader(const DialectOptions &first_file) const;
 	//! If the lines that were found in front of the first file, or its header, take a row of this one
 	bool FoundLinesTakeRow(const DialectOptions &first_file) const;
-	//! If quotes that are not those of the first file hold delimiters or line breaks of this one
-	bool QuotesChangeRows(const DialectOptions &first_file) const;
-	//! Takes this dialect of the first file with the line break of this one if the scan reads the rows with it
+	//! Sets quotes that are not those of the first file but hold delimiters or line breaks of this one
+	void SetQuotesThatChangeRows(DialectOptions &dialect) const;
+	//! Takes this dialect of the first file with the line break and the quotes of this one if the scan reads the rows
 	bool TakesRowsWith(const DialectOptions &dialect);
 	//! If the scan takes rows with more values than the one given column, another dialect would only find whole lines
 	bool ScanTakesMoreValues();

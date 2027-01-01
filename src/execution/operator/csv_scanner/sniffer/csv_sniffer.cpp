@@ -257,6 +257,7 @@ bool CSVSniffer::DialectFitsSetColumns() {
 	if (more_values && !null_padding) {
 		auto dialect = options.dialect_options;
 		AdaptNewLine(dialect);
+		SetQuotesThatChangeRows(dialect);
 		return !FoundLinesTakeRow(dialect) && TakesRowsWith(dialect);
 	}
 	// Other line ends than those of the first file leave no row to read
@@ -292,24 +293,26 @@ bool CSVSniffer::FoundLinesTakeRow(const DialectOptions &first_file) const {
 	auto machine = make_shared_ptr<CSVStateMachine>(options, machine_options, state_machine_cache);
 	const idx_t found_lines = first_file.skip_rows.GetValue();
 	const idx_t lines_in_front = found_lines + first_file.header.GetValue();
-	ColumnCountScanner scanner(buffer_manager, machine, detection_error_handler, lines_in_front, {});
-	auto &rows = scanner.ParseChunk();
+	// Comment lines are not counted, so each line is read on its own
+	ColumnCountScanner scanner(buffer_manager, machine, detection_error_handler, 1, {});
 	vector<idx_t> lines;
 	bool has_columns = false;
-	idx_t line = 0;
-	for (idx_t i = 0; i < rows.result_position; i++) {
-		if (rows[i].is_comment) {
+	while (!scanner.FinishedFile()) {
+		auto &row = scanner.ParseChunk();
+		if (row.error || row.result_position == 0) {
+			break;
+		}
+		if (row[0].is_comment) {
 			continue;
 		}
-		const idx_t row_line = line + rows[i].empty_lines;
-		line++;
+		const idx_t row_line = lines.size() + row[0].empty_lines;
 		if (row_line >= lines_in_front) {
 			break;
 		}
 		lines.push_back(row_line);
 		has_columns |= set_columns.Size() > 1 && row_line < found_lines &&
-		               !set_columns.IsCandidateUnacceptable(rows[i].number_of_columns, false, false,
-		                                                    rows[i].last_value_always_empty);
+		               !set_columns.IsCandidateUnacceptable(row[0].number_of_columns, false, false,
+		                                                    row[0].last_value_always_empty);
 	}
 	if (lines.empty() || CompareWithSetColumns(*machine, lines.back()) == SetColumnsRow::NAMES) {
 		// There is no row in front of the given names
@@ -328,11 +331,11 @@ bool CSVSniffer::FoundLinesTakeRow(const DialectOptions &first_file) const {
 	return false;
 }
 
-bool CSVSniffer::QuotesChangeRows(const DialectOptions &first_file) const {
-	auto &first_options = first_file.state_machine_options;
+void CSVSniffer::SetQuotesThatChangeRows(DialectOptions &dialect) const {
+	const auto first_options = dialect.state_machine_options;
 	const auto scan_rows = [&](const CSVStateMachineOptions &machine_options) {
 		auto machine = make_shared_ptr<CSVStateMachine>(options, machine_options, state_machine_cache);
-		const auto start = BaseScanner::SkipCSVRows(buffer_manager, machine, first_file.skip_rows.GetValue());
+		const auto start = BaseScanner::SkipCSVRows(buffer_manager, machine, dialect.skip_rows.GetValue());
 		auto scanner = make_uniq<ColumnCountScanner>(buffer_manager, machine, detection_error_handler,
 		                                             CSVReaderOptions::sniff_size, start);
 		scanner->ParseChunk();
@@ -353,20 +356,31 @@ bool CSVSniffer::QuotesChangeRows(const DialectOptions &first_file) const {
 		auto &rows = quoted_scan->GetResult();
 		const auto first_end = first_scan->GetIteratorPosition();
 		const auto end = quoted_scan->GetIteratorPosition();
-		bool changes = rows.result_position != first_rows.result_position || end.buffer_idx != first_end.buffer_idx ||
-		               end.buffer_pos != first_end.buffer_pos;
+		const bool moves_rows = rows.result_position != first_rows.result_position ||
+		                        end.buffer_idx != first_end.buffer_idx || end.buffer_pos != first_end.buffer_pos;
+		bool changes = moves_rows;
 		for (idx_t i = 0; i < rows.result_position && !changes; i++) {
 			changes = rows[i].number_of_columns != first_rows[i].number_of_columns;
 		}
-		if (changes && !rows.error && quoted_scan->ever_quoted) {
-			return true;
+		// An apostrophe that moves rows is text
+		if (changes && !rows.error && quoted_scan->ever_quoted && (quote == '\"' || !moves_rows)) {
+			dialect.state_machine_options = quoted_options;
+			return;
 		}
 	}
-	return false;
 }
 
 bool CSVSniffer::TakesRowsWith(const DialectOptions &dialect) {
-	if (QuotesChangeRows(dialect) || !ScanTakesRows(dialect)) {
+	auto &header = dialect.header;
+	if (dialect.state_machine_options.quote != options.dialect_options.state_machine_options.quote &&
+	    header.GetValue() && !header.IsSetByUser()) {
+		const CSVStateMachine machine(options, dialect.state_machine_options, state_machine_cache);
+		if (CompareWithSetColumns(machine, dialect.skip_rows.GetValue()) == SetColumnsRow::VALUES) {
+			// With quotes of its own the scan would skip a row as the header
+			return false;
+		}
+	}
+	if (!ScanTakesRows(dialect)) {
 		return false;
 	}
 	options.dialect_options = dialect;
@@ -406,6 +420,7 @@ bool CSVSniffer::ScanTakesMoreValues() {
 	if (!more_values || rows.error || (is_text && other_new_line && empty_header)) {
 		return false;
 	}
+	SetQuotesThatChangeRows(dialect);
 	return ((is_text && !other_new_line) || !FoundLinesTakeRow(dialect)) && TakesRowsWith(dialect);
 }
 

@@ -120,6 +120,78 @@ jar	4
 
 endloop
 
+# apostrophes in different rows are text
+statement ok
+COPY (SELECT unnest(['# note', 'pen,1', 'ink,2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest([$$'t Hooft,11$$, 'ink,12,,', $$James',13$$])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}) ORDER BY id;
+----
+pen	1
+ink	2
+'t Hooft	11
+ink	12
+James'	13
+
+# those that hold the delimiter in their row are quotes, also if the first file has others
+statement ok
+COPY (SELECT unnest(['# note', 'name,id', '"pen",1'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['name,id,x', $$'cup, red',2,7$$, $$jar,3,'7, 8'$$])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}, maximum_sample_files = 1, column_count_mismatch = 'truncate') ORDER BY id;
+----
+pen	1
+cup, red	2
+jar	3
+
+# a row with such quotes is not skipped in the place of an empty line of the first file
+statement ok
+COPY (SELECT unnest(['# note', '', 'pen,1', 'ink,2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest([$$'cup, red',3$$, $$'jar, blue',4$$])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}) ORDER BY id;
+----
+pen	1
+ink	2
+cup, red	3
+jar, blue	4
+
+# nor in the place of its header
+statement ok
+COPY (SELECT unnest(['# note', 'name,id', 'pen,1', 'ink,2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}) ORDER BY id;
+----
+pen	1
+ink	2
+cup, red	3
+jar, blue	4
+
+# a comment line above that row is not counted
+statement ok
+COPY (SELECT unnest(['# note', '', 'pen,1', 'ink,2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# note', $$'cup, red',3$$, $$'jar, blue',4$$])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}, comment = '#') ORDER BY id;
+----
+pen	1
+ink	2
+cup, red	3
+jar, blue	4
+
 # quotes in the header alone do not change how the rows are read
 statement ok
 COPY (SELECT unnest(['1 day,2023', '1,2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
