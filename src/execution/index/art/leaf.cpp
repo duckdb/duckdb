@@ -75,6 +75,7 @@ void Leaf::MergeInlined(ArenaAllocator &arena, ART &art, NodePtr &left_ptr, Node
 
 	merged_root_ptr.SetGateStatus(status);
 	left_ptr = merged_root_ptr;
+	art.may_have_gates = true;
 }
 
 void Leaf::TransformToNested(ART &art, NodePtr &node_ptr) {
@@ -102,6 +103,7 @@ void Leaf::TransformToNested(ART &art, NodePtr &node_ptr) {
 	// v1.1 could write deprecated leaves with a single row ID, which become an inlined leaf without a gate.
 	if (root_ptr.GetType() != NType::LEAF_INLINED) {
 		root_ptr.SetGateStatus(GateStatus::GATE_SET);
+		art.may_have_gates = true;
 	}
 	DeprecatedFree(art, node_ptr);
 	node_ptr = root_ptr;
