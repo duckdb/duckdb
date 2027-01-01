@@ -926,6 +926,9 @@ unique_ptr<ColumnReader> ParquetReader::CreateReaderRecursive(ClientContext &con
 		return make_uniq<RowNumberColumnReader>(*this, schema);
 	case ParquetColumnSchemaType::FILE_ROW_GROUP_NUMBER:
 		return make_uniq<RowGroupColumnReader>(*this, schema);
+	case ParquetColumnSchemaType::OMITTED_MAP_VALUE:
+		// the struct reader sets a child without a reader to NULL
+		return nullptr;
 	case ParquetColumnSchemaType::GEOMETRY: {
 		return GeometryColumnReader::Create(*this, schema, context);
 	}
@@ -1262,8 +1265,37 @@ bool ParquetReader::ParseSchemaElement(ClientContext &context, idx_t depth, idx_
 	return false;
 }
 
+static bool IsListGroup(const SchemaElement &element) {
+	return (element.__isset.converted_type && element.converted_type == ConvertedType::LIST) ||
+	       (element.__isset.logicalType && element.logicalType.__isset.LIST);
+}
+
+//! MAP, or the legacy MAP_KEY_VALUE annotation on the outer group instead of MAP
+static bool IsMapGroup(const duckdb_parquet::ParquetVector<SchemaElement> &schema, idx_t schema_idx) {
+	auto &element = schema[schema_idx];
+	if (element.__isset.logicalType && element.logicalType.__isset.MAP) {
+		return true;
+	}
+	if (!element.__isset.converted_type) {
+		return false;
+	}
+	if (element.converted_type == ConvertedType::MAP) {
+		return true;
+	}
+	// only the MAP group has a repeated child, the fields of its entries are not repeated
+	return element.converted_type == ConvertedType::MAP_KEY_VALUE && element.num_children == 1 &&
+	       schema[schema_idx + 1].repetition_type == FieldRepetitionType::REPEATED;
+}
+
+//! The LIST backward-compatibility rules: whether a repeated group with one field only wraps the list element
+static bool IsListWrapper(const SchemaElement &list, const SchemaElement &repeated, const SchemaElement &field) {
+	return field.repetition_type != FieldRepetitionType::REPEATED && repeated.name != "array" &&
+	       repeated.name != list.name + "_tuple";
+}
+
 //! Builds the schema of a group once the schemas of all its children are parsed
-ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, idx_t next_file_idx) {
+ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, optional_idx parent_schema_idx,
+                                                       idx_t next_file_idx) {
 	auto file_meta_data = GetFileMetadata();
 	const auto this_idx = frame.schema_idx;
 	const auto max_define = frame.max_define;
@@ -1286,9 +1318,9 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 	}
 
 	bool is_repeated = frame.repetition_type == FieldRepetitionType::REPEATED;
-	const bool is_list = s_ele.__isset.converted_type && s_ele.converted_type == ConvertedType::LIST;
-	const bool is_map = s_ele.__isset.converted_type && s_ele.converted_type == ConvertedType::MAP;
-	bool is_map_kv = s_ele.__isset.converted_type && s_ele.converted_type == ConvertedType::MAP_KEY_VALUE;
+	const bool is_list = IsListGroup(s_ele);
+	const bool is_map = IsMapGroup(file_meta_data->schema, this_idx);
+	bool is_map_kv = !is_map && s_ele.__isset.converted_type && s_ele.converted_type == ConvertedType::MAP_KEY_VALUE;
 	bool is_variant = s_ele.__isset.logicalType && s_ele.logicalType.__isset.VARIANT == true;
 	if (!is_variant && parquet_options.variant_legacy_encoding && IsVariantType(s_ele, child_schemas)) {
 		is_variant = true;
@@ -1318,15 +1350,21 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 		}
 	}
 
-	if (!is_map_kv && this_idx > 0) {
+	if (!is_map_kv && parent_schema_idx.IsValid()) {
 		// check if the parent node of this is a map
-		auto &p_ele = file_meta_data->schema[this_idx - 1];
-		bool parent_is_map = p_ele.__isset.converted_type && p_ele.converted_type == ConvertedType::MAP;
-		bool parent_has_children = p_ele.__isset.num_children && p_ele.num_children == 1;
-		is_map_kv = parent_is_map && parent_has_children;
+		auto &p_ele = file_meta_data->schema[parent_schema_idx.GetIndex()];
+		is_map_kv = IsMapGroup(file_meta_data->schema, parent_schema_idx.GetIndex()) && p_ele.num_children == 1;
 	}
 
 	if (is_map_kv) {
+		if (child_schemas.size() == 1) {
+			// the values of a MAP are optional in the file: add a column that reads as NULL
+			auto &key = child_schemas[0];
+			auto value = ParquetColumnSchema::FromChildSchemas("value", LogicalType::SQLNULL, key.max_define,
+			                                                   key.max_repeat, this_idx, key.column_index, {},
+			                                                   ParquetColumnSchemaType::OMITTED_MAP_VALUE);
+			child_schemas.push_back(std::move(value));
+		}
 		if (child_schemas.size() != 2) {
 			throw IOException("MAP_KEY_VALUE requires two children");
 		}
@@ -1341,8 +1379,19 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 		return ParquetColumnSchema::FromChildSchemas(s_ele.name, result_type, max_define, max_repeat, this_idx,
 		                                             next_file_idx, std::move(map_children));
 	}
+	// whether this group only wraps its single child, which then takes the place of the group
+	bool is_wrapper = is_list || is_map;
+	if (!is_wrapper && is_repeated && child_schemas.size() == 1 && parent_schema_idx.IsValid()) {
+		// the single child directly follows its group in the flattened schema
+		auto &parent = file_meta_data->schema[parent_schema_idx.GetIndex()];
+		// outside of a LIST the group is always collapsed, readers such as DuckLake rely on this
+		is_wrapper = !IsListGroup(parent) || IsListWrapper(parent, s_ele, file_meta_data->schema[this_idx + 1]);
+	}
+
 	ParquetColumnSchema result;
-	if (child_schemas.size() > 1 || (!is_list && !is_map && !is_repeated)) {
+	if (child_schemas.empty() && (is_wrapper || is_repeated)) {
+		throw InvalidInputException("Failed to read Parquet file \"%s\": schema element has no children", file.path);
+	} else if (child_schemas.size() > 1 || !is_wrapper) {
 		child_list_t<LogicalType> struct_types;
 		for (auto &child_schema : child_schemas) {
 			struct_types.emplace_back(make_pair(child_schema.name, child_schema.type));
@@ -1358,8 +1407,6 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 		    is_variant ? ParquetColumnSchemaType::VARIANT : ParquetColumnSchemaType::COLUMN;
 		result = ParquetColumnSchema::FromChildSchemas(s_ele.name, result_type, max_define, max_repeat, this_idx,
 		                                               next_file_idx, std::move(child_schemas), schema_type);
-	} else if (child_schemas.empty()) {
-		throw InvalidInputException("Failed to read Parquet file \"%s\": schema element has no children", file.path);
 	} else {
 		// if we have a struct with only a single type, pull up
 		result = std::move(child_schemas[0]);
@@ -1398,7 +1445,11 @@ ParquetColumnSchema ParquetReader::ParseSchemaTree(ClientContext &context, idx_t
 			}
 			continue;
 		}
-		auto schema = FinishSchemaElement(frame, next_file_idx);
+		optional_idx parent_schema_idx;
+		if (frames.size() > 1) {
+			parent_schema_idx = frames[frames.size() - 2].schema_idx;
+		}
+		auto schema = FinishSchemaElement(frame, parent_schema_idx, next_file_idx);
 		frames.pop_back();
 		if (frames.empty()) {
 			return schema;
@@ -1448,6 +1499,10 @@ MultiFileColumnDefinition ParquetReader::ParseColumnDefinition(const FileMetaDat
 	MultiFileColumnDefinition result(element.name, element.type);
 	if (element.schema_type == ParquetColumnSchemaType::FILE_ROW_NUMBER) {
 		result.identifier = Value::INTEGER(MultiFileReader::ORDINAL_FIELD_ID);
+		return result;
+	}
+	if (element.schema_type == ParquetColumnSchemaType::OMITTED_MAP_VALUE) {
+		// not stored in the file, so it has no field id of its own
 		return result;
 	}
 	D_ASSERT(element.schema_index.IsValid());
