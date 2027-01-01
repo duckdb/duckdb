@@ -224,3 +224,59 @@ ORDER BY x;
 ----
 -0.5	5
 1.5	-1
+
+# Unscaled ordering keys exceed the range of DOUBLE.
+query III
+SELECT fill(v) OVER (ORDER BY k), fill(v) OVER (ORDER BY k DESC), fill(v::DECIMAL(39,0)) OVER (ORDER BY k)
+FROM (VALUES ('1'::DECIMAL(310,309), 1), ('2'::DECIMAL(310,309), NULL), ('3'::DECIMAL(310,309), 3)) t(k, v)
+ORDER BY k;
+----
+1	1	1
+2	2	2
+3	3	3
+
+# Nearby keys round to the same DOUBLE. Include extrapolation and unequal delta byte lengths.
+query I
+SELECT fill(v) OVER (ORDER BY k)
+FROM (SELECT 100000000000000000000::DECIMAL(39,0) + i AS k, v
+      FROM (VALUES (-1, NULL), (0, 0), (1, NULL), (256, 256)) t(i, v))
+ORDER BY k;
+----
+-1
+0
+1
+256
+
+# An exact midpoint must keep the tie-breaking bits dropped when rounding the significand.
+query I
+SELECT fill(v) OVER (ORDER BY k)
+FROM (VALUES ('0'::DECIMAL(39,0), 1), ('1180591620717411434624'::DECIMAL(39,0), NULL),
+             ('2361183241434822869248'::DECIMAL(39,0), 3)) t(k, v)
+ORDER BY k;
+----
+1
+2
+3
+
+query I
+SELECT fill(v) OVER (ORDER BY k)
+FROM (VALUES ('1'::DECIMAL(110,106), 1), ('2'::DECIMAL(110,106), NULL),
+             ('3'::DECIMAL(110,106), 3)) t(k, v)
+ORDER BY k;
+----
+1
+2
+3
+
+# Keys of very different byte lengths scale the slope by a nonzero power of two.
+query I
+SELECT fill(v) OVER (ORDER BY k)
+FROM (VALUES ('0'::DECIMAL(50,0), '0'::DECIMAL(50,0)),
+             ('1208925819614629174706176'::DECIMAL(50,0), NULL),
+             ('1461501637330902918203684832716283019655932542976'::DECIMAL(50,0),
+              '1461501637330902918203684832716283019655932542976'::DECIMAL(50,0))) t(k, v)
+ORDER BY k;
+----
+0
+1208925819614629174706176
+1461501637330902918203684832716283019655932542976
