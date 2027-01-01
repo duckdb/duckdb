@@ -89,7 +89,7 @@ unique_ptr<Expression> MoveConstantsRule::Apply(LogicalOperator &op, vector<refe
 	hugeint_t inner_value = IntegralValue::Get(inner_constant.GetValue());
 
 	idx_t arithmetic_child_index = arithmetic.GetChildren()[0].get() == &inner_constant ? 1 : 0;
-	if (arithmetic.GetChildren()[arithmetic_child_index]->IsFoldable()) {
+	if (arithmetic.GetChildren()[arithmetic_child_index]->IsScalar()) {
 		// rewriting two constants would drop the overflow error of the arithmetic
 		return nullptr;
 	}
