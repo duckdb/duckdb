@@ -846,6 +846,12 @@ void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetc
 }
 
 idx_t ColumnData::MaxBulkFetchRun() {
+	const auto function = compression.get();
+	if (function && function->type == CompressionType::COMPRESSION_UNCOMPRESSED &&
+	    !TypeIsConstantSize(type.InternalType())) {
+		// uncompressed strings have no dictionary, so starting a scan is cheap for them as well
+		return STANDARD_VECTOR_SIZE / 32;
+	}
 	if (!TypeIsConstantSize(type.InternalType())) {
 		return NumericLimits<idx_t>::Maximum();
 	}
