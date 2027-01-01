@@ -573,9 +573,14 @@ void WriteAheadLog::WriteUpdate(DataChunk &chunk, const vector<column_t> &column
 //===--------------------------------------------------------------------===//
 // Write ALTER Statement
 //===--------------------------------------------------------------------===//
-void WriteAheadLog::WriteAlter(CatalogEntry &entry, const AlterInfo &info) {
+void WriteAheadLog::WriteAlter(CatalogEntry &entry, const AlterInfo &info,
+                               optional_ptr<const PersistentCollectionData> column_data) {
 	WriteAheadLogSerializer serializer(*this, WALType::ALTER_INFO);
 	serializer.WriteProperty(101, "info", &info);
+	if (column_data) {
+		// replay uses the column that the ALTER TYPE wrote to disk instead of converting again
+		serializer.WriteProperty(104, "column_data", column_data.get());
+	}
 
 	if (!info.IsAddUniqueConstraint()) {
 		return serializer.End();

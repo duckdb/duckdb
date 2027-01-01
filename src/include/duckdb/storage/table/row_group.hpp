@@ -183,6 +183,16 @@ public:
 	                               ExpressionExecutor &executor, CollectionScanState &scan_state,
 	                               SegmentNode<RowGroup> &node, DataChunk &scan_chunk, TransactionData transaction,
 	                               ColumnStatistics &changed_stats);
+	//! Replaces the column with column data that was written to disk when its type was changed
+	unique_ptr<RowGroup> AlterType(RowGroupCollection &collection, const LogicalType &target_type, idx_t changed_idx,
+	                               PersistentColumnData &column_data);
+	//! Copies the row group with one column replaced
+	unique_ptr<RowGroup> ReplaceColumn(RowGroupCollection &new_collection, idx_t changed_idx,
+	                                   shared_ptr<ColumnData> column_data);
+	//! Writes a column to disk
+	void WriteColumnToDisk(RowGroupWriteInfo &info, idx_t column_idx);
+	//! The pointers to the data of a column that is written to disk
+	PersistentColumnData SerializeColumn(idx_t column_idx) const;
 	unique_ptr<RowGroup> AddColumn(RowGroupCollection &collection, ColumnDefinition &new_column,
 	                               ExpressionExecutor &executor, ColumnStatistics &new_column_stats);
 	unique_ptr<RowGroup> RemoveColumn(RowGroupCollection &collection, idx_t removed_column);

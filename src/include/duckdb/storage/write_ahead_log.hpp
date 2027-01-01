@@ -107,7 +107,9 @@ public:
 	//! nested) schema path of the table followed by the table name.
 	void WriteSetTable(const QualifiedName &table);
 
-	void WriteAlter(CatalogEntry &entry, const AlterInfo &info);
+	//! column_data is the column that an ALTER TYPE wrote to disk, if it did
+	void WriteAlter(CatalogEntry &entry, const AlterInfo &info,
+	                optional_ptr<const PersistentCollectionData> column_data = nullptr);
 
 	void WriteInsert(DataChunk &chunk);
 	void WriteRowGroupData(const PersistentCollectionData &data);

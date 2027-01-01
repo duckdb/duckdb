@@ -805,6 +805,13 @@ void StorageManager::CheckScopedMacrosAreSupported(const CreateInfo &info) const
 	});
 }
 
+bool StorageManager::WritesAlterTypeColumnData() const {
+	if (!HasWAL() || GetAttached().GetRecoveryMode() == RecoveryMode::NO_WAL_WRITES) {
+		return false;
+	}
+	return HasStorageVersion() && !IsPriorToVersion(ALTER_TYPE_COLUMN_DATA_VERSION_ADDED, GetStorageVersion());
+}
+
 bool StorageManager::HasWAL() const {
 	if (InMemory() || read_only || !load_complete) {
 		return false;

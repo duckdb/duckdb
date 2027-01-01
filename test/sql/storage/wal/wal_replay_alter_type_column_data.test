@@ -1,0 +1,238 @@
+# name: test/sql/storage/wal/wal_replay_alter_type_column_data.test
+# description: ALTER TABLE ... TYPE writes the converted column to disk and the WAL refers to it
+# group: [wal]
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+SET VARIABLE suffix = '_converted';
+
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_alter_type_column_data.db' AS db (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+USE db;
+
+# the WAL holds the pointers to the column, not its values
+statement ok
+CREATE TABLE big AS SELECT range AS id, 'https://example.com/items/' || range AS v FROM range(500000);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+ALTER TABLE big ALTER v TYPE VARCHAR USING v || getvariable('suffix');
+
+query I
+SELECT size < 100000 FROM read_blob('{TEST_DIR}/wal_replay_alter_type_column_data.db.wal');
+----
+true
+
+# changes of the same transaction after the conversion
+statement ok
+CREATE TABLE later (id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO later SELECT range, range FROM range(10);
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE later ALTER v TYPE VARCHAR USING v || getvariable('suffix');
+
+statement ok
+UPDATE later SET v = 'updated' WHERE id = 1;
+
+statement ok
+DELETE FROM later WHERE id = 2;
+
+statement ok
+INSERT INTO later VALUES (10, 'inserted');
+
+statement ok
+ALTER TABLE later ADD COLUMN w INTEGER;
+
+statement ok
+COMMIT;
+
+# the column is converted twice and dropped in one transaction
+statement ok
+CREATE TABLE twice (id INTEGER, v INTEGER, w INTEGER);
+
+statement ok
+INSERT INTO twice SELECT range, range, range FROM range(10);
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE twice ALTER v TYPE VARCHAR USING v || getvariable('suffix');
+
+statement ok
+ALTER TABLE twice ALTER v TYPE VARCHAR[] USING [v, getvariable('suffix')];
+
+statement ok
+ALTER TABLE twice ALTER w TYPE VARCHAR USING w || getvariable('suffix');
+
+statement ok
+ALTER TABLE twice DROP COLUMN w;
+
+statement ok
+COMMIT;
+
+# a conversion that is rolled back
+statement ok
+CREATE TABLE rolled_back AS SELECT range AS v FROM range(200000);
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE rolled_back ALTER v TYPE VARCHAR USING v || getvariable('suffix');
+
+statement ok
+ROLLBACK;
+
+statement ok
+INSERT INTO rolled_back VALUES (200000);
+
+# a conversion that fails
+statement ok
+CREATE TABLE failing (v VARCHAR);
+
+statement ok
+INSERT INTO failing VALUES ('1'), ('x');
+
+statement error
+ALTER TABLE failing ALTER v TYPE INTEGER;
+----
+Conversion Error
+
+# the row groups of the replayed table differ from the ones the column was written for
+statement ok
+CREATE TABLE regrouped (id BIGINT, v BIGINT);
+
+statement ok
+INSERT INTO regrouped SELECT range, range FROM range(100);
+
+statement ok
+SET enable_optimistic_write=false;
+
+statement ok
+INSERT INTO regrouped SELECT range, range FROM range(100, 300000);
+
+statement ok
+SET enable_optimistic_write=true;
+
+statement ok
+ALTER TABLE regrouped ALTER v TYPE VARCHAR USING v || getvariable('suffix');
+
+# an empty table
+statement ok
+CREATE TABLE empty_tbl (v INTEGER);
+
+statement ok
+ALTER TABLE empty_tbl ALTER v TYPE VARCHAR USING v || getvariable('suffix');
+
+statement ok
+USE memory;
+
+statement ok
+DETACH db;
+
+# the connection that replays the WAL does not have the variable
+statement ok
+RESET VARIABLE suffix;
+
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_alter_type_column_data.db' AS db;
+
+statement ok
+USE db;
+
+query III
+SELECT count(*), min(v), max(v) FROM big;
+----
+500000	https://example.com/items/0_converted	https://example.com/items/9_converted
+
+query ITI
+SELECT * FROM later ORDER BY id;
+----
+0	0_converted	NULL
+1	updated	NULL
+3	3_converted	NULL
+4	4_converted	NULL
+5	5_converted	NULL
+6	6_converted	NULL
+7	7_converted	NULL
+8	8_converted	NULL
+9	9_converted	NULL
+10	inserted	NULL
+
+query IT
+SELECT * FROM twice WHERE id < 2 ORDER BY id;
+----
+0	[0_converted, _converted]
+1	[1_converted, _converted]
+
+query III
+SELECT count(*), sum(v), typeof(any_value(v)) FROM rolled_back;
+----
+200001	20000100000	BIGINT
+
+query I
+SELECT * FROM failing ORDER BY v;
+----
+1
+x
+
+query II
+SELECT count(*), count(*) FILTER (WHERE v = id || '_converted') FROM regrouped;
+----
+300000	300000
+
+query I
+SELECT typeof(v) FROM (DESCRIBE empty_tbl) t(n, v) LIMIT 0;
+----
+
+query I
+SELECT column_type FROM (DESCRIBE empty_tbl);
+----
+VARCHAR
+
+# the restored columns survive a checkpoint
+statement ok
+CHECKPOINT db;
+
+statement ok
+USE memory;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_alter_type_column_data.db' AS db;
+
+statement ok
+USE db;
+
+query III
+SELECT count(*), min(v), max(v) FROM big;
+----
+500000	https://example.com/items/0_converted	https://example.com/items/9_converted
+
+query II
+SELECT count(*), count(*) FILTER (WHERE v = id || '_converted') FROM regrouped;
+----
+300000	300000
+
+query IT
+SELECT * FROM twice WHERE id < 2 ORDER BY id;
+----
+0	[0_converted, _converted]
+1	[1_converted, _converted]

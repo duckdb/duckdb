@@ -512,7 +512,34 @@ unique_ptr<RowGroup> RowGroup::AlterType(RowGroupCollection &new_collection, con
 		column_data->Append(append_state, append_vector, scan_chunk.size());
 	}
 	column_data->FinalizeAppend(nullptr, append_state);
+	return ReplaceColumn(new_collection, changed_idx, std::move(column_data));
+}
 
+unique_ptr<RowGroup> RowGroup::AlterType(RowGroupCollection &new_collection, const LogicalType &target_type,
+                                         idx_t changed_idx, PersistentColumnData &persistent_data) {
+	Verify();
+	auto column_data = ColumnData::CreateColumn(GetBlockManager(), GetTableInfo(), changed_idx, target_type);
+	column_data->InitializeColumn(persistent_data);
+	if (column_data->count != count) {
+		throw DataCorruptionException("Corrupt WAL file: altered column holds %llu rows for a row group of %llu rows",
+		                              column_data->count.load(), count.load());
+	}
+	return ReplaceColumn(new_collection, changed_idx, std::move(column_data));
+}
+
+void RowGroup::WriteColumnToDisk(RowGroupWriteInfo &info, idx_t column_idx) {
+	RowGroupWriteData write_data;
+	auto result_column = CheckpointColumn(*this, column_idx, info, write_data);
+	lock_guard<mutex> lock(row_group_lock);
+	columns[column_idx] = std::move(result_column);
+}
+
+PersistentColumnData RowGroup::SerializeColumn(idx_t column_idx) const {
+	return GetColumn(column_idx).Serialize();
+}
+
+unique_ptr<RowGroup> RowGroup::ReplaceColumn(RowGroupCollection &new_collection, idx_t changed_idx,
+                                             shared_ptr<ColumnData> column_data) {
 	auto supports_per_column_writes = new_collection.SupportsPerColumnWrites();
 	if (!supports_per_column_writes) {
 		// ensure all columns are loaded, as checkpointing will need to load them anyway, and it's better to fail-fast
@@ -2005,7 +2032,8 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 		if (partial_reuse) {
 			if (!ColumnIsLoaded(column_idx)) {
 				column_has_changes = false;
-			} else if (!columns[column_idx]->HasAnyChanges()) {
+			} else if (column_pointers[column_idx].IsValid() && !columns[column_idx]->HasAnyChanges()) {
+				// a column that was written to disk outside of a checkpoint has no metadata to reuse
 				column_has_changes = false;
 			}
 		}

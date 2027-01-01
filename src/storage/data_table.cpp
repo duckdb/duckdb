@@ -23,6 +23,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/profiler/profiling_utils.hpp"
+#include "duckdb/main/settings/storage.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -37,6 +38,7 @@
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/append_state.hpp"
+#include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
 #include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/storage/table/persistent_table_data.hpp"
@@ -228,7 +230,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint 
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_idx, const LogicalType &target_type,
                      const vector<StorageIndex> &bound_columns, Expression &cast_expr,
-                     optional_ptr<BoundConstraint> constraint_to_verify)
+                     optional_ptr<BoundConstraint> constraint_to_verify, bool write_column_data)
     : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto &local_storage = LocalStorage::Get(transaction);
@@ -274,11 +276,73 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
 		if (constraint_to_verify) {
 			VerifyNewConstraint(context, local_storage, *this, *constraint_to_verify);
 		}
+
+		// write the converted column to disk: the WAL refers to it, so replay does not convert again
+		auto &storage_manager = db.GetStorageManager();
+		if (write_column_data && !IsTemporary() && storage_manager.WritesAlterTypeColumnData() &&
+		    Settings::Get<EnableOptimisticWriteSetting>(context)) {
+			altered_column_data = row_groups->WriteColumnToDisk(context.GetContext(), changed_idx,
+			                                                    column_definitions[changed_idx].CompressionType());
+			storage_manager.GetBlockManager().FileSync();
+		}
 	} catch (...) {
 		// nothing reached the catalog, so no undo entry will restore the parent
 		parent.version = previous_version;
 		throw;
 	}
+}
+
+DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_idx, const LogicalType &target_type,
+                     PersistentCollectionData &column_data)
+    : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
+	auto &local_storage = LocalStorage::Get(context, db);
+	if (local_storage.Find(parent)) {
+		throw InternalException("Cannot change the type of a column from column data with transaction-local rows");
+	}
+	// prevent any tuples from being added to the parent
+	lock_guard<mutex> parent_lock(parent.append_lock);
+	for (auto &column_def : parent.column_definitions) {
+		column_definitions.emplace_back(column_def.Copy());
+	}
+	info->BindIndexes(context);
+	for (const auto column_id : info->indexes.GetIndexedColumns()) {
+		if (column_id == changed_idx) {
+			throw CatalogException("Cannot change the type of this column: an index depends on it!");
+		}
+	}
+	column_definitions[changed_idx].SetType(target_type);
+
+	row_groups = parent.row_groups->AlterType(context, changed_idx, target_type, column_data);
+	local_storage.MoveStorage(context, parent, *this);
+	parent.version = DataTableVersion::ALTERED;
+}
+
+DataTable::~DataTable() {
+}
+
+optional_ptr<const PersistentCollectionData> DataTable::GetAlteredColumnData() const {
+	return altered_column_data.get();
+}
+
+void DataTable::CommitAlteredColumnData(transaction_t commit_id) {
+	if (!altered_column_data) {
+		return;
+	}
+	auto &block_manager = db.GetStorageManager().GetBlockManager();
+	for (auto &block_id : altered_column_data->GetBlockIds()) {
+		block_manager.MarkBlockAsCommitted(block_id, commit_id);
+	}
+}
+
+void DataTable::RollbackAlteredColumnData() {
+	if (!altered_column_data) {
+		return;
+	}
+	auto &block_manager = db.GetStorageManager().GetBlockManager();
+	for (auto &block_id : altered_column_data->GetBlockIds()) {
+		block_manager.MarkBlockAsModified(block_id);
+	}
+	altered_column_data.reset();
 }
 
 vector<LogicalType> DataTable::GetTypes() {
