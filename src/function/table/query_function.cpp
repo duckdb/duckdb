@@ -11,7 +11,8 @@
 
 namespace duckdb {
 
-static unique_ptr<SubqueryRef> ParseSubquery(const string &query, TableFunctionBindInput &input, ClientContext &context,
+//! Parse the query that replaces a query() / query_table() call
+static unique_ptr<SubqueryRef> ParseSubquery(ClientContext &context, const string &query, optional_ptr<Binder> binder,
                                              const string &err_msg) {
 	Parser parser(context);
 	parser.ParseQuery(query);
@@ -21,9 +22,9 @@ static unique_ptr<SubqueryRef> ParseSubquery(const string &query, TableFunctionB
 
 	auto &stmt = parser.statements[0];
 	// a parameter that only appears inside the string is invisible to the prepared statement and never gets a value
-	if (input.binder && input.binder->GetBindingMode() == BindingMode::PREPARE) {
+	if (binder && binder->GetBindingMode() == BindingMode::PREPARE) {
 		for (auto &entry : stmt->named_param_map) {
-			if (!input.binder->StatementHasParameter(entry.first)) {
+			if (!binder->StatementHasParameter(entry.first)) {
 				throw BinderException("Prepared statement parameter \"$%s\" only appears inside query(): declare it in "
 				                      "the outer statement as well, or use getvariable() to read a variable",
 				                      entry.first.GetIdentifierName());
@@ -106,18 +107,38 @@ static string UnionTablesQuery(TableFunctionBindInput &input) {
 	return result;
 }
 
+static constexpr const char *QUERY_ERROR_MESSAGE = "Expected a single SELECT statement";
+
 static unique_ptr<TableRef> QueryBindReplace(ClientContext &context, TableFunctionBindInput &input) {
 	if (input.inputs[0].IsNull()) {
 		throw BinderException("Cannot use NULL as function argument");
 	}
 	auto query = input.inputs[0].ToString();
-	auto subquery_ref = ParseSubquery(query, input, context, "Expected a single SELECT statement");
+	auto subquery_ref = ParseSubquery(context, query, input.binder, QUERY_ERROR_MESSAGE);
+	return std::move(subquery_ref);
+}
+
+static unique_ptr<TableRef> QueryConstantReplace(ClientContext &context, const vector<Value> &arguments) {
+	if (arguments.size() != 1 || arguments[0].IsNull() || arguments[0].type().id() != LogicalTypeId::VARCHAR) {
+		return nullptr;
+	}
+	unique_ptr<SubqueryRef> subquery_ref;
+	try {
+		subquery_ref = ParseSubquery(context, StringValue::Get(arguments[0]), nullptr, QUERY_ERROR_MESSAGE);
+	} catch (std::exception &) {
+		// leave the error to the binder, which parses the argument again
+		return nullptr;
+	}
+	if (!subquery_ref->subquery->named_param_map.empty()) {
+		// the binder checks parameters inside the string against those of the outer statement
+		return nullptr;
+	}
 	return std::move(subquery_ref);
 }
 
 static unique_ptr<TableRef> TableBindReplace(ClientContext &context, TableFunctionBindInput &input) {
 	auto query = UnionTablesQuery(input);
-	auto subquery_ref = ParseSubquery(query, input, context, "Expected a table or a list with tables as input");
+	auto subquery_ref = ParseSubquery(context, query, input.binder, "Expected a table or a list with tables as input");
 	return std::move(subquery_ref);
 }
 
@@ -125,6 +146,7 @@ void QueryTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction query("query", FunctionSignature().AddPositionalOnly("query", LogicalType::VARCHAR), nullptr,
 	                    nullptr);
 	query.bind_replace = QueryBindReplace;
+	query.constant_replace = QueryConstantReplace;
 	set.AddFunction(query);
 
 	TableFunctionSet query_table("query_table");
