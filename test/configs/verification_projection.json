@@ -52,7 +52,8 @@
       "reason": "Projection placement and pullup tests assert topology changed by synthetic verification projections.",
       "paths": [
         "test/optimizer/projection_placement.test",
-        "test/optimizer/projection_pullup_nested_plan.test"
+        "test/optimizer/projection_pullup_nested_plan.test",
+        "test/optimizer/pushdown/pushdown_constant_row_plan.test"
       ]
     },
     {

@@ -113,6 +113,13 @@ SELECT g FROM t JOIN params p ON t.g = p.a;
 ----
 7
 
+# Pass-through projections forward constants to downstream expressions and filters.
+query I
+WITH seed AS (SELECT '6' AS a), pass AS (SELECT a FROM seed), params AS (SELECT a::BIGINT + 1 AS a FROM pass)
+SELECT g FROM t JOIN params p ON t.g = p.a;
+----
+7
+
 # VALUES exposes the same constant as SELECT.
 query I
 WITH params(a) AS (VALUES ('7')) SELECT count(*) FROM t JOIN params p ON t.h = p.a;
@@ -208,3 +215,22 @@ SELECT list_transform([i], lambda x: x + p.k) FROM range(3) t(i), (SELECT 1 AS k
 [1]
 [2]
 [3]
+
+# Prepared INSERT VALUES with a constant NULL column produces the expected rows.
+statement ok
+CREATE TABLE ins_t (a INTEGER, b TIMESTAMP, c VARCHAR);
+
+statement ok
+PREPARE ins_stmt AS INSERT INTO ins_t VALUES ($1, NULL, $2);
+
+statement ok
+EXECUTE ins_stmt(1, 'x');
+
+statement ok
+EXECUTE ins_stmt(2, 'y');
+
+query ITT
+SELECT a, b, c FROM ins_t ORDER BY a;
+----
+1	NULL	x
+2	NULL	y

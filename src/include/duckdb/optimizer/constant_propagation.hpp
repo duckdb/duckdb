@@ -26,10 +26,11 @@ public:
 private:
 	using ConstantMap = column_binding_map_t<Value>;
 
-	ConstantMap Propagate(LogicalOperator &op);
-	void RewriteExpressions(LogicalOperator &op, const ConstantMap &constants);
+	ConstantMap Propagate(LogicalOperator &op, bool only_passed_through);
+	void RewriteExpressions(LogicalOperator &op, const ConstantMap &constants, bool only_passed_through);
 	bool RewriteExpression(unique_ptr<Expression> &expr, const ConstantMap &constants);
-	static ConstantMap ExtractConstants(TableIndex table_index, const vector<unique_ptr<Expression>> &expressions);
+	static ConstantMap ExtractConstants(TableIndex table_index, const vector<unique_ptr<Expression>> &expressions,
+	                                    const ConstantMap &constants);
 	static ConstantMap GetOutputConstants(LogicalOperator &op, const ConstantMap &constants);
 
 private:
