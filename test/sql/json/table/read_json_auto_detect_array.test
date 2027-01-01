@@ -63,6 +63,20 @@ SELECT * FROM read_json('{TEST_DIR}/malformed_then_array.json')
 ----
 at byte 4 in record/value
 
+# A '}' does not end the array, so this is one array with a malformed element
+statement ok
+COPY (SELECT '[1}]') TO '{TEST_DIR}/mismatched_bracket.json' (FORMAT csv, HEADER false, QUOTE '')
+
+query I
+SELECT json FROM read_json('{TEST_DIR}/mismatched_bracket.json', ignore_errors=true)
+----
+NULL
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/mismatched_bracket.json')
+----
+unexpected content after document
+
 # Brackets inside strings do not end the array
 statement ok
 COPY (SELECT '  [{"a":"]","b":"[\""}]') TO '{TEST_DIR}/brackets_in_strings.json' (FORMAT csv, HEADER false, QUOTE '')

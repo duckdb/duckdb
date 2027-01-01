@@ -927,7 +927,8 @@ static pair<JSONFormat, JSONRecordType> DetectFormatAndRecordType(char *const bu
 	// text rather than parsing it: the array is often most of the buffer, and parsing it would allocate several times
 	// its size only to look at its first element
 	idx_t array_end = buffer_offset;
-	if (SkipJSONValue(buffer_ptr, buffer_size, array_end)) {
+	// The scan does not match bracket types, and an array closed by '}' is malformed rather than followed by more
+	if (SkipJSONValue(buffer_ptr, buffer_size, array_end) && buffer_ptr[array_end - 1] == ']') {
 		SkipWhitespace(buffer_ptr, array_end, buffer_size);
 		if (array_end != buffer_size) { // There's more
 			return make_pair(JSONFormat::UNSTRUCTURED, JSONRecordType::VALUES);
