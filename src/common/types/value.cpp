@@ -15,6 +15,7 @@
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/decimal.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/types/interval.hpp"
@@ -1804,6 +1805,46 @@ const_data_ptr_t Value::GetPointerToData() const {
 hash_t Value::Hash() const {
 	if (IsNull()) {
 		return 0;
+	}
+	switch (type_.InternalType()) {
+	case PhysicalType::BOOL:
+		return duckdb::Hash<bool>(GetValueUnsafe<bool>());
+	case PhysicalType::INT8:
+		return duckdb::Hash<int8_t>(GetValueUnsafe<int8_t>());
+	case PhysicalType::INT16:
+		return duckdb::Hash<int16_t>(GetValueUnsafe<int16_t>());
+	case PhysicalType::INT32:
+		return duckdb::Hash<int32_t>(GetValueUnsafe<int32_t>());
+	case PhysicalType::INT64:
+		return duckdb::Hash<int64_t>(GetValueUnsafe<int64_t>());
+	case PhysicalType::UINT8:
+		return duckdb::Hash<uint8_t>(GetValueUnsafe<uint8_t>());
+	case PhysicalType::UINT16:
+		return duckdb::Hash<uint16_t>(GetValueUnsafe<uint16_t>());
+	case PhysicalType::UINT32:
+		return duckdb::Hash<uint32_t>(GetValueUnsafe<uint32_t>());
+	case PhysicalType::UINT64:
+		return duckdb::Hash<uint64_t>(GetValueUnsafe<uint64_t>());
+	case PhysicalType::INT128:
+		return duckdb::Hash<hugeint_t>(GetValueUnsafe<hugeint_t>());
+	case PhysicalType::UINT128:
+		return duckdb::Hash<uhugeint_t>(GetValueUnsafe<uhugeint_t>());
+	case PhysicalType::FLOAT:
+		return duckdb::Hash<float>(GetValueUnsafe<float>());
+	case PhysicalType::DOUBLE:
+		return duckdb::Hash<double>(GetValueUnsafe<double>());
+	case PhysicalType::INTERVAL:
+		return duckdb::Hash<interval_t>(GetValueUnsafe<interval_t>());
+	case PhysicalType::VARCHAR: {
+		if (type_.id() == LogicalTypeId::TYPE) {
+			auto serialized = TypeValue::GetSerialized(*this);
+			return duckdb::Hash(serialized.c_str(), serialized.size());
+		}
+		auto &str = StringValue::Get(*this);
+		return duckdb::Hash(str.c_str(), str.size());
+	}
+	default:
+		break;
 	}
 	Vector input(*this, count_t(1));
 	Vector result(LogicalType::HASH, 1);
