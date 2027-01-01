@@ -3,10 +3,13 @@
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/function/aggregate/distributive_function_utils.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/window_function.hpp"
 #include "duckdb/optimizer/apply_functional_dependencies.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -236,6 +239,21 @@ void ReplaceRangeKey(const WindowBoundary boundary, unique_ptr<Expression> &expr
 	}
 }
 
+//	COUNT(*) reads its answer off the size of the frame, but with a FILTER it has to test every row of the frame.
+//	It has no argument to build a segment tree over, so count a constant instead.
+void AddFilteredCountArgument(BoundWindowExpression &wexpr) {
+	auto &aggregate = wexpr.AggregateFunctionMutable();
+	if (!aggregate || !wexpr.Filter() || !wexpr.GetChildren().empty()) {
+		return;
+	}
+	//	COUNT() is bound as COUNT(*), but keeps its own name
+	if (aggregate->GetName() != CountStarFun::Name && aggregate->GetName() != CountFun::Name) {
+		return;
+	}
+	aggregate = make_uniq<BoundAggregateFunction>(CountFunctionBase::GetFunction());
+	wexpr.GetChildrenMutable().push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+}
+
 }; // namespace
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
@@ -312,12 +330,15 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 			degenerate_frames.emplace_back(expr_idx);
 		} else if (can_stream && PhysicalStreamingWindow::IsStreamingFunction(context, wexpr)) {
 			streaming_windows.push_back(expr_idx);
-		} else if (!wexpr.Partitions().empty() &&
-		           HasSingleValuePartitions(context, wexpr.Partitions(), plan, partition_vec)) {
-			partition_columns.insert(partition_vec.begin(), partition_vec.end());
-			partitioned_windows.push_back(expr_idx);
 		} else {
-			blocking_windows.push_back(expr_idx);
+			AddFilteredCountArgument(wexpr);
+			if (!wexpr.Partitions().empty() &&
+			    HasSingleValuePartitions(context, wexpr.Partitions(), plan, partition_vec)) {
+				partition_columns.insert(partition_vec.begin(), partition_vec.end());
+				partitioned_windows.push_back(expr_idx);
+			} else {
+				blocking_windows.push_back(expr_idx);
+			}
 		}
 		//	Index these by expr_idx so we don't have to move them...
 		partitioned_columns.emplace_back(std::move(partition_columns));
