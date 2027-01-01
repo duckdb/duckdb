@@ -160,6 +160,131 @@ SELECT string_agg(DISTINCT s COLLATE NOCASE, ',' ORDER BY s COLLATE NOCASE) FROM
 ----
 x,Z
 
+# A derived sort key must not split equivalent spellings into separate groups.
+statement ok
+CREATE TABLE ordered_values(s VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO ordered_values VALUES ('a'), ('A');
+
+query I
+SELECT len(list(DISTINCT s ORDER BY ascii(s))) FROM ordered_values;
+----
+1
+
+# Either spelling can represent the group, but 'A' sorts before 'Z' and 'a' after it.
+statement ok
+INSERT INTO ordered_values VALUES ('Z'), ('x'), (NULL), (NULL);
+
+query I
+SELECT list_transform(list(DISTINCT s ORDER BY ascii(s) NULLS LAST) FILTER (WHERE s IS DISTINCT FROM 'x'),
+                      lambda x: ascii(x)) IN ([65, 90, NULL], [90, 97, NULL])
+FROM ordered_values;
+----
+true
+
+# Original GROUP BY columns precede the comparison keys.
+query II
+SELECT g, len(list(DISTINCT s COLLATE NOCASE ORDER BY ascii(s COLLATE NOCASE)))
+FROM tbl GROUP BY g ORDER BY g;
+----
+1	2
+2	1
+
+# A sort expression can depend on both collated and plain arguments.
+statement ok
+CREATE TABLE mixed_args(s VARCHAR COLLATE NOCASE, n INTEGER);
+
+statement ok
+INSERT INTO mixed_args VALUES ('a', 1), ('A', 1), ('z', 2), ('a', 3);
+
+# Merge spellings at n = 1 but retain the distinct pair at n = 3.
+query I
+SELECT list_transform(arg_min(DISTINCT s, n, 10 ORDER BY ascii(s) + n), lambda x: lower(x)) FROM mixed_args;
+----
+[a, z, a]
+
+# The binder already applied the collation to the second argument.
+statement ok
+CREATE TABLE by_val(n INTEGER, val VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO by_val VALUES (1, 'a'), (1, 'A');
+
+query II
+SELECT arg_min(DISTINCT n, val, 10),
+       arg_min(DISTINCT n, val, 10 ORDER BY ascii(val))
+FROM by_val;
+----
+[1]	[1]
+
+query II
+SELECT arg_max(DISTINCT n, val, 10),
+       arg_max(DISTINCT n, val, 10 ORDER BY ascii(val))
+FROM by_val;
+----
+[1]	[1]
+
+# Both collation functions can hide the input. NOCASE alone still distinguishes 'á' from 'a'.
+statement ok
+INSERT INTO by_val VALUES (1, 'á'), (2, 'a'), (1, 'z');
+
+query III
+SELECT list_sort(arg_min(DISTINCT n, val COLLATE NOCASE.NOACCENT, 10 ORDER BY ascii(val))),
+       list_sort(arg_max(DISTINCT n, val COLLATE NOCASE.NOACCENT, 10 ORDER BY ascii(val) DESC)),
+       list_sort(arg_min(DISTINCT n, val, 10 ORDER BY ascii(val)))
+FROM by_val;
+----
+[1, 1, 2]	[1, 1, 2]	[1, 1, 1, 2]
+
+# Equal comparison keys can have different representations in the ORDER BY expression.
+query II
+SELECT arg_min(DISTINCT 1, i, 10), arg_min(DISTINCT 1, i, 10 ORDER BY date_part('month', i))
+FROM (VALUES (INTERVAL '1 month'), (INTERVAL '30 days')) t(i);
+----
+[1]	[1]
+
+query II
+SELECT arg_max(DISTINCT 1, v, 10), arg_max(DISTINCT 1, v, 10 ORDER BY variant_typeof(v))
+FROM (VALUES (1::INTEGER::VARIANT), (1::BIGINT::VARIANT), (1::DOUBLE::VARIANT)) t(v);
+----
+[1, 1]	[1, 1]
+
+query II
+SELECT min_by(DISTINCT 1, l, 10 ORDER BY ascii(l[1])), max_by(DISTINCT 1, r, 10 ORDER BY ascii(r.s))
+FROM (SELECT [s COLLATE NOCASE] AS l, {'s': s COLLATE NOCASE} AS r FROM (VALUES ('a'), ('A')) t(s));
+----
+[1]	[1]
+
+# Ordering by the whole ARRAY must follow the ARRAY-to-LIST cast used for element collation.
+query II
+SELECT arg_min(DISTINCT 1, a, 10 ORDER BY a::VARCHAR), arg_max(DISTINCT 1, a, 10 ORDER BY a::VARCHAR DESC)
+FROM (SELECT array_value(s COLLATE NOCASE) AS a FROM (VALUES ('a'), ('A'), ('b')) t(s));
+----
+[1, 1]	[1, 1]
+
+# The aggregate widens k to BIGINT but the sort expression uses the original INTEGER.
+query II
+SELECT arg_min(DISTINCT 1, val, k), arg_min(DISTINCT 1, val, k ORDER BY ascii(val) + k)
+FROM (SELECT s COLLATE NOCASE AS val, k FROM (VALUES ('a', 10), ('A', 10)) t(s, k));
+----
+[1]	[1]
+
+# A collated argument selects a representative. Without one the sort key still distinguishes signed zeros.
+query II
+SELECT len(arg_min(DISTINCT s COLLATE NOCASE, d, 10 ORDER BY d::VARCHAR)),
+       len(arg_min(DISTINCT 1, d, 10 ORDER BY d::VARCHAR))
+FROM (VALUES ('a', '0.0'::DOUBLE), ('A', '-0.0'::DOUBLE)) t(s, d);
+----
+1	2
+
+# INTERVAL comparison normalizes a month to 30 days while date_part distinguishes them.
+query I
+SELECT len(list(DISTINCT i ORDER BY date_part('month', i)))
+FROM (VALUES (INTERVAL '1 month'), (INTERVAL '30 days'), (INTERVAL '20 days')) t(i);
+----
+2
+
 # aggregates that disagree on the collation of their argument do not share a deduplication
 query II
 SELECT count(DISTINCT s COLLATE NOCASE), count(DISTINCT s) FROM (VALUES ('a'), ('A'), ('Z')) t(s)

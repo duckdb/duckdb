@@ -27,7 +27,8 @@ vector<Identifier> AggregateRewriteHelper::GenerateColumnNames(const string &pre
 	return result;
 }
 
-static void RebindExpression(unique_ptr<Expression> &expr, const column_binding_map_t<ColumnBinding> &replacement_map) {
+void AggregateRewriteHelper::RebindExpression(unique_ptr<Expression> &expr,
+                                              const column_binding_map_t<ColumnBinding> &replacement_map) {
 	if (!expr || replacement_map.empty()) {
 		return;
 	}

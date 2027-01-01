@@ -2,6 +2,7 @@
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/optimizer/aggregate_filter_extractor.hpp"
 #include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
@@ -9,11 +10,14 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
@@ -42,6 +46,7 @@ struct DistinctAggregateSet {
 	//! Actual deduplication keys, including collations unless the binder already applied them.
 	vector<unique_ptr<Expression>> keys;
 	vector<unique_ptr<Expression>> order_expressions;
+	vector<bool> use_representative;
 };
 
 struct AggregateRewriteSet {
@@ -91,7 +96,7 @@ static bool ArgumentsEqualIncludingCollation(const BoundAggregateExpression &lhs
 	return true;
 }
 
-//! ORDER BY expressions that are not arguments become extra deduplication keys of the distinct branch.
+//! Collect the additional expressions needed to order the final aggregate.
 static vector<unique_ptr<Expression>> GetOrderExpressions(const BoundAggregateExpression &aggregate) {
 	vector<unique_ptr<Expression>> result;
 	if (!aggregate.GetOrderBys()) {
@@ -108,7 +113,85 @@ static vector<unique_ptr<Expression>> GetOrderExpressions(const BoundAggregateEx
 	return result;
 }
 
-//! Extra deduplication keys change which rows are duplicates, so aggregates sharing a branch must agree on them.
+static optional_ptr<Expression> GetCollationInput(ClientContext &context, const BoundFunctionExpression &call) {
+	if (call.Function().GetCatalogName() != Identifier::SystemCatalog()) {
+		return nullptr;
+	}
+	auto &children = call.GetChildren();
+	if (children.size() == 1 && call.Function().GetSchemaName() == CollationFunctions::GetSchema()) {
+		return *children[0];
+	}
+	// Nested collations pass a lambda before or after the input.
+	optional_ptr<Expression> input;
+	for (auto &child : children) {
+		if (child->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
+			continue;
+		}
+		if (input) {
+			return nullptr;
+		}
+		input = child.get();
+	}
+	if (!input) {
+		return nullptr;
+	}
+	// Match the entire comparison expression so arbitrary transformations stay opaque.
+	auto key = input->Copy();
+	if (!ExpressionBinder::PushCollation(context, key, key->GetReturnType()) || !call.Equals(*key)) {
+		return nullptr;
+	}
+	return input;
+}
+
+static bool CanFollowDistinctOrderCast(ClientContext &context, const BoundFunctionExpression &call) {
+	auto source = BoundCastExpression::SourceType(call);
+	auto &target = call.GetReturnType();
+	auto &casts = CastFunctionSet::Get(context);
+	// Collating an ARRAY uses list_transform, which first converts the array to a list.
+	if (source.id() == LogicalTypeId::ARRAY && target.id() == LogicalTypeId::LIST) {
+		return ArrayType::GetChildType(source) == ListType::GetChildType(target) &&
+		       !casts.CanOverrideDefaultCast(source, target);
+	}
+	return BoundCastExpression::CastIsInvertibleForEquality(casts, source, target);
+}
+
+static void BindDistinctOrderKeys(ClientContext &context, const BoundAggregateExpression &aggregate,
+                                  DistinctAggregateSet &set) {
+	if (set.order_expressions.empty()) {
+		return;
+	}
+	vector<reference<Expression>> arguments;
+	bool has_collation = false;
+	for (idx_t i = 0; i < aggregate.GetChildren().size(); i++) {
+		auto &child = *aggregate.GetChildren()[i];
+		arguments.emplace_back(child);
+		has_collation |= !Expression::Equals(child, *set.keys[i]);
+		// Follow binder-applied comparison functions and casts that preserve equality distinctions.
+		auto input = optional_ptr<Expression>(child);
+		while (input->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+			auto &call = input->Cast<BoundFunctionExpression>();
+			if (BoundCastExpression::IsCast(call)) {
+				if (!CanFollowDistinctOrderCast(context, call)) {
+					break;
+				}
+				input = call.GetChildren()[0].get();
+			} else {
+				input = GetCollationInput(context, call);
+				if (!input) {
+					break;
+				}
+				has_collation = true;
+			}
+			arguments.emplace_back(*input);
+		}
+	}
+	// A pre-cast sort key can still distinguish values lost in the argument cast.
+	for (auto &order : set.order_expressions) {
+		set.use_representative.push_back(has_collation && BaseSelectBinder::IsFunctionallyDependent(order, arguments));
+	}
+}
+
+//! Aggregates sharing a branch must agree on the extra order expressions it supplies.
 static bool OrderExpressionsEqual(const vector<unique_ptr<Expression>> &lhs,
                                   const vector<unique_ptr<Expression>> &rhs) {
 	if (lhs.size() != rhs.size()) {
@@ -124,8 +207,9 @@ static bool OrderExpressionsEqual(const vector<unique_ptr<Expression>> &lhs,
 
 static unique_ptr<BoundAggregateExpression>
 CreateFinalAggregate(const LogicalAggregate &aggr, const BoundAggregateExpression &source,
-                     const DistinctAggregateSet &set, TableIndex input_table, idx_t order_column_offset,
-                     const vector<ColumnBinding> &value_columns, optional_idx filter_column_offset = optional_idx()) {
+                     const DistinctAggregateSet &set, TableIndex input_table,
+                     const vector<ColumnBinding> &order_columns, const vector<ColumnBinding> &value_columns,
+                     optional_idx filter_column_offset = optional_idx()) {
 	auto result = unique_ptr_cast<Expression, BoundAggregateExpression>(source.Copy());
 	result->GetAggregateTypeMutable() = AggregateType::NON_DISTINCT;
 	result->GetChildrenMutable().clear();
@@ -146,7 +230,7 @@ CreateFinalAggregate(const LogicalAggregate &aggr, const BoundAggregateExpressio
 			} else {
 				order_idx = FindExpression(set.order_expressions, *order.expression);
 				D_ASSERT(order_idx.IsValid());
-				order_binding = ColumnBinding(input_table, ProjectionIndex(order_column_offset + order_idx.GetIndex()));
+				order_binding = order_columns[order_idx.GetIndex()];
 			}
 			result->GetOrderBysMutable()->orders.emplace_back(
 			    order.type, order.null_order,
@@ -209,24 +293,35 @@ static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate 
 	vector<ColumnBinding> value_columns;
 	value_columns.reserve(source_aggregate.GetChildren().size());
 	FunctionBinder function_binder(optimizer.GetContext());
+	auto add_representative = [&](const Expression &expr) {
+		vector<unique_ptr<Expression>> children;
+		children.push_back(AggregateRewriteHelper::CopyAndRebind(expr, input_replacements));
+		auto first = function_binder.BindAggregateFunction(FirstFunctionGetter::GetFunction(expr.GetReturnType()),
+		                                                   std::move(children), nullptr, AggregateType::NON_DISTINCT);
+		auto index = ColumnBinding::PushExpression(distinct_aggregates, std::move(first));
+		return ColumnBinding(distinct_aggregate_index, index);
+	};
 	for (idx_t child_idx = 0; child_idx < source_aggregate.GetChildren().size(); child_idx++) {
 		auto &child = source_aggregate.GetChildren()[child_idx];
 		auto &key = set.keys[child_idx];
 		auto value_binding = ColumnBinding(distinct_group_index, ProjectionIndex(distinct_groups.size()));
 		if (!Expression::Equals(*child, *key)) {
-			vector<unique_ptr<Expression>> first_children;
-			first_children.push_back(AggregateRewriteHelper::CopyAndRebind(*child, input_replacements));
-			auto first_aggregate =
-			    function_binder.BindAggregateFunction(FirstFunctionGetter::GetFunction(child->GetReturnType()),
-			                                          std::move(first_children), nullptr, AggregateType::NON_DISTINCT);
-			value_binding = ColumnBinding(distinct_aggregate_index, ProjectionIndex(distinct_aggregates.size()));
-			distinct_aggregates.push_back(std::move(first_aggregate));
+			value_binding = add_representative(*child);
 		}
 		value_columns.push_back(value_binding);
 		distinct_groups.push_back(AggregateRewriteHelper::CopyAndRebind(*key, input_replacements));
 	}
-	for (auto &order_expr : set.order_expressions) {
-		distinct_groups.push_back(AggregateRewriteHelper::CopyAndRebind(*order_expr, input_replacements));
+	vector<ColumnBinding> order_columns;
+	order_columns.reserve(set.order_expressions.size());
+	for (idx_t i = 0; i < set.order_expressions.size(); i++) {
+		auto &order_expr = set.order_expressions[i];
+		if (set.use_representative[i]) {
+			order_columns.push_back(add_representative(*order_expr));
+		} else {
+			auto index = ColumnBinding::PushExpression(
+			    distinct_groups, AggregateRewriteHelper::CopyAndRebind(*order_expr, input_replacements));
+			order_columns.emplace_back(distinct_group_index, index);
+		}
 	}
 	optional_idx filter_column_offset;
 	if (source_aggregate.GetFilter()) {
@@ -250,10 +345,9 @@ static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate 
 
 	vector<unique_ptr<Expression>> final_aggregates;
 	final_aggregates.reserve(set.aggregate_indices.size());
-	const auto order_column_offset = group_count + source_aggregate.GetChildren().size();
 	for (auto aggregate_idx : set.aggregate_indices) {
 		auto &aggregate = aggr.expressions[aggregate_idx]->Cast<BoundAggregateExpression>();
-		final_aggregates.push_back(CreateFinalAggregate(aggr, aggregate, set, distinct_group_index, order_column_offset,
+		final_aggregates.push_back(CreateFinalAggregate(aggr, aggregate, set, distinct_group_index, order_columns,
 		                                                value_columns, filter_column_offset));
 	}
 
@@ -271,21 +365,6 @@ static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate 
 	result.plan = CreateProjection(optimizer, std::move(final), final_group_index, final_aggregate_index, aggr.groups,
 	                               aggr.expressions, result.aggregate_indices, result.table_index);
 	return result;
-}
-
-static void RebindRewriteExpression(unique_ptr<Expression> &expr,
-                                    const column_binding_map_t<ColumnBinding> &replacement_map) {
-	if (!expr || replacement_map.empty()) {
-		return;
-	}
-	expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
-	    std::move(expr), [&](const BoundColumnRefExpression &colref) -> unique_ptr<Expression> {
-		    auto entry = replacement_map.find(colref.Binding());
-		    if (entry == replacement_map.end()) {
-			    return nullptr;
-		    }
-		    return colref.WithBinding(entry->second);
-	    });
 }
 
 static optional_idx FindExpression(const vector<unique_ptr<Expression>> &expressions,
@@ -319,8 +398,7 @@ static bool TryMergeRewrite(AggregateRewriteSet &target, idx_t source_index, Agg
 			return false;
 		}
 		for (idx_t group_idx = 0; group_idx < candidate_stage.groups.size(); group_idx++) {
-			auto group = candidate_stage.groups[group_idx]->Copy();
-			RebindRewriteExpression(group, replacements);
+			auto group = AggregateRewriteHelper::CopyAndRebind(*candidate_stage.groups[group_idx], replacements);
 			if (!Expression::Equals(*target_stage.groups[group_idx], *group)) {
 				return false;
 			}
@@ -328,8 +406,8 @@ static bool TryMergeRewrite(AggregateRewriteSet &target, idx_t source_index, Agg
 			    ColumnBinding(target_stage.group_index, ProjectionIndex(group_idx));
 		}
 		for (idx_t aggregate_idx = 0; aggregate_idx < candidate_stage.aggregates.size(); aggregate_idx++) {
-			auto aggregate = candidate_stage.aggregates[aggregate_idx]->Copy();
-			RebindRewriteExpression(aggregate, replacements);
+			auto aggregate =
+			    AggregateRewriteHelper::CopyAndRebind(*candidate_stage.aggregates[aggregate_idx], replacements);
 			auto target_idx = FindExpression(target_stage.aggregates, additions[stage_idx], *aggregate);
 			if (!target_idx.IsValid()) {
 				target_idx = target_stage.aggregates.size() + additions[stage_idx].size();
@@ -341,7 +419,7 @@ static bool TryMergeRewrite(AggregateRewriteSet &target, idx_t source_index, Agg
 	}
 
 	auto result = std::move(candidate.result);
-	RebindRewriteExpression(result, replacements);
+	AggregateRewriteHelper::RebindExpression(result, replacements);
 	for (idx_t stage_idx = 0; stage_idx < additions.size(); stage_idx++) {
 		for (auto &aggregate : additions[stage_idx]) {
 			target.plan->stages[stage_idx].aggregates.push_back(std::move(aggregate));
@@ -361,17 +439,17 @@ static BranchResult CreateRewriteBranch(Optimizer &optimizer, LogicalAggregate &
 
 	for (auto &stage : set.plan->stages) {
 		for (auto &group : stage.groups) {
-			RebindRewriteExpression(group, input_replacements);
+			AggregateRewriteHelper::RebindExpression(group, input_replacements);
 		}
 		for (auto &aggregate : stage.aggregates) {
-			RebindRewriteExpression(aggregate, input_replacements);
+			AggregateRewriteHelper::RebindExpression(aggregate, input_replacements);
 		}
 	}
 	for (auto &result : set.results) {
 		if (!result) {
 			throw InternalException("Aggregate rewrite plan has no result expression");
 		}
-		RebindRewriteExpression(result, input_replacements);
+		AggregateRewriteHelper::RebindExpression(result, input_replacements);
 	}
 
 	idx_t input_consumers = 0;
@@ -465,10 +543,10 @@ static BranchResult CreateRewriteBranch(Optimizer &optimizer, LogicalAggregate &
 				}
 			}
 			for (auto &group : stage.groups) {
-				RebindRewriteExpression(group, replacements);
+				AggregateRewriteHelper::RebindExpression(group, replacements);
 			}
 			for (auto &aggregate : stage.aggregates) {
-				RebindRewriteExpression(aggregate, replacements);
+				AggregateRewriteHelper::RebindExpression(aggregate, replacements);
 			}
 		}
 
@@ -533,7 +611,7 @@ static BranchResult CreateRewriteBranch(Optimizer &optimizer, LogicalAggregate &
 		                                               final_replacements);
 		final_bindings = current->GetColumnBindings();
 		for (auto &result : set.results) {
-			RebindRewriteExpression(result, final_replacements);
+			AggregateRewriteHelper::RebindExpression(result, final_replacements);
 		}
 	} else {
 		current = std::move(final_output.plan);
@@ -800,6 +878,7 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		if (!found_match) {
 			distinct_sets.emplace_back(aggregate_idx, std::move(keys));
 			distinct_sets.back().order_expressions = std::move(order_expressions);
+			BindDistinctOrderKeys(optimizer.GetContext(), aggregate, distinct_sets.back());
 		}
 	}
 	if (distinct_sets.empty() && rewrite_sets.empty()) {
@@ -833,7 +912,7 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 			                                             input_replacements);
 		}
 		if (input_filter) {
-			RebindRewriteExpression(input_filter, input_replacements);
+			AggregateRewriteHelper::RebindExpression(input_filter, input_replacements);
 			auto filter = make_uniq<LogicalFilter>(std::move(input_filter));
 			filter->AddChild(std::move(input));
 			input = std::move(filter);
