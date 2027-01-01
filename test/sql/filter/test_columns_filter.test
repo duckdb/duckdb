@@ -62,3 +62,32 @@ ORDER BY g, x;
 ----
 2	1
 2	1
+
+# A nested FILTER's COLUMNS(*) expands in the inner FILTER, not per column in the enclosing one.
+query II
+SELECT g, count(g) FILTER (WHERE sum(x) FILTER (WHERE COLUMNS(*) IS NOT NULL) > 5) OVER ()
+FROM (VALUES (1, 1, 1, 1), (1, 6, NULL, 1), (1, 6, 1, NULL)) v(g, x, a, b)
+GROUP BY g;
+----
+1	0
+
+# The outer window FILTER's COLUMNS(*) still expands when a nested FILTER carries its own.
+query IIIII
+SELECT g, x, a, b, count(*) FILTER (WHERE COLUMNS(*) IS NULL OR sum(x) FILTER (WHERE COLUMNS(*) IS NOT NULL) > 0) OVER ()
+FROM (VALUES (1, 1, 1, 1), (1, 6, NULL, 1), (1, 6, 1, NULL)) v(g, x, a, b)
+GROUP BY g, x, a, b ORDER BY ALL;
+----
+1	1	1	1	1
+1	6	1	NULL	1
+1	6	NULL	1	1
+
+# A third FILTER level is invalid and expands with the second one instead of on its own.
+statement error
+SELECT g,
+       count(*) FILTER (WHERE COLUMNS(*) IS NULL OR
+                        sum(x) FILTER (WHERE COLUMNS(*) IS NULL OR
+                                       sum(x) FILTER (WHERE COLUMNS(*) IS NOT NULL) > 0) > 0) OVER ()
+FROM (VALUES (1, 1, 1, 1), (1, 6, NULL, 1), (1, 6, 1, NULL)) v(g, x, a, b)
+GROUP BY g, x, a, b;
+----
+aggregate functions are not allowed in FILTER
