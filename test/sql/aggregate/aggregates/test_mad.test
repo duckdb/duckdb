@@ -91,6 +91,36 @@ SELECT mad('00:00:00'::TIME + INTERVAL (r) SECOND) FROM numerics
 ----
 00:41:40
 
+# TIMETZ deviations are taken between the times normalized to offset +00:00:00
+query I
+SELECT mad(('00:00:00'::TIME + INTERVAL (r) SECOND)::TIMETZ) FROM numerics
+----
+00:41:40
+
+query II
+SELECT mad(tz), mad(tz_offsets) FROM (VALUES
+	(TIMETZ '10:00:00+00', TIMETZ '10:00:00+00'),
+	(TIMETZ '11:00:00+00', TIMETZ '10:00:00+01'),
+	(TIMETZ '13:00:00+00', TIMETZ '10:00:00+02')
+) v(tz, tz_offsets);
+----
+01:00:00	01:00:00
+
+query II
+SELECT i, mad(tz) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+FROM (VALUES
+	(1, TIMETZ '10:00:00+00'),
+	(2, TIMETZ '10:00:00+01'),
+	(3, TIMETZ '10:00:00+02'),
+	(4, TIMETZ '10:00:00+03')
+) v(i, tz)
+ORDER BY i;
+----
+1	00:30:00
+2	01:00:00
+3	01:00:00
+4	00:30:00
+
 #
 # Extreme values
 #
