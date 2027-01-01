@@ -20,7 +20,6 @@
 #include "parquet_geometry.hpp"
 #include "parquet_int96.hpp"
 #include "reader/list_column_reader.hpp"
-#include "reader/null_column_reader.hpp"
 #include "parquet_crypto.hpp"
 #include "parquet_file_metadata_cache.hpp"
 #include "parquet_statistics.hpp"

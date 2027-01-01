@@ -154,6 +154,13 @@ FROM 'data/parquet-testing/list_map_compat/map_list_keys_only.parquet'
 NULL
 {}
 
+query I
+FROM 'data/parquet-testing/list_map_compat/list_array_of_struct.parquet'
+----
+[{'x': {'a': 1}}]
+NULL
+[]
+
 # a MAP without values that spans more than one vector
 query III
 SELECT count(*), sum(map_keys(m)[1]), count(map_values(m)[1]) FROM 'data/parquet-testing/list_map_compat/map_keys_only_large.parquet'

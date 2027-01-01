@@ -1,0 +1,106 @@
+diff --git a/src/storage/ducklake_multi_file_reader.cpp b/src/storage/ducklake_multi_file_reader.cpp
+index cb215012f..0bfcc09d2 100644
+--- a/src/storage/ducklake_multi_file_reader.cpp
++++ b/src/storage/ducklake_multi_file_reader.cpp
+@@ -606,7 +606,22 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
+ }
+ // LCOV_EXCL_STOP
+ 
++//! Finds the column of the file that a name mapping refers to, the reader would fill its values with NULL otherwise
++static const MultiFileColumnDefinition &FindMappedColumn(MultiFileReaderData &reader_data,
++                                                         const vector<MultiFileColumnDefinition> &file_columns,
++                                                         const string &source_name) {
++	for (auto &file_column : file_columns) {
++		if (StringUtil::CIEquals(file_column.name.GetIdentifierName(), source_name)) {
++			return file_column;
++		}
++	}
++	throw InvalidInputException("Column \"%s\" of the name mapping was not found in file \"%s\" - the file was added "
++	                            "with a different reading of its nested columns",
++	                            source_name, reader_data.reader->file.path);
++}
++
+ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileReaderData &reader_data,
++                                                    const vector<MultiFileColumnDefinition> &file_columns,
+                                                     const vector<MultiFileColumnDefinition> &global_map,
+                                                     const vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps,
+                                                     bool parent_is_list = false) {
+@@ -659,11 +674,15 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
+ 			source_name = "list";
+ 		}
+ 		result_col.identifier = Value(source_name);
++		auto &file_column = FindMappedColumn(reader_data, file_columns, source_name);
+ 		// recursively process any child nodes
+ 		if (!column_map->child_entries.empty()) {
+ 			bool is_list = result_col.type.id() == LogicalTypeId::LIST;
+-			result_col.children =
+-			    MapColumns(context, reader_data, result_col.children, column_map->child_entries, is_list);
++			// the key and value of a MAP are the children of its repeated group
++			bool is_map = file_column.type.id() == LogicalTypeId::MAP && file_column.children.size() == 1;
++			auto &file_children = is_map ? file_column.children[0].children : file_column.children;
++			result_col.children = MapColumns(context, reader_data, file_children, result_col.children,
++			                                 column_map->child_entries, is_list);
+ 		}
+ 	}
+ 	return result;
+@@ -701,7 +720,8 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
+ 		auto transaction = read_info.GetTransaction();
+ 		auto mapping = transaction->GetMappingById(MappingIndex(mapping_id));
+ 		// use the mapping to generate a new set of global columns for this file
+-		auto mapped_columns = MapColumns(context, reader_data, global_columns, mapping->column_maps);
++		auto mapped_columns =
++		    MapColumns(context, reader_data, reader_data.reader->columns, global_columns, mapping->column_maps);
+ 		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
+ 		                                      multi_file_list, bind_data, virtual_columns,
+ 		                                      MultiFileColumnMappingMode::BY_NAME);
+@@ -717,7 +737,8 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
+ 			target_field_ids.emplace_back(global_columns[i].identifier.GetValue<idx_t>());
+ 		}
+ 		auto positional_map = DuckLakeNameMap::CreatePositionalMapping(source_names, target_field_ids);
+-		auto mapped_columns = MapColumns(context, reader_data, global_columns, positional_map);
++		auto mapped_columns =
++		    MapColumns(context, reader_data, reader_data.reader->columns, global_columns, positional_map);
+ 		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
+ 		                                      multi_file_list, bind_data, virtual_columns,
+ 		                                      MultiFileColumnMappingMode::BY_NAME);
+diff --git a/test/sql/add_files/add_files_unmatched_name_map.test b/test/sql/add_files/add_files_unmatched_name_map.test
+new file mode 100644
+index 000000000..349c17805
+--- /dev/null
++++ b/test/sql/add_files/add_files_unmatched_name_map.test
+@@ -0,0 +1,35 @@
++# name: test/sql/add_files/add_files_unmatched_name_map.test
++# description: A name mapping that does not match the nested columns of its file is an error, not NULL
++# group: [add_files]
++
++require ducklake
++
++require parquet
++
++test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
++
++test-env DATA_PATH {TEST_DIR}
++
++# DuckDB's test data, from a DuckDB build or from an extension build with a duckdb submodule
++statement ok
++SET VARIABLE parquet_testing = (
++	SELECT parse_dirpath(file) FROM glob('{BUILD_DIR}/../../data/parquet-testing/fixed.parquet')
++	UNION ALL
++	SELECT parse_dirpath(file) FROM glob('{BUILD_DIR}/../../duckdb/data/parquet-testing/fixed.parquet')
++	LIMIT 1
++)
++
++statement ok
++ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/add_files_unmatched_name_map')
++
++# the reader keeps the repeated group named array, which the mapping of this file skips
++statement ok
++CREATE TABLE dl.t (l STRUCT(a INTEGER)[])
++
++statement ok
++CALL ducklake_add_data_files('dl', 't', getvariable('parquet_testing') || '/list_map_compat/list_array_of_struct.parquet')
++
++statement error
++FROM dl.t
++----
++Column "a" of the name mapping was not found in file
