@@ -314,6 +314,15 @@ static int64_t ImplicitCastTimestampTz(const LogicalType &to) {
 	}
 }
 
+static int64_t ImplicitCastTime(const LogicalType &to) {
+	switch (to.id()) {
+	case LogicalTypeId::TIME_TZ:
+		return TargetTypeCost(to);
+	default:
+		return -1;
+	}
+}
+
 static int64_t ImplicitCastBignum(const LogicalType &to) {
 	switch (to.id()) {
 	case LogicalTypeId::DOUBLE:
@@ -655,6 +664,8 @@ int64_t CastRules::ImplicitCast(const LogicalType &from, const LogicalType &to) 
 		return ImplicitCastTimestamp(to);
 	case LogicalTypeId::TIMESTAMP_TZ:
 		return ImplicitCastTimestampTz(to);
+	case LogicalTypeId::TIME:
+		return ImplicitCastTime(to);
 	case LogicalTypeId::BIGNUM:
 		return ImplicitCastBignum(to);
 	case LogicalTypeId::VARIANT:
