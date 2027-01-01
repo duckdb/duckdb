@@ -36,3 +36,17 @@ SELECT sum(counted), sum(summed) FROM (
 )
 ----
 247524881188	247524881188
+
+# COUNT(x) over an x without NULLs counts the same rows, so it has to be as fast
+foreach arg 1 i
+
+query II
+SELECT sum(counted), sum(summed) FROM (
+    SELECT count({arg}) FILTER (WHERE keep) OVER w AS counted,
+           sum(CASE WHEN keep THEN 1 ELSE 0 END) OVER w AS summed
+    FROM growing WINDOW w AS (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+)
+----
+166667166667	166667166667
+
+endloop

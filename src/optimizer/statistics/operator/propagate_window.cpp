@@ -2,6 +2,7 @@
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/aggregate_function.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
@@ -56,7 +57,11 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalWind
 				}
 			}
 			auto &aggregate = *over_expr.AggregateFunctionMutable();
-			if (aggregate.GetCallbacks().HasStatisticsCallback()) {
+			// COUNT(x) over an x without NULLs becomes COUNT(*), which reads its answer off the size of the frame.
+			// A FILTER leaves that nothing to read: COUNT(*) then tests every row of the frame, while COUNT(x)
+			// still has the argument that a segment tree is built over, so keep it.
+			const bool is_filtered_count = over_expr.Filter() && aggregate.GetName() == CountFun::Name;
+			if (aggregate.GetCallbacks().HasStatisticsCallback() && !is_filtered_count) {
 				AggregateStatisticsInput input(over_expr.BindInfoMutable(), child_stats, node_stats.get());
 				const idx_t child_count = agg_children.size();
 				// The callback takes a BoundAggregateExpression; a window aggregate has none, so

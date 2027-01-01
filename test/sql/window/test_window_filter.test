@@ -241,3 +241,29 @@ SELECT count(*) FROM (
 ) WHERE counted IS DISTINCT FROM summed
 ----
 0
+
+# COUNT(x) over an x without NULLs is not turned into COUNT(*) when there is a filter, as the segment tree
+# needs its argument
+foreach arg 1 i
+
+query I
+SELECT count(*) FROM (
+    SELECT count({arg}) FILTER (WHERE keep) OVER w AS counted,
+           sum(CASE WHEN keep THEN 1 ELSE 0 END) OVER w AS summed
+    FROM counted WINDOW w AS (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+) WHERE counted IS DISTINCT FROM summed
+----
+0
+
+query II
+EXPLAIN SELECT count({arg}) FILTER (WHERE keep) OVER (ORDER BY i) FROM counted
+----
+physical_plan	<!REGEX>:.*count_star.*
+
+# without a filter it still is
+query II
+EXPLAIN SELECT count({arg}) OVER (ORDER BY i) FROM counted
+----
+physical_plan	<REGEX>:.*count_star.*
+
+endloop
