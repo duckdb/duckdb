@@ -377,6 +377,40 @@ SELECT ts, last_day(ts), monthname(ts), dayname(ts) FROM (VALUES
 2024-12-31 23:59:59+00	2024-12-31	December	Tuesday
 2024-01-01 00:00:00+00	2024-01-31	January	Monday
 
+# DST skips midnight on the last day of the month, before 1970
+statement ok
+SET TimeZone='America/Sao_Paulo'
+
+query IIII
+SELECT last_day('1965-01-15 12:00:00+00'::TIMESTAMPTZ), last_day('1965-01-15 12:00:00+00'::TIMESTAMPTZ_NS),
+       last_day('1964-12-15 12:00:00+00'::TIMESTAMPTZ), last_day('1965-02-15 12:00:00+00'::TIMESTAMPTZ)
+----
+1965-01-31	1965-01-31	1964-12-31	1965-02-28
+
+statement ok
+SET TimeZone='America/Toronto'
+
+query I
+SELECT last_day('1919-03-15 12:00:00'::TIMESTAMPTZ)
+----
+1919-03-31
+
+statement ok
+SET TimeZone='America/Mexico_City'
+
+query I
+SELECT last_day('1931-04-15 12:00:00'::TIMESTAMPTZ)
+----
+1931-04-30
+
+statement ok
+SET TimeZone='Asia/Shanghai'
+
+query I
+SELECT last_day('1942-01-15 12:00:00'::TIMESTAMPTZ)
+----
+1942-01-31
+
 # timetz conversions
 statement ok
 SET TimeZone='America/New_York'

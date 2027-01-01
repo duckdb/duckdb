@@ -210,6 +210,12 @@ SELECT ts, year(ts), month(ts), day(ts), dayofyear(ts) FROM (VALUES
 1500-02-19 12:00:00+00	2043	2	19	50
 1700-02-28 12:00:00+00	2243	2	28	59
 
+# October 15 follows October 4, so the month ends on October 31 in both calendars
+query II
+SELECT last_day(TIMESTAMPTZ '1582-10-14 12:00:00+00'), last_day(TIMESTAMPTZ '1582-10-15 12:00:00+00')
+----
+1582-10-31	1582-10-31
+
 statement ok
 SET Calendar='roc'
 
