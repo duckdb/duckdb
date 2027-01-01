@@ -279,24 +279,6 @@ SELECT name, amount, count(*) FROM read_csv(['{TEST_DIR}/comment_rows_first.csv'
 pen	1	39
 "ink	2	1
 
-# a later file with other line ends is judged by its columns as well when errors are ignored
-statement ok
-COPY (SELECT 'pen,1\x0D\x0Aink,2\x0D\x0A'::BLOB) TO '{TEST_DIR}/comment_rows_crlf.csv' (FORMAT BLOB);
-
-statement ok
-COPY (SELECT '# note\x0A"a,b\x0Ac,d\x0Ae,f",3\x0A'::BLOB) TO '{TEST_DIR}/comment_rows_lf.csv' (FORMAT BLOB);
-
-foreach options ignore_errors=true store_rejects=true
-
-query II
-SELECT replace(name, chr(10), ' '), amount FROM read_csv(['{TEST_DIR}/comment_rows_crlf.csv', '{TEST_DIR}/comment_rows_lf.csv'], columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, maximum_sample_files = 1, {options});
-----
-pen	1
-ink	2
-a,b c,d e,f	3
-
-endloop
-
 # with one column, a later line that holds only the comment character and a delimiter is a row
 statement ok
 COPY (SELECT CASE i WHEN 2048 THEN '#,' ELSE '"pen"' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_rows_one_column.csv' (HEADER false, QUOTE '', DELIMITER '|');

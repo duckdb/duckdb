@@ -163,11 +163,9 @@ private:
 	bool names_behind_header = false;
 	//! If the scan takes the rows of the sample with this dialect, has_rows if there are rows behind the header
 	bool ScanTakesRows(const DialectOptions &dialect, const bool has_rows = true) const;
-	//! If the given columns told comments from rows in the first or in another sampled file
-	bool TellsComments(const DialectOptions &first_file) const;
 	//! The error for a first row that can be the header or data
 	InvalidInputException HeaderUndecided(const string &row) const;
-	//! If the rows of the sample have the given columns with this dialect, with errors ignored one line is enough
+	//! If the rows of the sample have the given columns with this dialect
 	bool ReadsSetColumns(const DialectOptions &dialect) const;
 	//! If the scan would skip a row of this file as the header, which the dialect of the first file reads
 	bool SkipsRowAsHeader(const DialectOptions &first_file) const;

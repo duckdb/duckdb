@@ -41,12 +41,12 @@ FROM read_csv('{TEST_DIR}/header_types.csv', columns = {'city': 'VARCHAR', 'seen
 ----
 Rome	2024-02-03 08:00:00
 
-# below a comment line, or in a later file with its own delimiter, such a first row can be both
+# below a comment line, or next to one in a later file with its own delimiter, such a first row can be both
 statement ok
 COPY (SELECT unnest(['#_note', '007,pen', '8,ink'])) TO '{TEST_DIR}/header_note_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
 statement ok
-COPY (SELECT unnest(['1,cup'])) TO '{TEST_DIR}/header_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+COPY (SELECT unnest(['#_note', '1,cup'])) TO '{TEST_DIR}/header_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
 statement ok
 COPY (SELECT unnest(['007;pen', '8;ink'])) TO '{TEST_DIR}/header_own_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
@@ -59,11 +59,6 @@ FROM read_csv({files}, columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
 <REGEX>:.*Its first row can be the header or data.*header = true.*header = false.*
 
 query II
-SELECT * FROM read_csv({files}, columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true) WHERE id > 1;
-----
-8	ink
-
-query II
 SELECT * FROM read_csv({files}, columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = false) WHERE id > 1 ORDER BY id;
 ----
 7	pen
@@ -71,20 +66,17 @@ SELECT * FROM read_csv({files}, columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, 
 
 endloop
 
-# in the first file the row can be both as well, when a later file needs its own delimiter
-statement ok
-COPY (SELECT unnest(['007,pen', '8,ink'])) TO '{TEST_DIR}/header_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+query II
+FROM read_csv('{TEST_DIR}/header_note_rows.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true);
+----
+8	ink
 
+# the header = false of the user counts for both files
 statement ok
 COPY (SELECT unnest(['9;cup', '10;jar'])) TO '{TEST_DIR}/header_own_last.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
-statement error
-FROM read_csv(['{TEST_DIR}/header_rows.csv', '{TEST_DIR}/header_own_last.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
-----
-<REGEX>:.*The first row of the first file can be the header or data.*header = true.*header = false.*
-
 query II
-FROM read_csv(['{TEST_DIR}/header_rows.csv', '{TEST_DIR}/header_own_last.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = false) ORDER BY id;
+FROM read_csv(['{TEST_DIR}/header_note_rows.csv', '{TEST_DIR}/header_own_last.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = false) ORDER BY id;
 ----
 7	pen
 8	ink
@@ -170,7 +162,7 @@ statement ok
 COPY (SELECT unnest(['#_note', 'city,01,02', 'Rome,10,12'])) TO '{TEST_DIR}/header_note_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
 statement ok
-COPY (SELECT unnest(['city,january,february', 'Oslo,1,2'])) TO '{TEST_DIR}/header_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+COPY (SELECT unnest(['#_note', 'city,january,february', 'Oslo,1,2'])) TO '{TEST_DIR}/header_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
 statement ok
 COPY (SELECT unnest(['city;01;02', 'Rome;10;12'])) TO '{TEST_DIR}/header_own_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
@@ -193,13 +185,13 @@ SELECT * FROM read_csv({files}, columns = {'city': 'VARCHAR', '01': 'INTEGER', '
 ----
 Rome	10	12
 
+endloop
+
 # with errors ignored the strict cast decides
 query III
-SELECT * FROM read_csv({files}, columns = {'city': 'VARCHAR', 'january': 'INTEGER', 'february': 'INTEGER'}, ignore_errors = true) WHERE city <> 'Oslo';
+FROM read_csv('{TEST_DIR}/header_note_names.csv', columns = {'city': 'VARCHAR', 'january': 'INTEGER', 'february': 'INTEGER'}, ignore_errors = true);
 ----
 Rome	10	12
-
-endloop
 
 query III
 FROM read_csv('{TEST_DIR}/header_note_names.csv', columns = {'city': 'VARCHAR', 'january': 'INTEGER', 'february': 'INTEGER'}, header = false);

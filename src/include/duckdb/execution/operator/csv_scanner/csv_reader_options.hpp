@@ -188,7 +188,7 @@ struct CSVReaderOptions {
 
 	//! If we can safely ignore errors (i.e., they are being ignored and not being stored in a rejects table)
 	bool IgnoreErrors() const;
-	//! If the given columns tell comments from rows, with ignore_errors only for a given comment or a later file
+	//! If the given columns tell comments from rows, with ignore_errors only for a given comment
 	bool ColumnsTellComments() const;
 
 	void SetNewline(const string &input);

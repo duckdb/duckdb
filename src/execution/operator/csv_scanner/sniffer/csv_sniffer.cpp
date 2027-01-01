@@ -175,10 +175,6 @@ bool CSVSniffer::AdaptNewLine(DialectOptions &dialect) const {
 }
 
 bool CSVSniffer::DialectFitsSetColumns() {
-	if (options.ignore_errors.GetValue()) {
-		// The scan ignores the lines that do not fit, with other line ends these are all lines
-		return !AdaptNewLine(options.dialect_options) && ReadsSetColumns(options.dialect_options);
-	}
 	const bool null_padding = options.null_padding.GetValue();
 	auto machine_options = options.dialect_options.state_machine_options;
 	// A first file without quotes does not tell that this file has none
@@ -378,7 +374,7 @@ bool CSVSniffer::TakesRowsWith(const DialectOptions &dialect) {
 }
 
 bool CSVSniffer::ScanTakesMoreValues() {
-	if (set_columns.Size() != 1 || names_behind_header || options.ignore_errors.GetValue()) {
+	if (set_columns.Size() != 1 || names_behind_header) {
 		return false;
 	}
 	auto dialect = options.dialect_options;
@@ -435,8 +431,8 @@ bool CSVSniffer::OnlyHeaderHasQuotes(const shared_ptr<CSVStateMachine> &quoted_m
 void CSVSniffer::SetQuotesOfLaterFile(const CSVStateMachineOptions &first_file) {
 	auto &later_file = options.dialect_options.state_machine_options;
 	auto quoted_options = later_file;
-	// Behind the sample an open quote gives an error, with ignore_errors it would take rows
-	bool has_quotes = first_file.quote != '\0' && !options.ignore_errors.GetValue();
+	// Behind the sample an open quote gives an error
+	bool has_quotes = first_file.quote != '\0';
 	quoted_options.quote.Set(has_quotes ? first_file.quote.GetValue() : '\"', false);
 	quoted_options.escape.Set(has_quotes ? first_file.escape.GetValue() : '\"', false);
 	const auto buffer = buffer_manager->GetBuffer(0);
@@ -478,7 +474,7 @@ bool CSVSniffer::FirstCommentTakesRows() {
 	auto machine_options = options.dialect_options.state_machine_options;
 	const auto buffer = buffer_manager->GetBuffer(0);
 	const char comment = machine_options.comment.GetValue();
-	if (options.ignore_errors.GetValue() || machine_options.comment.IsSetByUser() || comment == '\0' ||
+	if (machine_options.comment.IsSetByUser() || comment == '\0' ||
 	    (buffer->is_last_buffer && !memchr(buffer->Ptr(), comment, buffer->actual_size))) {
 		return false;
 	}
@@ -498,75 +494,37 @@ bool CSVSniffer::NamesBehindComment() {
 	machine_options.comment.Set('\0', false);
 	const CSVStateMachine plain_machine(options, machine_options, state_machine_cache);
 	const idx_t names_line = options.dialect_options.skip_rows.GetValue() + 1;
-	return options.dialect_options.header.GetValue() && !options.ignore_errors.GetValue() &&
+	return options.dialect_options.header.GetValue() &&
 	       CompareWithSetColumns(plain_machine, names_line) == SetColumnsRow::NAMES && FirstCommentTakesRows();
 }
 
 bool CSVSniffer::ReadsSetColumns(const DialectOptions &dialect) const {
-	const bool ignore_errors = options.ignore_errors.GetValue();
 	const bool null_padding = options.null_padding.GetValue();
 	auto machine = make_shared_ptr<CSVStateMachine>(options, dialect.state_machine_options, state_machine_cache);
-	const idx_t header_lines = !ignore_errors && dialect.header.GetValue();
-	const auto start = BaseScanner::SkipCSVRows(buffer_manager, machine, dialect.skip_rows.GetValue() + header_lines);
+	const idx_t lines_in_front = dialect.skip_rows.GetValue() + dialect.header.GetValue();
+	const auto start = BaseScanner::SkipCSVRows(buffer_manager, machine, lines_in_front);
 	ColumnCountScanner scan(buffer_manager, machine, detection_error_handler, 1, start);
 	bool found_row = false;
-	bool found_error = false;
-	bool is_rest = false;
-	bool more_values = false;
-	bool fewer_values = false;
-	for (idx_t line = 0; !scan.FinishedFile() && !(ignore_errors && found_row); line++) {
+	for (idx_t line = 0; !scan.FinishedFile(); line++) {
 		if (line / CSVReaderOptions::sniff_size >= options.sample_size_chunks) {
 			break;
 		}
 		auto &row = scan.ParseChunk();
 		if (row.error) {
-			if (!ignore_errors || !scan.states.IsInvalid()) {
-				// A line that is too long tells nothing
-				return ignore_errors;
-			}
-			// The scan ignores this line and goes on behind it
-			row.error = false;
-			found_error = true;
-			is_rest = true;
-			continue;
+			return false;
 		}
 		if (row.result_position == 0) {
 			break;
 		}
-		if (!is_rest && !row[0].is_comment) {
+		if (!row[0].is_comment) {
 			found_row = null_padding || !set_columns.IsCandidateUnacceptable(row[0].number_of_columns, false, false,
 			                                                                 row[0].last_value_always_empty);
-			if (!found_row && !ignore_errors) {
+			if (!found_row) {
 				return false;
 			}
-			// A row with more values is taken or ignored by the scan, one of another dialect has fewer
-			const bool has_more_values = row[0].number_of_columns > set_columns.Size();
-			more_values |= !found_row && has_more_values;
-			fewer_values |= !found_row && !has_more_values;
 		}
-		is_rest = false;
 	}
-	if (found_row || (ignore_errors && scan.ever_quoted && !found_error)) {
-		// Quotes around a single value show that the scan ignores no row of another dialect
-		return true;
-	}
-	if (!more_values || fewer_values || FoundLinesTakeRow(dialect) || QuotesChangeRows(dialect)) {
-		return false;
-	}
-	auto quoted_dialect = dialect;
-	auto &quoted_options = quoted_dialect.state_machine_options;
-	if (!quoted_options.quote.IsSetByUser() && quoted_options.quote == '\0') {
-		// The quotes of this file are not known yet
-		quoted_options.quote.Set('\"', false);
-	}
-	return ScanTakesRows(quoted_dialect, false);
-}
-
-bool CSVSniffer::TellsComments(const DialectOptions &first_file) const {
-	auto &comment = first_file.state_machine_options.comment;
-	const bool has_comments =
-	    (comment != '\0' && !comment.IsSetByUser()) || first_file.has_comments || options.sampled_comments;
-	return has_comments && set_columns.Size() > 1 && !options.ignore_errors.GetValue();
+	return found_row;
 }
 
 InvalidInputException CSVSniffer::HeaderUndecided(const string &row) const {
@@ -578,28 +536,22 @@ InvalidInputException CSVSniffer::HeaderUndecided(const string &row) const {
 
 bool CSVSniffer::SkipsRowAsHeader(const DialectOptions &first_file) const {
 	auto &later_file = options.dialect_options;
-	auto &later_options = later_file.state_machine_options;
-	auto &first_options = first_file.state_machine_options;
-	auto &comment = first_options.comment;
+	auto &comment = first_file.state_machine_options.comment;
 	const idx_t given_skip = first_file.skip_rows.IsSetByUser() ? first_file.skip_rows.GetValue() : 0;
 	const bool below_comment = later_file.rows_until_header > given_skip;
 	if (!later_file.header.GetValue() ||
 	    (later_file.skip_rows.GetValue() <= first_file.skip_rows.GetValue() && (!below_comment || comment != '\0'))) {
 		return false;
 	}
-	const CSVStateMachine machine(options, later_options, state_machine_cache);
+	const CSVStateMachine machine(options, later_file.state_machine_options, state_machine_cache);
 	const auto row = CompareWithSetColumns(machine, later_file.skip_rows.GetValue());
-	const bool tells_comments = TellsComments(first_file);
+	const bool single_column = set_columns.Size() == 1;
 	if (row != SetColumnsRow::TEXT) {
-		// Next to comments, a row that can be both is the header if the user says so
-		const bool is_given = later_file.header_undecided && later_file.header.IsSetByUser() && tells_comments;
+		// A row that can be both is the header if the user says so
+		const bool is_given = later_file.header_undecided && later_file.header.IsSetByUser() && !single_column;
 		return row != SetColumnsRow::NAMES && !is_given;
 	}
-	const bool has_comments = tells_comments || (later_file.has_comments && file_options.maximum_sample_files > 1);
-	// With errors ignored one line is enough, and a last line fits with any line end
-	const bool can_fit = options.ignore_errors.GetValue() ? later_options.new_line == first_options.new_line
-	                                                      : set_columns.Size() == 1 || !has_comments;
-	if (!can_fit || !ReadsSetColumns(first_file)) {
+	if (!single_column || !ReadsSetColumns(first_file)) {
 		// The dialect of the first file would read other names as a row, or it does not fit
 		const string set_comment =
 		    comment.IsSetByUser() ? "" : "\n* Set comment (e.g., comment='#') to read it as the header";
@@ -685,23 +637,17 @@ bool CSVSniffer::ScanTakesRows(const DialectOptions &dialect, const bool has_row
 	if (start.done) {
 		return !has_rows;
 	}
-	const bool ignore_errors = options.ignore_errors.GetValue();
-	StringValueScanner scanner(0U, buffer_manager, machine, make_shared_ptr<CSVErrorHandler>(ignore_errors), nullptr,
-	                           true, start, CSVReaderOptions::sniff_size);
+	StringValueScanner scanner(0U, buffer_manager, machine, make_shared_ptr<CSVErrorHandler>(), nullptr, true, start,
+	                           CSVReaderOptions::sniff_size);
 	bool converts = true;
 	try {
 		auto &rows = scanner.ParseChunk().ToChunk();
-		for (idx_t row = 0; row < rows.size(); row++) {
-			converts = true;
+		for (idx_t row = 0; row < rows.size() && converts; row++) {
 			for (idx_t col = 0; col < set_columns.Size() && converts; col++) {
 				const auto &value = FlatVector::GetData<string_t>(rows.data[col])[row];
 				converts = !FlatVector::Validity(rows.data[col]).RowIsValid(row) ||
 				           CanYouCastIt(buffer_manager->context, value, (*set_columns.types)[col], dialect, false,
 				                        options.decimal_separator[0], options.thousands_separator, false, false);
-			}
-			if (converts == ignore_errors) {
-				// With ignored errors one row that converts is enough
-				break;
 			}
 		}
 	} catch (const InvalidInputException &) {
@@ -735,7 +681,7 @@ bool CSVSniffer::SniffLaterFile(const DialectOptions &first_file) {
 	}
 	const bool undecided = options.dialect_options.header_undecided;
 	if (found_dialect && !first_file.header.IsSetByUser() && (undecided || first_file.header_undecided) &&
-	    (TellsComments(first_file) || !ScanTakesRows(first_file, false))) {
+	    (set_columns.Size() > 1 || !ScanTakesRows(first_file, false))) {
 		throw HeaderUndecided(undecided ? "Its first row" : "The first row of the first file");
 	}
 	options.dialect_options.date_format = first_file.date_format;
@@ -750,11 +696,7 @@ bool CSVSniffer::SniffLaterFile(const DialectOptions &first_file) {
 		                      best_header_row[0].IsNull();
 		header.Set(is_empty || CompareWithSetColumns(machine, header_line) == SetColumnsRow::NAMES, false);
 	}
-	const bool skips_row = found_dialect && SkipsRowAsHeader(first_file);
-	if (skips_row && options.ignore_errors.GetValue()) {
-		// The scan would not tell about the row
-		header = false;
-	} else if (!found_dialect || skips_row) {
+	if (!found_dialect || SkipsRowAsHeader(first_file)) {
 		// The dialect of the first file stays, the scan reports the rows that do not have the given columns
 		found_dialect = false;
 		options.dialect_options = first_file;
@@ -774,6 +716,13 @@ bool CSVSniffer::SniffLaterFile(const DialectOptions &first_file) {
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 	if (set_columns.IsSet()) {
 		const auto first_file = options.dialect_options;
+		const bool has_comments = first_file.has_comments || options.sampled_comments;
+		const bool reads_comments = options.ignore_errors.GetValue() ||
+		                            (set_columns.Size() == 1 && first_file.state_machine_options.comment.IsSetByUser());
+		if (!has_comments || reads_comments) {
+			// The dialect of the first file reads every file, only comment lines can ask for another one
+			return SnifferResult(*set_columns.types, *set_columns.names);
+		}
 		const bool own_dialect = !DialectFitsSetColumns() && !ScanTakesMoreValues() && SniffLaterFile(first_file);
 		if (!own_dialect && FirstCommentTakesRows()) {
 			options.dialect_options.state_machine_options.comment.Set('\0', false);

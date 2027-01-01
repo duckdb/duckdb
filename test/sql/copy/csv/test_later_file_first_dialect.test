@@ -1,0 +1,83 @@
+# name: test/sql/copy/csv/test_later_file_first_dialect.test
+# description: With the columns given, the dialect of the first file reads the later ones if no file has a comment line
+# group: [csv]
+
+# quotes in a value behind the given column
+statement ok
+COPY (SELECT unnest(['id', '1', '2'])) TO '{TEST_DIR}/dialect_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['id,note', '3,"red, blue"', '4,"pen, ink"'])) TO '{TEST_DIR}/dialect_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach option ignore_errors=false ignore_errors=true store_rejects=true
+
+query I
+FROM read_csv(['{TEST_DIR}/dialect_first.csv', '{TEST_DIR}/dialect_later.csv'], columns = {'id': 'INTEGER'}, column_count_mismatch = 'truncate', {option}) ORDER BY id;
+----
+1
+2
+3
+4
+
+endloop
+
+# apostrophes in different rows
+statement ok
+COPY (SELECT unnest(['pen,1', 'ink,2'])) TO '{TEST_DIR}/dialect_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest([$$'t Hooft,11$$, 'ink,12,,', $$James',13$$])) TO '{TEST_DIR}/dialect_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach option parallel=true maximum_sample_files=1 comment=''
+
+query II
+FROM read_csv(['{TEST_DIR}/dialect_first.csv', '{TEST_DIR}/dialect_later.csv'], columns = {'name': 'VARCHAR', 'n': 'INTEGER'}, {option}) ORDER BY n;
+----
+pen	1
+ink	2
+'t Hooft	11
+ink	12
+James'	13
+
+endloop
+
+# a title in the place of an empty line, with one column also if the user gives the comment
+statement ok
+COPY (SELECT unnest(['', 'name', 'pen', 'ink'])) TO '{TEST_DIR}/dialect_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# note', '', 'name', 'pen', 'ink'])) TO '{TEST_DIR}/dialect_commented.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Stock in May', 'name', 'cup', 'jar'])) TO '{TEST_DIR}/dialect_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach first,option dialect_first,parallel=true dialect_first,ignore_errors=true dialect_commented,comment='#'
+
+query I
+FROM read_csv(['{TEST_DIR}/{first}.csv', '{TEST_DIR}/dialect_later.csv'], columns = {'item': 'VARCHAR'}, {option}) ORDER BY item;
+----
+cup
+ink
+jar
+pen
+
+endloop
+
+# with two columns a file below a comment line has its own quotes
+statement ok
+COPY (SELECT unnest(['id,name', '1,pen', '2,ink'])) TO '{TEST_DIR}/dialect_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '3,"cup"', '4,"map"'])) TO '{TEST_DIR}/dialect_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach option parallel=true comment='#'
+
+query II
+FROM read_csv(['{TEST_DIR}/dialect_first.csv', '{TEST_DIR}/dialect_later.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, {option}) ORDER BY id;
+----
+1	pen
+2	ink
+3	cup
+4	map
+
+endloop

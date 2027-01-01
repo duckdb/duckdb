@@ -201,7 +201,7 @@ FROM read_csv(['{TEST_DIR}/comment_header_text.csv', '{TEST_DIR}/comment_header_
 
 # a comment with more delimiters than the header behind it
 statement ok
-COPY (SELECT unnest(['name,street', 'Ann,Main St'])) TO '{TEST_DIR}/comment_header_part3.csv' (HEADER false, QUOTE '', DELIMITER '|');
+COPY (SELECT unnest(['# note', 'name,street', 'Ann,Main St'])) TO '{TEST_DIR}/comment_header_part3.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
 statement ok
 COPY (SELECT unnest(['# exported by Ann, today, all rows', 'name,street', 'Bob,Oak St'])) TO '{TEST_DIR}/comment_header_part4.csv' (HEADER false, QUOTE '', DELIMITER '|');
