@@ -106,12 +106,14 @@ public:
 
 	static NewLineIdentifier DetectNewLineDelimiter(CSVBufferManager &buffer_manager);
 
-	//! If a string_t value can be cast to a type. Type sniffing is strict so that values like `y` or `007` don't make a
-	//! column BOOLEAN or INTEGER, but user-provided columns also accept values that only the non-strict cast does.
+	//! If a string_t value can be cast to a type. Type sniffing keeps strict_boolean on so that values like `y` or
+	//! `on` don't make a column BOOLEAN, but user-provided BOOLEAN columns accept all values the non-strict cast does.
+	//! Without strict, every type accepts the values that the scan casts.
 	static bool CanYouCastIt(ClientContext &context, const string_t value, const LogicalType &type,
 	                         const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
-	                         const char thousands_separator, const bool strict = true);
-	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size);
+	                         const char thousands_separator, const bool strict_boolean = true,
+	                         const bool strict = true);
+	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size, const bool strict = true);
 	//! If a line that starts with a guessed comment has the given number of columns when it is read without the
 	//! comment, or a quoted text that goes on in the next lines
 	static bool IsRowWithoutComment(const CSVStateMachine &uncommented, string line, const char *next_lines,
@@ -159,6 +161,12 @@ private:
 	bool DialectFitsSetColumns();
 	//! If the given names stand behind the line that the scan would skip as the header of this file
 	bool names_behind_header = false;
+	//! If the scan takes the rows of the sample with this dialect
+	bool ScanTakesRows(const DialectOptions &dialect) const;
+	//! If the given columns told comments from rows in the first or in another sampled file
+	bool TellsComments(const DialectOptions &first_file) const;
+	//! The error for a first row that can be the header or data
+	InvalidInputException HeaderUndecided(const string &row) const;
 	//! If the rows of the sample have the given columns with this dialect, with errors ignored one line is enough
 	bool ReadsSetColumns(const DialectOptions &dialect) const;
 	//! If the scan would skip a row of this file as the header, which the dialect of the first file reads
@@ -199,7 +207,8 @@ private:
 	                             const bool skips_header) const;
 
 	//! Compares the row behind the given number of lines with the given columns
-	SetColumnsRow CompareWithSetColumns(const CSVStateMachine &state_machine, const idx_t lines_in_front) const;
+	SetColumnsRow CompareWithSetColumns(const CSVStateMachine &state_machine, const idx_t lines_in_front,
+	                                    const bool strict = true) const;
 
 	//! ------------------------------------------------------//
 	//! ------------------- Type Detection ------------------ //
@@ -253,7 +262,8 @@ private:
 	//! ------------------------------------------------------//
 	void DetectHeader();
 	static bool DetectHeaderWithSetColumn(ClientContext &context, vector<HeaderValue> &best_header_row,
-	                                      const SetColumns &set_columns, CSVReaderOptions &options);
+	                                      const SetColumns &set_columns, CSVReaderOptions &options,
+	                                      const DialectOptions &dialect_options, const bool strict);
 	static vector<Identifier>
 	DetectHeaderInternal(ClientContext &context, vector<HeaderValue> &best_header_row, CSVStateMachine &state_machine,
 	                     const SetColumns &set_columns,

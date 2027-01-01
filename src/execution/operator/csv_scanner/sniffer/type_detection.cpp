@@ -12,8 +12,6 @@
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 
-#include <cmath>
-
 namespace duckdb {
 struct TryCastFloatingOperator {
 	template <class OP, class T>
@@ -111,12 +109,12 @@ bool CSVSniffer::EmptyOrOnlyHeader() const {
 	return (single_row_file && best_candidate->state_machine->dialect_options.header.GetValue()) || lines_sniffed == 0;
 }
 
-bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size) {
+bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size, const bool strict) {
 	while (value_size > 0 && StringUtil::CharacterIsSpace(*value_ptr)) {
 		value_ptr++;
 		value_size--;
 	}
-	if (value_size == 0 || *value_ptr == '+') {
+	if (value_size == 0 || (strict && *value_ptr == '+')) {
 		return false;
 	}
 	auto trimmed_size = value_size;
@@ -130,14 +128,14 @@ bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size) {
 	if (digit_pos == trimmed_size) {
 		return false;
 	}
-	if (!StringUtil::CharacterIsDigit(value_ptr[digit_pos])) {
+	if (strict && !StringUtil::CharacterIsDigit(value_ptr[digit_pos])) {
 		return false;
 	}
-	if (digit_pos + 1 < trimmed_size && value_ptr[digit_pos] == '0' &&
+	if (strict && digit_pos + 1 < trimmed_size && value_ptr[digit_pos] == '0' &&
 	    StringUtil::CharacterIsDigit(value_ptr[digit_pos + 1])) {
 		return false;
 	}
-	for (idx_t pos = digit_pos + 1; pos < trimmed_size; pos++) {
+	for (idx_t pos = digit_pos + 1; strict && pos < trimmed_size; pos++) {
 		if (!StringUtil::CharacterIsDigit(value_ptr[pos])) {
 			return false;
 		}
@@ -160,7 +158,7 @@ static bool TryParseDecimal(const char *value_ptr, idx_t value_size, uint32_t wi
 
 bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, const LogicalType &type,
                               const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
-                              const char thousands_separator, const bool strict) {
+                              const char thousands_separator, const bool strict_boolean, const bool strict) {
 	if (is_null) {
 		return true;
 	}
@@ -173,16 +171,10 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 		value_ptr = strip_thousands.c_str();
 		value_size = strip_thousands.size();
 	}
-	double number;
-	if (!strict && type.IsIntegral() && type.id() != LogicalTypeId::TINYINT &&
-	    TryDoubleCast<double>(value_ptr, value_size, number, false) && number != std::floor(number)) {
-		// The cast rounds this value
-		return false;
-	}
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN: {
 		bool dummy_value;
-		return TryCastStringBool(value_ptr, value_size, dummy_value, strict);
+		return TryCastStringBool(value_ptr, value_size, dummy_value, strict_boolean);
 	}
 	case LogicalTypeId::TINYINT: {
 		int8_t dummy_value;
@@ -227,7 +219,7 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 		                                                dummy_value, strict);
 	}
 	case LogicalTypeId::BIGNUM:
-		return CanYouCastBignum(value_ptr, value_size);
+		return CanYouCastBignum(value_ptr, value_size, strict);
 	case LogicalTypeId::DOUBLE: {
 		double dummy_value;
 		return TryDoubleCast<double>(value_ptr, value_size, dummy_value, strict, decimal_separator);
@@ -247,7 +239,8 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 		idx_t pos;
 		bool special;
 		date_t dummy_value;
-		return Date::TryConvertDate(value_ptr, value_size, pos, dummy_value, special, true) == DateCastResult::SUCCESS;
+		return Date::TryConvertDate(value_ptr, value_size, pos, dummy_value, special, strict) ==
+		       DateCastResult::SUCCESS;
 	}
 	case LogicalTypeId::TIMESTAMP: {
 		timestamp_t dummy_value;
@@ -263,7 +256,7 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 	case LogicalTypeId::TIME: {
 		idx_t pos;
 		dtime_t dummy_value;
-		return Time::TryConvertTime(value_ptr, value_size, pos, dummy_value, true);
+		return Time::TryConvertTime(value_ptr, value_size, pos, dummy_value, strict);
 	}
 	case LogicalTypeId::DECIMAL: {
 		uint32_t width, scale;

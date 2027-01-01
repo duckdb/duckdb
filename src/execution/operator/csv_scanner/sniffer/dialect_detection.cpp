@@ -326,8 +326,8 @@ bool CSVSniffer::IsRowWithoutComment(const CSVStateMachine &uncommented, string 
 	       is_other_row(machine_options.quote.GetValue(), '\\');
 }
 
-SetColumnsRow CSVSniffer::CompareWithSetColumns(const CSVStateMachine &state_machine,
-                                                const idx_t lines_in_front) const {
+SetColumnsRow CSVSniffer::CompareWithSetColumns(const CSVStateMachine &state_machine, const idx_t lines_in_front,
+                                                const bool strict) const {
 	auto row_machine =
 	    make_shared_ptr<CSVStateMachine>(options, state_machine.state_machine_options, state_machine_cache);
 	row_machine->dialect_options.num_cols = set_columns.Size();
@@ -365,7 +365,7 @@ SetColumnsRow CSVSniffer::CompareWithSetColumns(const CSVStateMachine &state_mac
 		only_names = only_names && (is_name || is_null);
 		only_text = only_text && type.id() == LogicalTypeId::VARCHAR;
 		converts = converts && CanYouCastIt(buffer_manager->context, value, type, options.dialect_options, is_null,
-		                                    options.decimal_separator[0], options.thousands_separator, false);
+		                                    options.decimal_separator[0], options.thousands_separator, false, strict);
 	}
 	if (found_name && only_names) {
 		return SetColumnsRow::NAMES;
@@ -395,6 +395,7 @@ bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, co
 	bool found_comment = IsBefore(start.pos, scan_start.pos);
 	bool takes_delimited_line = false;
 	bool rows_end_with_delimiter = false;
+	bool found_names = false;
 	for (idx_t line = 0; !scanner.FinishedFile(); line++) {
 		if (line / CSVReaderOptions::sniff_size >= options.sample_size_chunks &&
 		    !IsBefore(scanner.GetIteratorPosition(), candidate.GetIteratorPosition())) {
@@ -415,8 +416,11 @@ bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, co
 				return true;
 			}
 			auto &machine = candidate.GetStateMachine();
+			const idx_t header_line = machine.dialect_options.skip_rows.GetValue();
+			// A header that the user gave can have names such as 007, if the given names are not in the comment line
+			const bool strict = options.dialect_options.header.IsSetByUser() && !found_names;
 			if (skips_header && !found_row && found_comment &&
-			    CompareWithSetColumns(machine, machine.dialect_options.skip_rows.GetValue()) == SetColumnsRow::VALUES) {
+			    CompareWithSetColumns(machine, header_line, strict) == SetColumnsRow::VALUES) {
 				// The scan would skip a row as the header, the comment line stands in its place
 				return true;
 			}
@@ -429,6 +433,9 @@ bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, co
 			line_end.buffer_pos = row.current_buffer_size;
 		}
 		const auto text = ReadLine(*buffer_manager, line_begin, line_end);
+		found_names |= std::all_of(set_columns.names->begin(), set_columns.names->end(), [&](const Identifier &name) {
+			return text.find(name.GetIdentifierName()) != string::npos;
+		});
 		const auto buffer = buffer_manager->GetBuffer(line_end.buffer_idx);
 		const auto takes_row = [&](const bool delimited) {
 			return IsRowWithoutComment(plain_machine, text, buffer->Ptr() + line_end.buffer_pos,
