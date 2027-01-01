@@ -68,6 +68,31 @@ TEST_CASE("Stable C++API: ColumnDataCollection round-trip", "[cpp_api]") {
 	REQUIRE(ScanInts(conn, collection) == std::vector<int32_t> {1, 2, 3, 4, 5, 6});
 }
 
+TEST_CASE("Stable C++API: ColumnDataCollection fetches a chunk by its number", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+
+	std::vector<LogicalType> types;
+	types.push_back(factory.ParseType("INTEGER"));
+	ColumnDataCollection collection(factory, types);
+	REQUIRE(collection.GetChunkCount() == 0);
+	REQUIRE(collection.GetColumnCount() == 1);
+	REQUIRE(collection.GetColumnType(0) == factory.ParseType("INTEGER"));
+	REQUIRE_THROWS_MATCHES(collection.GetColumnType(1), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
+
+	collection.Append(MakeIntChunk(conn, {1, 2, 3}));
+	REQUIRE(collection.GetChunkCount() == 1);
+
+	auto chunk = MakeIntChunk(conn, {});
+	collection.FetchChunk(0, chunk);
+	REQUIRE(chunk.GetRowCount() == 3);
+	auto view = chunk.GetVector(0).GetView();
+	REQUIRE(view.Data<int32_t>()[view.SelAt(2)] == 3);
+
+	REQUIRE_THROWS_MATCHES(collection.FetchChunk(1, chunk), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
+}
+
 TEST_CASE("Stable C++API: ColumnDataCollection combine consumes the source", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();

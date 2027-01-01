@@ -247,3 +247,56 @@ duckdb_v2_column_data_collection_scan(duckdb_v2_column_data_collection_handle co
 		*did_produce_chunk = cdc.Scan(*Convert(shared_state), *Convert(worker_state), chunk);
 	});
 }
+
+DUCKDB_V2_ERROR duckdb_v2_column_data_collection_chunk_count(duckdb_v2_column_data_collection_handle collection,
+                                                             idx_t *out_chunk_count, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(collection);
+	DUCKDB_CHECK_ARG(out_chunk_count);
+	return WithErrorHandler(err, [&]() { *out_chunk_count = Convert(collection)->ChunkCount(); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_column_data_collection_fetch_chunk(duckdb_v2_column_data_collection_handle collection,
+                                                             idx_t chunk_index, duckdb_v2_data_chunk_handle out_chunk,
+                                                             duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(collection);
+	DUCKDB_CHECK_ARG(out_chunk);
+	return WithErrorHandler(err, [&]() {
+		auto &cdc = *Convert(collection);
+		auto &chunk = *Convert(out_chunk);
+		VerifyChunkTypes(cdc, chunk, "duckdb_v2_column_data_collection_fetch_chunk");
+		auto chunk_count = cdc.ChunkCount();
+		if (chunk_index >= chunk_count) {
+			throw duckdb::InvalidInputException(
+			    "duckdb_v2_column_data_collection_fetch_chunk: chunk %llu does not exist, the collection has %llu",
+			    chunk_index, chunk_count);
+		}
+		chunk.Reset();
+		cdc.FetchChunk(chunk_index, chunk);
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_column_data_collection_column_count(duckdb_v2_column_data_collection_handle collection,
+                                                              idx_t *out_column_count,
+                                                              duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(collection);
+	DUCKDB_CHECK_ARG(out_column_count);
+	return WithErrorHandler(err, [&]() { *out_column_count = Convert(collection)->ColumnCount(); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_column_data_collection_get_column_type(duckdb_v2_column_data_collection_handle collection,
+                                                                 idx_t index, duckdb_v2_logical_type_handle *out_type,
+                                                                 duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(collection);
+	DUCKDB_CHECK_ARG(out_type);
+	*out_type = nullptr;
+	return WithErrorHandler(err, [&]() {
+		auto &types = Convert(collection)->Types();
+		if (index >= types.size()) {
+			throw duckdb::InvalidInputException(
+			    "duckdb_v2_column_data_collection_get_column_type: column %llu does not exist, the collection has %llu",
+			    index, types.size());
+		}
+		// borrowed: the collection owns its types
+		*out_type = ConvertBorrowed(types[index]);
+	});
+}
