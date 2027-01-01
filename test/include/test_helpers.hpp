@@ -66,6 +66,17 @@ string TestJoinPath(string path1, string path2);
 string TestMakeAbsolute(const string &path, const string &anchor);
 void TestDeleteFile(string path);
 void TestChangeDirectory(string path);
+//! Changes the working directory, and changes it back when the scope ends, also on a failed REQUIRE
+class TestWorkingDirectoryScope {
+public:
+	explicit TestWorkingDirectoryScope(const string &path);
+	~TestWorkingDirectoryScope();
+	TestWorkingDirectoryScope(const TestWorkingDirectoryScope &) = delete;
+	TestWorkingDirectoryScope &operator=(const TestWorkingDirectoryScope &) = delete;
+
+private:
+	string original_directory;
+};
 
 void SetDeleteTestPath(bool delete_path);
 bool DeleteTestPath();
