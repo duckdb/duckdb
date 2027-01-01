@@ -1,3 +1,6 @@
+#include "duckdb/common/limits.hpp"
+#include "duckdb/common/types/date.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/uhugeint.hpp"
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
@@ -220,16 +223,33 @@ VariantNumberKey VariantGetNumberKey(LogicalTypeId type_id, const VariantNode &n
 
 hugeint_t VariantGetTimestampValue(LogicalTypeId type_id, const VariantNode &node) {
 	switch (type_id) {
-	case LogicalTypeId::DATE:
-		return hugeint_t(node.GetData<int32_t>()) * hugeint_t(NANOS_PER_DAY);
+	case LogicalTypeId::DATE: {
+		const auto d = date_t(node.GetData<int32_t>());
+		if (!d.IsFinite()) {
+			return d == date_t::infinity() ? NumericLimits<hugeint_t>::Maximum() : NumericLimits<hugeint_t>::Minimum();
+		}
+		return hugeint_t(d.days) * hugeint_t(NANOS_PER_DAY);
+	}
 	case LogicalTypeId::TIMESTAMP_SEC:
-		return hugeint_t(node.GetData<int64_t>()) * hugeint_t(NANOS_PER_SEC);
 	case LogicalTypeId::TIMESTAMP_MS:
-		return hugeint_t(node.GetData<int64_t>()) * hugeint_t(NANOS_PER_MILLI);
 	case LogicalTypeId::TIMESTAMP:
-		return hugeint_t(node.GetData<int64_t>()) * hugeint_t(NANOS_PER_MICRO);
-	case LogicalTypeId::TIMESTAMP_NS:
-		return hugeint_t(node.GetData<int64_t>());
+	case LogicalTypeId::TIMESTAMP_NS: {
+		const auto ts = timestamp_t(node.GetData<int64_t>());
+		if (!ts.IsFinite()) {
+			return ts == timestamp_t::infinity() ? NumericLimits<hugeint_t>::Maximum()
+			                                     : NumericLimits<hugeint_t>::Minimum();
+		}
+		switch (type_id) {
+		case LogicalTypeId::TIMESTAMP_SEC:
+			return hugeint_t(ts.value) * hugeint_t(NANOS_PER_SEC);
+		case LogicalTypeId::TIMESTAMP_MS:
+			return hugeint_t(ts.value) * hugeint_t(NANOS_PER_MILLI);
+		case LogicalTypeId::TIMESTAMP:
+			return hugeint_t(ts.value) * hugeint_t(NANOS_PER_MICRO);
+		default:
+			return hugeint_t(ts.value);
+		}
+	}
 	default:
 		throw InternalException("VariantGetTimestampValue called on non-TIMESTAMP type");
 	}
@@ -238,9 +258,15 @@ hugeint_t VariantGetTimestampValue(LogicalTypeId type_id, const VariantNode &nod
 hugeint_t VariantGetTimestampTZValue(LogicalTypeId type_id, const VariantNode &node) {
 	switch (type_id) {
 	case LogicalTypeId::TIMESTAMP_TZ:
-		return hugeint_t(node.GetData<int64_t>()) * hugeint_t(NANOS_PER_MICRO);
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return hugeint_t(node.GetData<int64_t>());
+	case LogicalTypeId::TIMESTAMP_TZ_NS: {
+		const auto ts = timestamp_t(node.GetData<int64_t>());
+		if (!ts.IsFinite()) {
+			return ts == timestamp_t::infinity() ? NumericLimits<hugeint_t>::Maximum()
+			                                     : NumericLimits<hugeint_t>::Minimum();
+		}
+		return type_id == LogicalTypeId::TIMESTAMP_TZ ? hugeint_t(ts.value) * hugeint_t(NANOS_PER_MICRO)
+		                                              : hugeint_t(ts.value);
+	}
 	default:
 		throw InternalException("VariantGetTimestampTZValue called on non-TIMESTAMP_TZ type");
 	}
