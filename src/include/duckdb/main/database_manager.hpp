@@ -63,16 +63,6 @@ public:
 	void AddPendingTeardown(unique_ptr<ResourceDeleter> deleter);
 	//! Run queued teardowns, best-effort. Called once no transaction locks are held.
 	void DrainPendingTeardowns();
-	void IncrementActiveCheckpointStalls() noexcept {
-		++active_checkpoint_stalls;
-	}
-	void DecrementActiveCheckpointStalls() noexcept {
-		D_ASSERT(active_checkpoint_stalls.load() > 0);
-		--active_checkpoint_stalls;
-	}
-	bool HasActiveCheckpointStall() const noexcept {
-		return active_checkpoint_stalls.load() > 0;
-	}
 	//! Detach every attachment borrowing the named resource, once it has been destroyed. Best-effort:
 	//! DETACH may refuse (the default database) and DESTROY goes through regardless. Scans rather than
 	//! keeping a refcount -- the attachment list cannot drift, and this follows a network round-trip.
@@ -175,8 +165,6 @@ private:
 	vector<unique_ptr<ResourceDeleter>> pending_teardowns;
 	//! Fast-path flag tracking !pending_teardowns.empty() (updated under pending_teardowns_lock)
 	atomic<bool> has_pending_teardowns;
-	//! Number of attached databases currently stalling new transactions for a WAL-skipping commit's checkpoint
-	atomic<idx_t> active_checkpoint_stalls {0};
 	//! Manager for ensuring we never open the same database file twice in the same program
 	shared_ptr<DatabaseFilePathManager> path_manager;
 

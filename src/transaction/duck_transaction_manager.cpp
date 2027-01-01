@@ -183,17 +183,11 @@ bool DuckTransactionManager::WaitForCheckpointStallWaiters(idx_t min_waiters, id
 
 void DuckTransactionManager::BeginAwaitingCheckpoint(optional_ptr<ClientContext> preopened_ctx) noexcept {
 	preopened_checkpoint_context = preopened_ctx;
-	if (!awaiting_checkpoint_commit) {
-		DatabaseManager::Get(db.GetDatabase()).IncrementActiveCheckpointStalls();
-		awaiting_checkpoint_commit = true;
-	}
+	awaiting_checkpoint_commit = true;
 }
 
 void DuckTransactionManager::ClearAwaitingCheckpointLocked() noexcept {
-	if (awaiting_checkpoint_commit) {
-		awaiting_checkpoint_commit = false;
-		DatabaseManager::Get(db.GetDatabase()).DecrementActiveCheckpointStalls();
-	}
+	awaiting_checkpoint_commit = false;
 	preopened_checkpoint_context = nullptr;
 }
 
@@ -539,18 +533,12 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
 	// A commit that may skip the WAL opens the checkpoint's internal connection before taking any lock, so that its
 	// connection callbacks can run statements on this database without self-blocking.
-	auto &db_manager = DatabaseManager::Get(db.GetDatabase());
 	unique_ptr<Connection> preopened_checkpoint_connection;
 	if (!error.HasError() && context.GetContext().IsClient() && MaySkipWALForCheckpoint(db, context, transaction)) {
 		try {
 			preopened_checkpoint_connection = make_uniq<Connection>(Connection::CreateInternal(db.GetDatabase()));
 		} catch (std::exception &) { // NOLINT
 			                         // without the connection, the commit writes the WAL below instead of skipping it
-		}
-		// Opening the internal connection runs OnConnectionOpened callbacks while no commit or checkpoint lock is held;
-		// drain any teardowns those callbacks queued right away unless another database is stalling StartTransaction.
-		if (!db_manager.HasActiveCheckpointStall()) {
-			db_manager.DrainPendingTeardowns();
 		}
 	}
 	if (!db.IsSystem() && !db.IsTemporary()) {
@@ -639,7 +627,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// obtain a commit id for the transaction
 	CommitInfo info;
 	info.commit_id = GetCommitTimestamp();
-	bool awaiting_checkpoint = false;
 	struct CheckpointDurabilityGuard {
 		DuckTransactionManager &tm;
 		unique_lock<mutex> &t_lock;
@@ -718,7 +705,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			// Published without a WAL write so stall new transactions until the checkpoint completes.
 			checkpoint_durability_guard.Arm(
 			    preopened_checkpoint_connection ? preopened_checkpoint_connection->context.get() : nullptr);
-			awaiting_checkpoint = true;
 		}
 
 		// check if catalog changes were made
@@ -809,10 +795,8 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 
 	if (error.HasError()) {
 		// A failed commit rolls back inline, queueing teardowns as RollbackTransaction does. Drain here too,
-		// unless another database's WAL-skipping checkpoint currently stalls StartTransaction.
-		if (!db_manager.HasActiveCheckpointStall()) {
-			db_manager.DrainPendingTeardowns();
-		}
+		// so the call that fills the queue is the one that empties it.
+		DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
 	}
 
 	// now perform a checkpoint if (1) we are able to checkpoint, and (2) the WAL has reached sufficient size to
@@ -854,15 +838,12 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			held_commit_lock.unlock();
 		}
 		preopened_checkpoint_connection.reset();
-		if (awaiting_checkpoint && !db_manager.HasActiveCheckpointStall()) {
-			db_manager.DrainPendingTeardowns();
-		}
 	}
 
 	return error;
 }
 
-void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &transaction_p) {
+void DuckTransactionManager::RollbackTransaction(ClientContext &context, Transaction &transaction_p) {
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
 
 	DUCKDB_LOG(db.GetDatabase(), TransactionLogType, db, "Rollback", transaction.GetTransactionId());
@@ -879,11 +860,10 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 
 	CleanupTransactions();
 
-	// Run external-resource teardowns the rollback queued (see RollbackState) once no WAL-skipping checkpoint
-	// stalls StartTransaction (otherwise the committing thread drains after releasing its locks).
-	auto &db_manager = DatabaseManager::Get(db.GetDatabase());
-	if (!db_manager.HasActiveCheckpointStall()) {
-		db_manager.DrainPendingTeardowns();
+	// Run external-resource teardowns the rollback queued (see RollbackState), except when rolling back the
+	// checkpoint's own internal connection while its WAL-skipping commit still holds checkpoint/commit locks.
+	if (GetPreopenedCheckpointContext() != &context) {
+		DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
 	}
 
 	if (error.HasError()) {

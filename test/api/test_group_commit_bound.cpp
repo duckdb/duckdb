@@ -628,11 +628,25 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 		REQUIRE_FAIL(w1_res);
 		REQUIRE_FAIL(w2_res);
 
-		// Rolling back while awaiting_checkpoint_commit is true defers the writing teardown until the committing
-		// thread releases both checkpoint_lock and commit_lock, even if OnConnectionUnregistered runs a query on close.
-		REQUIRE_NO_FAIL(attach_tx.Query("ROLLBACK"));
+		// Rolling back while awaiting_checkpoint_commit is true runs its writing teardown on the rolling-back thread,
+		// waiting for the checkpoint stall to finish rather than delegating teardown to CommitTransaction.
+		unique_ptr<QueryResult> rb_res;
+		std::thread rb_thread([&]() { rb_res = attach_tx.Query("ROLLBACK"); });
+		struct RollbackJoinGuard {
+			GatedCheckpointDatabase &gated_db;
+			std::thread &worker;
+			~RollbackJoinGuard() {
+				if (worker.joinable()) {
+					gated_db.FinishWriter();
+					worker.join();
+				}
+			}
+		} rb_join_guard {gated, rb_thread};
+		REQUIRE(main_tm.WaitForCheckpointStallWaiters(1));
 		on_close_cb->armed = true;
 		REQUIRE(gated.FinishWriter());
+		rb_thread.join();
+		REQUIRE_NO_FAIL(std::move(rb_res));
 		REQUIRE(on_close_cb->close_query_ok.load());
 		REQUIRE(ScalarValue(setup, "SELECT currval('main_teardown_seq')") == 1);
 		REQUIRE_NO_FAIL(attach_tx.Query("USE skip_wal_checkpoint_bound"));
@@ -738,9 +752,8 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 				return;
 			}
 			if (fail_open.exchange(false)) {
-				if (instance) {
-					DatabaseManager::Get(*instance).AddPendingTeardown(make_uniq<ResourceDeleter>(
-					    *instance, "fail_open_teardown", Value::INTEGER(1), "probe", "probe"));
+				if (query_con) {
+					query_con->Query("SELECT nextval('survive_seq')");
 				}
 				throw IOException("injected failure opening the checkpoint connection");
 			}
@@ -769,7 +782,6 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 				}
 			}
 		}
-		DatabaseInstance *instance = nullptr;
 		std::atomic<bool> fail_open {false};
 		std::atomic<bool> query_on_callbacks {false};
 		std::atomic<bool> write_on_open {false};
@@ -803,10 +815,7 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		// 1) Failure opening the pre-opened internal checkpoint connection falls back to writing the WAL so both
 		// a direct commit and commits that never skip the WAL (held reader / UPDATE) succeed and survive WAL replay.
 		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE survive_seq"));
-		REQUIRE_NO_FAIL(
-		    con.Query("CREATE MACRO fail_open_teardown(h) AS TABLE SELECT nextval('survive_seq') AS status"));
 		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
-		callback->instance = db.instance.get();
 		callback->fail_open = true;
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT 1 FROM range(5000)"));
 		REQUIRE(ScalarValue(cb_con, "SELECT count(*) FROM t") == 5001);
@@ -944,11 +953,12 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 	}
 	DeleteDatabase(log_path);
 
-	// 5) Pending external-resource teardowns queued before a checkpointing commit never self-deadlock while
-	// CommitTransaction holds the checkpoint or commit lock (including in-memory auto-checkpoints).
+	// 5) Successful commits never drain other connections' pending external-resource teardowns (neither under an
+	// in-memory auto-checkpoint nor while another connection's FORCE CHECKPOINT waits for this transaction).
 	{
 		DuckDB mem_db(nullptr);
 		Connection mem_con(mem_db);
+		REQUIRE_NO_FAIL(mem_con.Query("SET checkpoint_threshold='1KB'"));
 		REQUIRE_NO_FAIL(mem_con.Query("CREATE TABLE t AS SELECT range AS i FROM range(500000)"));
 		REQUIRE_NO_FAIL(mem_con.Query("CREATE SEQUENCE destroy_seq"));
 		REQUIRE_NO_FAIL(mem_con.Query("CREATE MACRO r_destroy(h) AS TABLE SELECT nextval('destroy_seq') AS status"));
@@ -957,7 +967,34 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		        make_uniq<ResourceDeleter>(*mem_db.instance, "r_destroy", Value::INTEGER(1), "memory_db", "r"));
 		REQUIRE_NO_FAIL(mem_con.Query("DELETE FROM t"));
 		REQUIRE(ScalarValue(mem_con, "SELECT count(*) FROM t") == 0);
+		DatabaseManager::Get(*mem_db.instance).DrainPendingTeardowns();
+		REQUIRE(ScalarValue(mem_con, "SELECT currval('destroy_seq')") == 1);
 	}
+	auto force_path = TestCreatePath("skip_wal_force_checkpoint_teardown.db");
+	DeleteDatabase(force_path);
+	{
+		DuckDB force_db(force_path);
+		Connection con(force_db), other(force_db);
+		REQUIRE_NO_FAIL(con.Query("SET checkpoint_threshold='1KB'"));
+		REQUIRE_NO_FAIL(con.Query("SET auto_checkpoint_skip_wal_threshold=1024"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT range AS i FROM range(50000)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE force_destroy_seq"));
+		REQUIRE_NO_FAIL(con.Query("CREATE MACRO r_destroy(h) AS TABLE SELECT nextval('force_destroy_seq') AS status"));
+		REQUIRE_NO_FAIL(con.Query("BEGIN"));
+		REQUIRE_NO_FAIL(con.Query("UPDATE t SET i = i + 1"));
+		unique_ptr<QueryResult> ckpt_res;
+		std::thread ckpt_thread([&]() { ckpt_res = other.Query("FORCE CHECKPOINT"); });
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		DatabaseManager::Get(*force_db.instance)
+		    .AddPendingTeardown(
+		        make_uniq<ResourceDeleter>(*force_db.instance, "r_destroy", Value::INTEGER(1), "memory_db", "r"));
+		REQUIRE_NO_FAIL(con.Query("COMMIT"));
+		ckpt_thread.join();
+		REQUIRE_NO_FAIL(std::move(ckpt_res));
+		DatabaseManager::Get(*force_db.instance).DrainPendingTeardowns();
+		REQUIRE(ScalarValue(con, "SELECT currval('force_destroy_seq')") == 1);
+	}
+	DeleteDatabase(force_path);
 
 	// 6) A leftover Interrupt() flag on an open transaction does not abort non-query transaction starters
 	// (Appender / TableInfo) when no WAL-skipping checkpoint stall is active.
