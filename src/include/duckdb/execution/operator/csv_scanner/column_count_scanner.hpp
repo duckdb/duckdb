@@ -23,6 +23,8 @@ struct ColumnCount {
 	idx_t number_of_columns = 0;
 	//! If all values from this row onwards are null
 	bool last_value_always_empty = true;
+	//! If the last value of this row is empty
+	bool last_value_empty = false;
 	//! If this row is potentially a comment
 	bool is_comment = false;
 	//! If this row is potentially a mid-line comment

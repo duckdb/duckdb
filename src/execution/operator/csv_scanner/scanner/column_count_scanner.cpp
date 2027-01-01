@@ -95,6 +95,7 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 		empty_last_value =
 		    empty_last_value || comment_line || comment_for_value || result.states.IsState(CSVState::DELIMITER);
 	}
+	result.column_counts[result.result_position].last_value_empty = empty_last_value;
 	if (!empty_last_value) {
 		idx_t col_count_idx = result.result_position;
 		for (idx_t i = 0; i < result.result_position + 1; i++) {

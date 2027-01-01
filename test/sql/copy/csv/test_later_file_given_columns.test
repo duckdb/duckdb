@@ -35,6 +35,24 @@ endloop
 
 endloop
 
+# a delimiter at the end of some rows
+statement ok
+COPY (SELECT unnest(['a', '1'])) TO '{TEST_DIR}/later_first_single.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['a', '2,', '3'])) TO '{TEST_DIR}/later_some_delimiters.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach type INTEGER VARCHAR
+
+query I
+FROM read_csv(['{TEST_DIR}/later_first_single.csv', '{TEST_DIR}/later_some_delimiters.csv'], columns = {'a': '{type}'}) ORDER BY a;
+----
+1
+2
+3
+
+endloop
+
 # with null_padding, a row that has one value with the delimiter of the first file is padded
 statement ok
 COPY (SELECT unnest(['#', '# note', 'a;b', 'y;2'])) TO '{TEST_DIR}/later_notes.csv' (HEADER false, QUOTE '', DELIMITER '|');

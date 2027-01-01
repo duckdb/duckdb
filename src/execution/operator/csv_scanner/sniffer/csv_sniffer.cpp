@@ -238,8 +238,11 @@ bool CSVSniffer::DialectFitsSetColumns() {
 			expect_header = false;
 			continue;
 		}
+		// The scan takes an empty value behind the last column in any row
+		const bool fits =
+		    !set_columns.IsCandidateUnacceptable(row.number_of_columns, false, false, row.last_value_empty);
 		// The scan pads short rows, but then a single value above other rows is a title
-		if (null_padding ? single_header && row.number_of_columns > 1 : !has_columns) {
+		if (null_padding ? single_header && row.number_of_columns > 1 : !fits) {
 			return false;
 		}
 		found_row = true;
