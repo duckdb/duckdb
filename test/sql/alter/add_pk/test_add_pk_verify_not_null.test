@@ -133,6 +133,11 @@ INSERT INTO snap_t VALUES (1), (NULL);
 statement ok con1
 BEGIN TRANSACTION;
 
+query I con1
+SELECT count(*) FROM snap_t;
+----
+2
+
 statement ok con2
 DELETE FROM snap_t WHERE a IS NULL;
 
