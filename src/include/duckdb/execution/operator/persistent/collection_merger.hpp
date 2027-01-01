@@ -8,6 +8,11 @@
 
 #pragma once
 
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/parallel/base_pipeline_event.hpp"
+#include "duckdb/parallel/executor_task.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/optimistic_data_writer.hpp"
 #include "duckdb/storage/table/append_state.hpp"
@@ -45,8 +50,12 @@ public:
 		}
 	}
 
-	bool Empty() {
+	bool Empty() const {
 		return collection_indexes.empty();
+	}
+
+	bool NeedsFlush() const {
+		return !Empty() && (collection_indexes.size() > 1 || batch_type == RowGroupBatchType::NOT_FLUSHED);
 	}
 
 	PhysicalIndex Flush(OptimisticDataWriter &writer) {
@@ -101,5 +110,103 @@ public:
 		return result_collection_index;
 	}
 };
+
+class MergeCollectionsEvent : public BasePipelineEvent {
+public:
+	MergeCollectionsEvent(Pipeline &pipeline_p, ClientContext &context, const PhysicalOperator &op,
+	                      DuckTableEntry &table, vector<unique_ptr<CollectionMerger>> mergers_p)
+	    : BasePipelineEvent(pipeline_p), context(context), op(op), table(table), mergers(std::move(mergers_p)),
+	      next_flush_idx(0), merged_collections(mergers.size(), PhysicalIndex(DConstants::INVALID_INDEX)) {
+	}
+
+public:
+	void Schedule() override;
+
+	bool FlushNext(OptimisticDataWriter &writer) {
+		auto idx = next_flush_idx.fetch_add(1, std::memory_order_relaxed);
+		if (idx >= flush_indexes.size()) {
+			return false;
+		}
+		context.FastInterruptCheck();
+		auto merger_idx = flush_indexes[idx];
+		merged_collections[merger_idx] = mergers[merger_idx]->Flush(writer);
+		return next_flush_idx.load(std::memory_order_relaxed) < flush_indexes.size();
+	}
+
+	void FinishEvent() override {
+		// merge the compacted collections into the transaction-local storage in order
+		auto &data_table = table.GetStorage();
+		auto &optimistic_writer = data_table.GetOptimisticWriter(context);
+		for (idx_t i = 0; i < mergers.size(); i++) {
+			auto &collection = data_table.GetOptimisticCollection(context, merged_collections[i]);
+			data_table.LocalMerge(context, table, collection);
+			data_table.ResetOptimisticCollection(context, merged_collections[i]);
+		}
+		for (auto &writer : writers) {
+			optimistic_writer.Merge(context.GetContext(), *writer);
+		}
+		optimistic_writer.FinalFlush(context.GetContext());
+	}
+
+private:
+	ClientContext &context;
+	const PhysicalOperator &op;
+	DuckTableEntry &table;
+	vector<unique_ptr<CollectionMerger>> mergers;
+	vector<idx_t> flush_indexes;
+	atomic<idx_t> next_flush_idx;
+	vector<unique_ptr<OptimisticDataWriter>> writers;
+	vector<PhysicalIndex> merged_collections;
+};
+
+class MergeCollectionsTask : public ExecutorTask {
+public:
+	MergeCollectionsTask(ClientContext &context, shared_ptr<Event> event_p, MergeCollectionsEvent &merge_event,
+	                     OptimisticDataWriter &writer, const PhysicalOperator &op)
+	    : ExecutorTask(context, std::move(event_p), op), merge_event(merge_event), writer(writer) {
+	}
+
+	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override {
+		if (merge_event.FlushNext(writer)) {
+			return TaskExecutionResult::TASK_NOT_FINISHED;
+		}
+		event->FinishTask();
+		return TaskExecutionResult::TASK_FINISHED;
+	}
+
+	string TaskType() const override {
+		return "MergeCollectionsTask";
+	}
+
+private:
+	MergeCollectionsEvent &merge_event;
+	OptimisticDataWriter &writer;
+};
+
+inline void MergeCollectionsEvent::Schedule() {
+	auto &data_table = table.GetStorage();
+	for (idx_t i = 0; i < mergers.size(); i++) {
+		D_ASSERT(!mergers[i]->Empty());
+		if (!mergers[i]->NeedsFlush()) {
+			merged_collections[i] = mergers[i]->collection_indexes[0];
+			mergers[i]->collection_indexes.clear();
+			continue;
+		}
+		flush_indexes.push_back(i);
+	}
+	if (flush_indexes.empty()) {
+		return;
+	}
+	auto num_threads = MaxValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads(), 1);
+	auto task_count = MinValue<idx_t>(flush_indexes.size(), num_threads);
+	vector<shared_ptr<Task>> tasks;
+	tasks.reserve(task_count);
+	writers.reserve(task_count);
+	for (idx_t i = 0; i < task_count; i++) {
+		writers.push_back(make_uniq<OptimisticDataWriter>(data_table));
+		tasks.push_back(make_uniq<MergeCollectionsTask>(context, shared_from_this(), *this, *writers[i], op));
+	}
+	SetTasks(std::move(tasks));
+}
 
 } // namespace duckdb

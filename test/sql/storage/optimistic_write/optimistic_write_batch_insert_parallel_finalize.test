@@ -1,0 +1,138 @@
+# name: test/sql/storage/optimistic_write/optimistic_write_batch_insert_parallel_finalize.test
+# description: Test parallel tail-batch merge and strict order preservation in PhysicalBatchInsert::Finalize
+# group: [optimistic_write]
+
+statement ok
+SET threads = 8;
+
+statement ok
+SET preserve_insertion_order = true;
+
+statement ok
+ATTACH '{TEST_DIR}/batch_insert_parallel_finalize.db' AS db (ROW_GROUP_SIZE 2048);
+
+statement ok
+USE db;
+
+statement ok
+CREATE TABLE src AS SELECT i, 'val_' || i::VARCHAR AS s FROM range(40000) t(i);
+
+# Many consecutive sub-row-group NOT_FLUSHED batches
+statement ok
+CREATE TABLE filtered AS SELECT i, s FROM src WHERE i % 5 < 2;
+
+query IIII
+SELECT count(*), sum(i), min(i), max(i) FROM filtered;
+----
+16000	319968000	0	39996
+
+query I
+SELECT count(*) FROM (SELECT i, lag(i) OVER () AS prev FROM filtered) WHERE i <= prev;
+----
+0
+
+query I
+SELECT count(DISTINCT row_group_id) <= 12 FROM pragma_storage_info('filtered');
+----
+true
+
+# Interleaved FLUSHED and NOT_FLUSHED batches
+statement ok
+CREATE TABLE mixed AS SELECT i, s FROM src WHERE (i // 2048) % 3 = 0 OR i % 4 = 0;
+
+query I
+SELECT (SELECT count(*) FROM mixed) = (SELECT count(*) FROM src WHERE (i // 2048) % 3 = 0 OR i % 4 = 0);
+----
+true
+
+query I
+SELECT count(*) FROM (SELECT i, s FROM mixed EXCEPT ALL SELECT i, s FROM src WHERE (i // 2048) % 3 = 0 OR i % 4 = 0);
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT i, lag(i) OVER () AS prev FROM mixed) WHERE i <= prev;
+----
+0
+
+# All-FLUSHED batches (zero NOT_FLUSHED merge tasks scheduled in MergeCollectionsEvent)
+statement ok
+CREATE TABLE full_batches AS SELECT i, s FROM src WHERE i < 32768;
+
+query II
+SELECT count(*), sum(i) FROM full_batches;
+----
+32768	536854528
+
+query I
+SELECT count(*) FROM (SELECT i, lag(i) OVER () AS prev FROM full_batches) WHERE i <= prev;
+----
+0
+
+# Verify all optimistic collections are released so ALTER TABLE succeeds in the same transaction
+statement ok
+BEGIN;
+
+statement ok
+CREATE TABLE txn_tbl (i BIGINT, s VARCHAR);
+
+statement ok
+INSERT INTO txn_tbl SELECT i, s FROM src WHERE i % 5 < 2;
+
+statement ok
+ALTER TABLE txn_tbl ADD COLUMN extra INTEGER DEFAULT 42;
+
+statement ok
+COMMIT;
+
+query III
+SELECT count(*), sum(i), min(extra) FROM txn_tbl;
+----
+16000	319968000	42
+
+query I
+SELECT count(*) FROM (SELECT i, lag(i) OVER () AS prev FROM txn_tbl) WHERE i <= prev;
+----
+0
+
+statement ok
+CHECKPOINT;
+
+query III
+SELECT count(*), sum(i), max(extra) FROM txn_tbl;
+----
+16000	319968000	42
+
+# Exercise bounded worker reuse (more mergers than threads) and PRIMARY KEY index merge + rollback
+statement ok
+SET threads = 2;
+
+statement ok
+CREATE TABLE pk_tbl (i BIGINT PRIMARY KEY, s VARCHAR);
+
+statement ok
+INSERT INTO pk_tbl SELECT i, s FROM src WHERE i % 5 < 2;
+
+query II
+SELECT count(*), sum(i) FROM pk_tbl;
+----
+16000	319968000
+
+query I
+SELECT count(*) FROM (SELECT i, lag(i) OVER () AS prev FROM pk_tbl) WHERE i <= prev;
+----
+0
+
+# Duplicate key across parallel tail batches fails during FinishEvent LocalMerge and rolls back cleanly
+statement ok
+CREATE TABLE pk_dup (i BIGINT PRIMARY KEY, s VARCHAR);
+
+statement error
+INSERT INTO pk_dup SELECT i % 10000, s FROM src WHERE i % 5 < 2;
+----
+<REGEX>:Constraint Error:.*[Dd]uplicate key.*
+
+query I
+SELECT count(*) FROM pk_dup;
+----
+0

@@ -88,11 +88,12 @@ public:
 	idx_t minimum_memory_per_thread;
 
 	bool ReadyToMerge(const idx_t count) const;
-	void ScheduleMergeTasks(ClientContext &context, const idx_t min_batch_index);
+	void ScheduleMergeTasks(const idx_t min_batch_index);
 	PhysicalIndex MergeCollections(ClientContext &context, const vector<RowGroupBatchEntry> &merge_collections,
 	                               OptimisticDataWriter &writer);
 	void AddCollection(ClientContext &context, const idx_t batch_index, const idx_t min_batch_index,
-	                   const PhysicalIndex collection_index, optional_ptr<OptimisticDataWriter> writer = nullptr);
+	                   const PhysicalIndex collection_index, OptimisticWriteCollection &optimistic_collection,
+	                   optional_ptr<OptimisticDataWriter> writer = nullptr);
 
 	idx_t MaxThreads(const idx_t source_max_threads) override {
 		// try to request 4MB per column per thread
@@ -111,6 +112,7 @@ public:
 	idx_t current_index = 0;
 	TableAppendState current_append_state;
 	PhysicalIndex collection_index;
+	optional_ptr<OptimisticWriteCollection> current_collection;
 	unique_ptr<OptimisticDataWriter> optimistic_writer;
 	unique_ptr<ConstraintState> constraint_state;
 
@@ -126,7 +128,9 @@ public:
 		row_collection.InitializeAppend(current_append_state);
 
 		auto &data_table = table_entry.GetStorage();
+		optional_ptr<OptimisticWriteCollection> collection_ptr(collection);
 		collection_index = data_table.CreateOptimisticCollection(context, std::move(collection));
+		current_collection = collection_ptr;
 	}
 };
 
@@ -155,18 +159,14 @@ public:
 		merge_collections.clear();
 
 		annotated_lock_guard<annotated_mutex> l(g_state.lock);
-		auto &result_collection = g_state.table.GetStorage().GetOptimisticCollection(context, result_collection_index);
-		RowGroupBatchEntry new_entry(result_collection, merged_batch_index, result_collection_index,
-		                             RowGroupBatchType::FLUSHED);
-
 		// Add the result collection to the set of batch indexes.
 		auto it = std::lower_bound(
-		    g_state.collections.begin(), g_state.collections.end(), new_entry,
-		    [&](const RowGroupBatchEntry &a, const RowGroupBatchEntry &b) { return a.batch_idx < b.batch_idx; });
-		if (it->batch_idx != merged_batch_index) {
+		    g_state.collections.begin(), g_state.collections.end(), merged_batch_index,
+		    [](const RowGroupBatchEntry &a, const idx_t batch_idx) { return a.batch_idx < batch_idx; });
+		if (it == g_state.collections.end() || it->batch_idx != merged_batch_index) {
 			throw InternalException("Merged batch index was no longer present in collection");
 		}
-		it->collection_index = new_entry.collection_index;
+		it->collection_index = result_collection_index;
 	}
 };
 
@@ -200,7 +200,7 @@ bool BatchInsertGlobalState::ReadyToMerge(const idx_t count) const {
 	return false;
 }
 
-void BatchInsertGlobalState::ScheduleMergeTasks(ClientContext &context, const idx_t min_batch_index) {
+void BatchInsertGlobalState::ScheduleMergeTasks(const idx_t min_batch_index) {
 	idx_t current_idx;
 	vector<BatchMergeTask> to_be_scheduled_tasks;
 
@@ -249,16 +249,13 @@ void BatchInsertGlobalState::ScheduleMergeTasks(ClientContext &context, const id
 		D_ASSERT(current_idx > scheduled_task.start_index);
 		auto merged_batch_index = collections[scheduled_task.start_index].batch_idx;
 		vector<RowGroupBatchEntry> merge_collections;
+		merge_collections.reserve(scheduled_task.end_index - scheduled_task.start_index);
 		for (idx_t idx = scheduled_task.start_index; idx < scheduled_task.end_index; idx++) {
 			auto &entry = collections[idx];
 			if (!entry.collection_index.IsValid() || entry.type == RowGroupBatchType::FLUSHED) {
 				throw InternalException("Adding a row group collection that should not be flushed");
 			}
-			auto &collection = table.GetStorage().GetOptimisticCollection(context, entry.collection_index);
-			RowGroupBatchEntry added_entry(collection, collections[scheduled_task.start_index].batch_idx,
-			                               entry.collection_index, RowGroupBatchType::FLUSHED);
-			added_entry.unflushed_memory = entry.unflushed_memory;
-			merge_collections.push_back(added_entry);
+			merge_collections.push_back(entry);
 			entry.total_rows = scheduled_task.total_count;
 			entry.type = RowGroupBatchType::FLUSHED;
 			entry.collection_index = PhysicalIndex(DConstants::INVALID_INDEX);
@@ -293,12 +290,12 @@ PhysicalIndex BatchInsertGlobalState::MergeCollections(ClientContext &context,
 
 void BatchInsertGlobalState::AddCollection(ClientContext &context, const idx_t batch_index, const idx_t min_batch_index,
                                            const PhysicalIndex collection_index,
+                                           OptimisticWriteCollection &optimistic_collection,
                                            optional_ptr<OptimisticDataWriter> writer) {
 	if (batch_index < min_batch_index) {
 		throw InternalException("Batch index of the added collection (%llu) is smaller than the min batch index (%llu)",
 		                        batch_index, min_batch_index);
 	}
-	auto &optimistic_collection = table.GetStorage().GetOptimisticCollection(context, collection_index);
 	auto &collection = *optimistic_collection.collection;
 	auto new_count = collection.GetTotalRows();
 	auto batch_type = new_count < row_group_size ? RowGroupBatchType::NOT_FLUSHED : RowGroupBatchType::FLUSHED;
@@ -324,7 +321,7 @@ void BatchInsertGlobalState::AddCollection(ClientContext &context, const idx_t b
 	}
 	collections.insert(it, new_entry);
 	if (writer) {
-		ScheduleMergeTasks(context, min_batch_index);
+		ScheduleMergeTasks(min_batch_index);
 	}
 }
 
@@ -395,12 +392,13 @@ SinkNextBatchType PhysicalBatchInsert::NextBatch(ExecutionContext &context, Oper
 		// batch index has changed: move the old collection to the global state and create a new collection
 		// the transaction id keeps the rows invisible to other transactions until the commit
 		TransactionData tdata(DuckTransaction::Get(context.client, gstate.table.catalog));
-		auto &optimistic_collection =
-		    gstate.table.GetStorage().GetOptimisticCollection(context.client, lstate.collection_index);
+		auto &optimistic_collection = *lstate.current_collection;
 		auto &collection = *optimistic_collection.collection;
 		collection.FinalizeAppend(tdata, lstate.current_append_state);
 		gstate.AddCollection(context.client, lstate.current_index, lstate.partition_info.min_batch_index.GetIndex(),
-		                     lstate.collection_index, lstate.optimistic_writer);
+		                     lstate.collection_index, optimistic_collection, lstate.optimistic_writer);
+		lstate.collection_index.index = DConstants::INVALID_INDEX;
+		lstate.current_collection = nullptr;
 
 		bool any_unblocked;
 		{
@@ -410,7 +408,6 @@ SinkNextBatchType PhysicalBatchInsert::NextBatch(ExecutionContext &context, Oper
 		if (!any_unblocked) {
 			ExecuteTasks(context.client, gstate, lstate);
 		}
-		lstate.collection_index.index = DConstants::INVALID_INDEX;
 	}
 	lstate.current_index = batch_index;
 
@@ -451,7 +448,7 @@ SinkResultType PhysicalBatchInsert::Sink(ExecutionContext &context, DataChunk &i
 			// try to free memory by merging finished batches and executing any pending tasks
 			{
 				annotated_lock_guard<annotated_mutex> l(gstate.lock);
-				gstate.ScheduleMergeTasks(context.client, memory_manager.GetMinimumBatchIndex());
+				gstate.ScheduleMergeTasks(memory_manager.GetMinimumBatchIndex());
 			}
 			ExecuteTasks(context.client, gstate, lstate);
 
@@ -464,7 +461,6 @@ SinkResultType PhysicalBatchInsert::Sink(ExecutionContext &context, DataChunk &i
 		}
 	}
 	if (!lstate.collection_index.IsValid()) {
-		annotated_lock_guard<annotated_mutex> l(gstate.lock);
 		// no collection yet: create a new one
 		lstate.CreateNewCollection(context.client, table, insert_types);
 	}
@@ -473,14 +469,14 @@ SinkResultType PhysicalBatchInsert::Sink(ExecutionContext &context, DataChunk &i
 		throw InternalException("Current batch differs from batch - but NextBatch was not called!?");
 	}
 
+	auto &storage = table.GetStorage();
 	if (!lstate.constraint_state) {
-		lstate.constraint_state = table.GetStorage().InitializeConstraintState(table, bound_constraints);
+		lstate.constraint_state = storage.InitializeConstraintState(table, bound_constraints);
 	}
 
-	auto &storage = table.GetStorage();
 	storage.VerifyAppendConstraints(*lstate.constraint_state, context.client, insert_chunk, nullptr);
 
-	auto &optimistic_collection = table.GetStorage().GetOptimisticCollection(context.client, lstate.collection_index);
+	auto &optimistic_collection = *lstate.current_collection;
 	auto &collection = *optimistic_collection.collection;
 	auto flushed_row_group_idx = collection.Append(insert_chunk, lstate.current_append_state);
 	if (flushed_row_group_idx.IsValid()) {
@@ -506,14 +502,15 @@ SinkCombineResultType PhysicalBatchInsert::Combine(ExecutionContext &context, Op
 
 	if (lstate.collection_index.IsValid()) {
 		TransactionData tdata(DuckTransaction::Get(context.client, gstate.table.catalog));
-		auto &optimistic_collection =
-		    gstate.table.GetStorage().GetOptimisticCollection(context.client, lstate.collection_index);
+		auto &optimistic_collection = *lstate.current_collection;
 		auto &collection = *optimistic_collection.collection;
 		collection.FinalizeAppend(tdata, lstate.current_append_state);
 		if (collection.GetTotalRows() > 0) {
 			auto batch_index = lstate.partition_info.min_batch_index.GetIndex();
-			gstate.AddCollection(context.client, lstate.current_index, batch_index, lstate.collection_index);
+			gstate.AddCollection(context.client, lstate.current_index, batch_index, lstate.collection_index,
+			                     optimistic_collection);
 			lstate.collection_index = PhysicalIndex(DConstants::INVALID_INDEX);
+			lstate.current_collection = nullptr;
 		}
 	}
 	if (lstate.optimistic_writer) {
@@ -544,6 +541,7 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 		// perform a final pass over all of the row groups and merge them together
 		vector<unique_ptr<CollectionMerger>> mergers;
 		unique_ptr<CollectionMerger> current_merger;
+		idx_t current_rows = 0;
 
 		for (auto &entry : g_state.collections) {
 			if (entry.type == RowGroupBatchType::NOT_FLUSHED) {
@@ -553,6 +551,12 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 				}
 				current_merger->AddCollection(entry.collection_index, entry.type);
 				memory_manager.ReduceUnflushedMemory(entry.unflushed_memory);
+				current_rows += entry.total_rows;
+				if (g_state.ReadyToMerge(current_rows)) {
+					mergers.push_back(std::move(current_merger));
+					current_merger.reset();
+					current_rows = 0;
+				}
 				continue;
 			}
 
@@ -562,6 +566,7 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 				// Flush any remaining small allocations.
 				mergers.push_back(std::move(current_merger));
 				current_merger.reset();
+				current_rows = 0;
 			}
 			auto larger_merger = make_uniq<CollectionMerger>(context, data_table);
 			larger_merger->AddCollection(entry.collection_index, entry.type);
@@ -573,25 +578,9 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 			mergers.push_back(std::move(current_merger));
 		}
 
-		// now that we have created all of the mergers, perform the actual merging
-		vector<PhysicalIndex> final_collections;
-		final_collections.reserve(mergers.size());
-		auto writer = make_uniq<OptimisticDataWriter>(data_table);
-		for (auto &merger : mergers) {
-			final_collections.push_back(merger->Flush(*writer));
-		}
-
-		// finally, merge the row groups into the local storage
-		for (const auto collection_index : final_collections) {
-			auto &collection = data_table.GetOptimisticCollection(context, collection_index);
-			data_table.LocalMerge(context, table, collection);
-			data_table.ResetOptimisticCollection(context, collection_index);
-		}
-
-		auto &optimistic_writer = data_table.GetOptimisticWriter(context);
-		optimistic_writer.Merge(context.GetContext(), *writer);
-		optimistic_writer.FinalFlush(context.GetContext());
 		memory_manager.FinalCheck();
+		auto merge_event = make_shared_ptr<MergeCollectionsEvent>(pipeline, context, *this, table, std::move(mergers));
+		event.InsertEvent(std::move(merge_event));
 		return SinkFinalizeType::READY;
 	}
 
