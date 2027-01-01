@@ -1,0 +1,45 @@
+# name: test/sql/transactions/temp_commit_order.test
+# description: Temporary objects commit after the other databases, so a failing commit of those rolls them back
+# group: [transactions]
+
+# the forced commit failure crashes the alternative-verify build
+require no_alternative_verify
+
+require skip_reload
+
+statement ok
+ATTACH ':memory:' AS db1
+
+statement ok
+CREATE TABLE db1.t (i INTEGER)
+
+statement ok
+SET debug_force_commit_failure = true
+
+# the temporary objects are written last, so they would commit first in access order
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO db1.t VALUES (1)
+
+statement ok
+CREATE TEMPORARY TABLE x AS SELECT 42 AS j
+
+statement error
+COMMIT
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false
+
+statement error
+SELECT * FROM x
+----
+Table with name x does not exist
+
+query I
+SELECT count(*) FROM db1.t
+----
+0

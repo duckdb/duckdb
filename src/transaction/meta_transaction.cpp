@@ -118,49 +118,87 @@ Transaction &Transaction::Get(ClientContext &context, Catalog &catalog) {
 	return Transaction::Get(context, catalog.GetAttached());
 }
 
+static idx_t CommitPass(AttachedDatabase &db) {
+	if (db.IsSystem()) {
+		return 2;
+	}
+	return db.IsTemporary() ? 1 : 0;
+}
+
 ErrorData MetaTransaction::Commit(ClientContext &context) {
 	ErrorData error;
 #ifdef DEBUG
 	reference_set_t<AttachedDatabase> committed_tx;
 #endif
-	// commit transactions in reverse order
-	for (idx_t i = all_transactions.size(); i > 0; i--) {
-		auto &db = all_transactions[i - 1].get();
-		auto entry = transactions.find(db);
-		if (entry == transactions.end()) {
-			throw InternalException("Could not find transaction corresponding to database in MetaTransaction");
-		}
+	// Temporary databases commit after the other databases: only a shared transaction can make them conflict with
+	// another transaction, so they are the least likely to fail. The system catalog commits after them, so an ATTACH
+	// in the same transaction is undone when the temporary objects fail to commit. Nothing is allocated between the
+	// commits, so an allocation failure cannot leave the remaining transactions open.
+	bool temp_failed = false;
+	for (idx_t pass = 0; pass < 3; pass++) {
+		// commit transactions in reverse order
+		for (idx_t i = all_transactions.size(); i > 0; i--) {
+			auto &db = all_transactions[i - 1].get();
+			if (CommitPass(db) != pass) {
+				continue;
+			}
+			auto entry = transactions.find(db);
+			if (entry == transactions.end()) {
+				throw InternalException("Could not find transaction corresponding to database in MetaTransaction");
+			}
 
 #ifdef DEBUG
-		auto already_committed = committed_tx.insert(db).second == false;
-		if (already_committed) {
-			throw InternalException("All databases inside all_transactions should be unique, invariant broken!");
-		}
+			auto already_committed = committed_tx.insert(db).second == false;
+			if (already_committed) {
+				throw InternalException("All databases inside all_transactions should be unique, invariant broken!");
+			}
 #endif
 
-		auto &transaction_manager = db.GetTransactionManager();
-		auto &transaction_ref = entry->second;
-		if (ValidChecker::IsInvalidated(db)) {
-			error.Merge(ErrorData(IOException("%s", ValidChecker::InvalidatedMessage(db))));
-			continue;
-		}
-		if (transaction_ref.state != TransactionState::UNCOMMITTED) {
-			continue;
-		}
-		auto &transaction = transaction_ref.transaction;
-		try {
-			if (!error.HasError()) {
-				// Commit the transaction.
-				error = db.ScopeFatalError(transaction_manager.CommitTransaction(context, transaction));
-				transaction_ref.state = error.HasError() ? TransactionState::ROLLED_BACK : TransactionState::COMMITTED;
-			} else {
-				// Rollback due to previous error.
-				transaction_manager.RollbackTransaction(context, transaction);
+			auto &transaction_manager = db.GetTransactionManager();
+			auto &transaction_ref = entry->second;
+			if (ValidChecker::IsInvalidated(db)) {
+				error.Merge(ErrorData(IOException("%s", ValidChecker::InvalidatedMessage(db))));
+				continue;
+			}
+			if (transaction_ref.state != TransactionState::UNCOMMITTED) {
+				continue;
+			}
+			auto &transaction = transaction_ref.transaction;
+			auto committing = !error.HasError();
+			try {
+				if (committing) {
+					// Commit the transaction.
+					error = db.ScopeFatalError(transaction_manager.CommitTransaction(context, transaction));
+					transaction_ref.state =
+					    error.HasError() ? TransactionState::ROLLED_BACK : TransactionState::COMMITTED;
+				} else {
+					// Rollback due to previous error.
+					transaction_manager.RollbackTransaction(context, transaction);
+					transaction_ref.state = TransactionState::ROLLED_BACK;
+				}
+			} catch (std::exception &ex) {
+				error.Merge(db.ScopeFatalError(ErrorData(ex)));
 				transaction_ref.state = TransactionState::ROLLED_BACK;
 			}
-		} catch (std::exception &ex) {
-			error.Merge(db.ScopeFatalError(ErrorData(ex)));
-			transaction_ref.state = TransactionState::ROLLED_BACK;
+			if (committing && db.IsTemporary() && transaction_ref.state != TransactionState::COMMITTED) {
+				temp_failed = true;
+			}
+		}
+	}
+	// The single-database write rule makes the modified database the only one with writes that can have committed
+	// before the temporary objects.
+	auto written = ModifiedDatabase();
+	if (temp_failed && written) {
+		auto entry = transactions.find(*written);
+		if (entry != transactions.end() && entry->second.state == TransactionState::COMMITTED) {
+			ErrorData partial_error(error.Type(), StringUtil::Format("the changes to database %s were already "
+			                                                         "committed, but committing the temporary "
+			                                                         "objects failed: %s",
+			                                                         written->GetName(), error.RawMessage()));
+			for (auto &extra : error.ExtraInfo()) {
+				partial_error.SetExtraInfo(extra.first, extra.second);
+			}
+			return partial_error;
 		}
 	}
 	return error;
