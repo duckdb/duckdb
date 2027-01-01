@@ -1,0 +1,147 @@
+# name: test/sql/topn/topn_outer_join_plan.test
+# description: Check when Top-N can limit the preserved side of an outer join
+# group: [topn]
+
+statement ok
+CREATE TABLE fact AS
+SELECT i, nullif(i, 2) AS k, CASE WHEN i <> 1 THEN i // 2 END AS v FROM range(20000) t(i);
+
+statement ok
+CREATE TABLE dim AS SELECT i AS k, i % 7 AS x FROM range(1, 1001) t(i);
+
+statement ok
+CREATE VIEW copies AS SELECT * FROM dim UNION ALL SELECT * FROM dim;
+
+# The lower heap gets LIMIT + OFFSET, no offset, and the scan boundary.
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x, f.v FROM fact f LEFT JOIN copies d ON f.k = d.k
+ORDER BY f.v NULLS FIRST, f.i DESC LIMIT 5 OFFSET 1;
+----
+physical_plan	<REGEX>:(?s).*TOP_N .*Top: 5; Offset: 1;.*HASH_JOIN .*TOP_N .*Top: 6; Order By:.*Dynamic Filter \(v\).*
+
+# An unprojected sort column still maps to the preserved scan.
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k ORDER BY f.v LIMIT 100;
+----
+physical_plan	<REGEX>:(?s).*TOP_N .*HASH_JOIN .*Join Type: RIGHT.*TOP_N .*Top: 100;.*
+
+# A safe filter on the preserved input runs before the lower Top-N.
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k
+WHERE f.i > 10 ORDER BY f.v, f.i LIMIT 3 OFFSET 1;
+----
+physical_plan	<REGEX>:(?s).*TOP_N .*Top: 3; Offset: 1;.*HASH_JOIN .*TOP_N .*Top: 4;.*
+
+statement ok
+CREATE TABLE int_keys AS SELECT k::INTEGER AS k, x FROM dim;
+
+# Safe casts in the join and projection do not affect the ordering.
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x::DOUBLE FROM fact f LEFT JOIN int_keys d ON f.k = d.k::BIGINT
+WHERE f.i > 10 ORDER BY f.i LIMIT 3;
+----
+physical_plan	<REGEX>:(?s).*TOP_N .*HASH_JOIN .*TOP_N .*Top: 3;.*
+
+# Keep the filter as a separate operator below the join. The lower Top-N must run after it.
+statement ok
+SET disabled_optimizers='filter_pullup,filter_pushdown';
+
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM (SELECT * FROM fact WHERE i > 10) f
+LEFT JOIN dim d ON f.k = d.k ORDER BY f.i LIMIT 3;
+----
+physical_plan	<REGEX>:(?s).*TOP_N .*HASH_JOIN .*TOP_N .*FILTER .*SEQ_SCAN .*
+
+# A volatile filter must keep its original evaluation order.
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM (SELECT * FROM fact WHERE random() > 0.5) f
+LEFT JOIN dim d ON f.k = d.k ORDER BY f.i LIMIT 3;
+----
+physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+
+statement ok
+RESET disabled_optimizers;
+
+# A filter above the join can remove preserved rows.
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k
+WHERE d.x IS NULL ORDER BY f.i LIMIT 3;
+----
+physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+
+# Every sort key must reference a column of the preserved scan directly.
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k ORDER BY f.v::DOUBLE LIMIT 3;
+----
+physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k ORDER BY f.v, d.x LIMIT 3;
+----
+physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f JOIN dim d ON f.k = d.k ORDER BY f.v LIMIT 3;
+----
+physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f FULL JOIN dim d ON f.k = d.k ORDER BY f.v LIMIT 3;
+----
+physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+
+# Avoid skipping volatile projections or throwing join keys.
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, random(), d.x FROM fact f LEFT JOIN dim d ON f.k = d.k ORDER BY f.v LIMIT 3;
+----
+physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k::TINYINT = d.k ORDER BY f.v LIMIT 3;
+----
+physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+
+# Scan filters that can throw must still see every row.
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k
+WHERE f.i::TINYINT > 10 ORDER BY f.i LIMIT 3;
+----
+physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+
+# 4,003 rows exceed 1% of the 20,000-row scan, even though the bound is below 5,000.
+query II
+EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k ORDER BY f.v LIMIT 3 OFFSET 4000;
+----
+physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+
+# Keep the RIGHT join in place so the rewrite has to limit its second input.
+statement ok
+SET disabled_optimizers='build_side_probe_side';
+
+query II
+EXPLAIN (FORMAT compact) SELECT d.k, f.i FROM fact f RIGHT JOIN dim d ON f.k = d.k ORDER BY d.k LIMIT 3;
+----
+physical_plan	<REGEX>:(?s).*TOP_N .*Join Type: RIGHT.*Table: [^;]+\.fact;.*TOP_N .*Top: 3;.*Table: [^;]+\.dim;.*
+
+statement ok
+RESET disabled_optimizers;
+
+# Both bounds fit within 1% of this scan, so only the 5,000-row ceiling distinguishes them.
+statement ok
+CREATE TABLE big AS SELECT i, i % 1000 AS k, hash(i) AS v FROM range(1000000) t(i);
+
+query II
+EXPLAIN (FORMAT compact) SELECT b.i, d.x FROM big b LEFT JOIN dim d ON b.k = d.k ORDER BY b.v LIMIT 1 OFFSET 4999;
+----
+physical_plan	<REGEX>:(?s).*TOP_N .*Top: 1; Offset: 4999;.*TOP_N .*Top: 5000;.*
+
+# The original Top-N must still be present at 5,001.
+query II
+EXPLAIN (FORMAT compact) SELECT b.i, d.x FROM big b LEFT JOIN dim d ON b.k = d.k ORDER BY b.v LIMIT 1 OFFSET 5000;
+----
+physical_plan	<REGEX>:(?s).*TOP_N .*Top: 1; Offset: 5000;.*
+
+query II
+EXPLAIN (FORMAT compact) SELECT b.i, d.x FROM big b LEFT JOIN dim d ON b.k = d.k ORDER BY b.v LIMIT 1 OFFSET 5000;
+----
+physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*

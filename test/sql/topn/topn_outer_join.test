@@ -1,0 +1,88 @@
+# name: test/sql/topn/topn_outer_join.test
+# description: Bound the preserved input of an outer join while keeping the final Top-N
+# group: [topn]
+
+statement ok
+CREATE TABLE fact AS
+SELECT i, nullif(i, 2) AS k, CASE WHEN i <> 1 THEN i // 2 END AS v FROM range(20000) t(i);
+
+statement ok
+CREATE TABLE dim AS SELECT i AS k, i % 7 AS x FROM range(1, 1001) t(i);
+
+statement ok
+CREATE VIEW copies AS SELECT * FROM dim UNION ALL SELECT * FROM dim;
+
+# The offset removes only one copy of the first result. Unmatched and NULL join keys survive.
+query III
+SELECT f.i, d.x, f.v FROM fact f LEFT JOIN copies d ON f.k = d.k
+ORDER BY f.v NULLS FIRST, f.i DESC LIMIT 5 OFFSET 1;
+----
+1	1	NULL
+0	NULL	0
+3	3	1
+3	3	1
+2	NULL	1
+
+query III
+SELECT f.i, d.x, f.v FROM dim d RIGHT JOIN fact f ON f.k = d.k
+ORDER BY f.v NULLS LAST, f.i DESC LIMIT 4 OFFSET 1;
+----
+3	3	1
+2	NULL	1
+5	5	2
+4	4	2
+
+# The first 1,000 rows include matches, so limiting before this filter would lose qualifying rows.
+query II
+SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k
+WHERE d.x IS NULL ORDER BY f.i LIMIT 3;
+----
+0	NULL
+2	NULL
+1001	NULL
+
+# Keep the preserved input on the right. The dimension key 2 has no match.
+statement ok
+SET disabled_optimizers='build_side_probe_side';
+
+query II
+SELECT d.k, f.i FROM fact f RIGHT JOIN dim d ON f.k = d.k ORDER BY d.k LIMIT 3;
+----
+1	1
+2	NULL
+3	3
+
+statement ok
+RESET disabled_optimizers;
+
+# Filter the fact rows first, then apply the offset to the join results.
+query II
+SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k
+WHERE f.i > 10 ORDER BY f.v, f.i LIMIT 3 OFFSET 1;
+----
+12	5
+13	6
+14	0
+
+statement ok
+CREATE TABLE int_keys AS SELECT k::INTEGER AS k, x FROM dim;
+
+# Widening a join key and converting the output to DOUBLE are safe.
+query IR
+SELECT f.i, d.x::DOUBLE FROM fact f LEFT JOIN int_keys d ON f.k = d.k::BIGINT
+WHERE f.i > 10 ORDER BY f.i LIMIT 3;
+----
+11	4.0
+12	5.0
+13	6.0
+
+# The first few keys fit in TINYINT, but the query must still report errors on later rows.
+statement error
+SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k::TINYINT = d.k ORDER BY f.i LIMIT 3;
+----
+out of range
+
+statement error
+SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k WHERE f.i::TINYINT > 10 ORDER BY f.i LIMIT 3;
+----
+out of range
