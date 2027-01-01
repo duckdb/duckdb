@@ -67,7 +67,7 @@ FROM pragma_database_size() AS current, total_blocks_tbl;
 
 statement ok
 UPDATE total_blocks_tbl SET total_blocks = (
- 	SELECT CASE WHEN {i} < 10 THEN (SELECT current.total_blocks FROM pragma_database_size() AS current)
+ 	SELECT CASE WHEN {i} < 10 THEN GREATEST(total_blocks, (SELECT current.total_blocks FROM pragma_database_size() AS current))
  		ELSE (total_blocks) END);
 
 query III
