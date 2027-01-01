@@ -36,6 +36,7 @@ void FieldID::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(100, "set", set);
 	serializer.WritePropertyWithDefault<int32_t>(101, "field_id", field_id);
 	serializer.WriteProperty<ChildFieldIDs>(102, "child_field_ids", child_field_ids);
+	serializer.WritePropertyWithDefault<ParquetWriteEncoding>(103, "encoding", encoding, ParquetWriteEncoding::AUTO);
 }
 
 FieldID FieldID::Deserialize(Deserializer &deserializer) {
@@ -43,6 +44,7 @@ FieldID FieldID::Deserialize(Deserializer &deserializer) {
 	deserializer.ReadPropertyWithDefault<bool>(100, "set", result.set);
 	deserializer.ReadPropertyWithDefault<int32_t>(101, "field_id", result.field_id);
 	deserializer.ReadProperty<ChildFieldIDs>(102, "child_field_ids", result.child_field_ids);
+	deserializer.ReadPropertyWithExplicitDefault<ParquetWriteEncoding>(103, "encoding", result.encoding, ParquetWriteEncoding::AUTO);
 	return result;
 }
 
