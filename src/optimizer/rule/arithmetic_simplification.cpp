@@ -78,6 +78,11 @@ unique_ptr<Expression> ArithmeticSimplificationRule::Apply(LogicalOperator &op, 
 				return Expression::PreserveReturnType(root.GetReturnType(),
 				                                      std::move(root.GetChildrenMutable()[1 - constant_child]));
 			} else if (constant.GetValue() == 0 && !Settings::Get<ErrorOnDivisionByZeroSetting>(rewriter.context)) {
+				auto &lhs = *root.GetChildren()[0];
+				if (lhs.IsVolatile() || lhs.CanThrow()) {
+					// preserve side effects and errors on the LHS
+					return nullptr;
+				}
 				// divide by 0, replace with NULL
 				return make_uniq<BoundConstantExpression>(Value(root.GetReturnType()));
 			}
