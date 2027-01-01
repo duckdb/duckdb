@@ -65,7 +65,7 @@ struct DialectCandidates {
 };
 
 //! What a row holds, compared with the given columns
-enum class SetColumnsRow : uint8_t {
+enum class SetColumnsRow {
 	NAMES,  //! The given names
 	VALUES, //! Values of the given types, which are not all text
 	TEXT,   //! Values or other names, the given types are all text
