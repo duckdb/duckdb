@@ -19,9 +19,19 @@ namespace duckdb {
 
 namespace {
 
+bool IsListLambdaCandidate(const BoundFunctionExpression &expr) {
+	if (expr.GetReturnType().id() != LogicalTypeId::LIST || !expr.Function().HasBindLambdaCallback() ||
+	    !expr.BindInfo()) {
+		return false;
+	}
+	auto &children = expr.GetChildren();
+	return children.size() == 2 && children[0]->GetReturnType().id() == LogicalTypeId::LIST &&
+	       children[LambdaFunctions::LIST_LAMBDA_INDEX]->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA;
+}
+
 bool IsTargetListFunction(ClientContext &context, const BoundFunctionExpression &expr, const string &target_name) {
+	D_ASSERT(IsListLambdaCandidate(expr));
 	if (expr.Function().GetName() == target_name) {
-		D_ASSERT(!expr.GetChildren().empty() && expr.GetChildren()[0]->GetReturnType().id() == LogicalTypeId::LIST);
 		return true;
 	}
 
@@ -120,19 +130,6 @@ struct ListComprehensionMatch {
 	optional_ptr<const Expression> result_expr;
 };
 
-//! Returns the lambda of a bound list function, if it has one
-optional_ptr<const BoundLambdaExpression> GetLambdaChild(const BoundFunctionExpression &expr) {
-	auto &children = expr.GetChildren();
-	if (children.size() <= LambdaFunctions::LIST_LAMBDA_INDEX) {
-		return nullptr;
-	}
-	auto &lambda_child = *children[LambdaFunctions::LIST_LAMBDA_INDEX];
-	if (lambda_child.GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
-		return nullptr;
-	}
-	return lambda_child.Cast<BoundLambdaExpression>();
-}
-
 //! Builds the lambda child that accompanies a rewritten list function. The bind data keeps its own copy
 //! of the body, this is the copy that stays in the expression tree
 unique_ptr<Expression> MakeLambdaChild(const Expression &lambda_body, const bool has_index,
@@ -155,67 +152,49 @@ unique_ptr<Expression> MakeLambdaChild(const Expression &lambda_body, const bool
 
 unique_ptr<ListComprehensionMatch> MatchListComprehensionRewrite(ClientContext &context,
                                                                  BoundFunctionExpression &root) {
-	// Check if expression has a list_transform -> list_filter -> list_transform pattern from list comprehension
-	if (!IsTargetListFunction(context, root, "list_transform")) {
+	// Check structural invariants before resolving function aliases through the system catalog
+	D_ASSERT(IsListLambdaCandidate(root));
+	D_ASSERT(root.GetChildren()[0]->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION);
+	auto root_lambda = root.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+	if (!root_lambda || !MatchesStructFieldProjection(*root_lambda, "result")) {
 		return nullptr;
 	}
-	if (root.GetChildren().empty()) {
-		return nullptr;
-	}
-	if (root.GetChildren()[0]->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-		return nullptr;
-	}
+
 	auto &list_filter_expr = root.GetChildren()[0]->Cast<BoundFunctionExpression>();
-	if (!IsTargetListFunction(context, list_filter_expr, "list_filter")) {
+	if (!IsListLambdaCandidate(list_filter_expr) ||
+	    list_filter_expr.GetChildren()[0]->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return nullptr;
 	}
-	if (!list_filter_expr.BindInfo() || !root.BindInfo()) {
+	auto list_filter_lambda = list_filter_expr.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+	if (!list_filter_lambda || !MatchesStructFieldProjection(*list_filter_lambda, "filter", true)) {
 		return nullptr;
 	}
-	auto &list_filter_bind = list_filter_expr.BindInfo()->Cast<ListLambdaBindData>();
-	auto &root_bind = root.BindInfo()->Cast<ListLambdaBindData>();
-	if (!list_filter_bind.lambda_expr || !root_bind.lambda_expr) {
-		return nullptr;
-	}
-	if (!MatchesStructFieldProjection(*list_filter_bind.lambda_expr, "filter", true) ||
-	    !MatchesStructFieldProjection(*root_bind.lambda_expr, "result")) {
-		return nullptr;
-	}
-	if (list_filter_expr.GetChildren().empty()) {
-		return nullptr;
-	}
-	if (list_filter_expr.GetChildren()[0]->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-		return nullptr;
-	}
+
 	auto &inner_apply = list_filter_expr.GetChildren()[0]->Cast<BoundFunctionExpression>();
-	if (!IsTargetListFunction(context, inner_apply, "list_transform") || !inner_apply.BindInfo()) {
+	if (!IsListLambdaCandidate(inner_apply)) {
 		return nullptr;
 	}
-	if (inner_apply.GetChildren().size() != 2 || !GetLambdaChild(inner_apply)) {
+	auto inner_lambda = inner_apply.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+	if (!inner_lambda || inner_lambda->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return nullptr;
 	}
-	auto &inner_bind = inner_apply.BindInfo()->Cast<ListLambdaBindData>();
-	if (!inner_bind.lambda_expr) {
-		return nullptr;
-	}
-	auto &inner_base = inner_bind.lambda_expr;
-	if (inner_base->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-		return nullptr;
-	}
-	auto &struct_pack = inner_base->Cast<BoundFunctionExpression>();
+	auto &struct_pack = inner_lambda->Cast<BoundFunctionExpression>();
 	// The rewrite discards any fields other than filter and result.
 	if (!IsStructPack(struct_pack) || struct_pack.GetChildren().size() != 2) {
 		return nullptr;
 	}
 	auto filter_expr = FindStructPackChildByName(struct_pack, "filter");
 	auto result_expr = FindStructPackChildByName(struct_pack, "result");
-	if (!filter_expr || !result_expr) {
+	if (!filter_expr || !result_expr || result_expr->IsVolatile()) {
 		return nullptr;
 	}
+	if (!IsTargetListFunction(context, root, "list_transform") ||
+	    !IsTargetListFunction(context, list_filter_expr, "list_filter") ||
+	    !IsTargetListFunction(context, inner_apply, "list_transform")) {
+		return nullptr;
+	}
+	auto &inner_bind = inner_apply.BindInfo()->Cast<ListLambdaBindData>();
 	if (inner_bind.has_index && UsesIndexParameter(*result_expr)) {
-		return nullptr;
-	}
-	if (result_expr->IsVolatile()) {
 		return nullptr;
 	}
 
@@ -237,7 +216,7 @@ unique_ptr<Expression> BuildListComprehensionRewrite(ClientContext &context, Lis
 	auto &filter_expr = *match.filter_expr;
 	auto &result_expr = *match.result_expr;
 
-	auto &inner_lambda = *GetLambdaChild(inner_apply);
+	auto &inner_lambda = inner_apply.GetChildren()[LambdaFunctions::LIST_LAMBDA_INDEX]->Cast<BoundLambdaExpression>();
 
 	// Build list_filter(list, lambda filter_expr)
 	auto filter_return_type = inner_apply.GetChildren()[0]->GetReturnType();
@@ -274,10 +253,30 @@ unique_ptr<Expression> BuildListComprehensionRewrite(ClientContext &context, Lis
 	                                          root.IsOperator());
 }
 
+class ListComprehensionRootMatcher final : public ExpressionMatcher {
+public:
+	ListComprehensionRootMatcher() : ExpressionMatcher(ExpressionClass::BOUND_FUNCTION) {
+	}
+
+	bool Match(Expression &expr, vector<reference<Expression>> &bindings) override {
+		if (expr.GetReturnType().id() != LogicalTypeId::LIST ||
+		    expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+			return false;
+		}
+		auto &func = expr.Cast<BoundFunctionExpression>();
+		if (!IsListLambdaCandidate(func) ||
+		    func.GetChildren()[0]->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+			return false;
+		}
+		bindings.push_back(expr);
+		return true;
+	}
+};
+
 } // namespace
 
 ListComprehensionRewriteRule::ListComprehensionRewriteRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
-	root = make_uniq<ExpressionMatcher>(ExpressionClass::BOUND_FUNCTION);
+	root = make_uniq<ListComprehensionRootMatcher>();
 }
 
 unique_ptr<Expression> ListComprehensionRewriteRule::Apply(LogicalOperator &, vector<reference<Expression>> &bindings,
