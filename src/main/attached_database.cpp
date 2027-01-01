@@ -94,7 +94,11 @@ AttachOptions::AttachOptions(Context &context, const unordered_map<string, Value
 		}
 
 		if (entry.first == "default_table") {
-			default_table = QualifiedName::Parse(StringValue::Get(entry.second.CastAs(context, LogicalType::VARCHAR)));
+			string error;
+			if (!QualifiedName::TryParse(StringValue::Get(entry.second.CastAs(context, LogicalType::VARCHAR)),
+			                             default_table, error)) {
+				throw ParserException(error);
+			}
 			continue;
 		}
 
