@@ -28,3 +28,26 @@ FROM t
 {"col_a":0,"col_b":0}
 {"col_a":1,"col_b":2}
 {"col_a":1,"col_b":2, "col_c":3}
+
+# a cast of the column must not skip the check that it holds JSON
+statement error
+SELECT a::VARCHAR FROM read_csv('{DATA_DIR}/csv/error/json.csv', columns={'a':'JSON'})
+----
+Error when converting column "a". Could not convert string "[not a json]" to 'JSON'
+
+statement error
+SELECT column0::VARCHAR FROM read_csv('{DATA_DIR}/csv/error/json.csv', types={'column0':'JSON'}, delim='|', quote='', header=false)
+----
+Error when converting column "column0". Could not convert string "[not a json]" to 'JSON'
+
+statement error
+SELECT column0::VARCHAR FROM read_csv('{DATA_DIR}/csv/error/json.csv', types=['JSON'], delim='|', quote='', header=false)
+----
+Error when converting column "column0". Could not convert string "[not a json]" to 'JSON'
+
+query I
+SELECT a::VARCHAR FROM read_csv('{DATA_DIR}/csv/error/json.csv', columns={'a':'JSON'}, ignore_errors = true)
+----
+{"col_a":0,"col_b":0}
+{"col_a":1,"col_b":2}
+{"col_a":1,"col_b":2, "col_c":3}

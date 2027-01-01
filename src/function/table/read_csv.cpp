@@ -156,6 +156,30 @@ static unique_ptr<FunctionData> CSVReaderDeserialize(Deserializer &deserializer,
 	// return bind_data;
 }
 
+//! Whether the type of a column was given by the user (through "columns" or "types"), rather than sniffed
+static bool ColumnTypeWasSpecified(const MultiFileBindData &bind_data, idx_t idx) {
+	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
+	auto file_bind_data = data.options.schema_bind_data;
+	if (!file_bind_data && !bind_data.union_readers.empty()) {
+		file_bind_data = bind_data.union_readers[0]->Cast<TableFunctionUnionData>().bind_data;
+	}
+	if (!file_bind_data) {
+		// no file was bound, e.g. because the 'schema' option gave the schema up front - such scans are refused
+		// separately
+		return false;
+	}
+	auto &options = file_bind_data->Cast<ReadCSVData>().options;
+	if (options.columns_set) {
+		return true;
+	}
+	if (options.sql_types_per_column.empty()) {
+		return idx < options.sql_type_list.size();
+	}
+	// types given by name are looked up by name, because with union_by_name the columns of the scan are not in the
+	// order of the columns of the file
+	return options.sql_types_per_column.find(bind_data.columns[idx].name) != options.sql_types_per_column.end();
+}
+
 static bool PushdownProjectionExpression(ClientContext &context, const TableFunctionProjectionExpressionInput &input) {
 	if (!BoundCastExpression::IsCast(input.expr)) {
 		return false;
@@ -180,6 +204,12 @@ static bool PushdownProjectionExpression(ClientContext &context, const TableFunc
 		}
 	}
 	if (bind_data.reader_bind.filename_idx.IsValid() && bind_data.reader_bind.filename_idx.GetIndex() == idx) {
+		return false;
+	}
+	// A type the user gave must still be checked: reading a JSON column as VARCHAR would accept invalid JSON, and
+	// reading an INTEGER column as VARCHAR would accept "abc". A sniffed type is only a guess, so it can be replaced.
+	// See test/sql/copy/csv/test_csv_json.test
+	if (ColumnTypeWasSpecified(bind_data, idx)) {
 		return false;
 	}
 	bind_data.types[idx] = target_type;
