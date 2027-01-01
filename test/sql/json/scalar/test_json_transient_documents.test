@@ -63,6 +63,13 @@ FROM (SELECT i, j::JSON[] x FROM arrays)
 ----
 10000	0
 
+# Unquoted NULL elements are parsed a second time, and stay NULL
+query II
+SELECT count(*), count(*) FILTER (WHERE x[1] IS NOT NULL OR x[2] <> '"string_' || i || '_padding"' OR len(x) <> 2)
+FROM (SELECT i, ('[NULL,"string_' || i || '_padding"]' || repeat(' ', 80))::JSON[] x FROM range(10000) t(i))
+----
+10000	0
+
 statement ok
 UPDATE arrays SET j = CASE WHEN i = 3000 THEN '{"a":1}' ELSE '[1,' END || repeat(' ', 60) WHERE i IN (3000, 3001)
 
