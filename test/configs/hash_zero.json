@@ -89,6 +89,9 @@
     {
       "reason": "HyperLogLog doesn't work.",
       "paths": [
+        "test/sql/copy/partitioned/partitioned_write_single_producer.test",
+        "test/sql/copy/partitioned/partitioned_write_single_producer_memory.test_slow",
+        "test/sql/copy/partitioned/partitioned_write_single_producer_no_spill.test_slow",
         "test/optimizer/joins/better_ce_estimates_for_bad_join_conditions.test",
         "test/optimizer/projection_pullup.test",
         "test/fuzzer/pedro/vacuum_table_with_generated_column.test",

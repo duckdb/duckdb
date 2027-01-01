@@ -3,6 +3,7 @@
     {
       "reason": "Statistics are not set without optimizers.",
       "paths": [
+        "test/sql/copy/partitioned/partitioned_write_single_producer_memory.test_slow",
         "test/optimizer/statistics/statistics_numeric.test",
         "test/optimizer/statistics/statistics_join_aggregate_bounds.test",
         "test/optimizer/statistics/statistics_monotone_infinity.test",

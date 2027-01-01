@@ -1,0 +1,55 @@
+# name: test/sql/copy/partitioned/partitioned_write_single_producer_no_spill.test_slow
+# description: a partitioned COPY fed by one thread without a temporary directory fits where it fits without helpers
+# group: [partitioned]
+
+require parquet
+
+# the memory limit below assumes default-sized vectors
+require vector_size 2048
+
+# Without a temporary directory, helpers only take free memory, less the rows the producer sinks meanwhile
+statement ok
+SET threads=8;
+
+statement ok
+SET temp_directory='';
+
+statement ok
+SET memory_limit='400MB';
+
+statement ok
+SET partitioned_write_flush_threshold=100000;
+
+statement ok
+COPY (SELECT i % 16 AS p, i AS v, md5(i::VARCHAR) AS s FROM range(0, 10000000) t(i))
+TO '{TEST_DIR}/single_memory_no_spill' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+RESET memory_limit;
+
+statement ok
+RESET partitioned_write_flush_threshold;
+
+# with free memory, the helpers still run
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT i % 2 AS p, i AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_no_spill_helpers' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT list(info['wanted'] || '/' || info['helpers'])
+       = CASE WHEN current_setting('debug_force_external') THEN ['2/0'] ELSE ['2/2'] END
+FROM duckdb_logs_parsed('PhysicalOperator') WHERE class = 'PartitionedCopy' AND event = 'FlushHelpers'
+----
+true
+
+query III
+SELECT count(DISTINCT p), count(*), sum(v)
+FROM read_parquet('{TEST_DIR}/single_memory_no_spill/**/*.parquet', hive_partitioning = true)
+----
+16	10000000	49999995000000

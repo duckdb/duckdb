@@ -1,0 +1,388 @@
+# name: test/sql/copy/partitioned/partitioned_write_single_producer.test
+# description: a partitioned COPY fed by one thread flushes on every thread and writes the same rows
+# group: [partitioned]
+
+require parquet
+
+statement ok
+SET threads=4;
+
+# range() is read by one thread, so one producer sinks every row. A flush gets a thread per row group of its rows
+# (122,880), so a flush of more rows than that is helped by the other threads. The 1M-row cases and the repeated error
+# cases are in partitioned_write_single_producer.test_slow
+
+# A flush that wants helpers logs how many it wants, how many it runs and the memory each reserves. Under
+# debug_force_external no memory is reserved for helpers, so none run
+statement ok
+CREATE MACRO flush_helpers() AS TABLE
+SELECT info FROM duckdb_logs_parsed('PhysicalOperator') WHERE class = 'PartitionedCopy' AND event = 'FlushHelpers';
+
+statement ok
+SET VARIABLE helpers_reserved = NOT current_setting('debug_force_external');
+
+# a final flush of partitions above the flush threshold: 300,000 rows get 2 helpers, which write the files, and the
+# files are finalized after the helpers finish
+statement ok
+SET partitioned_write_flush_threshold=100000;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+CREATE TABLE final_write AS
+WITH s AS (COPY (SELECT i % 2 AS p, i AS v FROM range(0, 300000) t(i))
+           TO '{TEST_DIR}/single_final_write' (FORMAT PARQUET, PARTITION_BY (p), RETURN_FILES true))
+SELECT * FROM s;
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT list(info['wanted'] || '/' || info['helpers']) = CASE WHEN getvariable('helpers_reserved') THEN ['2/2'] ELSE ['2/0'] END
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# the files returned are the files written
+query II
+SELECT "Count", list_sort([replace(f, '\', '/') FOR f IN "Files"])
+       = (SELECT list(replace(file, '\', '/') ORDER BY replace(file, '\', '/'))
+          FROM glob('{TEST_DIR}/single_final_write/**/*.parquet'))
+FROM final_write
+----
+300000	true
+
+query III
+SELECT p, count(*), sum(v) FROM read_parquet('{TEST_DIR}/single_final_write/**/*.parquet', hive_partitioning = true)
+GROUP BY p ORDER BY p
+----
+0	150000	22499850000
+1	150000	22500000000
+
+# a flush gets a thread per 122,880 rows: 245,760 rows get 1 helper and one more row gets 2
+statement ok
+SET partitioned_write_flush_threshold=200000;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT i % 2 AS p, i AS v FROM range(0, 245760) t(i)) TO '{TEST_DIR}/single_two_row_groups' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+COPY (SELECT i % 2 AS p, i AS v FROM range(0, 245761) t(i)) TO '{TEST_DIR}/single_two_row_groups_and_one' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT list(info['wanted'] || '/' || info['helpers']) = CASE WHEN getvariable('helpers_reserved') THEN ['1/1', '2/2'] ELSE ['1/0', '2/0'] END
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# a flush whose producers cover its row groups wants no helpers: the two sides of a UNION ALL are 2 producers
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (
+	SELECT i % 2 AS p, i AS v FROM range(0, 122880) t(i)
+	UNION ALL
+	SELECT i % 2 AS p, i AS v FROM range(122880, 245760) t(i)
+) TO '{TEST_DIR}/multi_producer' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT count(*)
+FROM flush_helpers()
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), sum(v) FROM read_parquet('{TEST_DIR}/multi_producer/**/*.parquet')
+----
+245760	30198865920
+
+# helpers reserve for the largest batch of the flush: with strings in one partition only, as much as with strings in
+# both
+statement ok
+SET partitioned_write_flush_threshold=100000;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT i % 2 AS p, i AS v, md5(i::VARCHAR) AS s FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_uniform' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+COPY (SELECT i % 2 AS p, i AS v, CASE WHEN i % 2 = 0 THEN md5(i::VARCHAR) END AS s FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_skewed' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT count(*) = 2 AND count(DISTINCT info['helper_bytes']) = 1
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), count(s) FROM read_parquet('{TEST_DIR}/single_skewed/**/*.parquet')
+----
+300000	150000
+
+# a task failing in the final flush fails the COPY after the helpers finish
+statement error
+COPY (SELECT i % 2 AS p, i AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_final_error' (FORMAT PARQUET, PARTITION_BY (p),
+PARTITION_PATH 'p=' || CASE WHEN p = 1 THEN NULL ELSE p::VARCHAR END);
+----
+PARTITION_PATH evaluated to NULL for partition p=1
+
+# flushes while the producer is still sinking: each starts at 131,072 rows (twice the threshold per partition) and
+# gets 1 helper
+statement ok
+SET partitioned_write_flush_threshold=32768;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT i % 2 AS p, i AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_int_flushes' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT list_distinct(list(info['wanted'] || '/' || info['helpers'])) = CASE WHEN getvariable('helpers_reserved') THEN ['1/1'] ELSE ['1/0'] END
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query III
+SELECT p, count(*), sum(v) FROM read_parquet('{TEST_DIR}/single_int_flushes/**/*.parquet', hive_partitioning = true)
+GROUP BY p ORDER BY p
+----
+0	150000	22499850000
+1	150000	22500000000
+
+# string keys are sorted into partitions, which the helpers prepare too. With 100 keys the hash bins hold several
+# keys, so they are sorted, and their size comes from the sort
+statement ok
+SET partitioned_write_flush_threshold=100000;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT 'k' || (i % 100)::VARCHAR AS p, i AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_sorted' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT list(info['wanted'] || '/' || info['helpers']) = CASE WHEN getvariable('helpers_reserved') THEN ['2/2'] ELSE ['2/0'] END
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query III
+SELECT count(DISTINCT p), count(*), sum(v)
+FROM read_parquet('{TEST_DIR}/single_sorted/**/*.parquet', hive_partitioning = true)
+----
+100	300000	44999850000
+
+statement ok
+SET partitioned_write_flush_threshold=32768;
+
+# batches bounded by bytes size the batches each helper reserves by the byte limit: three times 1 MB
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT i % 2 AS p, i AS v, md5(i::VARCHAR) AS s FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_batch_bytes' (FORMAT PARQUET, PARTITION_BY (p), ROW_GROUP_SIZE_BYTES '1MB');
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT list_distinct(list(info['helper_bytes']::BIGINT - info['group_bytes']::BIGINT)) = [3000000]
+       AND min(info['group_bytes']::BIGINT) > 0
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), sum(v) FROM read_parquet('{TEST_DIR}/single_batch_bytes/**/*.parquet')
+----
+300000	44999850000
+
+# under a memory limit too small to reserve a helper's batches, the flush runs on its producer
+statement ok
+SET memory_limit='64MB';
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT i % 2 AS p, i AS v, repeat(md5(i::VARCHAR), 6) AS s FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_low_memory' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+RESET memory_limit;
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT count(*) > 0 AND list_distinct(list(info['helpers'])) = ['0']
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), sum(v) FROM read_parquet('{TEST_DIR}/single_low_memory/**/*.parquet')
+----
+300000	44999850000
+
+# CSV, which sets no batch size: a helper reserves for a whole partition of the flush
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT i % 2 AS p, i AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_csv' (FORMAT CSV, PARTITION_BY (p));
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT list_distinct(list(info['wanted'] || '/' || info['helpers'])) = CASE WHEN getvariable('helpers_reserved') THEN ['1/1'] ELSE ['1/0'] END
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query III
+SELECT p, count(*), sum(v) FROM read_csv('{TEST_DIR}/single_csv/**/*.csv', hive_partitioning = true)
+GROUP BY p ORDER BY p
+----
+0	150000	22499850000
+1	150000	22500000000
+
+# nested types, which the helpers encode too
+statement ok
+COPY (SELECT i % 2 AS p, {'a': i, 'b': i::VARCHAR} AS s, [i, i + 1, i + 2] AS l FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_nested' (FORMAT PARQUET, PARTITION_BY (p));
+
+query IIII
+SELECT p, count(*), sum(s.a), sum(len(l))
+FROM read_parquet('{TEST_DIR}/single_nested/**/*.parquet', hive_partitioning = true)
+GROUP BY p ORDER BY p
+----
+0	150000	22499850000	450000
+1	150000	22500000000	450000
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/single_nested/**/*.parquet') WHERE s.b <> s.a::VARCHAR OR l[3] <> s.a + 2
+----
+0
+
+# ORDER_BY: every file of a partition is still written in order
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+COPY (SELECT i % 2 AS p, (300000 - i) AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_ordered' (FORMAT PARQUET, PARTITION_BY (p), ORDER_BY (v ASC));
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT list_distinct(list(info['wanted'] || '/' || info['helpers'])) = CASE WHEN getvariable('helpers_reserved') THEN ['1/1'] ELSE ['1/0'] END
+FROM flush_helpers()
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FILTER (WHERE NOT ordered) FROM (
+	SELECT filename, list(v ORDER BY file_row_number) = list_sort(list(v ORDER BY file_row_number)) AS ordered
+	FROM read_parquet('{TEST_DIR}/single_ordered/**/*.parquet', filename = true, file_row_number = true)
+	GROUP BY filename)
+----
+0
+
+query II
+SELECT count(*), sum(v) FROM read_parquet('{TEST_DIR}/single_ordered/**/*.parquet')
+----
+300000	45000150000
+
+# files rotated by size
+statement ok
+COPY (SELECT i % 2 AS p, i AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_rotated' (FORMAT PARQUET, PARTITION_BY (p), FILE_SIZE_BYTES '64kb', ROW_GROUP_SIZE 2048);
+
+query II
+SELECT count(*), sum(v) FROM read_parquet('{TEST_DIR}/single_rotated/**/*.parquet')
+----
+300000	44999850000
+
+query I
+SELECT count(DISTINCT filename) > 2 FROM read_parquet('{TEST_DIR}/single_rotated/**/*.parquet', filename = true)
+----
+true
+
+# a task that fails fails the COPY with its error, whichever thread runs it: a helper preparing a batch of p=1, or the
+# producer. The flushes start while the producer sinks, so the error ends the COPY while the producer is still sinking
+statement error
+COPY (SELECT i % 2 AS p, i AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_error' (FORMAT PARQUET, PARTITION_BY (p),
+PARTITION_PATH 'p=' || CASE WHEN p = 1 THEN NULL ELSE p::VARCHAR END);
+----
+PARTITION_PATH evaluated to NULL for partition p=1
+
+# an error in the query feeding the COPY ends it while the helpers flush. Under ASan this checks that no helper
+# outlives the COPY's state
+statement error
+COPY (SELECT i % 2 AS p, CASE WHEN i = 280000 THEN error('producer failed') ELSE i END AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_producer_error' (FORMAT PARQUET, PARTITION_BY (p));
+----
+producer failed
