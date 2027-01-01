@@ -266,7 +266,7 @@ statement ok
 DETACH bounds_db;
 
 statement ok
-ATTACH '{TEST_DIR}/partition_stats_bounds.db' AS bounds_db;
+ATTACH '{TEST_DIR}/partition_stats_bounds.db' AS bounds_db (ROW_GROUP_SIZE 2048);
 
 query II
 EXPLAIN SELECT count(*), min(v), max(v) FROM bounds_db.tenants WHERE tenant = 2
