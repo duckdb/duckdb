@@ -169,7 +169,9 @@ void BinarySerializer::WriteValue(const char *value) {
 
 void BinarySerializer::WriteDataPtr(const_data_ptr_t ptr, idx_t count) {
 	VarIntEncode(static_cast<uint64_t>(count));
-	WriteData(ptr, count);
+	if (count > 0) {
+		WriteData(ptr, count);
+	}
 }
 
 } // namespace duckdb
