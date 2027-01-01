@@ -464,8 +464,9 @@ unique_ptr<SQLStatement> PEGTransformer::GenerateCreateEnumStmt(unique_ptr<Creat
 
 unique_ptr<SQLStatement> PEGTransformer::CreatePivotStatement(unique_ptr<SQLStatement> statement) {
 	auto result = make_uniq<MultiStatement>();
+	result->allow_session_variable_parameters = true;
 	for (auto &pivot : pivot_entries) {
-		if (pivot->has_parameters) {
+		if (pivot->has_parameters && last_param_type != PreparedParamType::NAMED) {
 			throw ParserException(
 			    "PIVOT statements with pivot elements extracted from the data cannot have parameters in their source.\n"
 			    "In order to use parameters the PIVOT values must be manually specified, e.g.:\n"
@@ -473,6 +474,9 @@ unique_ptr<SQLStatement> PEGTransformer::CreatePivotStatement(unique_ptr<SQLStat
 			    pivot->column->ToString());
 		}
 		auto enum_stmt = GenerateCreateEnumStmt(std::move(pivot));
+		if (last_param_type == PreparedParamType::NAMED) {
+			enum_stmt->named_param_map = named_parameter_map;
+		}
 		enum_stmt->query = enum_stmt->ToString();
 		result->statements.push_back(std::move(enum_stmt));
 	}

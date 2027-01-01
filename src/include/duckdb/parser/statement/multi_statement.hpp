@@ -20,6 +20,7 @@ public:
 	MultiStatement();
 
 	vector<unique_ptr<SQLStatement>> statements;
+	bool allow_session_variable_parameters = false;
 
 protected:
 	MultiStatement(const MultiStatement &other);
