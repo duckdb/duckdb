@@ -1,0 +1,213 @@
+# name: test/sql/storage/compression/dict_fsst/dict_fsst_compress_hot_path.test
+# description: Test DICT_FSST compression across FSST_ONLY, DICT_FSST, and DICTIONARY modes and transitions
+# group: [dict_fsst]
+
+require vector_size 2048
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET storage_compatibility_version = 'latest';
+
+statement ok
+ATTACH '{TEST_DIR}/dict_fsst_compress_hot_path.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+SET force_compression = 'dict_fsst';
+
+# 1. FSST_ONLY (ENCODED_ALL_UNIQUE) across multiple 16KB segments and chunks
+statement ok
+CREATE TABLE db.fsst_only AS
+SELECT i, 'duck:goose token token ' || lpad(i::VARCHAR, 8, '0') || ' duck:goose token' AS s
+FROM range(4000) t(i);
+
+# 2. DICT_FSST (ENCODED) with consecutive duplicate runs, interleaved NULLs, and multi-segment flushes
+statement ok
+CREATE TABLE db.dict_fsst_runs AS
+SELECT i,
+       CASE
+           WHEN i % 17 = 0 THEN NULL
+           ELSE 'duck:goose token token ' || lpad((i // 8)::VARCHAR, 6, '0') || ' duck:goose token'
+       END AS s
+FROM range(12000) t(i);
+
+# 3. Plain DICTIONARY with consecutive runs of short inlined strings, empty strings, and NULLs
+statement ok
+CREATE TABLE db.plain_dict_runs AS
+SELECT i,
+       CASE
+           WHEN i % 19 = 0 THEN NULL
+           WHEN (i // 16) % 5 = 0 THEN ''
+           ELSE 'v' || ((i // 16) % 50)::VARCHAR
+       END AS s
+FROM range(10000) t(i);
+
+# 4. Unique prefix transitioning to FSST_ONLY, followed by duplicates inside FSST_ONLY, then flushing back to REGULAR
+statement ok
+CREATE TABLE db.mixed_transitions AS
+SELECT i,
+       CASE
+           WHEN i < 400 THEN 'duck:goose token token ' || lpad(i::VARCHAR, 8, '0') || ' duck:goose token'
+           WHEN i < 700 THEN 'duck:goose token token 00000399 duck:goose token'
+           WHEN i < 1200 THEN 'duck:goose token token ' || lpad(i::VARCHAR, 8, '0') || ' duck:goose token'
+           ELSE 'duck:goose token token ' || lpad(((i - 1200) // 12)::VARCHAR, 8, '0') || ' duck:goose token'
+       END AS s
+FROM range(2500) t(i);
+
+# 5. Incompressible runs filling a segment and transitioning REGULAR -> NOT_ENCODED (DICTIONARY)
+statement ok
+CREATE TABLE db.incompressible_runs AS
+SELECT i, unhex(md5((i // 4)::VARCHAR)) AS s
+FROM range(8000) t(i);
+
+# 6. Table rewritten from compressed segments after an UPDATE
+statement ok
+CREATE TABLE db.rewritten AS
+SELECT i, 'duck:goose token token ' || lpad((hash(i) % 1000)::VARCHAR, 6, '0') || ' duck:goose token' AS s
+FROM range(20000) t(i);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+UPDATE db.rewritten SET s = NULL WHERE i % 100 = 7;
+
+statement ok
+CHECKPOINT db;
+
+query I
+SELECT count(*) > 0
+FROM pragma_storage_info('db.fsst_only', include_segment_info = true)
+WHERE column_name = 's' AND segment_type = 'VARCHAR' AND compression = 'DICT_FSST'
+  AND segment_info LIKE 'FSST_ONLY:%';
+----
+true
+
+query I
+SELECT count(*) > 0
+FROM pragma_storage_info('db.dict_fsst_runs', include_segment_info = true)
+WHERE column_name = 's' AND segment_type = 'VARCHAR' AND compression = 'DICT_FSST'
+  AND segment_info LIKE 'DICT_FSST:%';
+----
+true
+
+query I
+SELECT count(*) > 0
+FROM pragma_storage_info('db.plain_dict_runs', include_segment_info = true)
+WHERE column_name = 's' AND segment_type = 'VARCHAR' AND compression = 'DICT_FSST'
+  AND segment_info LIKE 'DICTIONARY:%';
+----
+true
+
+query I
+SELECT count(*) > 0
+FROM pragma_storage_info('db.mixed_transitions', include_segment_info = true)
+WHERE column_name = 's' AND segment_type = 'VARCHAR' AND compression = 'DICT_FSST'
+  AND segment_info LIKE 'FSST_ONLY:%';
+----
+true
+
+query I
+SELECT count(*) > 0
+FROM pragma_storage_info('db.incompressible_runs', include_segment_info = true)
+WHERE column_name = 's' AND segment_type = 'BLOB' AND compression = 'DICT_FSST'
+  AND segment_info LIKE 'DICTIONARY:%';
+----
+true
+
+query I
+SELECT count(*) > 0
+FROM pragma_storage_info('db.rewritten', include_segment_info = true)
+WHERE column_name = 's' AND segment_type = 'VARCHAR' AND compression = 'DICT_FSST'
+  AND segment_info LIKE 'DICT_FSST:%';
+----
+true
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/dict_fsst_compress_hot_path.db' AS db (READ_ONLY);
+
+query IT nosort fsst_only_expected
+SELECT i, 'duck:goose token token ' || lpad(i::VARCHAR, 8, '0') || ' duck:goose token' AS s
+FROM range(4000) t(i)
+ORDER BY i;
+----
+
+query IT nosort fsst_only_expected
+SELECT i, s FROM db.fsst_only ORDER BY i;
+----
+
+query IT nosort dict_fsst_runs_expected
+SELECT i,
+       CASE
+           WHEN i % 17 = 0 THEN NULL
+           ELSE 'duck:goose token token ' || lpad((i // 8)::VARCHAR, 6, '0') || ' duck:goose token'
+       END AS s
+FROM range(12000) t(i)
+ORDER BY i;
+----
+
+query IT nosort dict_fsst_runs_expected
+SELECT i, s FROM db.dict_fsst_runs ORDER BY i;
+----
+
+query IT nosort plain_dict_runs_expected
+SELECT i,
+       CASE
+           WHEN i % 19 = 0 THEN NULL
+           WHEN (i // 16) % 5 = 0 THEN ''
+           ELSE 'v' || ((i // 16) % 50)::VARCHAR
+       END AS s
+FROM range(10000) t(i)
+ORDER BY i;
+----
+
+query IT nosort plain_dict_runs_expected
+SELECT i, s FROM db.plain_dict_runs ORDER BY i;
+----
+
+query IT nosort mixed_transitions_expected
+SELECT i,
+       CASE
+           WHEN i < 400 THEN 'duck:goose token token ' || lpad(i::VARCHAR, 8, '0') || ' duck:goose token'
+           WHEN i < 700 THEN 'duck:goose token token 00000399 duck:goose token'
+           WHEN i < 1200 THEN 'duck:goose token token ' || lpad(i::VARCHAR, 8, '0') || ' duck:goose token'
+           ELSE 'duck:goose token token ' || lpad(((i - 1200) // 12)::VARCHAR, 8, '0') || ' duck:goose token'
+       END AS s
+FROM range(2500) t(i)
+ORDER BY i;
+----
+
+query IT nosort mixed_transitions_expected
+SELECT i, s FROM db.mixed_transitions ORDER BY i;
+----
+
+query IT nosort incompressible_runs_expected
+SELECT i, unhex(md5((i // 4)::VARCHAR)) AS s
+FROM range(8000) t(i)
+ORDER BY i;
+----
+
+query IT nosort incompressible_runs_expected
+SELECT i, s FROM db.incompressible_runs ORDER BY i;
+----
+
+query IT nosort rewritten_expected
+SELECT i,
+       CASE
+           WHEN i % 100 = 7 THEN NULL
+           ELSE 'duck:goose token token ' || lpad((hash(i) % 1000)::VARCHAR, 6, '0') || ' duck:goose token'
+       END AS s
+FROM range(20000) t(i)
+ORDER BY i;
+----
+
+query IT nosort rewritten_expected
+SELECT i, s FROM db.rewritten ORDER BY i;
+----
+
+statement ok
+DETACH db;

@@ -29,6 +29,28 @@ struct EncodedInput {
 	//! If the append_mode is FSST_ONLY we will encode all input
 	//  this memory is owned by a reusable buffer stored in the state
 	vector<string_t> data;
+
+	void Clear() {
+		data.clear();
+		offset = 0;
+	}
+};
+
+struct FSSTScratchBuffers {
+	vector<size_t> input_sizes;
+	vector<unsigned char *> input_ptrs;
+	vector<size_t> compressed_sizes;
+	vector<unsigned char *> compressed_ptrs;
+
+	void EnsureSize(idx_t count) {
+		if (input_sizes.size() >= count) {
+			return;
+		}
+		input_sizes.resize(count);
+		input_ptrs.resize(count);
+		compressed_sizes.resize(count);
+		compressed_ptrs.resize(count);
+	}
 };
 
 enum class DictFSSTCompressResult : uint8_t { FAILED, NEW_STRING, REPEATED_STRING };
@@ -50,8 +72,7 @@ public:
 	DictionaryAppendState TryEncode();
 
 	DictFSSTCompressResult CompressInternal(UnifiedVectorFormat &vector_format, const string_t &str, bool is_null,
-	                                        EncodedInput &encoded_input, const idx_t i, idx_t count,
-	                                        bool fail_on_no_space);
+	                                        const idx_t i, idx_t count, bool fail_on_no_space);
 	void Compress(const Vector &scan_vector);
 	void Flush(bool final);
 
@@ -84,6 +105,8 @@ public:
 	//! This is used for FSST_ONLY, to store the memory of the encoded input
 	unsafe_unique_array<unsigned char> encoding_buffer = nullptr;
 	idx_t encoding_buffer_size = 0;
+	EncodedInput encoded_input;
+	FSSTScratchBuffers fsst_scratch;
 
 	idx_t tuple_count = 0;
 	unique_ptr<DictFSSTAnalyzeState> analyze;

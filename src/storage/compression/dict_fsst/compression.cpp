@@ -1,6 +1,7 @@
 #include "duckdb/storage/compression/dict_fsst/compression.hpp"
 
 #include "duckdb/common/fsst.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/storage/compression/dict_fsst/analyze.hpp"
 #include "fsst.h"
@@ -143,25 +144,21 @@ void DictFSSTCompressionState::FlushEncodingBuffer() {
 		return;
 	}
 
-	vector<size_t> fsst_string_sizes;
-	vector<unsigned char *> fsst_string_ptrs;
-
 	data_ptr_t dictionary_start =
 	    AlignPointer<sizeof(void *)>(handle.GetDataMutable() + sizeof(dict_fsst_compression_header_t));
 	D_ASSERT(dictionary_encoding_buffer.size() == dict_count - string_lengths.size());
 	auto string_count = dictionary_encoding_buffer.size();
+	fsst_scratch.EnsureSize(string_count);
 	idx_t sum = 0;
-	for (auto &to_encode : dictionary_encoding_buffer) {
+	for (idx_t i = 0; i < string_count; i++) {
+		auto &to_encode = dictionary_encoding_buffer[i];
 		auto str_len = to_encode.GetSize();
 		sum += str_len * 2;
-		fsst_string_sizes.push_back(str_len);
-		fsst_string_ptrs.push_back((unsigned char *)to_encode.GetData()); // NOLINT
+		fsst_scratch.input_sizes[i] = str_len;
+		fsst_scratch.input_ptrs[i] = (unsigned char *)to_encode.GetData(); // NOLINT
 	}
 	(void)sum;
 	D_ASSERT(sum + 7 == to_encode_string_sum);
-
-	auto compressed_ptrs = vector<unsigned char *>(string_count, nullptr);
-	auto compressed_sizes = vector<size_t>(string_count, 0);
 
 	// Compress the dictionary, straight to the segment
 	idx_t taken_space = 0;
@@ -176,10 +173,10 @@ void DictFSSTCompressionState::FlushEncodingBuffer() {
 	D_ASSERT(taken_space < info.GetBlockSize());
 
 	auto fsst_encoder = reinterpret_cast<duckdb_fsst_encoder_t *>(encoder);
-	auto res =
-	    duckdb_fsst_compress(fsst_encoder, string_count, fsst_string_sizes.data(), fsst_string_ptrs.data(),
-	                         info.GetBlockSize() - taken_space, (unsigned char *)dictionary_start + dictionary_offset,
-	                         compressed_sizes.data(), compressed_ptrs.data());
+	auto res = duckdb_fsst_compress(fsst_encoder, string_count, fsst_scratch.input_sizes.data(),
+	                                fsst_scratch.input_ptrs.data(), info.GetBlockSize() - taken_space,
+	                                (unsigned char *)dictionary_start + dictionary_offset,
+	                                fsst_scratch.compressed_sizes.data(), fsst_scratch.compressed_ptrs.data());
 	if (res != string_count) {
 		throw FatalException("Somehow we did not have enough room in the segment to store the encoded strings");
 	}
@@ -189,7 +186,7 @@ void DictFSSTCompressionState::FlushEncodingBuffer() {
 	D_ASSERT(BitpackingPrimitives::MinimumBitWidth(biggest_strlen) == string_lengths_width);
 	idx_t compressed_sum = 0;
 	for (idx_t i = 0; i < string_count; i++) {
-		auto str_len = UnsafeNumericCast<uint32_t>(compressed_sizes[i]);
+		auto str_len = UnsafeNumericCast<uint32_t>(fsst_scratch.compressed_sizes[i]);
 		if (str_len >= biggest_strlen) {
 			biggest_strlen = str_len;
 		}
@@ -241,6 +238,7 @@ void DictFSSTCompressionState::CreateEmptySegment() {
 	string_lengths.push_back(0);
 	dict_count = 1;
 	D_ASSERT(current_string_map.GetSize() == 0);
+	D_ASSERT(encoded_input.data.empty());
 	symbol_table_size = DConstants::INVALID_INDEX;
 
 	dictionary_offset = 0;
@@ -270,6 +268,7 @@ void DictFSSTCompressionState::Flush(bool final) {
 	current_string_map.Clear();
 	string_lengths.clear();
 	dictionary_indices.clear();
+	encoded_input.Clear();
 	if (encoder) {
 		auto fsst_encoder = reinterpret_cast<duckdb_fsst_encoder_t *>(encoder);
 		duckdb_fsst_destroy(fsst_encoder);
@@ -340,7 +339,8 @@ static inline bool AddLookup(DictFSSTCompressionState &state, idx_t lookup, cons
 
 template <DictionaryAppendState APPEND_STATE>
 static inline bool AddToDictionary(DictFSSTCompressionState &state, const string_t &str,
-                                   const bool recalculate_indices_space, bool fail_on_no_space) {
+                                   const bool recalculate_indices_space, bool fail_on_no_space,
+                                   const hash_t str_hash) {
 	uint32_t str_len = UnsafeNumericCast<uint32_t>(str.GetSize());
 	if (APPEND_STATE == DictionaryAppendState::ENCODED) {
 		//! We delay encoding of new entries.
@@ -423,15 +423,23 @@ static inline bool AddToDictionary(DictFSSTCompressionState &state, const string
 		}
 		state.to_encode_string_sum += str_len;
 		auto &uncompressed_string = state.dictionary_encoding_buffer.back();
-		state.current_string_map.Insert(uncompressed_string);
+		D_ASSERT(str_hash == Hash(uncompressed_string));
+		state.current_string_map.Insert(uncompressed_string, str_hash);
 	} else {
 		state.string_lengths.push_back(str_len);
 		auto baseptr =
 		    AlignPointer<sizeof(data_ptr_t)>(state.handle.GetDataMutable() + sizeof(dict_fsst_compression_header_t));
-		memcpy(baseptr + state.dictionary_offset, str.GetData(), str_len);
-		string_t dictionary_string((const char *)(baseptr + state.dictionary_offset), str_len); // NOLINT
+		auto dict_ptr = baseptr + state.dictionary_offset;
+		memcpy(dict_ptr, str.GetData(), str_len);
 		state.dictionary_offset += str_len;
-		state.current_string_map.Insert(dictionary_string);
+		if (APPEND_STATE != DictionaryAppendState::ENCODED_ALL_UNIQUE) {
+			string_t dictionary_string = str;
+			if (!dictionary_string.IsInlined()) {
+				dictionary_string.SetPointer(char_ptr_cast(dict_ptr));
+			}
+			D_ASSERT(str_hash == Hash(dictionary_string));
+			state.current_string_map.Insert(dictionary_string, str_hash);
+		}
 	}
 	state.dict_count++;
 
@@ -477,11 +485,11 @@ static void VerifyFSSTCompressedString(void *decoder, const string_t &compressed
 }
 
 DictFSSTCompressResult DictFSSTCompressionState::CompressInternal(UnifiedVectorFormat &vector_format,
-                                                                  const string_t &str, bool is_null,
-                                                                  EncodedInput &encoded_input, const idx_t i,
+                                                                  const string_t &str, bool is_null, const idx_t i,
                                                                   idx_t count, bool fail_on_no_space) {
 	auto strings = UnifiedVectorFormat::GetData<string_t>(vector_format);
 	idx_t lookup = DConstants::INVALID_INDEX;
+	hash_t str_hash = 0;
 
 	//! In GetRequiredSize we will round up to ALGORITHM_GROUP_SIZE anyways
 	//  so we can avoid recalculating for every tuple
@@ -493,7 +501,8 @@ DictFSSTCompressResult DictFSSTCompressionState::CompressInternal(UnifiedVectorF
 	if (append_state == DictionaryAppendState::ENCODED_ALL_UNIQUE || is_null) {
 		lookup = 0;
 	} else {
-		auto it = current_string_map.Lookup(str);
+		str_hash = Hash(str);
+		const auto &it = current_string_map.Lookup(str, str_hash);
 		lookup = it.IsEmpty() ? DConstants::INVALID_INDEX : it.index + 1;
 	}
 
@@ -508,7 +517,7 @@ DictFSSTCompressResult DictFSSTCompressionState::CompressInternal(UnifiedVectorF
 			} else {
 				// This string does not exist in the dictionary, add it
 				return GetCompressResult(AddToDictionary<DictionaryAppendState::REGULAR>(
-				                             *this, str, recalculate_indices_space, fail_on_no_space),
+				                             *this, str, recalculate_indices_space, fail_on_no_space, str_hash),
 				                         true);
 			}
 		} else {
@@ -519,7 +528,7 @@ DictFSSTCompressResult DictFSSTCompressionState::CompressInternal(UnifiedVectorF
 			} else {
 				// This string does not exist in the dictionary, add it
 				return GetCompressResult(AddToDictionary<DictionaryAppendState::NOT_ENCODED>(
-				                             *this, str, recalculate_indices_space, fail_on_no_space),
+				                             *this, str, recalculate_indices_space, fail_on_no_space, str_hash),
 				                         true);
 			}
 		}
@@ -536,7 +545,7 @@ DictFSSTCompressResult DictFSSTCompressionState::CompressInternal(UnifiedVectorF
 		} else {
 			//! Not in the dictionary, add it
 			fits = AddToDictionary<DictionaryAppendState::ENCODED>(*this, str, recalculate_indices_space,
-			                                                       fail_on_no_space);
+			                                                       fail_on_no_space, str_hash);
 		}
 		if (fits) {
 			return GetCompressResult(true, lookup == DConstants::INVALID_INDEX);
@@ -557,13 +566,12 @@ DictFSSTCompressResult DictFSSTCompressionState::CompressInternal(UnifiedVectorF
 		} else {
 			//! Not in the dictionary, add it
 			return GetCompressResult(AddToDictionary<DictionaryAppendState::ENCODED>(
-			                             *this, str, recalculate_indices_space, fail_on_no_space),
+			                             *this, str, recalculate_indices_space, fail_on_no_space, str_hash),
 			                         true);
 		}
 	}
 	case DictionaryAppendState::ENCODED_ALL_UNIQUE: {
-		// Encode the input upfront, the 'current_string_map' is also encoded.
-		// no lookups are performed, everything is added.
+		// Encode the input upfront; no lookups are performed and 'current_string_map' is unused.
 
 		duckdb_fsst_decoder_t temp_decoder_storage;
 		void *temp_decoder = nullptr;
@@ -576,24 +584,22 @@ DictFSSTCompressResult DictFSSTCompressionState::CompressInternal(UnifiedVectorF
 
 		if (encoded_input.data.empty()) {
 			encoded_input.offset = i;
-			vector<unsigned char *> input_string_ptrs;
-			vector<size_t> input_string_lengths;
+			const auto input_count = count - i;
+			fsst_scratch.EnsureSize(input_count);
 			idx_t total_size = 0;
-			for (idx_t j = i; j < count; j++) {
-				auto index = vector_format.sel->get_index(j);
+			for (idx_t j = 0; j < input_count; j++) {
+				auto index = vector_format.sel->get_index(i + j);
 #ifdef DEBUG
 				//! We only choose FSST_ONLY if the rowgroup doesn't contain any nulls
 				D_ASSERT(vector_format.validity.RowIsValid(index));
 #endif
 				auto &to_encode = strings[index];
-				input_string_ptrs.push_back((unsigned char *)to_encode.GetData()); // NOLINT
-				input_string_lengths.push_back(to_encode.GetSize());
+				fsst_scratch.input_ptrs[j] = (unsigned char *)to_encode.GetData(); // NOLINT
+				fsst_scratch.input_sizes[j] = to_encode.GetSize();
 				total_size += to_encode.GetSize();
 			}
 
 			size_t output_buffer_size = 7 + (2 * total_size); // size as specified in fsst.h
-			auto compressed_ptrs = vector<unsigned char *>(input_string_lengths.size(), nullptr);
-			auto compressed_sizes = vector<size_t>(input_string_lengths.size(), 0);
 			if (output_buffer_size > encoding_buffer_size) {
 				encoding_buffer = make_unsafe_uniq_array_uninitialized<unsigned char>(output_buffer_size);
 				encoding_buffer_size = output_buffer_size;
@@ -608,16 +614,17 @@ DictFSSTCompressResult DictFSSTCompressionState::CompressInternal(UnifiedVectorF
 			// compress We can work backwards from there to see how many strings actually fit (probably worst case ret-1
 			// ??)
 			auto fsst_encoder = reinterpret_cast<duckdb_fsst_encoder_t *>(encoder);
-			auto res = duckdb_fsst_compress(fsst_encoder, input_string_lengths.size(), input_string_lengths.data(),
-			                                input_string_ptrs.data(), output_buffer_size, encoding_buffer.get(),
-			                                compressed_sizes.data(), compressed_ptrs.data());
-			if (res != input_string_lengths.size()) {
+			auto res = duckdb_fsst_compress(fsst_encoder, input_count, fsst_scratch.input_sizes.data(),
+			                                fsst_scratch.input_ptrs.data(), output_buffer_size, encoding_buffer.get(),
+			                                fsst_scratch.compressed_sizes.data(), fsst_scratch.compressed_ptrs.data());
+			if (res != input_count) {
 				throw FatalException("FSST compression failed to compress all input strings");
 			}
 
-			for (idx_t j = 0; j < input_string_lengths.size(); j++) {
-				uint32_t size = UnsafeNumericCast<uint32_t>(compressed_sizes[j]);
-				string_t encoded_string((const char *)compressed_ptrs[j], size); // NOLINT;
+			encoded_input.data.reserve(input_count);
+			for (idx_t j = 0; j < input_count; j++) {
+				uint32_t size = UnsafeNumericCast<uint32_t>(fsst_scratch.compressed_sizes[j]);
+				string_t encoded_string((const char *)fsst_scratch.compressed_ptrs[j], size); // NOLINT
 
 				if (verify_compression) {
 					VerifyFSSTCompressedString(temp_decoder, encoded_string, strings[encoded_input.offset + j],
@@ -636,7 +643,7 @@ DictFSSTCompressResult DictFSSTCompressionState::CompressInternal(UnifiedVectorF
 		}
 		auto &string = encoded_input.data[i - encoded_input.offset];
 		return GetCompressResult(AddToDictionary<DictionaryAppendState::ENCODED_ALL_UNIQUE>(
-		                             *this, string, recalculate_indices_space, fail_on_no_space),
+		                             *this, string, recalculate_indices_space, fail_on_no_space, str_hash),
 		                         true);
 	}
 	};
@@ -662,9 +669,6 @@ DictionaryAppendState DictFSSTCompressionState::TryEncode() {
 		new_state = DictionaryAppendState::ENCODED;
 	}
 
-	vector<size_t> fsst_string_sizes;
-	vector<unsigned char *> fsst_string_ptrs;
-
 	uint32_t offset = 0;
 	data_ptr_t dictionary_start =
 	    AlignPointer<sizeof(void *)>(handle.GetDataMutable() + sizeof(dict_fsst_compression_header_t));
@@ -673,28 +677,26 @@ DictionaryAppendState DictFSSTCompressionState::TryEncode() {
 	memcpy((void *)dict_copy.GetData(), (void *)dictionary_start, dictionary_offset);
 	auto uncompressed_start = dict_copy.GetData();
 	// Skip index 0, that's reserved for NULL
-	for (idx_t i = 1; i < string_lengths.size(); i++) {
-		auto length = string_lengths[i];
+	auto string_count = string_lengths.size() - 1;
+	fsst_scratch.EnsureSize(string_count);
+	for (idx_t i = 0; i < string_count; i++) {
+		auto length = string_lengths[i + 1];
 		auto start = uncompressed_start + offset;
-		fsst_string_sizes.push_back(length);
-		fsst_string_ptrs.push_back((unsigned char *)start); // NOLINT
+		fsst_scratch.input_sizes[i] = length;
+		fsst_scratch.input_ptrs[i] = (unsigned char *)start; // NOLINT
 		offset += length;
 	}
 	D_ASSERT(offset == dictionary_offset);
 
 	// Create the encoder
-	auto string_count = string_lengths.size() - 1;
 	encoder = reinterpret_cast<void *>(
-	    duckdb_fsst_create(string_count, fsst_string_sizes.data(), fsst_string_ptrs.data(), 0));
+	    duckdb_fsst_create(string_count, fsst_scratch.input_sizes.data(), fsst_scratch.input_ptrs.data(), 0));
 	auto fsst_encoder = reinterpret_cast<duckdb_fsst_encoder_t *>(encoder);
 
-	auto compressed_ptrs = vector<unsigned char *>(string_count, nullptr);
-	auto compressed_sizes = vector<size_t>(string_count, 0);
-
 	// Compress the dictionary, straight to the segment
-	auto res = duckdb_fsst_compress(fsst_encoder, string_count, fsst_string_sizes.data(), fsst_string_ptrs.data(),
-	                                dictionary_offset, (unsigned char *)dictionary_start, compressed_sizes.data(),
-	                                compressed_ptrs.data());
+	auto res = duckdb_fsst_compress(
+	    fsst_encoder, string_count, fsst_scratch.input_sizes.data(), fsst_scratch.input_ptrs.data(), dictionary_offset,
+	    (unsigned char *)dictionary_start, fsst_scratch.compressed_sizes.data(), fsst_scratch.compressed_ptrs.data());
 
 	bool can_use_encoding = true;
 	idx_t new_size = 0;
@@ -708,7 +710,7 @@ DictionaryAppendState DictFSSTCompressionState::TryEncode() {
 		}
 		uint32_t max_length = 0;
 		for (idx_t i = 0; i < string_count; i++) {
-			auto str_len = UnsafeNumericCast<uint32_t>(compressed_sizes[i]);
+			auto str_len = UnsafeNumericCast<uint32_t>(fsst_scratch.compressed_sizes[i]);
 			new_size += str_len;
 			if (str_len > max_length) {
 				max_length = str_len;
@@ -783,7 +785,7 @@ DictionaryAppendState DictFSSTCompressionState::TryEncode() {
 		offset = 0;
 		auto uncompressed_dictionary_ptr = dict_copy.GetData();
 		for (idx_t i = 0; i < string_count; i++) {
-			auto size = UnsafeNumericCast<uint32_t>(compressed_sizes[i]);
+			auto size = UnsafeNumericCast<uint32_t>(fsst_scratch.compressed_sizes[i]);
 			// Skip index 0, reserved for NULL
 			uint32_t dictionary_index = UnsafeNumericCast<uint32_t>(i + 1);
 			auto uncompressed_str_len = string_lengths[dictionary_index];
@@ -794,8 +796,8 @@ DictionaryAppendState DictFSSTCompressionState::TryEncode() {
 #ifdef DEBUG
 			//! Verify that we can decompress the string
 			decompress_buffer.resize(uncompressed_str_len + 1 + 100);
-			FSSTPrimitives::DecompressValue((void *)temp_decoder, (const char *)compressed_ptrs[i],
-			                                (idx_t)compressed_sizes[i], decompress_buffer);
+			FSSTPrimitives::DecompressValue((void *)temp_decoder, (const char *)fsst_scratch.compressed_ptrs[i],
+			                                (idx_t)fsst_scratch.compressed_sizes[i], decompress_buffer);
 
 			string_t decompressed_string((const char *)decompress_buffer.data(), uncompressed_str_len);
 			D_ASSERT(decompressed_string == dictionary_string);
@@ -807,15 +809,10 @@ DictionaryAppendState DictFSSTCompressionState::TryEncode() {
 	} else {
 		D_ASSERT(new_state == DictionaryAppendState::ENCODED_ALL_UNIQUE);
 		for (idx_t i = 0; i < string_count; i++) {
-			auto &start = compressed_ptrs[i];
-			auto size = UnsafeNumericCast<uint32_t>(compressed_sizes[i]);
 			// Skip index 0, reserved for NULL
-			uint32_t dictionary_index = UnsafeNumericCast<uint32_t>(i + 1);
-			string_lengths[dictionary_index] = size;
-			string_t dictionary_string((const char *)start, UnsafeNumericCast<uint32_t>(size)); // NOLINT
-
-			current_string_map.Insert(dictionary_string);
+			string_lengths[i + 1] = UnsafeNumericCast<uint32_t>(fsst_scratch.compressed_sizes[i]);
 		}
+		uncompressed_dictionary_copy.Destroy();
 	}
 	dictionary_offset = new_size;
 	string_lengths_width = new_string_lengths_width;
@@ -830,14 +827,14 @@ void DictFSSTCompressionState::Compress(const Vector &scan_vector) {
 	auto strings = UnifiedVectorFormat::GetData<string_t>(vector_format);
 
 	const auto count = scan_vector.size();
-	EncodedInput encoded_input;
+	encoded_input.Clear();
 	for (idx_t i = 0; i < count; i++) {
 		auto idx = vector_format.sel->get_index(i);
 		auto &str = strings[idx];
 		auto is_null = !vector_format.validity.RowIsValid(idx);
 		DictFSSTCompressResult compress_result;
 		do {
-			compress_result = CompressInternal(vector_format, str, is_null, encoded_input, i, count, false);
+			compress_result = CompressInternal(vector_format, str, is_null, i, count, false);
 			if (compress_result != DictFSSTCompressResult::FAILED) {
 				break;
 			}
@@ -845,15 +842,13 @@ void DictFSSTCompressionState::Compress(const Vector &scan_vector) {
 			if (append_state == DictionaryAppendState::REGULAR) {
 				append_state = TryEncode();
 				D_ASSERT(append_state != DictionaryAppendState::REGULAR);
-				compress_result = CompressInternal(vector_format, str, is_null, encoded_input, i, count, false);
+				compress_result = CompressInternal(vector_format, str, is_null, i, count, false);
 				if (compress_result != DictFSSTCompressResult::FAILED) {
 					break;
 				}
 			}
 			Flush(false);
-			encoded_input.data.clear();
-			encoded_input.offset = 0;
-			compress_result = CompressInternal(vector_format, str, is_null, encoded_input, i, count, true);
+			compress_result = CompressInternal(vector_format, str, is_null, i, count, true);
 			if (compress_result == DictFSSTCompressResult::FAILED) {
 				throw FatalException("Compressing directly after Flush doesn't fit - expected to throw earlier!");
 			}
