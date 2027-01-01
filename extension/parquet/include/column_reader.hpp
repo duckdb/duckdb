@@ -19,6 +19,7 @@
 #include "parquet_page_index.hpp"
 #include "resizable_buffer.hpp"
 #include "thrift_tools.hpp"
+#include "decoder/alp_decoder.hpp"
 #include "decoder/byte_stream_split_decoder.hpp"
 #include "decoder/delta_binary_packed_decoder.hpp"
 #include "decoder/dictionary_decoder.hpp"
@@ -83,6 +84,7 @@ enum class ColumnEncoding {
 	DELTA_LENGTH_BYTE_ARRAY,
 	DELTA_BYTE_ARRAY,
 	BYTE_STREAM_SPLIT,
+	ALP,
 	PLAIN
 };
 
@@ -99,6 +101,7 @@ public:
 };
 
 class ColumnReader {
+	friend class AlpDecoder;
 	friend class ByteStreamSplitDecoder;
 	friend class DeltaBinaryPackedDecoder;
 	friend class DeltaByteArrayDecoder;
@@ -223,7 +226,7 @@ public:
 		}
 	}
 
-	idx_t GetValidCount(uint8_t *defines, idx_t count, idx_t offset = 0) const {
+	idx_t GetValidCount(const uint8_t *defines, idx_t count, idx_t offset = 0) const {
 		if (!defines) {
 			return count;
 		}
@@ -456,6 +459,7 @@ private:
 	DeltaLengthByteArrayDecoder delta_length_byte_array_decoder;
 	DeltaByteArrayDecoder delta_byte_array_decoder;
 	ByteStreamSplitDecoder byte_stream_split_decoder;
+	AlpDecoder alp_decoder;
 	CryptoMetaData aad_crypto_metadata;
 	//! Backs the Thrift page header of the page that is currently being read
 	ArenaAllocator page_header_arena;
