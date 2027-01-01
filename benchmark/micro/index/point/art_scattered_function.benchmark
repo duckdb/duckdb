@@ -1,0 +1,12 @@
+# name: benchmark/micro/index/point/art_scattered_function.benchmark
+# description: Scattered ART candidates with a function filter that cannot prune row groups
+# group: [point]
+
+name Scattered ART candidates with a function filter
+include benchmark/micro/index/point/art_scattered_load.benchmark.in
+
+run
+SELECT count(payload) FROM events WHERE k = 42 AND round(r / 2, 1) = 0.5;
+
+result I
+67

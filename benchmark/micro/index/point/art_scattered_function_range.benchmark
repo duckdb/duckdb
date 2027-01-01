@@ -1,0 +1,16 @@
+# name: benchmark/micro/index/point/art_scattered_function_range.benchmark
+# description: Scattered ART candidates with a selective monotone function filter
+# group: [point]
+
+name Scattered ART candidates with a selective function filter
+include benchmark/micro/index/point/art_scattered_load.benchmark.in
+
+# Warm all candidate blocks, including those the selective predicate can skip.
+reload
+SELECT sum(ts), sum(length(payload)) FROM events WHERE k = 42;
+
+run
+SELECT sum(length(payload)) FROM events WHERE k = 42 AND round(ts / 2, 1) < 500000;
+
+result I
+320

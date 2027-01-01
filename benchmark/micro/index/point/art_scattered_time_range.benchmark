@@ -1,0 +1,12 @@
+# name: benchmark/micro/index/point/art_scattered_time_range.benchmark
+# description: Scattered ART candidates with a time range that prunes row groups
+# group: [point]
+
+name Scattered ART candidates with a selective time range
+include benchmark/micro/index/point/art_scattered_load.benchmark.in
+
+run
+SELECT count(payload) FROM events WHERE k = 42 AND ts >= 19000000;
+
+result I
+10
