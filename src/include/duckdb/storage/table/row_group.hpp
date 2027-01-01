@@ -114,7 +114,6 @@ public:
 	shared_ptr<RowVersionManager> GetOrCreate(BlockManager &block_manager);
 	//! Returns the committed row count without loading persisted deletes into memory
 	idx_t GetCommittedRowCount(BlockManager &block_manager, idx_t row_count);
-	bool HasUnloadedDeletes() const;
 	const vector<MetaBlockPointer> &GetDeletesPointers() const {
 		return deletes_pointers;
 	}
@@ -328,6 +327,7 @@ public:
 	idx_t GetColumnCount() const;
 
 	vector<MetaBlockPointer> CheckpointDeletes(RowGroupWriter &writer);
+	bool HasUnloadedDeletes() const;
 	//! Attempts to compress the version information of the row group. Insert and delete ids that precede
 	//! lowest_visibility_bound look the same to every active and future transaction, so they can be
 	//! collapsed into constants
