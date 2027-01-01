@@ -27,6 +27,8 @@ class ARTKey;
 class ARTKeySection;
 class RowIdVectorOutput;
 class FixedSizeAllocator;
+class DuckTransaction;
+class RowGroupCollection;
 
 enum class ARTScanType : uint8_t {
 	//! Equality lookup for one key.
@@ -158,6 +160,9 @@ public:
 
 	//! Build an ART from a vector of sorted keys and their row IDs.
 	ARTConflictType Build(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_ids, const idx_t row_count);
+	//! Build this empty ART in parallel from the visible rows of a RowGroupCollection.
+	void BuildFromCollection(ClientContext &context, DuckTransaction &transaction, RowGroupCollection &collection)
+	    DUCKDB_EXCLUDES(lock);
 
 	//! Merge another ART into this locked ART; the caller must have exclusive access to the source.
 	//! FIXME: Return ARTConflictType instead of a boolean.
