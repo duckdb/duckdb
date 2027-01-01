@@ -1,0 +1,41 @@
+# name: test/sql/copy/csv/test_header_given_types.test
+# description: With the types given, a first row is data when the scan can cast it, also below a comment line
+# group: [csv]
+
+foreach front [] ['#_note']
+
+statement ok
+COPY (SELECT unnest({front} || ['007,pen', '+8,ink'])) TO '{TEST_DIR}/header_types.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach type SMALLINT INTEGER BIGINT HUGEINT UTINYINT USMALLINT UINTEGER UBIGINT UHUGEINT FLOAT DOUBLE DECIMAL(10,2)
+
+query II
+SELECT count(*), sum(a) = 15 FROM read_csv('{TEST_DIR}/header_types.csv', columns = {'a': '{type}', 'b': 'VARCHAR'});
+----
+2	true
+
+endloop
+
+statement ok
+COPY (SELECT unnest({front} || ['2024-01-15T10:06:00Z,pen', '2024-01-16T10:06:00Z,ink'])) TO '{TEST_DIR}/header_types.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/header_types.csv', columns = {'a': 'TIMESTAMP', 'b': 'VARCHAR'}) ORDER BY a;
+----
+2024-01-15 10:06:00	pen
+2024-01-16 10:06:00	ink
+
+# a value that no cast reads, or only with a rounded number, is a part of the header
+foreach name 7th 7.5
+
+statement ok
+COPY (SELECT unnest({front} || ['{name},pen', '8,ink'])) TO '{TEST_DIR}/header_types.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/header_types.csv', columns = {'a': 'INTEGER', 'b': 'VARCHAR'});
+----
+8	ink
+
+endloop
+
+endloop
