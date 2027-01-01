@@ -183,6 +183,9 @@ public:
 	static string ExtensionDirectory(ClientContext &context);
 	static string ExtensionDirectory(DatabaseInstance &db, FileSystem &fs);
 
+	// Get the configured extension directories before ~ expansion, or the defaults when none are configured
+	static vector<string> GetUnexpandedExtensionDirectories(DatabaseInstance &db, FileSystem &fs);
+
 	// Get all extension directory paths (flat)
 	static vector<string> GetExtensionDirectoryPath(ClientContext &context);
 	static vector<string> GetExtensionDirectoryPath(DatabaseInstance &db, FileSystem &fs);
