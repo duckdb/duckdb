@@ -1,0 +1,193 @@
+# name: test/sql/alter/add_pk/test_add_pk_verify_not_null.test
+# description: Verify multi-column NOT NULL verification and row-group pruning for ADD PRIMARY KEY and SET NOT NULL
+# group: [add_pk]
+
+statement ok
+ATTACH '{TEST_DIR}/verify_not_null.db' AS db (ROW_GROUP_SIZE 2048);
+
+# Multi-row-group compound PK without NULLs (including lazy-loaded persistent row groups)
+statement ok
+CREATE TABLE db.pk_clean(a INTEGER, b INTEGER, c VARCHAR);
+
+statement ok
+INSERT INTO db.pk_clean SELECT i, i * 2, 'v' || i::VARCHAR FROM range(6144) t(i);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/verify_not_null.db' AS db (ROW_GROUP_SIZE 2048);
+
+statement ok
+ALTER TABLE db.pk_clean ADD PRIMARY KEY (a, b, c);
+
+statement error
+INSERT INTO db.pk_clean VALUES (NULL, 1, 'x');
+----
+NOT NULL constraint failed: pk_clean.a
+
+statement error
+INSERT INTO db.pk_clean VALUES (10000, NULL, 'x');
+----
+NOT NULL constraint failed: pk_clean.b
+
+statement error
+INSERT INTO db.pk_clean VALUES (10000, 1, NULL);
+----
+NOT NULL constraint failed: pk_clean.c
+
+# Multi-row-group compound PK with varying per-row-group dirty column subsets
+statement ok
+CREATE TABLE db.pk_mixed(a INTEGER, b INTEGER, c INTEGER);
+
+# Row group 0: clean on all columns
+statement ok
+INSERT INTO db.pk_mixed SELECT i, i, i FROM range(0, 2048) t(i);
+
+# Row group 1: deleted NULL in column a only (a has CanHaveNull, b/c do not)
+statement ok
+INSERT INTO db.pk_mixed SELECT CASE WHEN i = 2048 THEN NULL ELSE i END, i, i FROM range(2048, 4096) t(i);
+
+statement ok
+DELETE FROM db.pk_mixed WHERE a IS NULL;
+
+# Row group 2: active NULL in column c only (c has CanHaveNull, a/b do not)
+statement ok
+INSERT INTO db.pk_mixed SELECT i, i, CASE WHEN i = 4096 THEN NULL ELSE i END FROM range(4096, 5000) t(i);
+
+# SET NOT NULL exercises RowGroupCollection::VerifyNewConstraint directly across clean/dirty row groups
+statement error
+ALTER TABLE db.pk_mixed ALTER COLUMN c SET NOT NULL;
+----
+NOT NULL constraint failed: pk_mixed.c
+
+statement error
+ALTER TABLE db.pk_mixed ADD PRIMARY KEY (a, b, c);
+----
+NOT NULL constraint failed
+
+statement ok
+DELETE FROM db.pk_mixed WHERE c IS NULL;
+
+statement ok
+ALTER TABLE db.pk_mixed ADD PRIMARY KEY (a, b, c);
+
+# Multi-row-group transaction-local changes with varying dirty column subsets
+statement ok
+CREATE TABLE db.pk_local(a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO db.pk_local VALUES (-2, -2), (-1, -1);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.pk_local SELECT i, i FROM range(0, 2048) t(i);
+
+statement ok
+INSERT INTO db.pk_local SELECT CASE WHEN i = 2048 THEN NULL ELSE i END, i FROM range(2048, 4096) t(i);
+
+statement ok
+DELETE FROM db.pk_local WHERE a IS NULL;
+
+statement ok
+INSERT INTO db.pk_local SELECT i, CASE WHEN i = 4096 THEN NULL ELSE i END FROM range(4096, 4100) t(i);
+
+statement error
+ALTER TABLE db.pk_local ADD PRIMARY KEY (a, b);
+----
+NOT NULL constraint failed: pk_local.b
+
+statement ok
+ROLLBACK;
+
+# Clean transaction-local rows pass compound PK verification
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.pk_local VALUES (3, 30), (4, 40);
+
+statement ok
+ALTER TABLE db.pk_local ADD PRIMARY KEY (a, b);
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM db.pk_local;
+----
+4
+
+# Concurrent DELETE of a NULL after BEGIN must remain visible to the altering transaction
+statement ok con1
+CREATE TABLE snap_t(a INTEGER);
+
+statement ok con1
+INSERT INTO snap_t VALUES (1), (NULL);
+
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con2
+DELETE FROM snap_t WHERE a IS NULL;
+
+statement error con1
+ALTER TABLE snap_t ALTER COLUMN a SET NOT NULL;
+----
+NOT NULL constraint failed: snap_t.a
+
+statement ok con1
+ROLLBACK;
+
+statement ok con2
+ALTER TABLE snap_t ALTER COLUMN a SET NOT NULL;
+
+# Uncommitted in-place non-NULL UPDATE must still conflict with SET NOT NULL (HasUpdates check)
+statement ok con1
+CREATE TABLE upd_t(a INTEGER, b INTEGER);
+
+statement ok con1
+INSERT INTO upd_t VALUES (1, 10), (2, 20);
+
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con1
+UPDATE upd_t SET a = 100 WHERE b = 10;
+
+statement error con2
+ALTER TABLE upd_t ALTER COLUMN a SET NOT NULL;
+----
+Cannot create index with outstanding updates
+
+statement ok con1
+ROLLBACK;
+
+statement ok con2
+ALTER TABLE upd_t ALTER COLUMN a SET NOT NULL;
+
+# Nested STRUCT column: child NULLs are allowed, top-level NULL is rejected
+statement ok
+CREATE TABLE struct_ok(s STRUCT(a INTEGER, b INTEGER));
+
+statement ok
+INSERT INTO struct_ok VALUES ({'a': NULL, 'b': 1}), ({'a': 2, 'b': NULL});
+
+statement ok
+ALTER TABLE struct_ok ALTER COLUMN s SET NOT NULL;
+
+statement ok
+CREATE TABLE struct_null(s STRUCT(a INTEGER, b INTEGER));
+
+statement ok
+INSERT INTO struct_null VALUES ({'a': 1, 'b': 2}), (NULL);
+
+statement error
+ALTER TABLE struct_null ALTER COLUMN s SET NOT NULL;
+----
+NOT NULL constraint failed: struct_null.s
