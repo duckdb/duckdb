@@ -23,17 +23,30 @@ BoundIndex::BoundIndex(const Identifier &name, const string &index_type, IndexCo
                        const vector<column_t> &column_ids, TableIOManager &table_io_manager,
                        const vector<unique_ptr<Expression>> &unbound_expressions_p, AttachedDatabase &db)
     : Index(column_ids, table_io_manager, db), name(name), index_type(index_type),
-      index_constraint_type(index_constraint_type), executor(db.GetDatabase()) {
-	initialize_expr_chunk.reserve(unbound_expressions_p.size());
+      index_constraint_type(index_constraint_type) {
+	const auto expr_count = unbound_expressions_p.size();
+	types.reserve(expr_count);
+	logical_types.reserve(expr_count);
+	unbound_expressions.reserve(expr_count);
+	bound_expressions.reserve(expr_count);
+	bool has_computed_expressions = false;
 	for (auto &expr : unbound_expressions_p) {
-		types.push_back(expr->GetReturnType().InternalType());
-		logical_types.push_back(expr->GetReturnType());
+		auto &return_type = expr->GetReturnType();
+		types.push_back(return_type.InternalType());
+		logical_types.push_back(return_type);
 		unbound_expressions.emplace_back(expr->Copy());
-		bound_expressions.push_back(BindExpression(expr->Copy()));
-		const bool computed = bound_expressions.back()->GetExpressionClass() != ExpressionClass::BOUND_REF;
-		initialize_expr_chunk.push_back(computed);
-		has_computed_expressions = has_computed_expressions || computed;
-		executor.AddExpression(*bound_expressions.back());
+		bound_expressions.push_back(BindExpression(*expr));
+		if (bound_expressions.back()->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+			has_computed_expressions = true;
+		}
+	}
+	if (has_computed_expressions) {
+		executor = make_uniq<ExpressionExecutor>(db.GetDatabase());
+		initialize_expr_chunk.reserve(expr_count);
+		for (auto &bound_expr : bound_expressions) {
+			initialize_expr_chunk.push_back(bound_expr->GetExpressionClass() != ExpressionClass::BOUND_REF);
+			executor->AddExpression(*bound_expr);
+		}
 	}
 }
 
@@ -147,7 +160,7 @@ idx_t BoundIndex::GetInMemorySize() const {
 }
 
 void BoundIndex::InitializeExpressionChunk(DataChunk &result, idx_t capacity) const {
-	if (!has_computed_expressions || capacity == 0) {
+	if (!executor || capacity == 0) {
 		result.InitializeEmpty(logical_types);
 		return;
 	}
@@ -155,7 +168,23 @@ void BoundIndex::InitializeExpressionChunk(DataChunk &result, idx_t capacity) co
 }
 
 void BoundIndex::ExecuteExpressions(DataChunk &input, DataChunk &result) const {
-	executor.Execute(input, result);
+	if (executor) {
+		executor->Execute(input, result);
+		return;
+	}
+	D_ASSERT(bound_expressions.size() == result.ColumnCount());
+	D_ASSERT(!bound_expressions.empty());
+	const auto count = input.size();
+	if (count > 0) {
+		for (idx_t i = 0; i < bound_expressions.size(); i++) {
+			auto &ref = bound_expressions[i]->Cast<BoundReferenceExpression>();
+			D_ASSERT(ref.Index() < input.ColumnCount());
+			D_ASSERT(result.data[i].GetType().id() == ref.GetReturnType().id());
+			result.data[i].Reference(input.data[ref.Index()]);
+		}
+	}
+	result.SetChildCardinality(count);
+	result.Verify(db.GetDatabase());
 }
 
 idx_t BoundIndex::UnboundExpressionCount() const {
@@ -169,13 +198,19 @@ unique_ptr<Expression> BoundIndex::CopyUnboundExpression(const idx_t index) cons
 	return expression->Copy();
 }
 
-unique_ptr<Expression> BoundIndex::BindExpression(unique_ptr<Expression> root_expr) {
+unique_ptr<Expression> BoundIndex::BindExpression(const Expression &root_expr) const {
+	if (root_expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		auto &bound_colref = root_expr.Cast<BoundColumnRefExpression>();
+		return make_uniq<BoundReferenceExpression>(root_expr.GetReturnType(),
+		                                           column_ids[bound_colref.Binding().column_index]);
+	}
+	auto bound_expr = root_expr.Copy();
 	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-	    root_expr, [&](BoundColumnRefExpression &bound_colref, unique_ptr<Expression> &expr) {
+	    bound_expr, [&](BoundColumnRefExpression &bound_colref, unique_ptr<Expression> &expr) {
 		    expr = make_uniq<BoundReferenceExpression>(expr->GetReturnType(),
 		                                               column_ids[bound_colref.Binding().column_index]);
 	    });
-	return root_expr;
+	return bound_expr;
 }
 
 bool BoundIndex::IndexIsUpdated(const vector<PhysicalIndex> &column_ids_p) const {
