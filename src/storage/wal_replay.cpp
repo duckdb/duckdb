@@ -316,7 +316,6 @@ protected:
 		case WALType::DROP_MACRO:
 		case WALType::CREATE_TYPE:
 		case WALType::DROP_TYPE:
-		case WALType::ALTER_INFO:
 		case WALType::CREATE_TABLE_MACRO:
 		case WALType::DROP_TABLE_MACRO:
 		case WALType::CREATE_INDEX:
@@ -1134,6 +1133,32 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 	}
 	alter_info.bind_mode = AlterBindMode::SKIP_BINDING;
 	if (!alter_info.IsAddUniqueConstraint()) {
+		// an ALTER TYPE that wrote its column to disk is replayed from that column instead of its expression
+		auto &block_manager = db.GetStorageManager().GetBlockManager();
+		deserializer.Set<DatabaseInstance &>(db.GetDatabase());
+		CompressionInfo compression_info(block_manager);
+		deserializer.Set<const CompressionInfo &>(compression_info);
+		auto column_data = deserializer.ReadPropertyWithDefault<optional<PersistentCollectionData>>(104, "column_data");
+		deserializer.Unset<const CompressionInfo>();
+		deserializer.Unset<DatabaseInstance>();
+		if (column_data) {
+			if (alter_info.type != AlterType::ALTER_TABLE ||
+			    alter_info.Cast<AlterTableInfo>().alter_table_type != AlterTableType::ALTER_COLUMN_TYPE) {
+				throw DataCorruptionException("Corrupt WAL file: column data for an alter that is not an ALTER TYPE");
+			}
+			for (auto &row_group : column_data->row_group_data) {
+				if (row_group.types.size() != 1 || row_group.column_data.size() != 1) {
+					throw DataCorruptionException("Corrupt WAL file: alter type entry without a single column");
+				}
+			}
+			if (DeserializeOnly()) {
+				for (auto &block_id : column_data->GetBlockIds()) {
+					state.row_group_blocks.push_back(block_id);
+				}
+				return;
+			}
+			alter_info.Cast<AlterTableInfo>().Cast<ChangeColumnTypeInfo>().column_data = &*column_data;
+		}
 		return ReplayWithoutIndex(context, catalog, alter_info, DeserializeOnly());
 	}
 

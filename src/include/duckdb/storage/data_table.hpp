@@ -58,6 +58,7 @@ struct OptimisticWriteCollection;
 struct ColumnFetchState;
 struct ColumnSegmentInfo;
 struct ColumnSegmentInfoScanState;
+struct PersistentCollectionData;
 struct DataTableInfo;
 struct LocalAppendState;
 struct ParallelTableScanState;
@@ -84,11 +85,16 @@ public:
 	//! Constructs a DataTable as a delta on an existing data table but with one column changed type
 	DataTable(ClientContext &context, DataTable &parent, idx_t changed_idx, const LogicalType &target_type,
 	          const vector<StorageIndex> &bound_columns, Expression &cast_expr,
-	          optional_ptr<BoundConstraint> constraint_to_verify = nullptr);
+	          optional_ptr<BoundConstraint> constraint_to_verify = nullptr, bool write_column_data = false);
+	//! Constructs a DataTable as a delta on an existing data table but with one column changed type, from the column
+	//! data that the change wrote to disk (WAL replay)
+	DataTable(ClientContext &context, DataTable &parent, idx_t changed_idx, const LogicalType &target_type,
+	          PersistentCollectionData &column_data);
 	//! Constructs a DataTable as a delta on an existing data table but with one column added new constraint.
 	//! Throws if the parent has more than max_index_count built indexes.
 	DataTable(ClientContext &context, DataTable &parent, BoundConstraint &constraint,
 	          optional_idx max_index_count = optional_idx());
+	~DataTable();
 
 	//! A reference to the database instance
 	AttachedDatabase &db;
@@ -251,6 +257,12 @@ public:
 	void CommitDropTable(CommitDropState &drop_state);
 	//! Accumulates the column's on-disk blocks for reclamation into the drop state.
 	void CommitDropColumn(const idx_t column_index, CommitDropState &drop_state);
+	//! The column data that changing the type of a column wrote to disk, if any
+	optional_ptr<const PersistentCollectionData> GetAlteredColumnData() const;
+	//! Marks the blocks of the altered column data as committed
+	void CommitAlteredColumnData(transaction_t commit_id);
+	//! Frees the blocks of the altered column data
+	void RollbackAlteredColumnData();
 
 	idx_t ColumnCount() const;
 	idx_t GetTotalRows() const;
@@ -376,6 +388,9 @@ private:
 	mutex append_lock;
 	//! The row groups of the table
 	shared_ptr<RowGroupCollection> row_groups;
+	//! The column data that changing the type of a column wrote to disk: the WAL refers to it instead of converting
+	//! again
+	unique_ptr<PersistentCollectionData> altered_column_data;
 	//! The version of the data table
 	atomic<DataTableVersion> version;
 };

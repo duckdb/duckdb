@@ -18,6 +18,7 @@
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
+#include "duckdb/storage/partial_block_manager.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
@@ -2578,6 +2579,127 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 		                                scan_chunk, transaction, changed_stats);
 		new_row_group->MergeIntoStatistics(changed_idx, changed_stats.Statistics());
 		result_row_groups->AppendSegment(std::move(new_row_group), node.GetRowStart());
+	}
+	return result;
+}
+
+shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &context, idx_t changed_idx,
+                                                             const LogicalType &target_type,
+                                                             PersistentCollectionData &column_data) {
+	D_ASSERT(changed_idx < types.size());
+	auto new_types = types;
+	auto row_groups = GetRowGroups();
+	new_types[changed_idx] = target_type;
+
+	auto result = make_shared_ptr<RowGroupCollection>(info, block_manager, std::move(new_types),
+	                                                  row_groups->GetBaseRowId(), total_rows.load(), row_group_size);
+	result->next_row_id = next_row_id.load();
+	result->stats.InitializeAlterType(stats, changed_idx, target_type);
+	auto lock = result->stats.GetLock();
+	auto &changed_stats = result->stats.GetStats(*lock, changed_idx);
+	auto result_row_groups = result->GetRowGroups();
+
+	// the column data can be used as it is if it was written for the row groups of this table
+	auto &written_row_groups = column_data.row_group_data;
+	idx_t row_group_idx = 0;
+	idx_t row_count = 0;
+	bool same_row_groups = true;
+	for (auto &node : row_groups->SegmentNodes()) {
+		if (row_group_idx >= written_row_groups.size() ||
+		    written_row_groups[row_group_idx].start != node.GetRowStart() ||
+		    written_row_groups[row_group_idx].count != node.GetNode().count) {
+			same_row_groups = false;
+		}
+		row_count += node.GetNode().count;
+		row_group_idx++;
+	}
+	same_row_groups = same_row_groups && row_group_idx == written_row_groups.size();
+	if (same_row_groups) {
+		row_group_idx = 0;
+		for (auto &node : row_groups->SegmentNodes()) {
+			auto &written_column = written_row_groups[row_group_idx++].column_data[0];
+			auto new_row_group = node.GetNode().AlterType(*result, target_type, changed_idx, written_column);
+			new_row_group->MergeIntoStatistics(changed_idx, changed_stats.Statistics());
+			result_row_groups->AppendSegment(std::move(new_row_group), node.GetRowStart());
+		}
+		return result;
+	}
+
+	// the row groups differ: copy the values of the column data into the row groups of this table
+	idx_t written_start = written_row_groups.empty() ? 0 : written_row_groups[0].start;
+	RowGroupCollection written(info, block_manager, {target_type}, written_start, 0, row_group_size);
+	written.Initialize(column_data);
+	if (written.GetTotalRows() != row_count) {
+		throw DataCorruptionException("Corrupt WAL file: altered column holds %llu rows for a table of %llu rows",
+		                              written.GetTotalRows(), row_count);
+	}
+	vector<StorageIndex> column_ids {StorageIndex(0)};
+	TableScanState scan_state;
+	scan_state.Initialize(column_ids);
+	written.InitializeScan(context.GetContext(), scan_state.table_state, column_ids, nullptr);
+	DataChunk scan_chunk;
+	scan_chunk.Initialize(GetAllocator(), {target_type});
+	Vector append_vector(target_type);
+	Vector hashes(LogicalType::HASH);
+	idx_t scan_offset = 0;
+	for (auto &node : row_groups->SegmentNodes()) {
+		auto &current_row_group = node.GetNode();
+		auto new_column = ColumnData::CreateColumn(block_manager, *info, changed_idx, target_type);
+		ColumnAppendState append_state;
+		new_column->InitializeAppend(append_state);
+		idx_t remaining = current_row_group.count;
+		while (remaining > 0) {
+			if (scan_offset == scan_chunk.size()) {
+				scan_chunk.Reset();
+				scan_offset = 0;
+				if (!scan_state.table_state.Scan(scan_chunk, TableScanType::TABLE_SCAN_ALL_ROWS)) {
+					throw InternalException("Altered column data ended before the rows of the table");
+				}
+			}
+			auto append_count = MinValue<idx_t>(remaining, scan_chunk.size() - scan_offset);
+			append_vector.Slice(scan_chunk.data[0], scan_offset, scan_offset + append_count);
+			changed_stats.UpdateDistinctStatistics(append_vector, append_count, hashes);
+			new_column->Append(append_state, append_vector, append_count);
+			scan_offset += append_count;
+			remaining -= append_count;
+		}
+		new_column->FinalizeAppend(nullptr, append_state);
+		auto new_row_group = current_row_group.ReplaceColumn(*result, changed_idx, std::move(new_column));
+		new_row_group->MergeIntoStatistics(changed_idx, changed_stats.Statistics());
+		result_row_groups->AppendSegment(std::move(new_row_group), node.GetRowStart());
+	}
+	// the copied blocks are no longer used
+	scan_state.table_state.ReleasePins();
+	written.CommitDropTable();
+	return result;
+}
+
+unique_ptr<PersistentCollectionData> RowGroupCollection::WriteColumnToDisk(Context &context, idx_t column_idx,
+                                                                           CompressionType compression_type) {
+	D_ASSERT(column_idx < types.size());
+	PartialBlockManager partial_manager(block_manager, PartialBlockType::APPEND_TO_TABLE);
+	vector<CompressionType> compression_types(types.size(), CompressionType::COMPRESSION_AUTO);
+	compression_types[column_idx] = compression_type;
+	RowGroupWriteInfo write_info(context, partial_manager, compression_types);
+	auto row_groups = GetRowGroups();
+	try {
+		for (auto &row_group : row_groups->Segments()) {
+			row_group.WriteColumnToDisk(write_info, column_idx);
+		}
+		partial_manager.FlushPartialBlocks(context);
+	} catch (...) {
+		partial_manager.ClearBlocks();
+		throw;
+	}
+	// the pointers are final once the partial blocks are flushed
+	auto result = make_uniq<PersistentCollectionData>();
+	for (auto &node : row_groups->SegmentNodes()) {
+		auto &row_group = node.GetNode();
+		PersistentRowGroupData row_group_data({types[column_idx]});
+		row_group_data.column_data.push_back(row_group.SerializeColumn(column_idx));
+		row_group_data.start = node.GetRowStart();
+		row_group_data.count = row_group.count;
+		result->row_group_data.push_back(std::move(row_group_data));
 	}
 	return result;
 }

@@ -208,6 +208,12 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 
 			switch (parent.type) {
 			case CatalogType::TABLE_ENTRY: {
+				auto &new_table = parent.Cast<DuckTableEntry>();
+				if (entry.type == CatalogType::TABLE_ENTRY &&
+				    &new_table.GetStorage() != &entry.Cast<DuckTableEntry>().GetStorage()) {
+					// the blocks of a column that this alter wrote to disk are committed with it
+					new_table.GetStorage().CommitAlteredColumnData(info.commit_id);
+				}
 				// the column whose storage this alter replaced - "" is a valid column name, so check IsSet()
 				auto column_name = parse_info->Cast<AlterInfo>().GetColumnName();
 				if (column_name.IsSet()) {

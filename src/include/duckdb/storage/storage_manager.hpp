@@ -191,6 +191,11 @@ public:
 	void CheckScopedMacrosAreSupported(const CreateInfo &info) const;
 	//! Throws the error for an empty name in a stored expression this version cannot store
 	void ThrowEmptyMemberNamesNotSupported() const;
+	//! The storage version from which the WAL refers to the column data that an ALTER TYPE wrote to disk, which older
+	//! engines cannot read, instead of converting the column again during replay
+	static constexpr StorageVersion ALTER_TYPE_COLUMN_DATA_VERSION_ADDED = StorageVersion::V2_1_0;
+	//! Whether an ALTER TYPE of a table in this database writes its column data to disk for the WAL
+	bool WritesAlterTypeColumnData() const;
 	//! The storage version from which a stored query can hold a LIMIT BY, which older engines cannot deserialize
 	static constexpr StorageVersion LIMIT_BY_VERSION_ADDED = StorageVersion::V2_1_0;
 	//! Throws when the view, macro or trigger to create stores a query with a LIMIT BY this version cannot store

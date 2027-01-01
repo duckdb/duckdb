@@ -222,6 +222,12 @@ public:
 	shared_ptr<RowGroupCollection> AlterType(ClientContext &context, idx_t changed_idx, const LogicalType &target_type,
 	                                         vector<StorageIndex> bound_columns, ExpressionExecutor &cast_executor,
 	                                         TransactionData transaction);
+	//! Changes the type of a column to the column data that an earlier change of the type wrote to disk
+	shared_ptr<RowGroupCollection> AlterType(ClientContext &context, idx_t changed_idx, const LogicalType &target_type,
+	                                         PersistentCollectionData &column_data);
+	//! Writes a column to disk, returns the pointers to its data (one column per row group)
+	unique_ptr<PersistentCollectionData> WriteColumnToDisk(Context &context, idx_t column_idx,
+	                                                       CompressionType compression_type);
 	void VerifyNewConstraint(Context &context, DuckTransaction &transaction, DataTable &parent,
 	                         const BoundConstraint &constraint);
 

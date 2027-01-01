@@ -1254,18 +1254,22 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	// Bind the USING expression. Only a user's USING expression is checked: ADD/REMOVE/RENAME_FIELD build an
 	// internal remap expression that is not stored. The USING expression is replayed from the WAL but not stored in
 	// the catalog, so it may cast to a type the catalog of this storage version cannot hold.
-	if (alter_table_type == AlterTableType::ALTER_COLUMN_TYPE) {
-		CheckAlterExpressionCanBeReplayed(info, *info.expression, catalog.GetAttached());
-	}
 	auto binder = Binder::CreateBinder(context);
 	binder->SetSearchPath(catalog, schema.GetSchemaPath());
 	vector<LogicalIndex> bound_columns;
-	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
-	auto bound_expression = expr_binder.Bind(*info.expression);
+	unique_ptr<Expression> bound_expression;
+	// WAL replay of a change that wrote its column to disk uses that column instead of the expression
+	if (!info.column_data) {
+		if (alter_table_type == AlterTableType::ALTER_COLUMN_TYPE) {
+			CheckAlterExpressionCanBeReplayed(info, *info.expression, catalog.GetAttached());
+		}
+		AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
+		bound_expression = expr_binder.Bind(*info.expression);
 
-	// Infer the target_type from the USING expression, if not set explicitly.
-	if (info.target_type == LogicalType::UNKNOWN) {
-		info.target_type = bound_expression->GetReturnType();
+		// Infer the target_type from the USING expression, if not set explicitly.
+		if (info.target_type == LogicalType::UNKNOWN) {
+			info.target_type = bound_expression->GetReturnType();
+		}
 	}
 
 	// Check if type is supported in this database version
@@ -1356,9 +1360,19 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 		storage_oids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
 	}
 
-	auto new_storage = make_shared_ptr<DataTable>(
-	    context, *storage, columns.LogicalToPhysical(LogicalIndex(change_idx)).index, info.target_type,
-	    std::move(storage_oids), *bound_expression, constraint_to_verify.get());
+	auto changed_storage_idx = columns.LogicalToPhysical(LogicalIndex(change_idx)).index;
+	shared_ptr<DataTable> new_storage;
+	if (info.column_data) {
+		new_storage =
+		    make_shared_ptr<DataTable>(context, *storage, changed_storage_idx, info.target_type, *info.column_data);
+	} else {
+		// only a user's ALTER TYPE writes its column to disk: the internal remaps of struct fields give the same
+		// values when they are replayed
+		bool write_column_data = alter_table_type == AlterTableType::ALTER_COLUMN_TYPE;
+		new_storage = make_shared_ptr<DataTable>(context, *storage, changed_storage_idx, info.target_type,
+		                                         std::move(storage_oids), *bound_expression, constraint_to_verify.get(),
+		                                         write_column_data);
+	}
 	auto result = make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, new_storage, triggers);
 	return std::move(result);
 }
@@ -1445,6 +1459,10 @@ void DuckTableEntry::Rollback(CatalogEntry &prev_entry) {
 	auto &prev_indexes = prev_table.GetStorage().GetDataTableInfo()->GetIndexes();
 	for (auto oid : GetAddedUniqueIndexOids(prev_table)) {
 		prev_indexes.RemoveIndex(oid);
+	}
+	if (storage.get() != &prev_table.GetStorage()) {
+		// frees the column that changing its type wrote to disk
+		storage->RollbackAlteredColumnData();
 	}
 }
 

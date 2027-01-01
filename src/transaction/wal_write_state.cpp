@@ -14,6 +14,7 @@
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/chunk_info.hpp"
 #include "duckdb/storage/table/column_data.hpp"
@@ -79,7 +80,14 @@ void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
 			deserializer.End();
 
 			auto &alter_info = parse_info->Cast<AlterInfo>();
-			log.WriteAlter(entry, alter_info);
+			optional_ptr<const PersistentCollectionData> column_data;
+			if (parent.type == CatalogType::TABLE_ENTRY && entry.type == CatalogType::TABLE_ENTRY &&
+			    alter_info.type == AlterType::ALTER_TABLE &&
+			    alter_info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::ALTER_COLUMN_TYPE) {
+				// the column that the ALTER TYPE wrote to disk
+				column_data = parent.Cast<DuckTableEntry>().GetStorage().GetAlteredColumnData();
+			}
+			log.WriteAlter(entry, alter_info, column_data);
 		} else {
 			switch (parent.type) {
 			case CatalogType::TABLE_ENTRY:

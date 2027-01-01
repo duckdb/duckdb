@@ -16,6 +16,8 @@
 #include "duckdb/common/identifier.hpp"
 namespace duckdb {
 
+struct PersistentCollectionData;
+
 enum class AlterForeignKeyType : uint8_t { AFT_ADD = 0, AFT_DELETE = 1 };
 
 //===--------------------------------------------------------------------===//
@@ -310,6 +312,9 @@ struct ChangeColumnTypeInfo : public AlterTableInfo {
 	LogicalType target_type;
 	//! The expression used for data conversion
 	unique_ptr<ParsedExpression> expression;
+	//! The column data that the change wrote to disk: set by WAL replay to use it instead of the expression (not
+	//! serialized, the WAL stores it next to this info)
+	optional_ptr<PersistentCollectionData> column_data;
 
 public:
 	unique_ptr<AlterInfo> Copy() const override;
