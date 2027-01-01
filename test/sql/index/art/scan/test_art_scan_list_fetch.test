@@ -15,7 +15,9 @@ CREATE TABLE tbl (
 	variants VARIANT[],
 	long_ints BIGINT[],
 	long_structs STRUCT(a BIGINT, b DOUBLE)[],
-	wide INTEGER[260]
+	wide INTEGER[260],
+	array_structs STRUCT(a BIGINT, b INTEGER[128])[],
+	plain STRUCT(a BIGINT, b BIGINT)
 );
 
 statement ok
@@ -33,7 +35,9 @@ SELECT i,
 	[('a long variant string number ' || (i % 10))::VARIANT, i::VARIANT],
 	CASE WHEN i % 13 = 0 THEN NULL ELSE range(i % 300) END,
 	CASE WHEN i % 19 = 0 THEN NULL ELSE list_transform(range(i % 300), lambda x: {'a': x + i, 'b': x / 2}) END,
-	CASE WHEN i % 17 = 0 THEN NULL ELSE list_transform(range(260), lambda x: x + i)::INTEGER[260] END
+	CASE WHEN i % 17 = 0 THEN NULL ELSE list_transform(range(260), lambda x: x + i)::INTEGER[260] END,
+	list_transform(range(i % 5), lambda x: {'a': x + i, 'b': list_transform(range(128), lambda y: x + y + i)}),
+	{'a': i, 'b': i + 1}
 FROM range(2100) t(i);
 
 statement ok
@@ -149,6 +153,30 @@ query I
 SELECT count(*) FROM (FROM expected_uncommitted EXCEPT ALL FROM actual_uncommitted);
 ----
 0
+
+statement ok
+ROLLBACK;
+
+# fetch a long run of neighboring rows of a struct with uncommitted updates
+statement ok
+BEGIN;
+
+statement ok
+UPDATE tbl SET plain = {'a': -id, 'b': id} WHERE id % 2 = 0;
+
+statement ok
+CREATE TABLE neighbors AS SELECT range + 500 AS id FROM range(600);
+
+query II
+EXPLAIN ANALYZE SELECT id, plain FROM tbl WHERE id IN (SELECT id FROM neighbors);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query III
+SELECT count(*), count(*) FILTER (plain.a = -id AND plain.b = id), count(*) FILTER (plain.a = id AND plain.b = id + 1)
+FROM tbl WHERE id IN (SELECT id FROM neighbors);
+----
+600	300	300
 
 statement ok
 ROLLBACK;

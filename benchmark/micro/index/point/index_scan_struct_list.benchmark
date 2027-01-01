@@ -1,0 +1,19 @@
+# name: benchmark/micro/index/point/index_scan_struct_list.benchmark
+# description: Fetch lists of structs holding a number and a list through an index scan
+# group: [point]
+
+name Index scan of struct lists
+group art
+
+storage persistent
+
+load
+CREATE TABLE structs (id BIGINT PRIMARY KEY, col STRUCT(a BIGINT, b BIGINT[])[]);
+INSERT INTO structs SELECT i, list_transform(range(100), lambda x:
+	{'a': i + x, 'b': list_transform(range(100), lambda y: i + x * y)}) FROM range(3000) r(i);
+CHECKPOINT;
+SET threads = 1;
+SET dynamic_or_filter_threshold = 1000;
+
+run
+SELECT sum(hash(col)) FROM structs WHERE id IN (SELECT range * 6 FROM range(500));
