@@ -186,10 +186,14 @@ idx_t ListColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t co
 	return scan_count;
 }
 
-void ListColumnData::Skip(ColumnScanState &state, idx_t count) {
-	// skip inside the validity segment
-	validity->Skip(state.child_states[0], count);
+bool ListColumnData::TryScanValidity(TransactionData transaction, idx_t vector_index, ColumnScanState &state,
+                                     Vector &result, idx_t scan_count) {
+	ScanValidityColumn(transaction, vector_index, state, result, scan_count, *validity);
+	SkipChild(state, scan_count);
+	return true;
+}
 
+void ListColumnData::SkipChild(ColumnScanState &state, idx_t count) {
 	// we need to read the list entries/offsets to figure out how much to skip
 	// note that we only need to read the first and last entry
 	// however, let's just read all "count" entries for now
@@ -213,6 +217,12 @@ void ListColumnData::Skip(ColumnScanState &state, idx_t count) {
 
 	// skip the child state forward by the child_scan_count
 	child_column->Skip(state.child_states[1], child_scan_count);
+}
+
+void ListColumnData::Skip(ColumnScanState &state, idx_t count) {
+	// skip inside the validity segment
+	validity->Skip(state.child_states[0], count);
+	SkipChild(state, count);
 }
 
 void ListColumnData::InitializeAppend(ColumnAppendState &state) {

@@ -174,6 +174,13 @@ void ArrayColumnData::Select(TransactionData transaction, idx_t vector_index, Co
 	}
 }
 
+bool ArrayColumnData::TryScanValidity(TransactionData transaction, idx_t vector_index, ColumnScanState &state,
+                                      Vector &result, idx_t scan_count) {
+	ScanValidityColumn(transaction, vector_index, state, result, scan_count, *validity);
+	child_column->Skip(state.child_states[1], scan_count * ArrayType::GetSize(type));
+	return true;
+}
+
 void ArrayColumnData::Skip(ColumnScanState &state, idx_t count) {
 	// Skip validity
 	validity->Skip(state.child_states[0], count);

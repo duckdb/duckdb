@@ -107,6 +107,11 @@ idx_t GeoColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t tar
 	return scan_count;
 }
 
+bool GeoColumnData::TryScanValidity(TransactionData transaction, idx_t vector_index, ColumnScanState &state,
+                                    Vector &result, idx_t scan_count) {
+	return base_column->TryScanValidity(transaction, vector_index, state, result, scan_count);
+}
+
 void GeoColumnData::Skip(ColumnScanState &state, idx_t count) {
 	return base_column->Skip(state, count);
 }

@@ -7,6 +7,7 @@
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/main/settings/storage.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
+#include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/function/compression_function.hpp"
@@ -15,6 +16,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/table_filter.hpp"
+#include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -484,6 +486,77 @@ void ColumnData::Filter(TransactionData transaction, idx_t vector_index, ColumnS
 	FlatVector::SetSize(result, count_t(scan_count));
 
 	ColumnSegment::FilterSelection(sel, result, filter_state, scan_count, s_count);
+}
+
+//! Unlike ColumnSegment::FilterSelection this never touches the values, which have not been scanned
+static void FilterValidity(const ValidityMask &validity, bool is_null, SelectionVector &sel, idx_t &sel_count,
+                           ExpressionFilterState &filter_state) {
+	if (validity.CannotHaveNull()) {
+		if (is_null) {
+			sel_count = 0;
+		}
+		return;
+	}
+	auto &result_sel = filter_state.result_selection;
+	// A previous result may still be referenced by a sliced vector.
+	if (result_sel.Capacity() < sel_count || result_sel.sel_data().use_count(std::memory_order_acquire) != 1) {
+		result_sel.Initialize(sel_count);
+	}
+	idx_t result_count = 0;
+	if (sel.IsSet()) {
+		for (idx_t i = 0; i < sel_count; i++) {
+			const auto row_idx = sel.get_index(i);
+			result_sel.set_index(result_count, row_idx);
+			result_count += validity.RowIsValidUnsafe(row_idx) != is_null;
+		}
+	} else {
+		for (idx_t offset = 0; offset < sel_count; offset += ValidityMask::BITS_PER_VALUE) {
+			const auto rows = MinValue<idx_t>(ValidityMask::BITS_PER_VALUE, sel_count - offset);
+			const auto entry = validity.GetValidityEntryUnsafe(offset / ValidityMask::BITS_PER_VALUE);
+			result_sel.AppendFromMask(result_count, offset, is_null ? ~entry : entry, rows);
+		}
+	}
+	if (result_count == sel_count) {
+		// keep the current selection when every row passes
+		return;
+	}
+	sel.Initialize(result_sel);
+	sel_count = result_count;
+}
+
+bool ColumnData::TryFilterNullCheck(TransactionData transaction, idx_t vector_index, ColumnScanState &state,
+                                    Vector &result, SelectionVector &sel, idx_t &s_count, const TableFilter &filter,
+                                    TableFilterState &filter_state, bool need_values) {
+	// can_cache is false if the filter carries verification statistics, which have to see the values
+	if (!filter_state.can_cache || !IsDirectNullCheckFilter(filter)) {
+		return false;
+	}
+	auto &expr = *ExpressionFilter::GetExpressionFilter(filter, "ColumnData::TryFilterNullCheck").expr;
+	const bool is_null = expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NULL;
+	if (need_values && !is_null) {
+		return false;
+	}
+	const auto scan_count = GetVectorCount(vector_index);
+	if (!TryScanValidity(transaction, vector_index, state, result, scan_count)) {
+		return false;
+	}
+	FilterValidity(FlatVector::Validity(result), is_null, sel, s_count, filter_state.Cast<ExpressionFilterState>());
+	if (need_values && s_count > 0) {
+		// every selected value is NULL
+		ConstantVector::Reference(result, Value(result.GetType()), count_t(scan_count));
+	}
+	return true;
+}
+
+bool ColumnData::TryScanValidity(TransactionData transaction, idx_t vector_index, ColumnScanState &state,
+                                 Vector &result, idx_t scan_count) {
+	return false;
+}
+
+void ColumnData::ScanValidityColumn(TransactionData transaction, idx_t vector_index, ColumnScanState &state,
+                                    Vector &result, idx_t scan_count, ColumnData &validity_column) {
+	validity_column.ScanVector(transaction, vector_index, state.child_states[0], result, scan_count,
+	                           ScanVectorType::SCAN_FLAT_VECTOR, state.update_scan_type);
 }
 
 void ColumnData::Select(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,

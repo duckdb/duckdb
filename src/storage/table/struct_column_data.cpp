@@ -227,10 +227,23 @@ idx_t StructColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t 
 	return scan_count;
 }
 
-void StructColumnData::Skip(ColumnScanState &state, idx_t count) {
-	validity->Skip(state.child_states[0], count);
+bool StructColumnData::TryScanValidity(TransactionData transaction, idx_t vector_index, ColumnScanState &state,
+                                       Vector &result, idx_t scan_count) {
+	if (state.expression_state) {
+		// the pushed down cast can change the validity
+		return false;
+	}
+	if (state.storage_index.IsPushdownExtract()) {
+		auto children = GetStructChildren(state);
+		D_ASSERT(children.size() == 1);
+		return children[0].col.TryScanValidity(transaction, vector_index, children[0].state, result, scan_count);
+	}
+	ScanValidityColumn(transaction, vector_index, state, result, scan_count, *validity);
+	SkipChildren(state, scan_count);
+	return true;
+}
 
-	// skip inside the sub-columns
+void StructColumnData::SkipChildren(ColumnScanState &state, idx_t count) {
 	auto struct_children = GetStructChildren(state);
 	for (auto &child : struct_children) {
 		if (!child.should_scan) {
@@ -238,6 +251,11 @@ void StructColumnData::Skip(ColumnScanState &state, idx_t count) {
 		}
 		child.col.Skip(child.state, count);
 	}
+}
+
+void StructColumnData::Skip(ColumnScanState &state, idx_t count) {
+	validity->Skip(state.child_states[0], count);
+	SkipChildren(state, count);
 }
 
 void StructColumnData::InitializeAppend(ColumnAppendState &state) {

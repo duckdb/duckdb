@@ -1196,6 +1196,12 @@ private:
 				continue;
 			}
 			auto &col_data = group.GetColumn(column_idx);
+			const bool need_values = !projection || projection->ReturnsColumn(scan_idx);
+			if (col_data.TryFilterNullCheck(options.transaction, state.vector_index, state.column_scans[scan_idx],
+			                                result_vector, physical_rows, count, filter.filter, table_filter_state,
+			                                need_values)) {
+				continue;
+			}
 			col_data.Filter(options.transaction, state.vector_index, state.column_scans[scan_idx], result_vector,
 			                physical_rows, count, filter.filter, table_filter_state);
 		}
