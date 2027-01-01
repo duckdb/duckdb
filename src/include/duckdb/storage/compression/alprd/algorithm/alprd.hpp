@@ -145,16 +145,22 @@ struct AlpRDCompression {
 	static double FindBestDictionary(const vector<EXACT_TYPE> &values, CompressionData &compression_data) {
 		uint8_t right_bit_width = 0;
 		double best_dict_size = NumericLimits<int32_t>::Maximum();
+
 		//! Finding the best position to CUT the values
-		for (idx_t i = 1; i <= AlpRDConstants::CUTTING_LIMIT; i++) {
+		for (idx_t i = AlpRDConstants::CUTTING_LIMIT; i > 0; i--) {
 			uint8_t candidate_right_bit_width = UnsafeNumericCast<uint8_t>(EXACT_TYPE_BITSIZE - i);
 			double estimated_size =
 			    BuildLeftPartsDictionary<false>(values, candidate_right_bit_width, compression_data);
-			if (estimated_size <= best_dict_size) {
+			if (estimated_size < best_dict_size) {
 				right_bit_width = candidate_right_bit_width;
 				best_dict_size = estimated_size;
 			}
-			// TODO: We could implement an early exit mechanism similar to normal ALP
+
+			// Shorter prefixes need at least one more right bit and one dictionary index bit.
+			const uint8_t min_next_dict_size = candidate_right_bit_width + 2;
+			if (best_dict_size <= min_next_dict_size) {
+				break;
+			}
 		}
 		double estimated_size = BuildLeftPartsDictionary<true>(values, right_bit_width, compression_data);
 		return estimated_size;

@@ -18,6 +18,7 @@
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/compression/alprd/algorithm/alprd.hpp"
 #include "duckdb/storage/compression/dict_fsst/decompression.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
@@ -29,6 +30,36 @@
 #include "duckdb/transaction/transaction_data.hpp"
 
 using namespace duckdb;
+
+template <class T>
+static void CheckAlpRDDictionary(idx_t prefix_count, uint8_t expected_prefix_bits) {
+	using Compression = alp::AlpRDCompression<T, true>;
+	using Bits = typename Compression::EXACT_TYPE;
+	vector<Bits> values;
+	for (Bits prefix = 0x4020; prefix < 0x4020 + prefix_count; prefix++) {
+		// A rare ninth prefix keeps the 16-bit estimate just above the 15-bit one.
+		const idx_t repetitions = prefix < 0x4028 ? 3 : 1;
+		values.insert(values.end(), repetitions, prefix << (Compression::EXACT_TYPE_BITSIZE - 16));
+	}
+
+	typename Compression::CompressionData data;
+	const double score = Compression::FindBestDictionary(values, data);
+	const auto right_bits = Compression::EXACT_TYPE_BITSIZE - expected_prefix_bits;
+	REQUIRE(score == right_bits + 3);
+	REQUIRE(data.right_bit_width == right_bits);
+}
+
+TEST_CASE("ALP-RD prefers longer prefixes on equal compression estimates", "[storage][compression][alprd]") {
+	// Eight 16-bit prefixes need three index bits. At 15 bits, four prefixes need only two.
+	CheckAlpRDDictionary<float>(8, 16);
+	CheckAlpRDDictionary<double>(8, 16);
+}
+
+TEST_CASE("ALP-RD finds a shorter prefix that avoids an exception", "[storage][compression][alprd]") {
+	// Nine 16-bit prefixes overflow the dictionary. At 15 bits, all five prefixes fit.
+	CheckAlpRDDictionary<float>(9, 15);
+	CheckAlpRDDictionary<double>(9, 15);
+}
 
 TEST_CASE("Sparse DICT_FSST filtering retains strings from an already decoded dictionary",
           "[storage][compression][dict_fsst]") {
