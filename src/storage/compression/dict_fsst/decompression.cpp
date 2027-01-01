@@ -376,13 +376,19 @@ void CompressedStringScanState::Select(Vector &result, idx_t result_offset, idx_
 	auto result_data = FlatVector::Writer<string_t>(result, sel_count, result_offset);
 	if (string_scan_type == StringScanType::COPY_STRINGS && layout.mode != DictFSSTMode::FSST_ONLY &&
 	    sel_count >= layout.dict_count) {
-		// strings repeat, so decode each entry into the result once
+		// strings repeat, so decode each selected entry into the result once
 		LoadStringLengths();
+		auto selected = make_unsafe_uniq_array<bool>(layout.dict_count);
+		for (idx_t i = 0; i < sel_count; i++) {
+			selected[selvec.get_index(start_offset + sel.get_index(i))] = true;
+		}
 		auto strings = make_unsafe_uniq_array_uninitialized<string_t>(layout.dict_count);
 		optional_ptr<ArenaAllocator> str_allocator;
 		uint32_t offset = 0;
 		for (idx_t i = 0; i < layout.dict_count; i++) {
-			strings[i] = FetchStringFromDict(result, offset, i, str_allocator, StringScanType::COPY_STRINGS);
+			if (selected[i]) {
+				strings[i] = FetchStringFromDict(result, offset, i, str_allocator, StringScanType::COPY_STRINGS);
+			}
 			offset += string_lengths[i];
 		}
 		for (idx_t i = 0; i < sel_count; i++) {
