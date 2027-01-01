@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"

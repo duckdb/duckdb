@@ -1,5 +1,6 @@
 #include "duckdb/storage/temporary_memory_manager.hpp"
 
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/connection_manager.hpp"
 #include "duckdb/main/settings/debug.hpp"

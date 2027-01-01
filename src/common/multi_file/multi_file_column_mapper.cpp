@@ -1387,7 +1387,7 @@ static unique_ptr<Expression> RewriteDynamicFilterExpression(Context &context,
 	if (!filter_data || !filter_data->initialized) {
 		return nullptr;
 	}
-	annotated_shared_lock<annotated_shared_mutex> lock(filter_data->lock);
+	annotated_shared_lock<DynamicFilterData::Mutex> lock(filter_data->lock);
 	auto new_constant = filter_data->constant;
 	if (IsEqualityComparisonType(filter_data->comparison_type)) {
 		auto lhs_expr = CreateReferenceExpression(target_type);

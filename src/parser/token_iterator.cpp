@@ -92,10 +92,6 @@ void TokenIterator::ThrowCollectionError() const {
 	throw InternalException("Cannot set TokenIterator position from a different token collection");
 }
 
-void TokenIterator::ThrowNoPreviousError() const {
-	throw InternalException("TokenIterator has no previous token to annotate");
-}
-
 vector<SimpleToken> TokenIterator::RemainingTokens() const {
 	vector<SimpleToken> result;
 	result.reserve(tokens.size() - position);

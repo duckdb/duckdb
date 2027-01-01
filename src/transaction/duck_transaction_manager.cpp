@@ -83,6 +83,9 @@ DuckTransactionManager &DuckTransactionManager::Get(AttachedDatabase &db) {
 }
 
 Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTransaction &meta_transaction) {
+	// Allocate and construct the transaction before acquiring locks.
+	auto transaction = make_uniq<DuckTransaction>(*this, context);
+
 	// obtain the transaction lock during this function
 	unique_lock<mutex> start_lock(start_transaction_lock, std::defer_lock);
 	if (!meta_transaction.IsReadOnly()) {
@@ -103,16 +106,15 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 	SnapshotView view(transaction_id,
 	                  VisibilityBound::Min(VisibilityBound::Before(start_time), durable.visibility_bound));
 	auto catalog_version = MinValue<idx_t>(last_committed_version, durable.catalog_version);
-	if (active_transactions.empty()) {
-		lowest_visibility_bound = view.visibility_bound;
-	}
 
-	// create the actual transaction
-	auto transaction = make_uniq<DuckTransaction>(*this, context, start_time, view, catalog_version);
+	transaction->InitializeSnapshot(start_time, view, catalog_version);
 	auto &transaction_ref = *transaction;
 
 	// store it in the set of active transactions
 	active_transactions.push_back(std::move(transaction));
+	if (active_transactions.size() == 1) {
+		lowest_visibility_bound = view.visibility_bound;
+	}
 	return transaction_ref;
 }
 
@@ -424,7 +426,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
 	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
-	unique_lock<mutex> t_lock(transaction_lock);
 	if (!db.IsSystem() && !db.IsTemporary()) {
 		if (transaction.ChangesMade()) {
 			if (transaction.IsReadOnly()) {
@@ -464,8 +465,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	if (has_changes) {
 		// appending the local storage and writing the WAL can take long: other transactions run meanwhile
 		// the appended rows stay invisible until the commit below
-		// note: if we are checkpointing, we have already made certain decisions (e.g. the CheckpointType)
-		t_lock.unlock();
 		// grab the commit lock and hold it until the entire commit is finished
 		held_commit_lock = db.GetStorageManager().GetCommitLock();
 		// a commit that failed while we waited for the commit lock may have invalidated the database
@@ -479,12 +478,11 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				wal_written = true;
 			}
 		}
-
-		// after we finish writing we grab the transaction lock again
-		t_lock.lock();
 	}
+
+	unique_lock<mutex> t_lock(transaction_lock);
 	if (!error.HasError() && checkpoint_decision.can_checkpoint) {
-		// now that we have the transaction lock again, new transactions can't start
+		// now that we have the transaction lock, new transactions can't start
 		// figure out the checkpoint type now
 		checkpoint_decision = GetCheckpointType(transaction, undo_properties);
 		if (should_write_to_wal && skip_wal_write_due_to_checkpoint && !checkpoint_decision.can_checkpoint) {
@@ -636,9 +634,11 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		lock.Reset();
 	}
 
-	// A failed commit rolls back inline, queueing teardowns as RollbackTransaction does. Drain here too,
-	// so the call that fills the queue is the one that empties it.
-	DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
+	if (error.HasError()) {
+		// A failed commit rolls back inline, queueing teardowns as RollbackTransaction does. Drain here too,
+		// so the call that fills the queue is the one that empties it.
+		DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
+	}
 
 	// now perform a checkpoint if (1) we are able to checkpoint, and (2) the WAL has reached sufficient size to
 	// checkpoint

@@ -1,0 +1,28 @@
+# name: test/sql/table_function/duckdb_functions_missing_docs.test
+# description: Lists the functions defined in functions.json that have no description or no examples; none are expected
+# group: [table_function]
+
+query IIII
+SELECT DISTINCT function_name, len(parameters) AS parameter_count, description IS NULL AS no_description, coalesce(len(examples), 0) = 0 AS no_examples
+FROM duckdb_functions()
+WHERE alias_of IS NULL
+	-- the functions defined in functions.json: scalar, aggregate and window functions in main, built in or from core_functions
+	AND schema_name = 'main'
+	AND function_type IN ('scalar', 'aggregate', 'window')
+	AND coalesce(extension_name, 'core_functions') = 'core_functions'
+	-- operators are covered by duckdb_functions_operator_docs.test, internal functions (__...) get no examples
+	AND regexp_matches(function_name, '^[A-Za-z]')
+	-- registered in C++, outside functions.json
+	AND function_name NOT IN ('duckdb_format_sql', 'make_timestamptz')
+	-- work with aggregate states from EXPORT_STATE
+	AND function_name NOT IN ('finalize', 'combine')
+	-- for these overloads, functions.json declares no variant, or one whose parameter types do not match, so they show no
+	-- description or examples; to be removed when the variants are fixed
+	AND (function_name, parameters::VARCHAR) NOT IN (
+		('array_extract', '[list, index]'), ('array_extract', '[struct, entry]'), ('array_extract', '[tuple, index]'),
+		('contains', '[list, element]'), ('contains', '[map, key]'), ('contains', '[struct, entry]'),
+		('make_date', '[days]'),
+		('repeat', '[list, count]'))
+	AND (description IS NULL OR coalesce(len(examples), 0) = 0)
+ORDER BY ALL;
+----

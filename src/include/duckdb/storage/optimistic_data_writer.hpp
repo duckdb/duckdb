@@ -12,6 +12,7 @@
 #include "duckdb/common/set.hpp"
 
 namespace duckdb {
+class Context;
 class PartialBlockManager;
 
 struct OptimisticWriteCollection {

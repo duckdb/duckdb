@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/function/window/window_aggregator.hpp"
 
 namespace duckdb {

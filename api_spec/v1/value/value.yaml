@@ -837,12 +837,15 @@ functions:
         description: The values for the array
       value_count:
         type: idx
-        description: The number of values in the array
+        description: The number of values in the array, between 1 and 100000
     return_type: value
     description: |
       Creates an array value from a child (element) type and an array of values of length `value_count`.
       Must be destroyed with `duckdb_destroy_value`.
-    return_description: The array value, or nullptr, if the child type is `DUCKDB_TYPE_ANY` or `DUCKDB_TYPE_INVALID`.
+      Returns nullptr if `value_count` is 0 or greater than 100000.
+    return_description: >
+      The array value, or nullptr, if the child type is `DUCKDB_TYPE_ANY` or `DUCKDB_TYPE_INVALID`,
+      or if `value_count` is 0 or greater than 100000.
   create_map_value:
     offset: 532
     lifecycle:

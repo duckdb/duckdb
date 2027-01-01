@@ -435,13 +435,14 @@ inline DUCKDB_V2_ERROR Query(duckdb_v2_connection_handle conn, std::string_view 
 
 // Runs a single statement to exhaustion, returning the code it failed with. Execution is lazy, so a failure may only
 // show up while stepping; nothing is asserted, so it also suits statements that are expected to fail.
-inline DUCKDB_V2_ERROR RunSql(duckdb_v2_connection_handle conn, std::string_view sql) {
+inline DUCKDB_V2_ERROR RunSql(duckdb_v2_connection_handle conn, std::string_view sql,
+                              duckdb_v2_error_info_handle *err = nullptr) {
 	duckdb_v2_result_handle result = nullptr;
-	auto rc = Query(conn, sql, &result);
+	auto rc = Query(conn, sql, &result, err);
 	auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
 	while (rc == DUCKDB_V2_ERROR_NONE) {
 		duckdb_v2_data_chunk_handle chunk = nullptr;
-		rc = duckdb_v2_result_step(result, &chunk, &status, nullptr);
+		rc = duckdb_v2_result_step(result, &chunk, &status, err);
 		if (chunk) {
 			duckdb_v2_data_chunk_destroy(&chunk);
 		}
@@ -450,7 +451,7 @@ inline DUCKDB_V2_ERROR RunSql(duckdb_v2_connection_handle conn, std::string_view
 			break;
 		}
 		if (status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
-			rc = duckdb_v2_result_wait(result, nullptr);
+			rc = duckdb_v2_result_wait(result, err);
 		}
 	}
 	duckdb_v2_result_destroy(&result);

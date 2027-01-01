@@ -1,6 +1,8 @@
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
-#include "duckdb/common/types/uuid.hpp"
+#include "duckdb/common/atomic.hpp"
+#include "duckdb/common/random_engine.hpp"
+#include "duckdb/common/to_string.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/types/sel_cache.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
@@ -171,10 +173,27 @@ buffer_ptr<VectorBuffer> DictionaryBuffer::FlattenSliceInternal(const LogicalTyp
 	return entry->data.Buffer().FlattenSlice(type, sel, count);
 }
 
+//! Mint a process-unique dictionary id using thread-local batches to avoid atomic contention.
+static string NextDictionaryId() {
+	static constexpr uint64_t BATCH_SIZE = 4096;
+	// Loadable extensions have their own copy of this counter, so each copy starts at a random id
+	static atomic<uint64_t> global_next_id {RandomEngine().NextRandomInteger64() >> 15};
+	struct LocalIdBatch {
+		uint64_t next;
+		uint64_t end;
+	};
+	thread_local LocalIdBatch local_batch {};
+	if (local_batch.next == local_batch.end) {
+		local_batch.next = global_next_id.fetch_add(BATCH_SIZE, std::memory_order_relaxed);
+		local_batch.end = local_batch.next + BATCH_SIZE;
+	}
+	return to_string(++local_batch.next);
+}
+
 buffer_ptr<DictionaryEntry> DictionaryVector::CreateReusableDictionary(const LogicalType &type, const idx_t &size) {
 	auto entry = make_buffer<DictionaryEntry>(Vector(type, size));
 	FlatVector::SetSize(entry->data, size);
-	entry->id = UUID::ToString(UUID::GenerateRandomUUID());
+	entry->id = NextDictionaryId();
 	return entry;
 }
 

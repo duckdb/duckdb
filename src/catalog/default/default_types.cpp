@@ -1,4 +1,5 @@
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/catalog/default/default_types.hpp"
 
@@ -353,8 +354,8 @@ static LogicalType BindGeoType(BindLogicalTypeInput &input, bool geography) {
 	auto &crs = StringValue::Get(input.modifiers[0].GetValue());
 
 	if (!input.context) {
-		throw BinderException(input.query_location, "Cannot create %s type with coordinate system without a connection",
-		                      type_name);
+		// identifying the coordinate system needs the catalog, so TryDefaultBind keeps the type unbound
+		return LogicalType::INVALID;
 	}
 
 	const auto crs_result = CoordinateReferenceSystem::TryIdentify(*input.context, crs);

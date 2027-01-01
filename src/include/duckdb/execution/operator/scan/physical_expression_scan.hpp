@@ -13,6 +13,8 @@
 
 namespace duckdb {
 
+class ExpressionExecutor;
+
 //! The PhysicalExpressionScan scans a set of expressions
 class PhysicalExpressionScan : public PhysicalOperator {
 public:
@@ -41,7 +43,7 @@ public:
 
 public:
 	bool IsFoldable() const;
-	void EvaluateExpression(ClientContext &context, idx_t expression_idx, optional_ptr<DataChunk> child_chunk,
+	void EvaluateExpression(ExpressionExecutor &executor, idx_t expression_idx, optional_ptr<DataChunk> child_chunk,
 	                        DataChunk &result, DataChunk &temp_chunk) const;
 };
 

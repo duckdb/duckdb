@@ -22,6 +22,7 @@
 namespace duckdb {
 
 struct EncryptionMetadata;
+class Context;
 class TemporaryFileManager;
 
 //===--------------------------------------------------------------------===//

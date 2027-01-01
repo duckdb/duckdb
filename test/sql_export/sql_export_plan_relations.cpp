@@ -499,6 +499,9 @@ TEST_CASE("Logical plan SQL export discards extracted scan order hints",
 
 TEST_CASE("Logical plan SQL export retains sampling errors and partial consumption",
           "[sql_export][logical_plan_sql_export][sample_sql_export]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET threads=1; SET max_streaming_buffer_size='1b'"));
 	for (const auto &clause : {"31 (reservoir,42)", "50% (bernoulli,42)", "50% (system,42)"}) {
 		for (idx_t consumption = 0; consumption < 3; consumption++) {
 			for (bool late_error : {false, true}) {
@@ -513,10 +516,7 @@ TEST_CASE("Logical plan SQL export retains sampling errors and partial consumpti
 						continue;
 					}
 					CAPTURE(clause, consumption, late_error, route);
-					DuckDB db(nullptr);
-					Connection connection(db);
-					REQUIRE_NO_FAIL(connection.Query("SET threads=1; "
-					                                 "SET max_streaming_buffer_size='1b'; CREATE SEQUENCE seq"));
+					REQUIRE_NO_FAIL(connection.Query("CREATE SEQUENCE seq"));
 					connection.BeginTransaction();
 					auto plan = OptimizeLogicalPlanExportQuery(connection, sql);
 					auto exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
@@ -563,6 +563,7 @@ TEST_CASE("Logical plan SQL export retains sampling errors and partial consumpti
 					connection.Rollback();
 					auto sequence = connection.Query("SELECT currval('seq')");
 					REQUIRE_NO_FAIL(*sequence);
+					REQUIRE_NO_FAIL(connection.Query("DROP SEQUENCE seq"));
 					if (route == 0) {
 						expected_rows = std::move(rows);
 						expected_sequence = sequence->Collection().GetValue(0, 0);

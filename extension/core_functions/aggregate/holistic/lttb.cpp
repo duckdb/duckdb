@@ -1,5 +1,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "duckdb/function/aggregate_function_helpers.hpp"
 #include "core_functions/aggregate/holistic_functions.hpp"
 #include "duckdb/common/exception.hpp"

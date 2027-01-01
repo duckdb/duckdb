@@ -402,6 +402,16 @@
         "index": 30
     },
     {
+        "name": "debug_async_scan_errors",
+        "section": "debug",
+        "description": "Inject test errors into native and Parquet scans in builds that force asynchronous execution.",
+        "type": "BOOLEAN",
+        "default_scope": "local",
+        "default_value": "false",
+        "is_debug": true,
+        "index": 183
+    },
+    {
         "name": "debug_checkpoint_abort",
         "section": "debug",
         "description": "Trigger an abort while checkpointing.",

@@ -1,4 +1,5 @@
 #include "duckdb/common/bitpacking.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
@@ -17,6 +18,7 @@
 #include "duckdb/storage/table/column_data_checkpointer.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include <functional>
 #include <type_traits>

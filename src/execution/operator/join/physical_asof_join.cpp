@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_asof_join.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/row_operations/row_operations.hpp"
@@ -12,6 +13,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/event.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 
@@ -1784,6 +1786,10 @@ void PhysicalAsOfJoin::BuildPipelines(Pipeline &current, MetaPipeline &meta_pipe
 	if (meta_pipeline.HasRecursiveCTE()) {
 		throw NotImplementedException("AsOf joins are not supported in recursive CTEs yet");
 	}
+
+	op_state.reset();
+	sink_state.reset();
+	child = 1;
 
 	// becomes a source after both children fully sink their data
 	meta_pipeline.GetState().SetPipelineSource(current, *this);

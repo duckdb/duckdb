@@ -27,5 +27,10 @@ public:
 
 	Identifier alias_of;
 	vector<FunctionDescription> descriptions;
+
+	//! Whether this is the function with the given name or an alias of it (an alias is a separate catalog entry)
+	bool IsFunctionOrAlias(const string &function_name) const {
+		return name == function_name || alias_of == function_name;
+	}
 };
 } // namespace duckdb

@@ -441,14 +441,9 @@ void CompressAll(DataChunk &args, ExpressionState &state, Vector &result) {
 }
 
 //! The C++ codec of a function that FileCompressionCodecFunctions created with the given callback, nullptr otherwise
-optional_ptr<const FileCompressionFunctionInfo>
-GetCodecInfo(const ScalarFunction &function, void (*callback)(DataChunk &, ExpressionState &, Vector &)) {
-	if (!function.HasExtraFunctionInfo()) {
-		return nullptr;
-	}
-	auto function_callback = function.GetFunctionCallback();
-	auto target = function_callback.target<void (*)(DataChunk &, ExpressionState &, Vector &)>();
-	if (!target || *target != callback) {
+optional_ptr<const FileCompressionFunctionInfo> GetCodecInfo(const ScalarFunction &function,
+                                                             scalar_function_pointer_t callback) {
+	if (!function.HasExtraFunctionInfo() || function.GetFunctionPointer() != callback) {
 		return nullptr;
 	}
 	return &function.GetExtraFunctionInfo().Cast<FileCompressionFunctionInfo>();
@@ -496,7 +491,8 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 	decompress_stream.SetRequiresOrderedExecution(true);
 
 	ScalarFunction decompress_sized_function(decompress_name, FileCompressionFunction::SizedDecompressArguments(),
-	                                         LogicalType::BLOB, DecompressSized);
+	                                         LogicalType::BLOB, nullptr);
+	decompress_sized_function.SetFunctionPointer(DecompressSized);
 	decompress_sized_function.GetSignature().GetParameter(0).SetName(Identifier("data"));
 	decompress_sized_function.GetSignature().GetParameter(1).SetName(Identifier("decompressed_size"));
 
@@ -537,16 +533,17 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 		ScalarFunctionSet compress_set(compress_name);
 		vector<ScalarFunction> compress_functions;
 		compress_functions.emplace_back(compress_name, vector<LogicalType> {LogicalType::BLOB}, LogicalType::BLOB,
-		                                CompressAll);
+		                                nullptr);
 		compress_functions.back().GetSignature().GetParameter(0).SetName(Identifier("data"));
 		if (compress_has_level) {
 			compress_functions.emplace_back(compress_name,
 			                                vector<LogicalType> {LogicalType::BLOB, LogicalType::INTEGER},
-			                                LogicalType::BLOB, CompressAll);
+			                                LogicalType::BLOB, nullptr);
 			compress_functions.back().GetSignature().GetParameter(0).SetName(Identifier("data"));
 			compress_functions.back().GetSignature().GetParameter(1).SetName(Identifier("level"));
 		}
 		for (auto &function : compress_functions) {
+			function.SetFunctionPointer(CompressAll);
 			function.SetFallible();
 			function.SetExtraFunctionInfo(info);
 			function.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, codec_name);

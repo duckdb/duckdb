@@ -572,9 +572,6 @@ static AdbcStatusCode ExecuteArrow(DuckDBAdbcStatementWrapper &statement, const 
 					out.schema.Reset();
 					code = duckdb_v2_arrow_result_get_schema(result, &out.schema.schema, api_error.Out());
 				}
-				if (!out.materialized.empty()) {
-					rows_changed = static_cast<idx_t>(ChangedRows(out.materialized.front()));
-				}
 			} else {
 				code = duckdb_v2_arrow_result_drain(result, &rows_changed, api_error.Out());
 			}
@@ -584,6 +581,10 @@ static AdbcStatusCode ExecuteArrow(DuckDBAdbcStatementWrapper &statement, const 
 			}
 			if (code == DUCKDB_V2_ERROR_NONE) {
 				if (result_type == DUCKDB_V2_RESULT_TYPE_CHANGED_ROWS) {
+					// Only a changed-rows result carries a count, as its single BIGINT column
+					if (!out.materialized.empty()) {
+						rows_changed = static_cast<idx_t>(ChangedRows(out.materialized.front()));
+					}
 					rows_affected = static_cast<int64_t>(rows_changed);
 				}
 				duckdb_v2_arrow_result_destroy(&result);

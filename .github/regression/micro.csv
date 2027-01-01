@@ -48,6 +48,7 @@ benchmark/micro/functions/nested_macros.benchmark
 benchmark/micro/result_collection/stream_drop.benchmark
 benchmark/micro/result_collection/stream_materialize.benchmark
 benchmark/parquet/dlba_read-long-1000000.benchmark
+benchmark/parquet/dictionary_read-short-100-null50.benchmark
 benchmark/micro/parquet/read_ahead_delayed_files.benchmark
 benchmark/micro/update/upsert_select_cast_key.benchmark
 benchmark/micro/update/upsert_enum_key.benchmark
@@ -77,6 +78,7 @@ benchmark/micro/pushdown/multi_key_join_filter.benchmark
 benchmark/micro/pushdown/multi_key_join_filter_covered.benchmark
 benchmark/micro/pushdown/multi_key_join_filter_holes.benchmark
 benchmark/micro/pushdown/multi_key_join_filter_wide.benchmark
+benchmark/micro/pushdown/prefix_range_filter_sparse.benchmark
 benchmark/micro/optimizer/or_of_ranges_predicate_factoring.benchmark
 benchmark/micro/optimizer/physical_plan_many_ctes.benchmark
 benchmark/micro/arithmetic/float_division_statistics.benchmark
@@ -86,3 +88,4 @@ benchmark/micro/map/set_variable_map_constant.benchmark
 benchmark/micro/lambdas/list_transform_substring_capture.benchmark
 benchmark/micro/lambdas/list_transform_subscript_capture.benchmark
 benchmark/micro/storage/metadata_reuse_checkpoint.benchmark
+InMemoryCoreFunctionStartup

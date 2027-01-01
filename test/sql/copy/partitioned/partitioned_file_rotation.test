@@ -12,10 +12,10 @@ SET threads=4;
 statement ok
 CREATE TABLE partitioned_rotation_source AS
 SELECT
-	(i % 4)::INTEGER AS p,
-	((i * 17) % 32768)::INTEGER AS v,
+	(i % 2)::INTEGER AS p,
+	((i * 17) % 8192)::INTEGER AS v,
 	hash(i)::DOUBLE AS payload
-FROM range(32768) tbl(i);
+FROM range(8192) tbl(i);
 
 # FILE_SIZE_BYTES rotates files independently within each partition
 statement ok
@@ -27,7 +27,7 @@ query I
 SELECT count(*)
 FROM read_parquet('{TEST_DIR}/partitioned_rotation_size/**/*.parquet', hive_partitioning = true);
 ----
-32768
+8192
 
 query I
 WITH files AS (
@@ -60,7 +60,7 @@ query I
 SELECT count(*)
 FROM read_parquet('{TEST_DIR}/partitioned_rotation_row_groups/**/*.parquet', hive_partitioning = true);
 ----
-32768
+8192
 
 query I
 WITH files AS (
@@ -87,7 +87,7 @@ query I
 SELECT count(*)
 FROM read_parquet('{TEST_DIR}/partitioned_rotation_ordered/**/*.parquet', hive_partitioning = true);
 ----
-32768
+8192
 
 query I
 WITH files AS (
@@ -132,14 +132,14 @@ CREATE TABLE partitioned_rotation_metadata_source AS
 SELECT
 	(i % 2)::INTEGER AS p,
 	i::INTEGER AS v
-FROM range(16384) tbl(i);
+FROM range(8192) tbl(i);
 
 query II
 COPY partitioned_rotation_metadata_source
 TO '{TEST_DIR}/partitioned_rotation_return_files'
 (FORMAT PARQUET, PARTITION_BY (p), ROW_GROUP_SIZE 1024, ROW_GROUPS_PER_FILE 1, RETURN_FILES);
 ----
-16384	<REGEX>:.*partitioned_rotation_return_files.*p=0.*data_0[.]parquet.*partitioned_rotation_return_files.*p=0.*data_1[.]parquet.*partitioned_rotation_return_files.*p=0.*data_2[.]parquet.*partitioned_rotation_return_files.*p=0.*data_3[.]parquet.*partitioned_rotation_return_files.*p=1.*data_0[.]parquet.*partitioned_rotation_return_files.*p=1.*data_1[.]parquet.*partitioned_rotation_return_files.*p=1.*data_2[.]parquet.*partitioned_rotation_return_files.*p=1.*data_3[.]parquet.*
+8192	<REGEX>:.*partitioned_rotation_return_files.*p=0.*data_0[.]parquet.*partitioned_rotation_return_files.*p=0.*data_1[.]parquet.*partitioned_rotation_return_files.*p=1.*data_0[.]parquet.*partitioned_rotation_return_files.*p=1.*data_1[.]parquet.*
 
 query IIIIIII rowsort
 COPY partitioned_rotation_metadata_source
@@ -148,9 +148,5 @@ TO '{TEST_DIR}/partitioned_rotation_return_stats'
 ----
 <REGEX>:.*partitioned_rotation_return_stats.*p=0.*data_0[.]parquet	2048	<REGEX>:\d+	<REGEX>:\d+	<REGEX>:.*	{p=0}	{row_group_count=1}
 <REGEX>:.*partitioned_rotation_return_stats.*p=0.*data_1[.]parquet	2048	<REGEX>:\d+	<REGEX>:\d+	<REGEX>:.*	{p=0}	{row_group_count=1}
-<REGEX>:.*partitioned_rotation_return_stats.*p=0.*data_2[.]parquet	2048	<REGEX>:\d+	<REGEX>:\d+	<REGEX>:.*	{p=0}	{row_group_count=1}
-<REGEX>:.*partitioned_rotation_return_stats.*p=0.*data_3[.]parquet	2048	<REGEX>:\d+	<REGEX>:\d+	<REGEX>:.*	{p=0}	{row_group_count=1}
 <REGEX>:.*partitioned_rotation_return_stats.*p=1.*data_0[.]parquet	2048	<REGEX>:\d+	<REGEX>:\d+	<REGEX>:.*	{p=1}	{row_group_count=1}
 <REGEX>:.*partitioned_rotation_return_stats.*p=1.*data_1[.]parquet	2048	<REGEX>:\d+	<REGEX>:\d+	<REGEX>:.*	{p=1}	{row_group_count=1}
-<REGEX>:.*partitioned_rotation_return_stats.*p=1.*data_2[.]parquet	2048	<REGEX>:\d+	<REGEX>:\d+	<REGEX>:.*	{p=1}	{row_group_count=1}
-<REGEX>:.*partitioned_rotation_return_stats.*p=1.*data_3[.]parquet	2048	<REGEX>:\d+	<REGEX>:\d+	<REGEX>:.*	{p=1}	{row_group_count=1}

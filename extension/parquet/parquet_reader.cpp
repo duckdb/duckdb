@@ -249,11 +249,12 @@ CreateThriftFileProtocol(Context &context, CachingFileHandle &file_handle, bool 
                          uint64_t accepted_column_gap = ReadHeadComparator::DEFAULT_ACCEPTED_COLUMN_GAP) {
 	auto transport =
 	    duckdb_base_std::make_shared<ThriftFileTransport>(context, file_handle, prefetch_mode, accepted_column_gap);
-	// every list element takes at least one byte, so a list cannot hold more elements than the file has bytes
-	auto max_list_size = MinValue<idx_t>(transport->GetSize(), NumericLimits<int32_t>::Maximum());
-	auto container_limit = NumericCast<int32_t>(max_list_size);
-	return make_uniq<duckdb_apache::thrift::protocol::TCompactProtocolT<ThriftFileTransport>>(std::move(transport), 0,
-	                                                                                          container_limit);
+	// every list element takes at least one byte and every string byte is stored in the file, so neither a list
+	// nor a string can be longer than the file
+	auto max_size = MinValue<idx_t>(transport->GetSize(), NumericLimits<int32_t>::Maximum());
+	auto size_limit = NumericCast<int32_t>(max_size);
+	return make_uniq<duckdb_apache::thrift::protocol::TCompactProtocolT<ThriftFileTransport>>(std::move(transport),
+	                                                                                          size_limit, size_limit);
 }
 
 static bool ParquetPrefetchEnabled(ClientContext &context) {
@@ -381,14 +382,16 @@ LoadMetadata(ClientContext &context, Allocator &allocator, CachingFileHandle &fi
 		}
 	}
 
-	// CreateThriftFileProtocol bounded the container size limit by the whole file, since footer_len was not yet
-	// known at that point. The actual footer (crypto metadata and/or file metadata) can only ever occupy footer_len
-	// bytes, which is typically far smaller than the file - tighten the limit now to that true byte budget, so a
-	// declared list/map element count can no longer be inflated using unrelated bytes elsewhere in the file.
+	// CreateThriftFileProtocol bounded the container and string size limits by the whole file, since footer_len was
+	// not yet known at that point. The actual footer (crypto metadata and/or file metadata) can only ever occupy
+	// footer_len bytes, which is typically far smaller than the file - tighten the limits now to that true byte
+	// budget, so a declared list/map element count or string length can no longer be inflated using unrelated bytes
+	// elsewhere in the file.
 	auto &compact_proto =
 	    reinterpret_cast<duckdb_apache::thrift::protocol::TCompactProtocolT<ThriftFileTransport> &>(*file_proto);
 	auto limit = MinValue<idx_t>(footer_len, NumericLimits<int32_t>::Maximum());
 	compact_proto.setContainerSizeLimit(NumericCast<int32_t>(limit));
+	compact_proto.setStringSizeLimit(NumericCast<int32_t>(limit));
 
 	auto metadata = make_uniq<ParquetMetadata>(Allocator::DefaultAllocator());
 	auto &file_metadata = metadata->file_metadata;
@@ -1361,6 +1364,10 @@ ParquetColumnSchema ParquetReader::FinishSchemaElement(ParseSchemaFrame &frame, 
 		// if we have a struct with only a single type, pull up
 		result = std::move(child_schemas[0]);
 		result.name = s_ele.name;
+		if (is_list || is_map) {
+			// the collapsed LIST or MAP group gives the field id, also when it becomes a list element below
+			result.parent_schema_index = this_idx;
+		}
 	}
 	if (is_repeated) {
 		auto list_type = LogicalType::LIST(result.type);
@@ -1446,13 +1453,15 @@ MultiFileColumnDefinition ParquetReader::ParseColumnDefinition(const FileMetaDat
 	D_ASSERT(element.schema_index.IsValid());
 	auto &column_schema = file_meta_data.schema[element.schema_index.GetIndex()];
 
-	if (column_schema.__isset.field_id) {
+	// the field id of a collapsed LIST or MAP group, with the id of its child as the fallback
+	optional_ptr<const SchemaElement> parent_column_schema;
+	if (element.parent_schema_index.IsValid()) {
+		parent_column_schema = file_meta_data.schema[element.parent_schema_index.GetIndex()];
+	}
+	if (parent_column_schema && parent_column_schema->__isset.field_id) {
+		result.identifier = Value::INTEGER(parent_column_schema->field_id);
+	} else if (column_schema.__isset.field_id) {
 		result.identifier = Value::INTEGER(column_schema.field_id);
-	} else if (element.parent_schema_index.IsValid()) {
-		auto &parent_column_schema = file_meta_data.schema[element.parent_schema_index.GetIndex()];
-		if (parent_column_schema.__isset.field_id) {
-			result.identifier = Value::INTEGER(parent_column_schema.field_id);
-		}
 	}
 	// A GEOMETRY column is a leaf at the logical level - it only wraps an inner BLOB child internally so that the
 	// reader can validate/transform the WKB. Exposing that child here would make the column definition diverge from
@@ -1987,7 +1996,9 @@ FilterPropagateResult ParquetReader::CheckRowGroupFilterStatistics(ClientContext
 	auto stats = column_reader.Stats(group_index, group.columns);
 	if (stats) {
 		bool has_min_max = false;
-		if (!is_generated_column) {
+		// the bounds of a column with an unrecognized logical type must be ignored, so it takes the unknown
+		// statistics from column_reader.Stats() and not the NaN-aware path below
+		if (!is_generated_column && !column_reader.Schema().unrecognized_logical_type) {
 			has_min_max = group.columns[schema_column_index].meta_data.statistics.__isset.min_value &&
 			              group.columns[schema_column_index].meta_data.statistics.__isset.max_value;
 		}

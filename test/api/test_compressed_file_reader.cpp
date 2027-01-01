@@ -1,10 +1,13 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/compression/compressed_file_reader.hpp"
 #include "duckdb/common/no_destructor.hpp"
+#include "duckdb/common/random_engine.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 #include "duckdb/function/file_compression_function.hpp"
@@ -349,10 +352,9 @@ TEST_CASE("CompressedFileReader: a block of a single zstd frame is decoded witho
 	static constexpr idx_t BLOCK_SIZE = 1ULL << 20;
 	DuckDB db(nullptr);
 	Connection con(db);
-	auto plain_result = con.Query("SELECT string_agg(i::VARCHAR || ',' || md5(i::VARCHAR), chr(10) ORDER BY i) "
-	                              "FROM range(500000) t(i)");
-	REQUIRE_NO_FAIL(*plain_result);
-	const auto plain = plain_result->Collection().GetValue(0, 0).GetValue<string>();
+	string plain(9 * BLOCK_SIZE, '\0');
+	RandomEngine generator(42);
+	generator.RandomData(data_ptr_cast(&plain[0]), plain.size());
 	auto compressed_result = con.Query("SELECT system.compression.zstd_compress($1::BLOB)",
 	                                   Value::BLOB(const_data_ptr_cast(plain.data()), plain.size()));
 	REQUIRE_NO_FAIL(*compressed_result);
@@ -592,5 +594,33 @@ TEST_CASE("Block executors run plain codec functions through their expression", 
 	REQUIRE(output == input);
 	REQUIRE(compressor.Compress(const_data_ptr_cast(input.data()), input.size()).GetString() == reversed);
 	REQUIRE(plain_codec_calls == 10);
+	con.Rollback();
+}
+
+TEST_CASE("Block executors run replacement callbacks on built-in codecs", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto native_compress = FileCompressionFunction::GetCompress(*con.context, "gzip", false);
+	auto native_decompress = FileCompressionFunction::GetSizedDecompress(*con.context, "gzip");
+	REQUIRE(native_compress);
+	REQUIRE(native_decompress);
+
+	const auto replacement = [](DataChunk &, ExpressionState &, Vector &) {
+		throw InvalidInputException("replacement codec callback ran");
+	};
+	ScalarFunction compress(*native_compress);
+	ScalarFunction decompress(*native_decompress);
+	compress.SetFunctionCallback(replacement);
+	decompress.SetFunctionCallback(ReverseBytes);
+
+	BlockCompressionExecutor compressor(*con.context, compress, optional<int32_t>());
+	BlockDecompressionExecutor decompressor(*con.context, decompress);
+	const string input = "abc";
+	string output(input.size(), '\0');
+	REQUIRE_THROWS_WITH(compressor.Compress(const_data_ptr_cast(input.data()), input.size()),
+	                    Catch::Contains("replacement codec callback ran"));
+	decompressor.Decompress(const_data_ptr_cast(input.data()), input.size(), data_ptr_cast(&output[0]), output.size());
+	REQUIRE(output == "cba");
 	con.Rollback();
 }

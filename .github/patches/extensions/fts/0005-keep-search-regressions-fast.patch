@@ -1,0 +1,3465 @@
+diff --git a/test/sql/fts/test_boolean_query.test b/test/sql/fts/test_boolean_query.test
+index 6687fd3..e1f2939 100644
+--- a/test/sql/fts/test_boolean_query.test
++++ b/test/sql/fts/test_boolean_query.test
+@@ -25,130 +25,16 @@ INSERT INTO boolean_docs VALUES
+     ('d5', 'omega', 'excluded alpha')
+
+ statement ok
+-PRAGMA create_fts_index('boolean_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', ignore='(\\.|[^a-z0-9])+', layered_search=true)
+-
+-# A leaf can be the root query.
+-query I rowsort
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha"}'::JSON,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-d2
+-d5
+-
+-# All must clauses must match and any must_not match excludes the document.
+-query I rowsort
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"must":[{"query":"alpha"},{"query":"gamma"}],"must_not":[{"query":"excluded"}]}'::JSON,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-
+-# A should-only group defaults to one required clause.
+-query I rowsort
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"should":[{"query":"alpha"},{"query":"beta"}]}'::JSON,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-d2
+-d3
+-d5
+-
+-# Should clauses default to optional when the group also has a must clause.
+-query I rowsort
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"must":[{"query":"alpha"}],"should":[{"query":"gamma"}]}'::JSON,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-d2
+-d5
+-
+-query I
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"must":[{"query":"alpha"}],"should":[{"query":"gamma"}],"minimum_should_match":1}'::JSON,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-
+-# minimum_should_match counts direct should clauses.
+-query I rowsort
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"should":[{"query":"alpha"},{"query":"beta"}],"minimum_should_match":2}'::JSON,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-d2
+-
+-# Duplicate clauses remain distinct Boolean children.
+-query I rowsort
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"should":[{"query":"alpha"},{"query":"alpha"}],"minimum_should_match":2}'::JSON,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-d2
+-d5
++SET threads=1;
+
+-# An explicitly optional should-only group matches the document universe.
+-query II rowsort
+-SELECT docname, score
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"should":[{"query":"missing"}],"minimum_should_match":0}'::JSON,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1	0.0
+-d2	0.0
+-d3	0.0
+-d4	0.0
+-d5	0.0
++statement ok
++PRAGMA create_fts_index('boolean_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', ignore='(\\.|[^a-z0-9])+', layered_search=true)
+
+ # Nested groups are clauses in their parent and can have their own threshold.
+ query I rowsort
+ SELECT docname
+ FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"must":[{"query":"alpha"},{"should":[{"query":"gamma"},{"query":"delta"}],"minimum_should_match":1}]}'::JSON,
++    '{"must":[{"query":"alpha"},{"should":[{"query":"gamma"},{"query":"delta"}],"minimum_should_match":1}],"must_not":[{"query":"excluded"}]}'::JSON,
+     enable_prefix := false,
+     enable_substring := false,
+     enable_fuzzy := false,
+@@ -157,555 +43,3 @@ FROM fts_main_boolean_docs.search_layered_bm25_query(
+ ----
+ d1
+ d2
+-
+-# A nested exclusion can invalidate a parent match after the parent was first evaluated.
+-query I rowsort
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"must":[{"query":"alpha"}],"must_not":[{"must":[{"query":"excluded"}]}]}'::JSON,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-d2
+-
+-# A later nested positive result replaces, rather than duplicates, a partial parent score.
+-query I
+-WITH flat_score AS (
+-    SELECT score
+-    FROM fts_main_boolean_docs.search_layered_bm25_query(
+-        '{"should":[{"query":"alpha"},{"query":"beta"}],"minimum_should_match":2}'::JSON,
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-    WHERE docname = 'd2'
+-),
+-nested_score AS (
+-    SELECT score
+-    FROM fts_main_boolean_docs.search_layered_bm25_query(
+-        '{"should":[{"query":"alpha"},{"must":[{"query":"beta"}]}],"minimum_should_match":2}'::JSON,
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-    WHERE docname = 'd2'
+-)
+-SELECT abs(flat_score.score - nested_score.score) < 1e-12
+-FROM flat_score, nested_score
+-----
+-true
+-
+-# Universe-seeded groups still observe exclusions that resolve in a later iteration.
+-query I rowsort
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"should":[{"query":"missing"}],"must_not":[{"must":[{"query":"excluded"}]}],"minimum_should_match":0}'::JSON,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-d2
+-d3
+-d4
+-
+-# Leaf boosts are applied before the enclosing group boost.
+-query I
+-WITH alpha_score AS (
+-    SELECT score
+-    FROM fts_main_boolean_docs.search_layered_bm25(
+-        'alpha',
+-        top_k := NULL,
+-        b := 0.6,
+-        field_weights := MAP {'title': 2.0, 'body': 0.5},
+-        field_b := MAP {'title': 0.2, 'body': 0.9},
+-        scoring_model := 'bm25f',
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-    WHERE docname = 'd2'
+-),
+-beta_score AS (
+-    SELECT score
+-    FROM fts_main_boolean_docs.search_layered_bm25(
+-        'beta',
+-        top_k := NULL,
+-        b := 0.6,
+-        field_weights := MAP {'title': 2.0, 'body': 0.5},
+-        field_b := MAP {'title': 0.2, 'body': 0.9},
+-        scoring_model := 'bm25f',
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-    WHERE docname = 'd2'
+-),
+-boolean_score AS (
+-    SELECT score
+-    FROM fts_main_boolean_docs.search_layered_bm25_query(
+-        '{"should":[{"query":"alpha","boost":2},{"query":"beta","boost":3}],"minimum_should_match":2,"boost":4}'::JSON,
+-        b := 0.6,
+-        field_weights := MAP {'title': 2.0, 'body': 0.5},
+-        field_b := MAP {'title': 0.2, 'body': 0.9},
+-        scoring_model := 'bm25f',
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-    WHERE docname = 'd2'
+-)
+-SELECT abs(boolean_score.score - 4 * (2 * alpha_score.score + 3 * beta_score.score)) < 1e-12
+-FROM alpha_score, beta_score, boolean_score
+-----
+-true
+-
+-# Fields and query mode are configured per leaf.
+-query I rowsort
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha","fields":["title"]}'::JSON,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-d2
+-
+-query I rowsort
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha","fields":["title"]}'::JSON,
+-    field_weights := MAP {'title': 2.0},
+-    field_b := MAP {'title': 0.4},
+-    scoring_model := 'best_fields',
+-    tie_breaker := 0.1,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-d2
+-
+-# A root leaf delegates canonical BM25F scoring to the ordinary layered macro.
+-query I
+-WITH direct_hits AS (
+-    SELECT docname, score
+-    FROM fts_main_boolean_docs.search_layered_bm25(
+-        'alpha beta',
+-        top_k := NULL,
+-        b := 0.6,
+-        field_weights := MAP {'title': 2.0, 'body': 0.5},
+-        field_b := MAP {'title': 0.2, 'body': 0.9},
+-        scoring_model := 'bm25f',
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-),
+-structured_hits AS (
+-    SELECT docname, score
+-    FROM fts_main_boolean_docs.search_layered_bm25_query(
+-        '{"query":"alpha beta"}'::JSON,
+-        top_k := NULL,
+-        b := 0.6,
+-        field_weights := MAP {'title': 2.0, 'body': 0.5},
+-        field_b := MAP {'title': 0.2, 'body': 0.9},
+-        scoring_model := 'bm25f',
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-)
+-SELECT count(*)
+-FROM direct_hits
+-FULL OUTER JOIN structured_hits USING (docname)
+-WHERE direct_hits.score IS DISTINCT FROM structured_hits.score
+-----
+-0
+-
+-# The alternative best-fields model is delegated without changing its scores.
+-query I
+-WITH direct_hits AS (
+-    SELECT docname, score
+-    FROM fts_main_boolean_docs.search_layered_bm25(
+-        'alpha beta',
+-        top_k := NULL,
+-        field_weights := MAP {'title': 2.0, 'body': 0.5},
+-        field_b := MAP {'title': 0.2, 'body': 0.9},
+-        scoring_model := 'best_fields',
+-        tie_breaker := 0.1,
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-),
+-structured_hits AS (
+-    SELECT docname, score
+-    FROM fts_main_boolean_docs.search_layered_bm25_query(
+-        '{"query":"alpha beta"}'::JSON,
+-        top_k := NULL,
+-        field_weights := MAP {'title': 2.0, 'body': 0.5},
+-        field_b := MAP {'title': 0.2, 'body': 0.9},
+-        scoring_model := 'best_fields',
+-        tie_breaker := 0.1,
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-)
+-SELECT count(*)
+-FROM direct_hits
+-FULL OUTER JOIN structured_hits USING (docname)
+-WHERE direct_hits.score IS DISTINCT FROM structured_hits.score
+-----
+-0
+-
+-query I
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alphab","fields":["title"],"query_mode":"autocomplete"}'::JSON,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d4
+-
+-# The scalar and table forms agree on every input row.
+-query I
+-WITH table_hits AS (
+-    SELECT docname, score
+-    FROM fts_main_boolean_docs.search_layered_bm25_query(
+-        '{"must":[{"query":"alpha"}],"must_not":[{"query":"excluded"}]}'::JSON,
+-        b := 0.6,
+-        field_weights := MAP {'title': 2.0, 'body': 0.5},
+-        field_b := MAP {'title': 0.2, 'body': 0.9},
+-        scoring_model := 'best_fields',
+-        tie_breaker := 0.1,
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-),
+-scalar_hits AS (
+-    SELECT id AS docname,
+-           fts_main_boolean_docs.match_layered_bm25_query(
+-               id,
+-               '{"must":[{"query":"alpha"}],"must_not":[{"query":"excluded"}]}'::JSON,
+-               b := 0.6,
+-               field_weights := MAP {'title': 2.0, 'body': 0.5},
+-               field_b := MAP {'title': 0.2, 'body': 0.9},
+-               scoring_model := 'best_fields',
+-               tie_breaker := 0.1,
+-               enable_prefix := false,
+-               enable_substring := false,
+-               enable_fuzzy := false,
+-               enable_short_fuzzy := false
+-           ) AS score
+-    FROM boolean_docs
+-)
+-SELECT count(*)
+-FROM scalar_hits
+-FULL OUTER JOIN table_hits USING (docname)
+-WHERE scalar_hits.score IS DISTINCT FROM table_hits.score
+-----
+-0
+-
+-# The installer applies only to indexes with layered sidecar tables.
+-statement ok
+-CREATE TABLE plain_docs(id VARCHAR, body VARCHAR)
+-
+-statement ok
+-INSERT INTO plain_docs VALUES ('plain', 'alpha')
+-
+-statement ok
+-PRAGMA create_fts_index('plain_docs', 'id', 'body', stemmer='none', stopwords='none')
+-
+-statement error
+-PRAGMA create_fts_boolean_query_macros('plain_docs')
+-----
+-create_fts_boolean_query_macros requires an FTS index created with layered_search=true
+-
+-statement error
+-SELECT *
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha"}'::JSON,
+-    scoring_model := 'invalid'
+-)
+-----
+-scoring_model must be either bm25f or best_fields
+-
+-statement error
+-SELECT *
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha"}'::JSON,
+-    field_weights := MAP {'missing': 1.0}
+-)
+-----
+-field_weights contains unknown field: missing
+-
+-statement error
+-SELECT *
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha"}'::JSON,
+-    field_b := MAP {'title': 1.1}
+-)
+-----
+-field b for title must be finite and between 0 and 1
+-
+-statement error
+-SELECT *
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha"}'::JSON,
+-    field_b := MAP {'missing': 0.5}
+-)
+-----
+-field_b contains unknown field: missing
+-
+-statement error
+-SELECT *
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha"}'::JSON,
+-    scoring_model := 'bm25f',
+-    tie_breaker := 0.1
+-)
+-----
+-tie_breaker is only supported with best_fields scoring
+-
+-# Invalid query trees fail before returning search results.
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query(NULL)
+-----
+-query must be a non-null JSON object
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('[]'::JSON)
+-----
+-query must be a non-null JSON object
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{}'::JSON)
+-----
+-Boolean group must contain at least one must or should clause
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"must_not":[{"query":"alpha"}]}'::JSON)
+-----
+-Boolean group must contain at least one must or should clause
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","must":[]}'::JSON)
+-----
+-query node cannot contain both query and Boolean clauses
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":42}'::JSON)
+-----
+-query leaf must contain a string query
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","unknown":true}'::JSON)
+-----
+-query node contains unknown key: unknown
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","query":"beta"}'::JSON)
+-----
+-query node contains duplicate keys
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"must":{"query":"alpha"}}'::JSON)
+-----
+-must must be an array
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"must":["alpha"]}'::JSON)
+-----
+-must entries must be JSON objects
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","fields":[]}'::JSON)
+-----
+-fields must be a non-empty array of field names
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","fields":[1]}'::JSON)
+-----
+-fields entries must be non-empty strings without commas or surrounding whitespace
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","fields":[" title "]}'::JSON)
+-----
+-fields entries must be non-empty strings without commas or surrounding whitespace
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","fields":["missing"]}'::JSON)
+-----
+-fields contains unknown field: missing
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","query_mode":"invalid"}'::JSON)
+-----
+-query_mode must be either standard or autocomplete
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","boost":-1}'::JSON)
+-----
+-boost must be finite and non-negative
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","boost":"high"}'::JSON)
+-----
+-boost must be finite and non-negative
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"should":[{"query":"alpha"}],"minimum_should_match":2}'::JSON)
+-----
+-minimum_should_match must be a non-negative integer no greater than the number of should clauses
+-
+-statement error
+-SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"should":[{"query":"alpha"}],"minimum_should_match":0.5}'::JSON)
+-----
+-minimum_should_match must be a non-negative integer no greater than the number of should clauses
+-
+-# The default leaf limit is deliberately larger than the original fixed boundary.
+-query I
+-SELECT count(*)
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    json_object(
+-        'should',
+-        list_transform(range(65), lambda ignored: json_object('query', 'alpha'))
+-    )
+-)
+-----
+-3
+-
+-statement error
+-SELECT *
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    json_object(
+-        'should',
+-        list_transform(range(65), lambda ignored: json_object('query', 'alpha'))
+-    ),
+-    max_leaf_clauses := 64
+-)
+-----
+-query exceeds max_leaf_clauses of 64
+-
+-statement error
+-SELECT *
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    json_object(
+-        'should',
+-        list_transform(range(1025), lambda ignored: json_object('query', 'alpha'))
+-    )
+-)
+-----
+-query exceeds max_leaf_clauses of 1024
+-
+-# The scalar API forwards the same caller-controlled resource policy.
+-statement error
+-SELECT fts_main_boolean_docs.match_layered_bm25_query(
+-    'd1',
+-    json_object(
+-        'should',
+-        list_transform(range(2), lambda ignored: json_object('query', 'alpha'))
+-    ),
+-    max_leaf_clauses := 1
+-)
+-----
+-query exceeds max_leaf_clauses of 1
+-
+-# The recursive reducer is not tied to the original eight generated CTE levels.
+-query I
+-SELECT count(*)
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"query":"alpha"}]}]}]}]}]}]}]}]}]}'::JSON
+-)
+-----
+-3
+-
+-statement error
+-SELECT *
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"query":"alpha"}]}]}]}]}]}]}]}]}]}'::JSON,
+-    max_boolean_depth := 8
+-)
+-----
+-query exceeds max_boolean_depth of 8
+-
+-statement error
+-SELECT *
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"query":"alpha"}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}'::JSON
+-)
+-----
+-query exceeds max_boolean_depth of 64
+-
+-query I
+-SELECT count(*)
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"query":"alpha"}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}'::JSON,
+-    max_boolean_depth := 100
+-)
+-----
+-3
+-
+-# NULL disables either caller-controlled limit.
+-query I
+-SELECT count(*)
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha"}'::JSON,
+-    max_leaf_clauses := NULL,
+-    max_boolean_depth := NULL
+-)
+-----
+-3
+-
+-statement error
+-SELECT *
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha"}'::JSON,
+-    max_leaf_clauses := 0
+-)
+-----
+-max_leaf_clauses must be NULL or a positive integer
+-
+-statement error
+-SELECT *
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha"}'::JSON,
+-    max_boolean_depth := -1
+-)
+-----
+-max_boolean_depth must be NULL or a positive integer
+-
+-statement error
+-SELECT *
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha"}'::JSON,
+-    max_boolean_depth := 1.5
+-)
+-----
+-max_boolean_depth must be NULL or a positive integer
+diff --git a/test/sql/fts/test_boolean_query.test_slow b/test/sql/fts/test_boolean_query.test_slow
+new file mode 100644
+index 0000000..0b5d4dc
+--- /dev/null
++++ b/test/sql/fts/test_boolean_query.test_slow
+@@ -0,0 +1,711 @@
++# name: test/sql/fts/test_boolean_query.test_slow
++# description: Structured nested Boolean queries for layered BM25 search
++# group: [fts]
++
++require skip_reload
++
++require fts
++
++require json
++
++require no_alternative_verify
++
++statement ok
++SELECT json_valid('{}')
++
++statement ok
++CREATE TABLE boolean_docs(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO boolean_docs VALUES
++    ('d1', 'alpha', 'beta gamma'),
++    ('d2', 'alpha beta', 'delta'),
++    ('d3', 'beta', 'gamma delta'),
++    ('d4', 'alphabet', 'epsilon'),
++    ('d5', 'omega', 'excluded alpha')
++
++statement ok
++PRAGMA create_fts_index('boolean_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', ignore='(\\.|[^a-z0-9])+', layered_search=true)
++
++# A leaf can be the root query.
++query I rowsort
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alpha"}'::JSON,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1
++d2
++d5
++
++# All must clauses must match and any must_not match excludes the document.
++query I rowsort
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"must":[{"query":"alpha"},{"query":"gamma"}],"must_not":[{"query":"excluded"}]}'::JSON,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1
++
++# A should-only group defaults to one required clause.
++query I rowsort
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"should":[{"query":"alpha"},{"query":"beta"}]}'::JSON,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1
++d2
++d3
++d5
++
++# Should clauses default to optional when the group also has a must clause.
++query I rowsort
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"must":[{"query":"alpha"}],"should":[{"query":"gamma"}]}'::JSON,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1
++d2
++d5
++
++query I
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"must":[{"query":"alpha"}],"should":[{"query":"gamma"}],"minimum_should_match":1}'::JSON,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1
++
++# minimum_should_match counts direct should clauses.
++query I rowsort
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"should":[{"query":"alpha"},{"query":"beta"}],"minimum_should_match":2}'::JSON,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1
++d2
++
++# Duplicate clauses remain distinct Boolean children.
++query I rowsort
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"should":[{"query":"alpha"},{"query":"alpha"}],"minimum_should_match":2}'::JSON,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1
++d2
++d5
++
++# An explicitly optional should-only group matches the document universe.
++query II rowsort
++SELECT docname, score
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"should":[{"query":"missing"}],"minimum_should_match":0}'::JSON,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1	0.0
++d2	0.0
++d3	0.0
++d4	0.0
++d5	0.0
++
++# Nested groups are clauses in their parent and can have their own threshold.
++query I rowsort
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"must":[{"query":"alpha"},{"should":[{"query":"gamma"},{"query":"delta"}],"minimum_should_match":1}]}'::JSON,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1
++d2
++
++# A nested exclusion can invalidate a parent match after the parent was first evaluated.
++query I rowsort
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"must":[{"query":"alpha"}],"must_not":[{"must":[{"query":"excluded"}]}]}'::JSON,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1
++d2
++
++# A later nested positive result replaces, rather than duplicates, a partial parent score.
++query I
++WITH flat_score AS (
++    SELECT score
++    FROM fts_main_boolean_docs.search_layered_bm25_query(
++        '{"should":[{"query":"alpha"},{"query":"beta"}],"minimum_should_match":2}'::JSON,
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++    WHERE docname = 'd2'
++),
++nested_score AS (
++    SELECT score
++    FROM fts_main_boolean_docs.search_layered_bm25_query(
++        '{"should":[{"query":"alpha"},{"must":[{"query":"beta"}]}],"minimum_should_match":2}'::JSON,
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++    WHERE docname = 'd2'
++)
++SELECT abs(flat_score.score - nested_score.score) < 1e-12
++FROM flat_score, nested_score
++----
++true
++
++# Universe-seeded groups still observe exclusions that resolve in a later iteration.
++query I rowsort
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"should":[{"query":"missing"}],"must_not":[{"must":[{"query":"excluded"}]}],"minimum_should_match":0}'::JSON,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1
++d2
++d3
++d4
++
++# Leaf boosts are applied before the enclosing group boost.
++query I
++WITH alpha_score AS (
++    SELECT score
++    FROM fts_main_boolean_docs.search_layered_bm25(
++        'alpha',
++        top_k := NULL,
++        b := 0.6,
++        field_weights := MAP {'title': 2.0, 'body': 0.5},
++        field_b := MAP {'title': 0.2, 'body': 0.9},
++        scoring_model := 'bm25f',
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++    WHERE docname = 'd2'
++),
++beta_score AS (
++    SELECT score
++    FROM fts_main_boolean_docs.search_layered_bm25(
++        'beta',
++        top_k := NULL,
++        b := 0.6,
++        field_weights := MAP {'title': 2.0, 'body': 0.5},
++        field_b := MAP {'title': 0.2, 'body': 0.9},
++        scoring_model := 'bm25f',
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++    WHERE docname = 'd2'
++),
++boolean_score AS (
++    SELECT score
++    FROM fts_main_boolean_docs.search_layered_bm25_query(
++        '{"should":[{"query":"alpha","boost":2},{"query":"beta","boost":3}],"minimum_should_match":2,"boost":4}'::JSON,
++        b := 0.6,
++        field_weights := MAP {'title': 2.0, 'body': 0.5},
++        field_b := MAP {'title': 0.2, 'body': 0.9},
++        scoring_model := 'bm25f',
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++    WHERE docname = 'd2'
++)
++SELECT abs(boolean_score.score - 4 * (2 * alpha_score.score + 3 * beta_score.score)) < 1e-12
++FROM alpha_score, beta_score, boolean_score
++----
++true
++
++# Fields and query mode are configured per leaf.
++query I rowsort
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alpha","fields":["title"]}'::JSON,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1
++d2
++
++query I rowsort
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alpha","fields":["title"]}'::JSON,
++    field_weights := MAP {'title': 2.0},
++    field_b := MAP {'title': 0.4},
++    scoring_model := 'best_fields',
++    tie_breaker := 0.1,
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d1
++d2
++
++# A root leaf delegates canonical BM25F scoring to the ordinary layered macro.
++query I
++WITH direct_hits AS (
++    SELECT docname, score
++    FROM fts_main_boolean_docs.search_layered_bm25(
++        'alpha beta',
++        top_k := NULL,
++        b := 0.6,
++        field_weights := MAP {'title': 2.0, 'body': 0.5},
++        field_b := MAP {'title': 0.2, 'body': 0.9},
++        scoring_model := 'bm25f',
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++),
++structured_hits AS (
++    SELECT docname, score
++    FROM fts_main_boolean_docs.search_layered_bm25_query(
++        '{"query":"alpha beta"}'::JSON,
++        top_k := NULL,
++        b := 0.6,
++        field_weights := MAP {'title': 2.0, 'body': 0.5},
++        field_b := MAP {'title': 0.2, 'body': 0.9},
++        scoring_model := 'bm25f',
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++)
++SELECT count(*)
++FROM direct_hits
++FULL OUTER JOIN structured_hits USING (docname)
++WHERE direct_hits.score IS DISTINCT FROM structured_hits.score
++----
++0
++
++# The alternative best-fields model is delegated without changing its scores.
++query I
++WITH direct_hits AS (
++    SELECT docname, score
++    FROM fts_main_boolean_docs.search_layered_bm25(
++        'alpha beta',
++        top_k := NULL,
++        field_weights := MAP {'title': 2.0, 'body': 0.5},
++        field_b := MAP {'title': 0.2, 'body': 0.9},
++        scoring_model := 'best_fields',
++        tie_breaker := 0.1,
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++),
++structured_hits AS (
++    SELECT docname, score
++    FROM fts_main_boolean_docs.search_layered_bm25_query(
++        '{"query":"alpha beta"}'::JSON,
++        top_k := NULL,
++        field_weights := MAP {'title': 2.0, 'body': 0.5},
++        field_b := MAP {'title': 0.2, 'body': 0.9},
++        scoring_model := 'best_fields',
++        tie_breaker := 0.1,
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++)
++SELECT count(*)
++FROM direct_hits
++FULL OUTER JOIN structured_hits USING (docname)
++WHERE direct_hits.score IS DISTINCT FROM structured_hits.score
++----
++0
++
++query I
++SELECT docname
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alphab","fields":["title"],"query_mode":"autocomplete"}'::JSON,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++d4
++
++# The scalar and table forms agree on every input row.
++query I
++WITH table_hits AS (
++    SELECT docname, score
++    FROM fts_main_boolean_docs.search_layered_bm25_query(
++        '{"must":[{"query":"alpha"}],"must_not":[{"query":"excluded"}]}'::JSON,
++        b := 0.6,
++        field_weights := MAP {'title': 2.0, 'body': 0.5},
++        field_b := MAP {'title': 0.2, 'body': 0.9},
++        scoring_model := 'best_fields',
++        tie_breaker := 0.1,
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++),
++scalar_hits AS (
++    SELECT id AS docname,
++           fts_main_boolean_docs.match_layered_bm25_query(
++               id,
++               '{"must":[{"query":"alpha"}],"must_not":[{"query":"excluded"}]}'::JSON,
++               b := 0.6,
++               field_weights := MAP {'title': 2.0, 'body': 0.5},
++               field_b := MAP {'title': 0.2, 'body': 0.9},
++               scoring_model := 'best_fields',
++               tie_breaker := 0.1,
++               enable_prefix := false,
++               enable_substring := false,
++               enable_fuzzy := false,
++               enable_short_fuzzy := false
++           ) AS score
++    FROM boolean_docs
++)
++SELECT count(*)
++FROM scalar_hits
++FULL OUTER JOIN table_hits USING (docname)
++WHERE scalar_hits.score IS DISTINCT FROM table_hits.score
++----
++0
++
++# The installer applies only to indexes with layered sidecar tables.
++statement ok
++CREATE TABLE plain_docs(id VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO plain_docs VALUES ('plain', 'alpha')
++
++statement ok
++PRAGMA create_fts_index('plain_docs', 'id', 'body', stemmer='none', stopwords='none')
++
++statement error
++PRAGMA create_fts_boolean_query_macros('plain_docs')
++----
++create_fts_boolean_query_macros requires an FTS index created with layered_search=true
++
++statement error
++SELECT *
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alpha"}'::JSON,
++    scoring_model := 'invalid'
++)
++----
++scoring_model must be either bm25f or best_fields
++
++statement error
++SELECT *
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alpha"}'::JSON,
++    field_weights := MAP {'missing': 1.0}
++)
++----
++field_weights contains unknown field: missing
++
++statement error
++SELECT *
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alpha"}'::JSON,
++    field_b := MAP {'title': 1.1}
++)
++----
++field b for title must be finite and between 0 and 1
++
++statement error
++SELECT *
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alpha"}'::JSON,
++    field_b := MAP {'missing': 0.5}
++)
++----
++field_b contains unknown field: missing
++
++statement error
++SELECT *
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alpha"}'::JSON,
++    scoring_model := 'bm25f',
++    tie_breaker := 0.1
++)
++----
++tie_breaker is only supported with best_fields scoring
++
++# Invalid query trees fail before returning search results.
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query(NULL)
++----
++query must be a non-null JSON object
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('[]'::JSON)
++----
++query must be a non-null JSON object
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{}'::JSON)
++----
++Boolean group must contain at least one must or should clause
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"must_not":[{"query":"alpha"}]}'::JSON)
++----
++Boolean group must contain at least one must or should clause
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","must":[]}'::JSON)
++----
++query node cannot contain both query and Boolean clauses
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":42}'::JSON)
++----
++query leaf must contain a string query
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","unknown":true}'::JSON)
++----
++query node contains unknown key: unknown
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","query":"beta"}'::JSON)
++----
++query node contains duplicate keys
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"must":{"query":"alpha"}}'::JSON)
++----
++must must be an array
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"must":["alpha"]}'::JSON)
++----
++must entries must be JSON objects
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","fields":[]}'::JSON)
++----
++fields must be a non-empty array of field names
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","fields":[1]}'::JSON)
++----
++fields entries must be non-empty strings without commas or surrounding whitespace
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","fields":[" title "]}'::JSON)
++----
++fields entries must be non-empty strings without commas or surrounding whitespace
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","fields":["missing"]}'::JSON)
++----
++fields contains unknown field: missing
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","query_mode":"invalid"}'::JSON)
++----
++query_mode must be either standard or autocomplete
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","boost":-1}'::JSON)
++----
++boost must be finite and non-negative
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"query":"alpha","boost":"high"}'::JSON)
++----
++boost must be finite and non-negative
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"should":[{"query":"alpha"}],"minimum_should_match":2}'::JSON)
++----
++minimum_should_match must be a non-negative integer no greater than the number of should clauses
++
++statement error
++SELECT * FROM fts_main_boolean_docs.search_layered_bm25_query('{"should":[{"query":"alpha"}],"minimum_should_match":0.5}'::JSON)
++----
++minimum_should_match must be a non-negative integer no greater than the number of should clauses
++
++# The default leaf limit is deliberately larger than the original fixed boundary.
++query I
++SELECT count(*)
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    json_object(
++        'should',
++        list_transform(range(65), lambda ignored: json_object('query', 'alpha'))
++    )
++)
++----
++3
++
++statement error
++SELECT *
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    json_object(
++        'should',
++        list_transform(range(65), lambda ignored: json_object('query', 'alpha'))
++    ),
++    max_leaf_clauses := 64
++)
++----
++query exceeds max_leaf_clauses of 64
++
++statement error
++SELECT *
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    json_object(
++        'should',
++        list_transform(range(1025), lambda ignored: json_object('query', 'alpha'))
++    )
++)
++----
++query exceeds max_leaf_clauses of 1024
++
++# The scalar API forwards the same caller-controlled resource policy.
++statement error
++SELECT fts_main_boolean_docs.match_layered_bm25_query(
++    'd1',
++    json_object(
++        'should',
++        list_transform(range(2), lambda ignored: json_object('query', 'alpha'))
++    ),
++    max_leaf_clauses := 1
++)
++----
++query exceeds max_leaf_clauses of 1
++
++# The recursive reducer is not tied to the original eight generated CTE levels.
++query I
++SELECT count(*)
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"query":"alpha"}]}]}]}]}]}]}]}]}]}'::JSON
++)
++----
++3
++
++statement error
++SELECT *
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"query":"alpha"}]}]}]}]}]}]}]}]}]}'::JSON,
++    max_boolean_depth := 8
++)
++----
++query exceeds max_boolean_depth of 8
++
++statement error
++SELECT *
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"query":"alpha"}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}'::JSON
++)
++----
++query exceeds max_boolean_depth of 64
++
++query I
++SELECT count(*)
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"must":[{"query":"alpha"}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}]}'::JSON,
++    max_boolean_depth := 100
++)
++----
++3
++
++# NULL disables either caller-controlled limit.
++query I
++SELECT count(*)
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alpha"}'::JSON,
++    max_leaf_clauses := NULL,
++    max_boolean_depth := NULL
++)
++----
++3
++
++statement error
++SELECT *
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alpha"}'::JSON,
++    max_leaf_clauses := 0
++)
++----
++max_leaf_clauses must be NULL or a positive integer
++
++statement error
++SELECT *
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alpha"}'::JSON,
++    max_boolean_depth := -1
++)
++----
++max_boolean_depth must be NULL or a positive integer
++
++statement error
++SELECT *
++FROM fts_main_boolean_docs.search_layered_bm25_query(
++    '{"query":"alpha"}'::JSON,
++    max_boolean_depth := 1.5
++)
++----
++max_boolean_depth must be NULL or a positive integer
+diff --git a/test/sql/fts/test_field_scoring.test b/test/sql/fts/test_field_scoring.test
+index b09ff37..4f9890d 100644
+--- a/test/sql/fts/test_field_scoring.test
++++ b/test/sql/fts/test_field_scoring.test
+@@ -96,454 +96,3 @@ FROM expected
+ JOIN actual USING (name)
+ ----
+ true
+-
+-# With exact expansion disabled, layered defaults retain the same scores.
+-query I
+-WITH layered AS (
+-    SELECT docname, score
+-    FROM fts_main_documents.search_layered_bm25(
+-        'alpha',
+-        top_k := NULL,
+-        field_weights := MAP {'title': 4.0},
+-        field_b := MAP {'title': 0.2, 'body': 0.9},
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-), base AS (
+-    SELECT id AS docname,
+-           fts_main_documents.match_bm25(
+-               id,
+-               'alpha',
+-               field_weights := MAP {'title': 4.0},
+-               field_b := MAP {'title': 0.2, 'body': 0.9}
+-           ) AS score
+-    FROM documents
+-)
+-SELECT count(*) = 3 AND bool_and(abs(layered.score - base.score) < 1e-12)
+-FROM layered
+-JOIN base USING (docname)
+-----
+-true
+-
+-# With one indexed field, BM25F is ordinary BM25.
+-statement ok
+-CREATE TABLE single_field_docs(id VARCHAR NOT NULL, text VARCHAR)
+-
+-statement ok
+-INSERT INTO single_field_docs VALUES
+-    ('one', 'alpha alpha'),
+-    ('two', 'alpha beta beta'),
+-    ('three', 'gamma')
+-
+-statement ok
+-PRAGMA create_fts_index('single_field_docs', 'id', 'text', stemmer='none', stopwords='none')
+-
+-query I
+-WITH term_tf AS (
+-    SELECT terms.docid, terms.termid, count(*)::DOUBLE AS tf
+-    FROM fts_main_single_field_docs.terms AS terms
+-    JOIN fts_main_single_field_docs.dict AS dict USING (termid)
+-    WHERE dict.term = 'alpha'
+-    GROUP BY terms.docid, terms.termid
+-), expected AS (
+-    SELECT docs.name,
+-           log(((stats.num_docs - dict.df + 0.5) / (dict.df + 0.5)) + 1)
+-           * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * docs.len / stats.avgdl)) AS score
+-    FROM term_tf
+-    JOIN fts_main_single_field_docs.docs AS docs USING (docid)
+-    JOIN fts_main_single_field_docs.dict AS dict USING (termid)
+-    CROSS JOIN fts_main_single_field_docs.stats AS stats
+-), actual AS (
+-    SELECT id AS name, fts_main_single_field_docs.match_bm25(id, 'alpha') AS score
+-    FROM single_field_docs
+-)
+-SELECT count(*) = 2 AND bool_and(abs(expected.score - actual.score) < 1e-12)
+-FROM expected
+-JOIN actual USING (name)
+-----
+-true
+-
+-# Omitted field settings inherit weight 1 and the scalar b value.
+-query II
+-SELECT bool_and(implicit_weight = explicit_weight) FILTER (implicit_weight IS NOT NULL),
+-       bool_and(implicit_b = explicit_b) FILTER (implicit_b IS NOT NULL)
+-FROM (
+-    SELECT fts_main_documents.match_bm25(id, 'alpha', field_weights := MAP {'title': 4.0}) AS implicit_weight,
+-           fts_main_documents.match_bm25(id, 'alpha', field_weights := MAP {'title': 4.0, 'body': 1.0}) AS explicit_weight,
+-           fts_main_documents.match_bm25(id, 'alpha', b := 0.4, field_b := MAP {'title': 0.2}) AS implicit_b,
+-           fts_main_documents.match_bm25(id, 'alpha', b := 0.4, field_b := MAP {'title': 0.2, 'body': 0.4}) AS explicit_b
+-    FROM documents
+-) AS scores
+-----
+-true	true
+-
+-# Field filtering is applied before weighting, and a zero weight suppresses that field's score.
+-query II
+-SELECT
+-    abs(
+-        fts_main_documents.match_bm25('body_match', 'alpha', fields := 'body', field_weights := MAP {'title': 100.0})
+-        - fts_main_documents.match_bm25('body_match', 'alpha', fields := 'body', field_weights := MAP {})
+-    ) < 1e-12,
+-    fts_main_documents.match_bm25('title_match', 'alpha', field_weights := MAP {'title': 0.0}) = 0
+-----
+-true	true
+-
+-# best_fields uses max + tie_breaker * (sum - max).
+-query III
+-WITH components AS (
+-    SELECT
+-        fts_main_documents.match_bm25('both_match', 'alpha', fields := 'title', scoring_model := 'best_fields') AS title_score,
+-        fts_main_documents.match_bm25('both_match', 'alpha', fields := 'body', scoring_model := 'best_fields') AS body_score,
+-        fts_main_documents.match_bm25('both_match', 'alpha', scoring_model := 'best_fields') AS best_score,
+-        fts_main_documents.match_bm25('both_match', 'alpha', scoring_model := 'best_fields', tie_breaker := 0.5) AS half_score,
+-        fts_main_documents.match_bm25('both_match', 'alpha', scoring_model := 'best_fields', tie_breaker := 1.0) AS full_score
+-)
+-SELECT abs(best_score - greatest(title_score, body_score)) < 1e-12,
+-       abs(half_score - (greatest(title_score, body_score) + 0.5 * least(title_score, body_score))) < 1e-12
+-           AND abs(full_score - (title_score + body_score)) < 1e-12,
+-       abs(full_score - (title_score + body_score)) < 1e-12
+-FROM components
+-----
+-true	true	true
+-
+-# Canonical BM25F saturates the combined frequency once. Field-local score
+-# summation would incorrectly rank split first.
+-statement ok
+-CREATE TABLE bm25f_docs(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR)
+-
+-statement ok
+-INSERT INTO bm25f_docs VALUES
+-    ('split', 'alpha', 'alpha'),
+-    ('concentrated', 'alpha alpha alpha', '')
+-
+-statement ok
+-PRAGMA create_fts_index('bm25f_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', layered_search=true)
+-
+-query I
+-SELECT string_agg(id, ',' ORDER BY score DESC, id)
+-FROM (
+-    SELECT id, fts_main_bm25f_docs.match_bm25(id, 'alpha', b := 0) AS score
+-    FROM bm25f_docs
+-) AS scored
+-----
+-concentrated,split
+-
+-query I
+-WITH base AS (
+-    SELECT id AS docname, fts_main_bm25f_docs.match_bm25(id, 'alpha', b := 0) AS score
+-    FROM bm25f_docs
+-), layered AS (
+-    SELECT docname, score
+-    FROM fts_main_bm25f_docs.search_layered_bm25(
+-        'alpha',
+-        b := 0,
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-)
+-SELECT count(*) = 2 AND bool_and(abs(base.score - layered.score) < 1e-12)
+-FROM base
+-JOIN layered USING (docname)
+-----
+-true
+-
+-query I
+-SELECT docname
+-FROM fts_main_documents.search_layered_bm25(
+-    'alpha',
+-    field_weights := MAP {'title': 100.0},
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-ORDER BY rank
+-LIMIT 1
+-----
+-title_match
+-
+-# Field-aware scoring also applies after prefix, fuzzy, and autocomplete expansion.
+-statement ok
+-CREATE TABLE expansion_docs(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR)
+-
+-statement ok
+-INSERT INTO expansion_docs VALUES
+-    ('title_expansion', 'zephyr', 'noise'),
+-    ('body_expansion', 'noise', 'zeppelin')
+-
+-statement ok
+-PRAGMA create_fts_index('expansion_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', layered_search=true)
+-
+-query I
+-SELECT string_agg(docname, ',' ORDER BY rank)
+-FROM fts_main_expansion_docs.search_layered_bm25(
+-    'zep',
+-    field_weights := MAP {'title': 4.0},
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-title_expansion,body_expansion
+-
+-query I
+-SELECT docname
+-FROM fts_main_expansion_docs.search_layered_bm25(
+-    'zephr',
+-    field_weights := MAP {'title': 4.0},
+-    scoring_model := 'best_fields',
+-    enable_prefix := false,
+-    enable_substring := false
+-)
+-ORDER BY rank
+-LIMIT 1
+-----
+-title_expansion
+-
+-query I
+-SELECT string_agg(docname, ',' ORDER BY rank)
+-FROM fts_main_expansion_docs.search_layered_bm25(
+-    'zep',
+-    query_mode := 'autocomplete',
+-    field_weights := MAP {'title': 4.0}
+-)
+-----
+-title_expansion,body_expansion
+-
+-# Invalid field-scoring configuration fails before returning results.
+-statement error
+-SELECT fts_main_documents.match_bm25('title_match', 'alpha', scoring_model := 'invalid')
+-----
+-scoring_model must be either bm25f or best_fields
+-
+-statement error
+-SELECT * FROM fts_main_documents.search_layered_bm25('alpha', scoring_model := NULL)
+-----
+-scoring_model must be either bm25f or best_fields
+-
+-statement error
+-SELECT fts_main_documents.match_bm25('title_match', 'alpha', tie_breaker := 1.5)
+-----
+-tie_breaker must be finite and between 0 and 1
+-
+-statement error
+-SELECT * FROM fts_main_documents.search_layered_bm25('alpha', tie_breaker := 'NaN'::DOUBLE)
+-----
+-tie_breaker must be finite and between 0 and 1
+-
+-statement error
+-SELECT fts_main_documents.match_bm25('title_match', 'alpha', tie_breaker := 0.5)
+-----
+-tie_breaker is only supported with best_fields scoring
+-
+-statement error
+-SELECT fts_main_documents.match_bm25('title_match', 'alpha', b := 1.5)
+-----
+-b must be finite and between 0 and 1
+-
+-statement error
+-SELECT fts_main_documents.match_bm25('title_match', 'alpha', field_weights := MAP {'title': -1.0})
+-----
+-field weight for title must be finite and non-negative
+-
+-statement error
+-SELECT * FROM fts_main_documents.search_layered_bm25('alpha', field_weights := MAP {'title': NULL::DOUBLE})
+-----
+-field weight for title must be finite and non-negative
+-
+-statement error
+-SELECT fts_main_documents.match_bm25('title_match', 'alpha', field_weights := MAP {'missing': 1.0})
+-----
+-field_weights contains unknown field: missing
+-
+-statement error
+-SELECT fts_main_documents.match_bm25('title_match', 'alpha', field_b := MAP {'title': -0.1})
+-----
+-field b for title must be finite and between 0 and 1
+-
+-statement error
+-SELECT * FROM fts_main_documents.search_layered_bm25('alpha', field_b := MAP {'missing': 0.5})
+-----
+-field_b contains unknown field: missing
+-
+-# An initially empty incremental index acquires usable field averages on insert.
+-statement ok
+-CREATE TABLE initially_empty(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR)
+-
+-statement ok
+-PRAGMA create_fts_index('initially_empty', 'id', 'title', 'body', stemmer='none', stopwords='none', incremental=true)
+-
+-# Scalar validation must run even when neither the document nor query term exists.
+-statement error
+-SELECT fts_main_initially_empty.match_bm25('missing', 'missing', b := 1.5)
+-----
+-b must be finite and between 0 and 1
+-
+-query I
+-SELECT fts_main_initially_empty.match_bm25('missing', 'missing') IS NULL
+-----
+-true
+-
+-statement ok
+-INSERT INTO initially_empty VALUES ('one', 'alpha', '')
+-
+-query II
+-SELECT avg_field_lens::VARCHAR,
+-       fts_main_initially_empty.match_bm25('one', 'alpha') IS NOT NULL
+-FROM fts_main_initially_empty.stats
+-----
+-[1.0, 0.0]	true
+-
+-# Regular incremental maintenance keeps per-field lengths and averages current.
+-statement ok
+-CREATE TABLE live_docs(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR)
+-
+-statement ok
+-INSERT INTO live_docs VALUES
+-    ('live1', 'alpha alpha', 'beta'),
+-    ('live2', NULL, 'alpha beta beta')
+-
+-statement ok
+-PRAGMA create_fts_index('live_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', layered_search=true, incremental=true)
+-
+-statement ok
+-INSERT INTO live_docs VALUES ('live3', 'alpha', '')
+-
+-statement ok
+-DELETE FROM live_docs WHERE id = 'live1'
+-
+-query II rowsort
+-SELECT name, field_lens::VARCHAR
+-FROM fts_main_live_docs.docs
+-----
+-live2	[0, 3]
+-live3	[1, 0]
+-
+-query II
+-SELECT avgdl, avg_field_lens::VARCHAR
+-FROM fts_main_live_docs.stats
+-----
+-2.0	[0.5, 1.5]
+-
+-# Incremental scores match a clean rebuild of the same table state.
+-statement ok
+-CREATE TABLE rebuilt_docs AS SELECT * FROM live_docs
+-
+-statement ok
+-PRAGMA create_fts_index('rebuilt_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', layered_search=true)
+-
+-query I
+-WITH live_scores AS (
+-    SELECT docname, score
+-    FROM fts_main_live_docs.search_layered_bm25(
+-        'alpha',
+-        top_k := NULL,
+-        field_weights := MAP {'title': 3.0},
+-        field_b := MAP {'title': 0.2},
+-        scoring_model := 'best_fields',
+-        tie_breaker := 0.25,
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-), rebuilt_scores AS (
+-    SELECT docname, score
+-    FROM fts_main_rebuilt_docs.search_layered_bm25(
+-        'alpha',
+-        top_k := NULL,
+-        field_weights := MAP {'title': 3.0},
+-        field_b := MAP {'title': 0.2},
+-        scoring_model := 'best_fields',
+-        tie_breaker := 0.25,
+-        enable_prefix := false,
+-        enable_substring := false,
+-        enable_fuzzy := false,
+-        enable_short_fuzzy := false
+-    )
+-)
+-SELECT count(*) = 2 AND bool_and(abs(live_scores.score - rebuilt_scores.score) < 1e-12)
+-FROM live_scores
+-JOIN rebuilt_scores USING (docname)
+-----
+-true
+-
+-# The clustered incremental terms path maintains the same field statistics.
+-statement ok
+-CREATE TABLE clustered_docs(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR)
+-
+-statement ok
+-INSERT INTO clustered_docs VALUES
+-    ('clustered1', 'alpha', 'beta beta'),
+-    ('clustered2', NULL, 'alpha')
+-
+-statement ok
+-PRAGMA create_fts_index('clustered_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', incremental=true, cluster_terms=true)
+-
+-statement ok
+-INSERT INTO clustered_docs VALUES ('clustered3', 'alpha alpha', '')
+-
+-statement ok
+-DELETE FROM clustered_docs WHERE id = 'clustered1'
+-
+-query II rowsort
+-SELECT name, field_lens::VARCHAR
+-FROM fts_main_clustered_docs.docs
+-----
+-clustered2	[0, 1]
+-clustered3	[2, 0]
+-
+-query II
+-SELECT avgdl, avg_field_lens::VARCHAR
+-FROM fts_main_clustered_docs.stats
+-----
+-1.5	[1.0, 0.5]
+-
+-# Field vectors retain fixed positions for empty fields and delta maintenance
+-# returns both averages and integer totals to the empty-index state.
+-statement ok
+-CREATE TABLE three_field_docs(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR, notes VARCHAR)
+-
+-statement ok
+-INSERT INTO three_field_docs VALUES
+-    ('all_fields', 'alpha alpha', '', 'beta beta beta'),
+-    ('empty_fields', NULL, '', '')
+-
+-statement ok
+-PRAGMA create_fts_index('three_field_docs', 'id', 'title', 'body', 'notes', stemmer='none', stopwords='none', incremental=true)
+-
+-query II rowsort
+-SELECT name, field_lens::VARCHAR
+-FROM fts_main_three_field_docs.docs
+-----
+-all_fields	[2, 0, 3]
+-empty_fields	[0, 0, 0]
+-
+-query III
+-SELECT total_len, total_field_lens::VARCHAR, avg_field_lens::VARCHAR
+-FROM fts_main_three_field_docs.stats
+-----
+-5	[2, 0, 3]	[1.0, 0.0, 1.5]
+-
+-statement ok
+-INSERT INTO three_field_docs VALUES ('new_fields', '', 'gamma', 'delta delta')
+-
+-query III
+-SELECT total_len, total_field_lens::VARCHAR, avg_field_lens::VARCHAR
+-FROM fts_main_three_field_docs.stats
+-----
+-8	[2, 1, 5]	[0.6666666666666666, 0.3333333333333333, 1.6666666666666667]
+-
+-statement ok
+-DELETE FROM three_field_docs
+-
+-query III
+-SELECT num_docs, avgdl IS NULL AND avg_field_lens IS NULL,
+-       total_len = 0 AND total_field_lens = [0, 0, 0]
+-FROM fts_main_three_field_docs.stats
+-----
+-0	true	true
+diff --git a/test/sql/fts/test_field_scoring.test_slow b/test/sql/fts/test_field_scoring.test_slow
+new file mode 100644
+index 0000000..8fbbf58
+--- /dev/null
++++ b/test/sql/fts/test_field_scoring.test_slow
+@@ -0,0 +1,549 @@
++# name: test/sql/fts/test_field_scoring.test_slow
++# description: BM25F, best-fields scoring, validation, and field-statistics maintenance
++# group: [fts]
++
++require skip_reload
++
++require fts
++
++require no_alternative_verify
++
++statement ok
++CREATE TABLE documents(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO documents VALUES
++    ('title_match', 'alpha alpha', 'noise noise noise noise'),
++    ('body_match', 'noise noise', 'alpha alpha'),
++    ('both_match', 'alpha', 'alpha'),
++    ('empty', NULL, '')
++
++statement ok
++PRAGMA create_fts_index('documents', 'id', 'title', 'body', stemmer='none', stopwords='none', layered_search=true)
++
++# Per-field lengths are aligned with fieldid, including zero-token fields.
++query IIII rowsort
++SELECT name, len, field_lens::VARCHAR, docid
++FROM fts_main_documents.docs
++----
++body_match	4	[2, 2]	1
++both_match	2	[1, 1]	2
++empty	0	[0, 0]	3
++title_match	6	[2, 4]	0
++
++query III
++SELECT num_docs, avgdl, avg_field_lens::VARCHAR
++FROM fts_main_documents.stats
++----
++4	3.0	[1.25, 1.75]
++
++query II
++SELECT total_len, total_field_lens::VARCHAR
++FROM fts_main_documents.stats
++----
++12	[5, 7]
++
++# BM25F normalizes per field, combines weighted frequencies, and saturates once.
++query I
++WITH field_tf AS (
++    SELECT terms.docid, terms.termid, terms.fieldid, count(*)::DOUBLE AS tf
++    FROM fts_main_documents.terms AS terms
++    JOIN fts_main_documents.dict AS dict USING (termid)
++    WHERE dict.term = 'alpha'
++    GROUP BY terms.docid, terms.termid, terms.fieldid
++), normalized AS (
++    SELECT field_tf.docid,
++           field_tf.termid,
++           dict.df,
++           CASE fields.field WHEN 'title' THEN 4.0 ELSE 1.0 END
++           * field_tf.tf / (
++               1.0 - CASE fields.field WHEN 'title' THEN 0.2 ELSE 0.9 END
++               + CASE fields.field WHEN 'title' THEN 0.2 ELSE 0.9 END
++               * list_extract(docs.field_lens, field_tf.fieldid + 1)
++               / list_extract(stats.avg_field_lens, field_tf.fieldid + 1)
++           ) AS weighted_normalized_tf
++    FROM field_tf
++    JOIN fts_main_documents.docs AS docs USING (docid)
++    JOIN fts_main_documents.dict AS dict USING (termid)
++    JOIN fts_main_documents.fields AS fields USING (fieldid)
++    CROSS JOIN fts_main_documents.stats AS stats
++), pseudo_frequencies AS (
++    SELECT docid,
++           termid,
++           any_value(df) AS df,
++           sum(weighted_normalized_tf) AS pseudo_tf
++    FROM normalized
++    GROUP BY docid, termid
++), expected AS (
++    SELECT docs.name,
++           log(((stats.num_docs - df + 0.5) / (df + 0.5)) + 1)
++           * pseudo_tf * 2.2 / (pseudo_tf + 1.2) AS score
++    FROM pseudo_frequencies
++    JOIN fts_main_documents.docs AS docs USING (docid)
++    CROSS JOIN fts_main_documents.stats AS stats
++), actual AS (
++    SELECT id AS name,
++           fts_main_documents.match_bm25(
++               id,
++               'alpha',
++               field_weights := MAP {'title': 4.0},
++               field_b := MAP {'title': 0.2, 'body': 0.9}
++           ) AS score
++    FROM documents
++)
++SELECT count(*) = 3 AND bool_and(abs(expected.score - actual.score) < 1e-12)
++FROM expected
++JOIN actual USING (name)
++----
++true
++
++# With exact expansion disabled, layered defaults retain the same scores.
++query I
++WITH layered AS (
++    SELECT docname, score
++    FROM fts_main_documents.search_layered_bm25(
++        'alpha',
++        top_k := NULL,
++        field_weights := MAP {'title': 4.0},
++        field_b := MAP {'title': 0.2, 'body': 0.9},
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++), base AS (
++    SELECT id AS docname,
++           fts_main_documents.match_bm25(
++               id,
++               'alpha',
++               field_weights := MAP {'title': 4.0},
++               field_b := MAP {'title': 0.2, 'body': 0.9}
++           ) AS score
++    FROM documents
++)
++SELECT count(*) = 3 AND bool_and(abs(layered.score - base.score) < 1e-12)
++FROM layered
++JOIN base USING (docname)
++----
++true
++
++# With one indexed field, BM25F is ordinary BM25.
++statement ok
++CREATE TABLE single_field_docs(id VARCHAR NOT NULL, text VARCHAR)
++
++statement ok
++INSERT INTO single_field_docs VALUES
++    ('one', 'alpha alpha'),
++    ('two', 'alpha beta beta'),
++    ('three', 'gamma')
++
++statement ok
++PRAGMA create_fts_index('single_field_docs', 'id', 'text', stemmer='none', stopwords='none')
++
++query I
++WITH term_tf AS (
++    SELECT terms.docid, terms.termid, count(*)::DOUBLE AS tf
++    FROM fts_main_single_field_docs.terms AS terms
++    JOIN fts_main_single_field_docs.dict AS dict USING (termid)
++    WHERE dict.term = 'alpha'
++    GROUP BY terms.docid, terms.termid
++), expected AS (
++    SELECT docs.name,
++           log(((stats.num_docs - dict.df + 0.5) / (dict.df + 0.5)) + 1)
++           * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * docs.len / stats.avgdl)) AS score
++    FROM term_tf
++    JOIN fts_main_single_field_docs.docs AS docs USING (docid)
++    JOIN fts_main_single_field_docs.dict AS dict USING (termid)
++    CROSS JOIN fts_main_single_field_docs.stats AS stats
++), actual AS (
++    SELECT id AS name, fts_main_single_field_docs.match_bm25(id, 'alpha') AS score
++    FROM single_field_docs
++)
++SELECT count(*) = 2 AND bool_and(abs(expected.score - actual.score) < 1e-12)
++FROM expected
++JOIN actual USING (name)
++----
++true
++
++# Omitted field settings inherit weight 1 and the scalar b value.
++query II
++SELECT bool_and(implicit_weight = explicit_weight) FILTER (implicit_weight IS NOT NULL),
++       bool_and(implicit_b = explicit_b) FILTER (implicit_b IS NOT NULL)
++FROM (
++    SELECT fts_main_documents.match_bm25(id, 'alpha', field_weights := MAP {'title': 4.0}) AS implicit_weight,
++           fts_main_documents.match_bm25(id, 'alpha', field_weights := MAP {'title': 4.0, 'body': 1.0}) AS explicit_weight,
++           fts_main_documents.match_bm25(id, 'alpha', b := 0.4, field_b := MAP {'title': 0.2}) AS implicit_b,
++           fts_main_documents.match_bm25(id, 'alpha', b := 0.4, field_b := MAP {'title': 0.2, 'body': 0.4}) AS explicit_b
++    FROM documents
++) AS scores
++----
++true	true
++
++# Field filtering is applied before weighting, and a zero weight suppresses that field's score.
++query II
++SELECT
++    abs(
++        fts_main_documents.match_bm25('body_match', 'alpha', fields := 'body', field_weights := MAP {'title': 100.0})
++        - fts_main_documents.match_bm25('body_match', 'alpha', fields := 'body', field_weights := MAP {})
++    ) < 1e-12,
++    fts_main_documents.match_bm25('title_match', 'alpha', field_weights := MAP {'title': 0.0}) = 0
++----
++true	true
++
++# best_fields uses max + tie_breaker * (sum - max).
++query III
++WITH components AS (
++    SELECT
++        fts_main_documents.match_bm25('both_match', 'alpha', fields := 'title', scoring_model := 'best_fields') AS title_score,
++        fts_main_documents.match_bm25('both_match', 'alpha', fields := 'body', scoring_model := 'best_fields') AS body_score,
++        fts_main_documents.match_bm25('both_match', 'alpha', scoring_model := 'best_fields') AS best_score,
++        fts_main_documents.match_bm25('both_match', 'alpha', scoring_model := 'best_fields', tie_breaker := 0.5) AS half_score,
++        fts_main_documents.match_bm25('both_match', 'alpha', scoring_model := 'best_fields', tie_breaker := 1.0) AS full_score
++)
++SELECT abs(best_score - greatest(title_score, body_score)) < 1e-12,
++       abs(half_score - (greatest(title_score, body_score) + 0.5 * least(title_score, body_score))) < 1e-12
++           AND abs(full_score - (title_score + body_score)) < 1e-12,
++       abs(full_score - (title_score + body_score)) < 1e-12
++FROM components
++----
++true	true	true
++
++# Canonical BM25F saturates the combined frequency once. Field-local score
++# summation would incorrectly rank split first.
++statement ok
++CREATE TABLE bm25f_docs(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO bm25f_docs VALUES
++    ('split', 'alpha', 'alpha'),
++    ('concentrated', 'alpha alpha alpha', '')
++
++statement ok
++PRAGMA create_fts_index('bm25f_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', layered_search=true)
++
++query I
++SELECT string_agg(id, ',' ORDER BY score DESC, id)
++FROM (
++    SELECT id, fts_main_bm25f_docs.match_bm25(id, 'alpha', b := 0) AS score
++    FROM bm25f_docs
++) AS scored
++----
++concentrated,split
++
++query I
++WITH base AS (
++    SELECT id AS docname, fts_main_bm25f_docs.match_bm25(id, 'alpha', b := 0) AS score
++    FROM bm25f_docs
++), layered AS (
++    SELECT docname, score
++    FROM fts_main_bm25f_docs.search_layered_bm25(
++        'alpha',
++        b := 0,
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++)
++SELECT count(*) = 2 AND bool_and(abs(base.score - layered.score) < 1e-12)
++FROM base
++JOIN layered USING (docname)
++----
++true
++
++query I
++SELECT docname
++FROM fts_main_documents.search_layered_bm25(
++    'alpha',
++    field_weights := MAP {'title': 100.0},
++    enable_prefix := false,
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++ORDER BY rank
++LIMIT 1
++----
++title_match
++
++# Field-aware scoring also applies after prefix, fuzzy, and autocomplete expansion.
++statement ok
++CREATE TABLE expansion_docs(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO expansion_docs VALUES
++    ('title_expansion', 'zephyr', 'noise'),
++    ('body_expansion', 'noise', 'zeppelin')
++
++statement ok
++PRAGMA create_fts_index('expansion_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', layered_search=true)
++
++query I
++SELECT string_agg(docname, ',' ORDER BY rank)
++FROM fts_main_expansion_docs.search_layered_bm25(
++    'zep',
++    field_weights := MAP {'title': 4.0},
++    enable_substring := false,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++title_expansion,body_expansion
++
++query I
++SELECT docname
++FROM fts_main_expansion_docs.search_layered_bm25(
++    'zephr',
++    field_weights := MAP {'title': 4.0},
++    scoring_model := 'best_fields',
++    enable_prefix := false,
++    enable_substring := false
++)
++ORDER BY rank
++LIMIT 1
++----
++title_expansion
++
++query I
++SELECT string_agg(docname, ',' ORDER BY rank)
++FROM fts_main_expansion_docs.search_layered_bm25(
++    'zep',
++    query_mode := 'autocomplete',
++    field_weights := MAP {'title': 4.0}
++)
++----
++title_expansion,body_expansion
++
++# Invalid field-scoring configuration fails before returning results.
++statement error
++SELECT fts_main_documents.match_bm25('title_match', 'alpha', scoring_model := 'invalid')
++----
++scoring_model must be either bm25f or best_fields
++
++statement error
++SELECT * FROM fts_main_documents.search_layered_bm25('alpha', scoring_model := NULL)
++----
++scoring_model must be either bm25f or best_fields
++
++statement error
++SELECT fts_main_documents.match_bm25('title_match', 'alpha', tie_breaker := 1.5)
++----
++tie_breaker must be finite and between 0 and 1
++
++statement error
++SELECT * FROM fts_main_documents.search_layered_bm25('alpha', tie_breaker := 'NaN'::DOUBLE)
++----
++tie_breaker must be finite and between 0 and 1
++
++statement error
++SELECT fts_main_documents.match_bm25('title_match', 'alpha', tie_breaker := 0.5)
++----
++tie_breaker is only supported with best_fields scoring
++
++statement error
++SELECT fts_main_documents.match_bm25('title_match', 'alpha', b := 1.5)
++----
++b must be finite and between 0 and 1
++
++statement error
++SELECT fts_main_documents.match_bm25('title_match', 'alpha', field_weights := MAP {'title': -1.0})
++----
++field weight for title must be finite and non-negative
++
++statement error
++SELECT * FROM fts_main_documents.search_layered_bm25('alpha', field_weights := MAP {'title': NULL::DOUBLE})
++----
++field weight for title must be finite and non-negative
++
++statement error
++SELECT fts_main_documents.match_bm25('title_match', 'alpha', field_weights := MAP {'missing': 1.0})
++----
++field_weights contains unknown field: missing
++
++statement error
++SELECT fts_main_documents.match_bm25('title_match', 'alpha', field_b := MAP {'title': -0.1})
++----
++field b for title must be finite and between 0 and 1
++
++statement error
++SELECT * FROM fts_main_documents.search_layered_bm25('alpha', field_b := MAP {'missing': 0.5})
++----
++field_b contains unknown field: missing
++
++# An initially empty incremental index acquires usable field averages on insert.
++statement ok
++CREATE TABLE initially_empty(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR)
++
++statement ok
++PRAGMA create_fts_index('initially_empty', 'id', 'title', 'body', stemmer='none', stopwords='none', incremental=true)
++
++# Scalar validation must run even when neither the document nor query term exists.
++statement error
++SELECT fts_main_initially_empty.match_bm25('missing', 'missing', b := 1.5)
++----
++b must be finite and between 0 and 1
++
++query I
++SELECT fts_main_initially_empty.match_bm25('missing', 'missing') IS NULL
++----
++true
++
++statement ok
++INSERT INTO initially_empty VALUES ('one', 'alpha', '')
++
++query II
++SELECT avg_field_lens::VARCHAR,
++       fts_main_initially_empty.match_bm25('one', 'alpha') IS NOT NULL
++FROM fts_main_initially_empty.stats
++----
++[1.0, 0.0]	true
++
++# Regular incremental maintenance keeps per-field lengths and averages current.
++statement ok
++CREATE TABLE live_docs(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO live_docs VALUES
++    ('live1', 'alpha alpha', 'beta'),
++    ('live2', NULL, 'alpha beta beta')
++
++statement ok
++PRAGMA create_fts_index('live_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', layered_search=true, incremental=true)
++
++statement ok
++INSERT INTO live_docs VALUES ('live3', 'alpha', '')
++
++statement ok
++DELETE FROM live_docs WHERE id = 'live1'
++
++query II rowsort
++SELECT name, field_lens::VARCHAR
++FROM fts_main_live_docs.docs
++----
++live2	[0, 3]
++live3	[1, 0]
++
++query II
++SELECT avgdl, avg_field_lens::VARCHAR
++FROM fts_main_live_docs.stats
++----
++2.0	[0.5, 1.5]
++
++# Incremental scores match a clean rebuild of the same table state.
++statement ok
++CREATE TABLE rebuilt_docs AS SELECT * FROM live_docs
++
++statement ok
++PRAGMA create_fts_index('rebuilt_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', layered_search=true)
++
++query I
++WITH live_scores AS (
++    SELECT docname, score
++    FROM fts_main_live_docs.search_layered_bm25(
++        'alpha',
++        top_k := NULL,
++        field_weights := MAP {'title': 3.0},
++        field_b := MAP {'title': 0.2},
++        scoring_model := 'best_fields',
++        tie_breaker := 0.25,
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++), rebuilt_scores AS (
++    SELECT docname, score
++    FROM fts_main_rebuilt_docs.search_layered_bm25(
++        'alpha',
++        top_k := NULL,
++        field_weights := MAP {'title': 3.0},
++        field_b := MAP {'title': 0.2},
++        scoring_model := 'best_fields',
++        tie_breaker := 0.25,
++        enable_prefix := false,
++        enable_substring := false,
++        enable_fuzzy := false,
++        enable_short_fuzzy := false
++    )
++)
++SELECT count(*) = 2 AND bool_and(abs(live_scores.score - rebuilt_scores.score) < 1e-12)
++FROM live_scores
++JOIN rebuilt_scores USING (docname)
++----
++true
++
++# The clustered incremental terms path maintains the same field statistics.
++statement ok
++CREATE TABLE clustered_docs(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO clustered_docs VALUES
++    ('clustered1', 'alpha', 'beta beta'),
++    ('clustered2', NULL, 'alpha')
++
++statement ok
++PRAGMA create_fts_index('clustered_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', incremental=true, cluster_terms=true)
++
++statement ok
++INSERT INTO clustered_docs VALUES ('clustered3', 'alpha alpha', '')
++
++statement ok
++DELETE FROM clustered_docs WHERE id = 'clustered1'
++
++query II rowsort
++SELECT name, field_lens::VARCHAR
++FROM fts_main_clustered_docs.docs
++----
++clustered2	[0, 1]
++clustered3	[2, 0]
++
++query II
++SELECT avgdl, avg_field_lens::VARCHAR
++FROM fts_main_clustered_docs.stats
++----
++1.5	[1.0, 0.5]
++
++# Field vectors retain fixed positions for empty fields and delta maintenance
++# returns both averages and integer totals to the empty-index state.
++statement ok
++CREATE TABLE three_field_docs(id VARCHAR NOT NULL, title VARCHAR, body VARCHAR, notes VARCHAR)
++
++statement ok
++INSERT INTO three_field_docs VALUES
++    ('all_fields', 'alpha alpha', '', 'beta beta beta'),
++    ('empty_fields', NULL, '', '')
++
++statement ok
++PRAGMA create_fts_index('three_field_docs', 'id', 'title', 'body', 'notes', stemmer='none', stopwords='none', incremental=true)
++
++query II rowsort
++SELECT name, field_lens::VARCHAR
++FROM fts_main_three_field_docs.docs
++----
++all_fields	[2, 0, 3]
++empty_fields	[0, 0, 0]
++
++query III
++SELECT total_len, total_field_lens::VARCHAR, avg_field_lens::VARCHAR
++FROM fts_main_three_field_docs.stats
++----
++5	[2, 0, 3]	[1.0, 0.0, 1.5]
++
++statement ok
++INSERT INTO three_field_docs VALUES ('new_fields', '', 'gamma', 'delta delta')
++
++query III
++SELECT total_len, total_field_lens::VARCHAR, avg_field_lens::VARCHAR
++FROM fts_main_three_field_docs.stats
++----
++8	[2, 1, 5]	[0.6666666666666666, 0.3333333333333333, 1.6666666666666667]
++
++statement ok
++DELETE FROM three_field_docs
++
++query III
++SELECT num_docs, avgdl IS NULL AND avg_field_lens IS NULL,
++       total_len = 0 AND total_field_lens = [0, 0, 0]
++FROM fts_main_three_field_docs.stats
++----
++0	true	true
+diff --git a/test/sql/fts/test_layered_search.test b/test/sql/fts/test_layered_search.test
+index 2a1449b..5708f6b 100644
+--- a/test/sql/fts/test_layered_search.test
++++ b/test/sql/fts/test_layered_search.test
+@@ -55,36 +55,9 @@ FROM fts_main_documents.search_layered_bm25('quack', fields := 'body', enable_sh
+ ----
+ doc1
+
+-query I
+-SELECT id
+-FROM (
+-    SELECT *,
+-           fts_main_documents.match_layered_bm25(id, 'quack', fields := 'body', enable_short_fuzzy := false) AS score
+-    FROM documents
+-) sq
+-WHERE score IS NOT NULL
+-ORDER BY score DESC
+-----
+-doc1
+-
+-query I
+-SELECT docname
+-FROM fts_main_documents.search_layered_bm25('mark', fields := 'author', enable_short_fuzzy := false)
+-----
+-doc2
+-
+-query I
+-SELECT docname
+-FROM fts_main_documents.search_layered_bm25('999', fields := 'body', enable_short_fuzzy := false)
+-----
+-doc3
+-
+ statement ok
+ INSERT INTO documents VALUES ('doc4', 'chirping chirping', 'Mark')
+
+-statement ok
+-INSERT INTO documents VALUES ('doc5', 'singing', 'Marker')
+-
+ query II
+ SELECT term, df
+ FROM fts_main_documents.term_stats
+@@ -94,35 +67,6 @@ ORDER BY term
+ chirping	1
+ mark	2
+
+-query I rowsort
+-SELECT docname
+-FROM fts_main_documents.search_layered_bm25('mark', fields := 'author', enable_short_fuzzy := false, expand_exact_terms := false)
+-----
+-doc2
+-doc4
+-
+-query I rowsort
+-SELECT docname
+-FROM fts_main_documents.search_layered_bm25('mark', fields := 'author', enable_short_fuzzy := false, expand_exact_terms := true)
+-----
+-doc2
+-doc4
+-doc5
+-
+-query I
+-SELECT CASE WHEN count(*) > 0 THEN 1 ELSE 0 END
+-FROM fts_main_documents.term_grams AS tg
+-JOIN fts_main_documents.term_stats AS ts USING (termid)
+-WHERE ts.term = 'chirping'
+-----
+-1
+-
+-query I
+-SELECT docname
+-FROM fts_main_documents.search_layered_bm25('chirp', fields := 'body', enable_short_fuzzy := false)
+-----
+-doc4
+-
+ statement ok
+ DELETE FROM documents WHERE id = 'doc3'
+
+@@ -144,406 +88,3 @@ SELECT count(*)
+ FROM fts_main_documents.search_layered_bm25('meow', fields := 'body', enable_short_fuzzy := false)
+ ----
+ 0
+-
+-statement ok
+-CREATE TABLE plain_documents(id VARCHAR, body VARCHAR)
+-
+-statement ok
+-INSERT INTO plain_documents VALUES ('doc1', 'alpha beta')
+-
+-statement ok
+-PRAGMA create_fts_index('plain_documents', 'id', 'body', stemmer='none', stopwords='none')
+-
+-query I
+-SELECT count(*)
+-FROM information_schema.tables
+-WHERE table_schema = 'fts_main_plain_documents'
+-  AND table_name = 'term_stats'
+-----
+-0
+-
+-statement ok
+-CREATE TABLE static_layered_documents(id VARCHAR, body VARCHAR)
+-
+-statement ok
+-INSERT INTO static_layered_documents VALUES ('doc1', 'alpha alpha')
+-
+-statement ok
+-PRAGMA create_fts_index('static_layered_documents', 'id', 'body', stemmer='none', stopwords='none', layered_search=true)
+-
+-query I
+-SELECT count(*)
+-FROM information_schema.tables
+-WHERE table_schema = 'fts_main_static_layered_documents'
+-  AND table_name = 'term_stats'
+-----
+-1
+-
+-query I
+-SELECT docname
+-FROM fts_main_static_layered_documents.search_layered_bm25('alpha', enable_short_fuzzy := false)
+-----
+-doc1
+-
+-statement ok
+-INSERT INTO static_layered_documents VALUES ('doc2', 'beta')
+-
+-query I
+-SELECT count(*)
+-FROM fts_main_static_layered_documents.search_layered_bm25('beta', enable_short_fuzzy := false)
+-----
+-0
+-
+-statement ok
+-CREATE TABLE lifecycle_docs(id VARCHAR NOT NULL, body VARCHAR)
+-
+-statement ok
+-INSERT INTO lifecycle_docs VALUES ('doc1', 'alpha beta')
+-
+-statement ok
+-PRAGMA create_fts_index('lifecycle_docs', 'id', 'body', stemmer='none', stopwords='none', layered_search=true, incremental=true)
+-
+-query I
+-SELECT count(*)
+-FROM information_schema.tables
+-WHERE table_schema = 'fts_main_lifecycle_docs'
+-  AND table_name = 'term_stats'
+-----
+-1
+-
+-query I
+-SELECT CASE WHEN count(*) > 0 THEN 1 ELSE 0 END
+-FROM duckdb_triggers()
+-WHERE trigger_name LIKE '__fts_fts_main_lifecycle_docs_%term_stats%'
+-----
+-1
+-
+-statement ok
+-PRAGMA create_fts_index('lifecycle_docs', 'id', 'body', stemmer='none', stopwords='none', overwrite=true, incremental=true)
+-
+-query I
+-SELECT count(*)
+-FROM information_schema.tables
+-WHERE table_schema = 'fts_main_lifecycle_docs'
+-  AND table_name = 'term_stats'
+-----
+-0
+-
+-query I
+-SELECT count(*)
+-FROM duckdb_triggers()
+-WHERE trigger_name LIKE '__fts_fts_main_lifecycle_docs_%term_stats%'
+-----
+-0
+-
+-statement ok
+-PRAGMA drop_fts_index('lifecycle_docs')
+-
+-query I
+-SELECT count(*)
+-FROM duckdb_schemas()
+-WHERE schema_name = 'fts_main_lifecycle_docs'
+-----
+-0
+-
+-query I
+-SELECT count(*)
+-FROM duckdb_triggers()
+-WHERE trigger_name LIKE '__fts_fts_main_lifecycle_docs_%'
+-----
+-0
+-
+-statement ok
+-CREATE TABLE "layered docs"(id VARCHAR NOT NULL, "bo""dy" VARCHAR)
+-
+-statement ok
+-INSERT INTO "layered docs" VALUES ('docq', 'quoted quoted')
+-
+-statement ok
+-PRAGMA create_fts_index('"layered docs"', 'id', 'bo"dy', stemmer='none', stopwords='none', layered_search=true, incremental=true)
+-
+-query I
+-SELECT docname
+-FROM "fts_main_layered docs".search_layered_bm25('quote', fields := 'bo"dy', enable_short_fuzzy := false)
+-----
+-docq
+-
+-statement ok
+-ATTACH ':memory:' AS layered_attach
+-
+-statement ok
+-CREATE TABLE layered_attach.main.docs(id VARCHAR NOT NULL, body VARCHAR)
+-
+-statement ok
+-INSERT INTO layered_attach.main.docs VALUES ('doca', 'attached attached')
+-
+-statement ok
+-PRAGMA create_fts_index(layered_attach.main.docs, 'id', 'body', stemmer='none', stopwords='none', layered_search=true)
+-
+-query I
+-SELECT docname
+-FROM layered_attach.fts_main_docs.search_layered_bm25('attach', enable_short_fuzzy := false)
+-----
+-doca
+-
+-statement ok
+-CREATE TABLE english_stopword_docs(id VARCHAR, body VARCHAR)
+-
+-statement ok
+-INSERT INTO english_stopword_docs VALUES ('doc1', 'theme theme'), ('doc2', 'the theme')
+-
+-statement ok
+-PRAGMA create_fts_index('english_stopword_docs', 'id', 'body', stemmer='none', stopwords='english', layered_search=true)
+-
+-query I
+-SELECT count(*)
+-FROM fts_main_english_stopword_docs.search_layered_bm25('the', enable_short_fuzzy := false)
+-----
+-0
+-
+-query I
+-SELECT count(*)
+-FROM fts_main_english_stopword_docs.search_layered_bm25('the theme', enable_short_fuzzy := false)
+-----
+-2
+-
+-statement ok
+-CREATE TABLE no_stopword_docs(id VARCHAR, body VARCHAR)
+-
+-statement ok
+-INSERT INTO no_stopword_docs VALUES ('doc1', 'the theme')
+-
+-statement ok
+-PRAGMA create_fts_index('no_stopword_docs', 'id', 'body', stemmer='none', stopwords='none', layered_search=true)
+-
+-query I
+-SELECT docname
+-FROM fts_main_no_stopword_docs.search_layered_bm25('the', enable_short_fuzzy := false)
+-----
+-doc1
+-
+-statement ok
+-CREATE TABLE custom_stopwords(sw VARCHAR)
+-
+-statement ok
+-INSERT INTO custom_stopwords VALUES ('noise')
+-
+-statement ok
+-CREATE TABLE custom_stopword_docs(id VARCHAR, body VARCHAR)
+-
+-statement ok
+-INSERT INTO custom_stopword_docs VALUES ('doc1', 'noisy noisy')
+-
+-statement ok
+-PRAGMA create_fts_index('custom_stopword_docs', 'id', 'body', stemmer='none', stopwords='custom_stopwords', layered_search=true)
+-
+-query I
+-SELECT count(*)
+-FROM fts_main_custom_stopword_docs.search_layered_bm25('noise', enable_short_fuzzy := false)
+-----
+-0
+-
+-statement ok
+-CREATE TABLE layered_stem_docs(id VARCHAR, body VARCHAR)
+-
+-statement ok
+-INSERT INTO layered_stem_docs VALUES ('doc1', 'preconnectpost')
+-
+-statement ok
+-PRAGMA create_fts_index('layered_stem_docs', 'id', 'body', stemmer='porter', stopwords='none', layered_search=true)
+-
+-query I
+-SELECT docname
+-FROM fts_main_layered_stem_docs.search_layered_bm25(
+-    'connected connection',
+-    enable_prefix := false,
+-    enable_substring := true,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-doc1
+-
+-statement ok
+-CREATE TABLE layered_limit_docs(id VARCHAR, body VARCHAR)
+-
+-statement ok
+-INSERT INTO layered_limit_docs VALUES ('doc1', 'quack'), ('doc2', 'quark')
+-
+-statement ok
+-PRAGMA create_fts_index('layered_limit_docs', 'id', 'body', stemmer='none', stopwords='none', layered_search=true)
+-
+-query I rowsort
+-SELECT docname
+-FROM fts_main_layered_limit_docs.search_layered_bm25(
+-    'quak',
+-    term_limit := 2,
+-    enable_prefix := true,
+-    enable_substring := false,
+-    enable_fuzzy := true,
+-    enable_short_fuzzy := true
+-)
+-----
+-doc1
+-doc2
+-
+-query I rowsort
+-SELECT docname
+-FROM fts_main_documents.search_layered_bm25('mark', fields := ' author ', enable_short_fuzzy := false)
+-----
+-doc2
+-doc4
+-
+-statement ok
+-CREATE TABLE autocomplete_docs(id VARCHAR NOT NULL, body VARCHAR, title VARCHAR)
+-
+-statement ok
+-INSERT INTO autocomplete_docs VALUES
+-    ('doc1', 'running', 'alpha'),
+-    ('doc2', 'runner', 'beta'),
+-    ('doc3', 'runs', 'alpha'),
+-    ('doc4', 'run', 'gamma')
+-
+-statement ok
+-PRAGMA create_fts_index('autocomplete_docs', 'id', 'body', 'title', stemmer='porter', stopwords='none', layered_search=true, incremental=true)
+-
+-query I
+-SELECT count(*) <= 2 * (SELECT count(*) FROM fts_main_autocomplete_docs.raw_dict)
+-FROM fts_main_autocomplete_docs.term_prefixes
+-----
+-true
+-
+-query I rowsort
+-SELECT docname
+-FROM fts_main_autocomplete_docs.search_layered_bm25(
+-    'runn',
+-    fields := 'body',
+-    query_mode := 'autocomplete'
+-)
+-----
+-doc1
+-doc2
+-
+-query I rowsort
+-SELECT docname
+-FROM fts_main_autocomplete_docs.search_layered_bm25(
+-    'ru',
+-    fields := 'body',
+-    query_mode := 'autocomplete'
+-)
+-----
+-doc1
+-doc2
+-doc3
+-doc4
+-
+-query I
+-SELECT count(*)
+-FROM fts_main_autocomplete_docs.search_layered_bm25(
+-    'r',
+-    query_mode := 'autocomplete'
+-)
+-----
+-0
+-
+-query I rowsort
+-SELECT docname
+-FROM fts_main_autocomplete_docs.search_layered_bm25(
+-    'al',
+-    fields := 'title',
+-    max_df_ratio := 1.0,
+-    query_mode := 'autocomplete'
+-)
+-----
+-doc1
+-doc3
+-
+-query I rowsort
+-SELECT id
+-FROM (
+-    SELECT id,
+-           fts_main_autocomplete_docs.match_layered_bm25(
+-               id,
+-               'runn',
+-               fields := 'body',
+-               query_mode := 'autocomplete'
+-           ) AS score
+-    FROM autocomplete_docs
+-) AS scored
+-WHERE score IS NOT NULL
+-----
+-doc1
+-doc2
+-
+-statement error
+-SELECT *
+-FROM fts_main_autocomplete_docs.search_layered_bm25('run', query_mode := 'invalid')
+-----
+-
+-statement ok
+-INSERT INTO autocomplete_docs VALUES ('doc5', 'runnable', 'delta')
+-
+-query I
+-SELECT df
+-FROM fts_main_autocomplete_docs.raw_dict
+-WHERE raw_term = 'runnable'
+-----
+-1
+-
+-query I rowsort
+-SELECT docname
+-FROM fts_main_autocomplete_docs.search_layered_bm25(
+-    'runn',
+-    fields := 'body',
+-    query_mode := 'autocomplete'
+-)
+-----
+-doc1
+-doc2
+-doc5
+-
+-statement ok
+-DELETE FROM autocomplete_docs WHERE id IN ('doc1', 'doc5')
+-
+-query I
+-SELECT count(*)
+-FROM fts_main_autocomplete_docs.raw_dict
+-WHERE raw_term IN ('running', 'runnable')
+-----
+-0
+-
+-query I
+-SELECT count(*)
+-FROM fts_main_autocomplete_docs.term_prefixes AS tp
+-LEFT JOIN fts_main_autocomplete_docs.raw_dict AS rd USING (rawtermid)
+-WHERE rd.rawtermid IS NULL
+-----
+-0
+-
+-query I
+-SELECT docname
+-FROM fts_main_autocomplete_docs.search_layered_bm25(
+-    'runn',
+-    fields := 'body',
+-    query_mode := 'autocomplete'
+-)
+-----
+-doc2
+-
+-# Existing layered indexes can install the structured macros after JSON loads.
+-require json
+-
+-statement ok
+-SELECT json_valid('{}')
+-
+-statement ok
+-PRAGMA create_fts_boolean_query_macros('documents')
+-
+-query I
+-SELECT docname
+-FROM fts_main_documents.search_layered_bm25_query(
+-    '{"query":"quack","fields":["body"]}'::JSON,
+-    enable_short_fuzzy := false
+-)
+-----
+-doc1
+diff --git a/test/sql/fts/test_layered_search.test_slow b/test/sql/fts/test_layered_search.test_slow
+new file mode 100644
+index 0000000..fe5a49e
+--- /dev/null
++++ b/test/sql/fts/test_layered_search.test_slow
+@@ -0,0 +1,549 @@
++# name: test/sql/fts/test_layered_search.test_slow
++# description: Layered BM25 search sidecar and incremental maintenance
++# group: [fts]
++
++require skip_reload
++
++require fts
++
++require no_alternative_verify
++
++statement ok
++CREATE TABLE documents(id VARCHAR NOT NULL, body VARCHAR, author VARCHAR)
++
++statement ok
++INSERT INTO documents VALUES
++    ('doc1', 'quacking quacking quacking', 'Hannes'),
++    ('doc2', 'barking barking barking barking', 'Mark'),
++    ('doc3', 'meowing meowing meowing meowing meowing 999', 'Laurens')
++
++statement ok
++PRAGMA create_fts_index('documents', 'id', 'body', 'author', stemmer='none', stopwords='none', ignore='(\\.|[^a-z0-9])+', layered_search=true, incremental=true)
++
++query I
++SELECT count(*) FROM fts_main_documents.term_stats
++----
++7
++
++query I
++SELECT CASE WHEN count(*) > 0 THEN 1 ELSE 0 END FROM fts_main_documents.term_grams
++----
++1
++
++query I
++SELECT count(*)
++FROM fts_main_documents.term_grams AS tg
++JOIN fts_main_documents.term_stats AS ts USING (termid)
++WHERE ts.term = '999'
++----
++0
++
++query I
++SELECT count(*)
++FROM (
++    SELECT termid, lag(termid) OVER () AS previous_termid
++    FROM fts_main_documents.terms
++) ordered_terms
++WHERE previous_termid IS NOT NULL
++  AND termid < previous_termid
++----
++0
++
++query I
++SELECT docname
++FROM fts_main_documents.search_layered_bm25('quack', fields := 'body', enable_short_fuzzy := false)
++----
++doc1
++
++query I
++SELECT id
++FROM (
++    SELECT *,
++           fts_main_documents.match_layered_bm25(id, 'quack', fields := 'body', enable_short_fuzzy := false) AS score
++    FROM documents
++) sq
++WHERE score IS NOT NULL
++ORDER BY score DESC
++----
++doc1
++
++query I
++SELECT docname
++FROM fts_main_documents.search_layered_bm25('mark', fields := 'author', enable_short_fuzzy := false)
++----
++doc2
++
++query I
++SELECT docname
++FROM fts_main_documents.search_layered_bm25('999', fields := 'body', enable_short_fuzzy := false)
++----
++doc3
++
++statement ok
++INSERT INTO documents VALUES ('doc4', 'chirping chirping', 'Mark')
++
++statement ok
++INSERT INTO documents VALUES ('doc5', 'singing', 'Marker')
++
++query II
++SELECT term, df
++FROM fts_main_documents.term_stats
++WHERE term IN ('chirping', 'mark')
++ORDER BY term
++----
++chirping	1
++mark	2
++
++query I rowsort
++SELECT docname
++FROM fts_main_documents.search_layered_bm25('mark', fields := 'author', enable_short_fuzzy := false, expand_exact_terms := false)
++----
++doc2
++doc4
++
++query I rowsort
++SELECT docname
++FROM fts_main_documents.search_layered_bm25('mark', fields := 'author', enable_short_fuzzy := false, expand_exact_terms := true)
++----
++doc2
++doc4
++doc5
++
++query I
++SELECT CASE WHEN count(*) > 0 THEN 1 ELSE 0 END
++FROM fts_main_documents.term_grams AS tg
++JOIN fts_main_documents.term_stats AS ts USING (termid)
++WHERE ts.term = 'chirping'
++----
++1
++
++query I
++SELECT docname
++FROM fts_main_documents.search_layered_bm25('chirp', fields := 'body', enable_short_fuzzy := false)
++----
++doc4
++
++statement ok
++DELETE FROM documents WHERE id = 'doc3'
++
++query I
++SELECT count(*) FROM fts_main_documents.term_stats WHERE term = 'meowing'
++----
++0
++
++query I
++SELECT count(*)
++FROM fts_main_documents.term_grams AS tg
++LEFT JOIN fts_main_documents.term_stats AS ts USING (termid)
++WHERE ts.termid IS NULL
++----
++0
++
++query I
++SELECT count(*)
++FROM fts_main_documents.search_layered_bm25('meow', fields := 'body', enable_short_fuzzy := false)
++----
++0
++
++statement ok
++CREATE TABLE plain_documents(id VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO plain_documents VALUES ('doc1', 'alpha beta')
++
++statement ok
++PRAGMA create_fts_index('plain_documents', 'id', 'body', stemmer='none', stopwords='none')
++
++query I
++SELECT count(*)
++FROM information_schema.tables
++WHERE table_schema = 'fts_main_plain_documents'
++  AND table_name = 'term_stats'
++----
++0
++
++statement ok
++CREATE TABLE static_layered_documents(id VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO static_layered_documents VALUES ('doc1', 'alpha alpha')
++
++statement ok
++PRAGMA create_fts_index('static_layered_documents', 'id', 'body', stemmer='none', stopwords='none', layered_search=true)
++
++query I
++SELECT count(*)
++FROM information_schema.tables
++WHERE table_schema = 'fts_main_static_layered_documents'
++  AND table_name = 'term_stats'
++----
++1
++
++query I
++SELECT docname
++FROM fts_main_static_layered_documents.search_layered_bm25('alpha', enable_short_fuzzy := false)
++----
++doc1
++
++statement ok
++INSERT INTO static_layered_documents VALUES ('doc2', 'beta')
++
++query I
++SELECT count(*)
++FROM fts_main_static_layered_documents.search_layered_bm25('beta', enable_short_fuzzy := false)
++----
++0
++
++statement ok
++CREATE TABLE lifecycle_docs(id VARCHAR NOT NULL, body VARCHAR)
++
++statement ok
++INSERT INTO lifecycle_docs VALUES ('doc1', 'alpha beta')
++
++statement ok
++PRAGMA create_fts_index('lifecycle_docs', 'id', 'body', stemmer='none', stopwords='none', layered_search=true, incremental=true)
++
++query I
++SELECT count(*)
++FROM information_schema.tables
++WHERE table_schema = 'fts_main_lifecycle_docs'
++  AND table_name = 'term_stats'
++----
++1
++
++query I
++SELECT CASE WHEN count(*) > 0 THEN 1 ELSE 0 END
++FROM duckdb_triggers()
++WHERE trigger_name LIKE '__fts_fts_main_lifecycle_docs_%term_stats%'
++----
++1
++
++statement ok
++PRAGMA create_fts_index('lifecycle_docs', 'id', 'body', stemmer='none', stopwords='none', overwrite=true, incremental=true)
++
++query I
++SELECT count(*)
++FROM information_schema.tables
++WHERE table_schema = 'fts_main_lifecycle_docs'
++  AND table_name = 'term_stats'
++----
++0
++
++query I
++SELECT count(*)
++FROM duckdb_triggers()
++WHERE trigger_name LIKE '__fts_fts_main_lifecycle_docs_%term_stats%'
++----
++0
++
++statement ok
++PRAGMA drop_fts_index('lifecycle_docs')
++
++query I
++SELECT count(*)
++FROM duckdb_schemas()
++WHERE schema_name = 'fts_main_lifecycle_docs'
++----
++0
++
++query I
++SELECT count(*)
++FROM duckdb_triggers()
++WHERE trigger_name LIKE '__fts_fts_main_lifecycle_docs_%'
++----
++0
++
++statement ok
++CREATE TABLE "layered docs"(id VARCHAR NOT NULL, "bo""dy" VARCHAR)
++
++statement ok
++INSERT INTO "layered docs" VALUES ('docq', 'quoted quoted')
++
++statement ok
++PRAGMA create_fts_index('"layered docs"', 'id', 'bo"dy', stemmer='none', stopwords='none', layered_search=true, incremental=true)
++
++query I
++SELECT docname
++FROM "fts_main_layered docs".search_layered_bm25('quote', fields := 'bo"dy', enable_short_fuzzy := false)
++----
++docq
++
++statement ok
++ATTACH ':memory:' AS layered_attach
++
++statement ok
++CREATE TABLE layered_attach.main.docs(id VARCHAR NOT NULL, body VARCHAR)
++
++statement ok
++INSERT INTO layered_attach.main.docs VALUES ('doca', 'attached attached')
++
++statement ok
++PRAGMA create_fts_index(layered_attach.main.docs, 'id', 'body', stemmer='none', stopwords='none', layered_search=true)
++
++query I
++SELECT docname
++FROM layered_attach.fts_main_docs.search_layered_bm25('attach', enable_short_fuzzy := false)
++----
++doca
++
++statement ok
++CREATE TABLE english_stopword_docs(id VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO english_stopword_docs VALUES ('doc1', 'theme theme'), ('doc2', 'the theme')
++
++statement ok
++PRAGMA create_fts_index('english_stopword_docs', 'id', 'body', stemmer='none', stopwords='english', layered_search=true)
++
++query I
++SELECT count(*)
++FROM fts_main_english_stopword_docs.search_layered_bm25('the', enable_short_fuzzy := false)
++----
++0
++
++query I
++SELECT count(*)
++FROM fts_main_english_stopword_docs.search_layered_bm25('the theme', enable_short_fuzzy := false)
++----
++2
++
++statement ok
++CREATE TABLE no_stopword_docs(id VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO no_stopword_docs VALUES ('doc1', 'the theme')
++
++statement ok
++PRAGMA create_fts_index('no_stopword_docs', 'id', 'body', stemmer='none', stopwords='none', layered_search=true)
++
++query I
++SELECT docname
++FROM fts_main_no_stopword_docs.search_layered_bm25('the', enable_short_fuzzy := false)
++----
++doc1
++
++statement ok
++CREATE TABLE custom_stopwords(sw VARCHAR)
++
++statement ok
++INSERT INTO custom_stopwords VALUES ('noise')
++
++statement ok
++CREATE TABLE custom_stopword_docs(id VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO custom_stopword_docs VALUES ('doc1', 'noisy noisy')
++
++statement ok
++PRAGMA create_fts_index('custom_stopword_docs', 'id', 'body', stemmer='none', stopwords='custom_stopwords', layered_search=true)
++
++query I
++SELECT count(*)
++FROM fts_main_custom_stopword_docs.search_layered_bm25('noise', enable_short_fuzzy := false)
++----
++0
++
++statement ok
++CREATE TABLE layered_stem_docs(id VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO layered_stem_docs VALUES ('doc1', 'preconnectpost')
++
++statement ok
++PRAGMA create_fts_index('layered_stem_docs', 'id', 'body', stemmer='porter', stopwords='none', layered_search=true)
++
++query I
++SELECT docname
++FROM fts_main_layered_stem_docs.search_layered_bm25(
++    'connected connection',
++    enable_prefix := false,
++    enable_substring := true,
++    enable_fuzzy := false,
++    enable_short_fuzzy := false
++)
++----
++doc1
++
++statement ok
++CREATE TABLE layered_limit_docs(id VARCHAR, body VARCHAR)
++
++statement ok
++INSERT INTO layered_limit_docs VALUES ('doc1', 'quack'), ('doc2', 'quark')
++
++statement ok
++PRAGMA create_fts_index('layered_limit_docs', 'id', 'body', stemmer='none', stopwords='none', layered_search=true)
++
++query I rowsort
++SELECT docname
++FROM fts_main_layered_limit_docs.search_layered_bm25(
++    'quak',
++    term_limit := 2,
++    enable_prefix := true,
++    enable_substring := false,
++    enable_fuzzy := true,
++    enable_short_fuzzy := true
++)
++----
++doc1
++doc2
++
++query I rowsort
++SELECT docname
++FROM fts_main_documents.search_layered_bm25('mark', fields := ' author ', enable_short_fuzzy := false)
++----
++doc2
++doc4
++
++statement ok
++CREATE TABLE autocomplete_docs(id VARCHAR NOT NULL, body VARCHAR, title VARCHAR)
++
++statement ok
++INSERT INTO autocomplete_docs VALUES
++    ('doc1', 'running', 'alpha'),
++    ('doc2', 'runner', 'beta'),
++    ('doc3', 'runs', 'alpha'),
++    ('doc4', 'run', 'gamma')
++
++statement ok
++PRAGMA create_fts_index('autocomplete_docs', 'id', 'body', 'title', stemmer='porter', stopwords='none', layered_search=true, incremental=true)
++
++query I
++SELECT count(*) <= 2 * (SELECT count(*) FROM fts_main_autocomplete_docs.raw_dict)
++FROM fts_main_autocomplete_docs.term_prefixes
++----
++true
++
++query I rowsort
++SELECT docname
++FROM fts_main_autocomplete_docs.search_layered_bm25(
++    'runn',
++    fields := 'body',
++    query_mode := 'autocomplete'
++)
++----
++doc1
++doc2
++
++query I rowsort
++SELECT docname
++FROM fts_main_autocomplete_docs.search_layered_bm25(
++    'ru',
++    fields := 'body',
++    query_mode := 'autocomplete'
++)
++----
++doc1
++doc2
++doc3
++doc4
++
++query I
++SELECT count(*)
++FROM fts_main_autocomplete_docs.search_layered_bm25(
++    'r',
++    query_mode := 'autocomplete'
++)
++----
++0
++
++query I rowsort
++SELECT docname
++FROM fts_main_autocomplete_docs.search_layered_bm25(
++    'al',
++    fields := 'title',
++    max_df_ratio := 1.0,
++    query_mode := 'autocomplete'
++)
++----
++doc1
++doc3
++
++query I rowsort
++SELECT id
++FROM (
++    SELECT id,
++           fts_main_autocomplete_docs.match_layered_bm25(
++               id,
++               'runn',
++               fields := 'body',
++               query_mode := 'autocomplete'
++           ) AS score
++    FROM autocomplete_docs
++) AS scored
++WHERE score IS NOT NULL
++----
++doc1
++doc2
++
++statement error
++SELECT *
++FROM fts_main_autocomplete_docs.search_layered_bm25('run', query_mode := 'invalid')
++----
++
++statement ok
++INSERT INTO autocomplete_docs VALUES ('doc5', 'runnable', 'delta')
++
++query I
++SELECT df
++FROM fts_main_autocomplete_docs.raw_dict
++WHERE raw_term = 'runnable'
++----
++1
++
++query I rowsort
++SELECT docname
++FROM fts_main_autocomplete_docs.search_layered_bm25(
++    'runn',
++    fields := 'body',
++    query_mode := 'autocomplete'
++)
++----
++doc1
++doc2
++doc5
++
++statement ok
++DELETE FROM autocomplete_docs WHERE id IN ('doc1', 'doc5')
++
++query I
++SELECT count(*)
++FROM fts_main_autocomplete_docs.raw_dict
++WHERE raw_term IN ('running', 'runnable')
++----
++0
++
++query I
++SELECT count(*)
++FROM fts_main_autocomplete_docs.term_prefixes AS tp
++LEFT JOIN fts_main_autocomplete_docs.raw_dict AS rd USING (rawtermid)
++WHERE rd.rawtermid IS NULL
++----
++0
++
++query I
++SELECT docname
++FROM fts_main_autocomplete_docs.search_layered_bm25(
++    'runn',
++    fields := 'body',
++    query_mode := 'autocomplete'
++)
++----
++doc2
++
++# Existing layered indexes can install the structured macros after JSON loads.
++require json
++
++statement ok
++SELECT json_valid('{}')
++
++statement ok
++PRAGMA create_fts_boolean_query_macros('documents')
++
++query I
++SELECT docname
++FROM fts_main_documents.search_layered_bm25_query(
++    '{"query":"quack","fields":["body"]}'::JSON,
++    enable_short_fuzzy := false
++)
++----
++doc1

@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_nested_loop_join.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/nested_loop_join.hpp"
@@ -22,6 +23,7 @@ PhysicalNestedLoopJoin::PhysicalNestedLoopJoin(PhysicalPlan &physical_plan, Clie
 	D_ASSERT(join_type != JoinType::MARK || (conditions.size() == 1 && !predicate));
 	track_unknown =
 	    join_type == JoinType::MARK && (conditions[0].GetLHS().GetReturnType().id() == LogicalTypeId::TUPLE ||
+	                                    conditions[0].GetLHS().GetReturnType().id() == LogicalTypeId::UNION ||
 	                                    conditions[0].GetComparisonType() == ExpressionType::COMPARE_DISTINCT_FROM);
 	children.push_back(left);
 	children.push_back(right);

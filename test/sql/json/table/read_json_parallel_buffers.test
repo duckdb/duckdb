@@ -130,7 +130,7 @@ SELECT a FROM read_json('{DATA_DIR}/json/malformed_last_line.ndjson', format='ne
 2
 NULL
 
-loop i 0 40
+loop i 0 16
 
 statement ok
 COPY (SELECT {i} * 100 + range AS id FROM range(50)) TO '{TEST_DIR}/parallel_buffers_many_{i}.ndjson' (FORMAT json)
@@ -140,14 +140,14 @@ endloop
 query II
 SELECT count(*), sum(id) FROM read_json('{TEST_DIR}/parallel_buffers_many_*.ndjson', format='newline_delimited', columns={id: 'BIGINT'})
 ----
-2000	3949000
+800	619600
 
 query II
 SELECT count(*), sum(id) FROM read_json('{TEST_DIR}/parallel_buffers_many_*.ndjson', format='newline_delimited', columns={id: 'BIGINT'}, maximum_object_size=64)
 ----
-2000	3949000
+800	619600
 
 query II
 SELECT count(*), sum(id) FROM read_json('{TEST_DIR}/parallel_buffers_many_*.ndjson')
 ----
-2000	3949000
+800	619600

@@ -1,4 +1,5 @@
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
 
 #include <iostream>
@@ -20,14 +21,12 @@ static void ErrorFunction(DataChunk &args, ExpressionState &state, Vector &resul
 } // namespace
 
 bool ErrorFun::IsError(const BoundScalarFunction &function) {
-	using error_callback_t = void (*)(DataChunk &, ExpressionState &, Vector &);
-	auto &callback = function.GetDefinition()->GetCallbacks().function;
-	optional_ptr<const error_callback_t> target = callback.target<error_callback_t>();
-	return target && *target == ErrorFunction;
+	return function.GetDefinition()->GetFunctionPointer() == ErrorFunction;
 }
 
 ScalarFunction ErrorFun::GetFunction() {
-	auto fun = ScalarFunction("error", {}, LogicalType::SQLNULL, ErrorFunction);
+	auto fun = ScalarFunction("error", {}, LogicalType::SQLNULL, nullptr);
+	fun.SetFunctionPointer(ErrorFunction);
 	fun.GetSignature().AddParameter("message", LogicalType::VARCHAR);
 	// Set the function with side effects to avoid the optimization.
 	fun.SetVolatile();

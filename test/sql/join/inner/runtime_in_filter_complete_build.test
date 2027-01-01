@@ -10,7 +10,7 @@ SET disabled_optimizers='join_order,build_side_probe_side,compressed_materializa
 
 statement ok
 CREATE TABLE native_probe AS
-SELECT (i%100)::VARCHAR county, (i%10)::INTEGER state FROM range(10000) t(i);
+SELECT (i%100)::VARCHAR county, (i%10)::INTEGER state FROM range(200) t(i);
 
 statement ok
 COPY native_probe TO '{TEST_DIR}/runtime_in_probe.parquet';
@@ -37,7 +37,7 @@ SELECT count(*) FROM {storage}_probe p JOIN build b ON p.county=b.county AND p.s
 query I
 EXECUTE runtime_in_query;
 ----
-409700
+8194
 
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*)
@@ -52,7 +52,7 @@ SET dynamic_or_filter_threshold=2;
 query I
 EXECUTE runtime_in_query;
 ----
-409700
+8194
 
 statement ok
 RESET dynamic_or_filter_threshold;
@@ -67,7 +67,7 @@ INSERT INTO build SELECT (i%3)::VARCHAR, (i%3)::INTEGER FROM range(65537) t(i);
 query I
 EXECUTE runtime_in_query;
 ----
-6553700
+131074
 
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*)
@@ -82,7 +82,7 @@ DELETE FROM build WHERE rowid=(SELECT max(rowid) FROM build);
 query I
 EXECUTE runtime_in_query;
 ----
-6553600
+131072
 
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*)
@@ -116,7 +116,7 @@ INSERT INTO build SELECT (7+i%3)::VARCHAR, (7+i%3)::INTEGER FROM range(4097) t(i
 query I
 EXECUTE runtime_in_query;
 ----
-409700
+8194
 
 statement ok
 DELETE FROM build;

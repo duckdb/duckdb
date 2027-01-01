@@ -1,0 +1,7 @@
+# name: test/sql/types/decimal/decimal_to_float_correctly_rounded_scale.test_slow
+# description: DECIMAL to FLOAT/DOUBLE rounds like parsing the decimal string, also outside the exact fast path
+# group: [decimal]
+
+set variable row_count 100000
+
+include test/sql/types/decimal/decimal_to_float_correctly_rounded.test_template

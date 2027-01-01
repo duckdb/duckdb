@@ -200,23 +200,26 @@ void ColumnData::InitializePrefetch(PrefetchState &prefetch_state, ColumnScanSta
 	}
 }
 
-void ColumnData::BeginScanVectorInternal(ColumnScanState &state) {
+static void InitializeSegmentScan(ColumnScanState &state) {
 	D_ASSERT(state.current);
-
-	state.previous_states.clear();
+	auto &current = state.current->GetNode();
 	if (!state.initialized) {
-		auto &current = state.current->GetNode();
 		current.InitializeScan(state);
 		state.internal_index = state.current->GetRowStart();
 		state.initialized = true;
 	}
-	D_ASSERT(data.HasSegment(*state.current));
 	D_ASSERT(state.internal_index <= state.offset_in_column);
 	if (state.internal_index < state.offset_in_column) {
-		auto &current = state.current->GetNode();
 		current.Skip(state);
 	}
+}
+
+void ColumnData::BeginScanVectorInternal(ColumnScanState &state) {
+	D_ASSERT(state.current);
+	D_ASSERT(data.HasSegment(*state.current));
 	D_ASSERT(state.current->GetNode().GetType() == type);
+	state.previous_states.clear();
+	InitializeSegmentScan(state);
 }
 
 idx_t ColumnData::ScanVector(ColumnScanState &state, Vector &result, idx_t remaining, ScanVectorType scan_type,
@@ -262,21 +265,19 @@ idx_t ColumnData::ScanVector(ColumnScanState &state, Vector &result, idx_t remai
 
 void ColumnData::SelectVector(ColumnScanState &state, Vector &result, idx_t target_count, const SelectionVector &sel,
                               idx_t sel_count, ScanVectorType scan_type, idx_t result_offset) {
-	BeginScanVectorInternal(state);
-	// scratch space to rebase the selection vector to the start of a segment scan
-	// this owns its data, as compression functions can retain the selection vector (e.g. by slicing the result)
+	state.previous_states.clear();
+	static constexpr idx_t STACK_REBASE_SIZE = 32;
+	sel_t stack_rebased[STACK_REBASE_SIZE];
+	// Heap fallback for larger cross-segment batches or when SCAN_ENTIRE_VECTOR retains the selection vector.
 	SelectionVector rebased_sel;
 	idx_t sel_offset = 0;
 	idx_t scanned_count = 0;
-	// the position up to which the scan state of the current segment has been advanced
-	// segments without any selected rows are not scanned, so they must be skipped in the next scan
-	idx_t segment_internal_index = state.offset_in_column;
 	while (scanned_count < target_count) {
+		D_ASSERT(state.current);
 		auto &current = state.current->GetNode();
 		auto current_start = state.current->GetRowStart();
 		idx_t scan_count =
 		    MinValue<idx_t>(target_count - scanned_count, current_start + current.count - state.offset_in_column);
-		segment_internal_index = state.offset_in_column;
 		// The final segment contains all remaining selected rows.
 		idx_t segment_sel_count = sel_count - sel_offset;
 		if (scanned_count + scan_count < target_count) {
@@ -287,17 +288,28 @@ void ColumnData::SelectVector(ColumnScanState &state, Vector &result, idx_t targ
 			}
 		}
 		if (segment_sel_count > 0) {
-			// the indices must be relative to the start of the segment scan - for the first segment this is
-			// already the case, so we can forward the selection vector of the caller directly
+			D_ASSERT(data.HasSegment(*state.current));
+			D_ASSERT(current.GetType() == type);
+			InitializeSegmentScan(state);
+			// Rebase indices relative to the segment scan start when crossing segments.
+			SelectionVector stack_sel;
 			reference<const SelectionVector> segment_sel(sel);
 			if (scanned_count > 0) {
-				if (!rebased_sel.IsSet()) {
-					rebased_sel.Initialize();
+				if (scan_type == ScanVectorType::SCAN_FLAT_VECTOR && segment_sel_count <= STACK_REBASE_SIZE) {
+					for (idx_t i = 0; i < segment_sel_count; i++) {
+						stack_rebased[i] = UnsafeNumericCast<sel_t>(sel.get_index(sel_offset + i) - scanned_count);
+					}
+					stack_sel.Initialize(stack_rebased, segment_sel_count);
+					segment_sel = stack_sel;
+				} else {
+					if (!rebased_sel.IsSet()) {
+						rebased_sel.Initialize(sel_count - sel_offset);
+					}
+					for (idx_t i = 0; i < segment_sel_count; i++) {
+						rebased_sel.set_index(i, sel.get_index(sel_offset + i) - scanned_count);
+					}
+					segment_sel = rebased_sel;
 				}
-				for (idx_t i = 0; i < segment_sel_count; i++) {
-					rebased_sel.set_index(i, sel.get_index(sel_offset + i) - scanned_count);
-				}
-				segment_sel = rebased_sel;
 			}
 			if (state.scan_options && state.scan_options->force_fetch_row) {
 				FetchScannedRows(state, segment_sel.get(), segment_sel_count, result, result_offset + sel_offset);
@@ -305,27 +317,34 @@ void ColumnData::SelectVector(ColumnScanState &state, Vector &result, idx_t targ
 				current.Select(state, scan_count, result, segment_sel.get(), segment_sel_count,
 				               result_offset + sel_offset, scan_type);
 			}
-			segment_internal_index = state.offset_in_column + scan_count;
+			state.internal_index = state.offset_in_column + scan_count;
 		}
 		sel_offset += segment_sel_count;
 		scanned_count += scan_count;
 		state.offset_in_column += scan_count;
-		if (scanned_count < target_count) {
-			auto next = data.GetNextSegment(*state.current);
-			if (!next) {
-				break;
+		if (sel_offset == sel_count) {
+			if (scanned_count < target_count) {
+				// NextInternal only advances the cursor, keeping state.scan_state pinned for selected strings.
+				state.NextInternal(target_count - scanned_count);
 			}
-			state.previous_states.emplace_back(std::move(state.scan_state));
-			state.current = next;
-			state.current->GetNode().InitializeScan(state);
-			state.segment_checked = false;
+			break;
 		}
+		D_ASSERT(scanned_count < target_count);
+		auto next = data.GetNextSegment(*state.current);
+		if (!next) {
+			break;
+		}
+		if (segment_sel_count > 0 && state.scan_state) {
+			state.previous_states.emplace_back(std::move(state.scan_state));
+		}
+		state.current = next;
+		state.initialized = false;
+		state.segment_checked = false;
 	}
 	if (scan_type == ScanVectorType::SCAN_FLAT_VECTOR) {
 		// not every compression function sets the size of the result
 		FlatVector::SetSize(result, count_t(result_offset + sel_count));
 	}
-	state.internal_index = segment_internal_index;
 }
 
 void ColumnData::FilterVector(ColumnScanState &state, Vector &result, idx_t target_count, SelectionVector &sel,

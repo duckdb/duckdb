@@ -88,6 +88,12 @@ FROM mid_string |> ORDER BY d;
 2
 4
 
+# the suggestion for a later statement of that string is checked with the new grammar as well
+statement error con4
+SET active_grammar_extensions = ['pipe_query_syntax']; FROM range(3) t(i) |> EXTEND i * 2 AS d |> WEHRE d > 2;
+----
+Did you mean "WHERE"?
+
 # without the SET the grammar extension stays inactive on this connection
 statement error con3
 FROM range(3) t(i) |> EXTEND i * 2 AS d |> SELECT d;

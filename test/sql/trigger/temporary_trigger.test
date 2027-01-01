@@ -56,6 +56,18 @@ SELECT * FROM tmp_audit
 ----
 fired
 
+# renaming a column in the UPDATE OF list keeps the trigger temporary
+statement ok
+CREATE TRIGGER trg_update AFTER UPDATE OF i ON tmp FOR EACH STATEMENT INSERT INTO tmp_audit VALUES ('updated')
+
+statement ok
+ALTER TABLE tmp RENAME COLUMN i TO j
+
+query III
+SELECT database_name, trigger_name, temporary FROM duckdb_triggers() WHERE trigger_name = 'trg_update'
+----
+temp	trg_update	true
+
 # a trigger on a persistent table is not temporary
 statement ok
 CREATE TRIGGER trg_persistent AFTER INSERT ON t FOR EACH STATEMENT INSERT INTO audit VALUES ('fired')

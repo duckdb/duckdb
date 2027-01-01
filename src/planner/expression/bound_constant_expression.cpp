@@ -36,20 +36,52 @@ string BoundConstantExpression::ToString() const {
 //! apart, and they hash differently. Vectors compare a VARIANT as the STRUCT it is stored as. INTERVALs that are
 //! only not distinct after normalization (e.g. INTERVAL 1 MONTH vs INTERVAL 30 DAY) can have different effects in
 //! expressions - DATE '2008-05-17' + INTERVAL 1 MONTH is 2008-06-17, but + INTERVAL 30 DAY is 2008-06-16 - so
-//! they compare by their raw (months, days, micros) fields, not by normalized equality.
-static bool SameRepresentation(const Value &left, const Value &right) {
-	if (left.type().id() == LogicalTypeId::INTERVAL) {
-		if (left.IsNull() || right.IsNull()) {
-			return left.IsNull() == right.IsNull();
+//! they compare by their raw (months, days, micros) fields, not by normalized equality, including when nested inside
+//! STRUCT, LIST, ARRAY, MAP, or UNION values.
+static bool SameRepresentation(const Value &left, const Value &right);
+
+static bool SameRepresentationChildren(const vector<Value> &left, const vector<Value> &right) {
+	if (left.size() != right.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < left.size(); i++) {
+		if (!SameRepresentation(left[i], right[i])) {
+			return false;
 		}
+	}
+	return true;
+}
+
+static bool SameRepresentation(const Value &left, const Value &right) {
+	D_ASSERT(left.type() == right.type());
+	if (left.IsNull() || right.IsNull()) {
+		return left.IsNull() == right.IsNull();
+	}
+	const auto &type = left.type();
+	if (type.id() == LogicalTypeId::INTERVAL) {
 		return left.GetValueUnsafe<interval_t>().SameFields(right.GetValueUnsafe<interval_t>());
 	}
-	if (!TypeVisitor::Contains(left.type(), LogicalTypeId::VARIANT)) {
+	if (!type.IsNested()) {
 		return !ValueOperations::DistinctFrom(left, right);
 	}
-	Vector left_vector(left, count_t(1));
-	Vector right_vector(right, count_t(1));
-	return VectorOperations::NotDistinctFrom(left_vector, right_vector, nullptr, 1, nullptr, nullptr) == 1;
+	if (!TypeVisitor::Contains(type, LogicalTypeId::INTERVAL)) {
+		if (!TypeVisitor::Contains(type, LogicalTypeId::VARIANT)) {
+			return !ValueOperations::DistinctFrom(left, right);
+		}
+		Vector left_vector(left, count_t(1));
+		Vector right_vector(right, count_t(1));
+		return VectorOperations::NotDistinctFrom(left_vector, right_vector, nullptr, 1, nullptr, nullptr) == 1;
+	}
+	switch (type.InternalType()) {
+	case PhysicalType::STRUCT:
+		return SameRepresentationChildren(StructValue::GetChildren(left), StructValue::GetChildren(right));
+	case PhysicalType::LIST:
+		return SameRepresentationChildren(ListValue::GetChildren(left), ListValue::GetChildren(right));
+	case PhysicalType::ARRAY:
+		return SameRepresentationChildren(ArrayValue::GetChildren(left), ArrayValue::GetChildren(right));
+	default:
+		return !ValueOperations::DistinctFrom(left, right);
+	}
 }
 
 bool BoundConstantExpression::Equals(const BaseExpression &other_p) const {

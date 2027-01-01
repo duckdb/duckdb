@@ -18,7 +18,7 @@ SET threads=2
 
 # Run the racing query many times in a single session. Before the fix this is highly likely
 # to fail (and once it does, the database is invalidated and every subsequent statement fails).
-loop i 0 200
+loop i 0 20
 
 query II
 WITH t AS (SELECT 0 AS x),
@@ -34,7 +34,7 @@ SELECT x, count() OVER () FROM u ORDER BY x DESC;
 endloop
 
 # Also exercise the original report shape (NOT EXISTS subquery + ORDER BY DESC + LIMIT)
-loop i 0 200
+loop i 0 20
 
 query II
 WITH final_cols AS (

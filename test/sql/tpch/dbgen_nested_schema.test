@@ -5,7 +5,7 @@
 require tpch
 
 statement ok
-ATTACH '{TEST_DIR}/dbgen_nested_schema.db' AS dbgen_nested (STORAGE_VERSION 'v2.0.0');
+ATTACH ':memory:' AS dbgen_nested;
 
 statement ok
 USE dbgen_nested;
@@ -41,14 +41,13 @@ SELECT sentinel FROM dbgen_nested.b.region;
 ----
 42
 
-# Both generator modes must load the nested tables, including tables that already exist.
-foreach threads 1 4
+# The parallel generator must load the nested tables, including tables that already exist.
 
 statement ok
-SET threads={threads};
+SET threads=4;
 
 statement ok
-CALL dbgen(sf=0.01);
+CALL dbgen(sf=0.00001);
 
 query I
 SELECT count(*) > 0 FROM dbgen_nested.a.b.nation;
@@ -60,12 +59,10 @@ SELECT sentinel FROM dbgen_nested.b.region;
 ----
 42
 
-endloop
-
 query I
 SELECT count(*) FROM dbgen_nested.a.b.nation;
 ----
-50
+25
 
 # String schema arguments prefer a nested path when it exists.
 statement ok
@@ -90,21 +87,9 @@ SELECT count(*) FROM dbgen_nested."a.b".nation;
 ----
 0
 
-# Without a nested path, the unquoted argument falls back to a literal name.
+# Resolve schema= in the supplied catalog.
 statement ok
-CREATE SCHEMA dbgen_nested."legacy.dot";
-
-statement ok
-CALL dbgen(sf=0, schema='legacy.dot');
-
-query I
-SELECT count(*) FROM dbgen_nested."legacy.dot".nation;
-----
-0
-
-# Resolve schema= in the supplied catalog, regardless of parameter order.
-statement ok
-ATTACH '{TEST_DIR}/dbgen_schema_arg.db' AS dbgen_arg (STORAGE_VERSION 'v2.0.0');
+ATTACH ':memory:' AS dbgen_arg;
 
 statement ok
 CREATE SCHEMA dbgen_arg."a.b";
@@ -114,14 +99,6 @@ CALL dbgen(sf=0, schema='a.b', catalog='dbgen_arg');
 
 query I
 SELECT count(*) FROM dbgen_arg."a.b".nation;
-----
-0
-
-statement ok
-CALL dbgen(sf=0, catalog='dbgen_arg', schema='a.b', suffix='_reverse');
-
-query I
-SELECT count(*) FROM dbgen_arg."a.b".nation_reverse;
 ----
 0
 

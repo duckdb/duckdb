@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/parallel/parallel_destroy_task.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/logging/log_manager.hpp"
@@ -707,7 +708,8 @@ unique_ptr<JoinHashTable> PhysicalHashJoin::InitializeHashTable(ClientContext &c
 	}
 	const bool has_row_equality =
 	    conditions.size() > 1 ||
-	    (conditions.size() == 1 && conditions[0].GetLHS().GetReturnType().id() == LogicalTypeId::TUPLE);
+	    (conditions.size() == 1 && (conditions[0].GetLHS().GetReturnType().id() == LogicalTypeId::TUPLE ||
+	                                conditions[0].GetLHS().GetReturnType().id() == LogicalTypeId::UNION));
 	if (delim_types.empty() && join_type == JoinType::MARK && has_row_equality) {
 		bool all_equal = true;
 		for (auto &condition : conditions) {
@@ -1969,14 +1971,24 @@ void HashJoinGlobalSourceState::PrepareBuild(HashJoinGlobalSinkState &sink) {
 	D_ASSERT(global_stage != HashJoinSourceStage::BUILD);
 	auto &ht = *sink.hash_table;
 
-	// Update remaining size
-	sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
-	    sink.context.GetContext(), ht.GetRemainingSize() + sink.probe_side_requirement);
+	// Only an external join has another round to reserve for
+	if (sink.external) {
+		sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
+		    sink.context.GetContext(), ht.GetRemainingSize() + sink.probe_side_requirement);
+	}
 
 	// Try to put the next partitions in the block collection of the HT
 	if (!sink.external || !ht.PrepareExternalFinalize(sink.GetMaxExternalHTSize())) {
 		global_stage = HashJoinSourceStage::DONE;
-		sink.temporary_memory_state->SetZero();
+		// Recursive CTEs only reuse builds that are not scanned, which finish in GetData
+		D_ASSERT(!sink.preserve_build_for_reuse);
+		// Dictionary rows point into the hash table and may still be cached by a later operator
+		if (ht.GetMaterializedDictionarySize() == 0) {
+			ht.Reset();
+			sink.temporary_memory_state->SetZero();
+		}
+		DUCKDB_LOG(sink.context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "Done",
+		           {{"reservation", to_string(sink.temporary_memory_state->GetReservation())}});
 		return;
 	}
 

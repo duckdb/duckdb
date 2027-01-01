@@ -1,0 +1,70 @@
+diff --git a/test/sql/s3/copy_source_access.test b/test/sql/s3/copy_source_access.test
+index ce5e57d..443ad95 100644
+--- a/test/sql/s3/copy_source_access.test
++++ b/test/sql/s3/copy_source_access.test
+@@ -60,9 +60,9 @@ SET extra_http_headers = MAP {'x-amz-copy-source': '{source}'};
+
+ statement error
+ COPY (SELECT 1 WHERE false) TO 's3://allowed-bucket/out.csv' (FORMAT csv, HEADER false);
+ ----
+-<REGEX>:.*(Could not establish connection|Could not connect to server).*
++IO Error: CONNECT:
+
+ endloop
+
+ statement ok
+@@ -113,9 +113,9 @@ SET extra_http_headers = MAP {'x-amz-copy-source': '{source}'};
+
+ statement error
+ COPY (SELECT 1 WHERE false) TO 's3://allowed-bucket/out.csv' (FORMAT csv, HEADER false);
+ ----
+-<REGEX>:.*(Could not establish connection|Could not connect to server).*
++IO Error: CONNECT:
+
+ endloop
+
+ # A literal '?' key must not be checked as a URL with parameters.
+@@ -138,9 +138,9 @@ SET extra_http_headers = MAP {'x-amz-copy-source': '{source}'};
+
+ statement error
+ COPY (SELECT 1 WHERE false) TO 's3://allowed-bucket/out.csv' (FORMAT csv, HEADER false);
+ ----
+-<REGEX>:.*(Could not establish connection|Could not connect to server).*
++IO Error: CONNECT:
+
+ endloop
+
+ # References without an ordinary bucket/key representation must not be guessed.
+@@ -162,15 +162,15 @@ SET extra_http_headers = MAP {'x-amz-copy-source': 'other-bucket/secret.txt'};
+
+ statement error
+ COPY (SELECT 1 WHERE false) TO 's3://allowed-bucket/override.csv' (FORMAT csv, HEADER false);
+ ----
+-<REGEX>:.*(Could not establish connection|Could not connect to server).*
++IO Error: CONNECT:
+
+ # Plain HTTP requests do not interpret S3 headers.
+ statement error
+ SELECT * FROM read_text('http://127.0.0.1:9/allowed-bucket/out.csv');
+ ----
+-<REGEX>:.*(Could not establish connection|Could not connect to server).*
++IO Error: CONNECT:
+
+ statement ok
+ RESET extra_http_headers;
+
+diff --git a/test/sql/s3/gcs_copy_source_access.test b/test/sql/s3/gcs_copy_source_access.test
+index b72154a..5a3a57f 100644
+--- a/test/sql/s3/gcs_copy_source_access.test
++++ b/test/sql/s3/gcs_copy_source_access.test
+@@ -64,9 +64,9 @@ SET extra_http_headers = MAP {'{header}': '/allowed-bucket/source.txt'};
+
+ statement error
+ COPY (SELECT 1 WHERE false) TO '{scheme}allowed-bucket/out.csv' (FORMAT csv, HEADER false);
+ ----
+-<REGEX>:.*(Could not establish connection|Could not connect to server).*
++IO Error: CONNECT:
+
+ endloop
+
+ # An allowed source under one header name must not hide a disallowed source under the other.

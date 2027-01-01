@@ -104,9 +104,10 @@ static void NegatePercentileFractions(ClientContext &context, unique_ptr<Express
 	}
 
 	Value value = ExpressionExecutor::EvaluateScalar(context, *bound);
-	// a NULL list stays NULL, the quantile binder rejects it
-	if (value.type().id() == LogicalTypeId::LIST && !value.IsNull()) {
-		auto &fractions = ListValue::GetChildren(value);
+	// a NULL list or array stays NULL, the quantile binder rejects it
+	const bool is_array = value.type().id() == LogicalTypeId::ARRAY;
+	if ((is_array || value.type().id() == LogicalTypeId::LIST) && !value.IsNull()) {
+		auto &fractions = is_array ? ArrayValue::GetChildren(value) : ListValue::GetChildren(value);
 		auto values = vector<Value>::WithCapacity(fractions.size());
 		for (const auto &element_val : fractions) {
 			values.push_back(NegatePercentileValue(element_val, desc));
@@ -168,10 +169,9 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	idx_t ordered_set_agg = 0;
 	bool negate_fractions = false;
 	if (aggr.OrderBy() && aggr.OrderBy()->orders.size() == 1) {
-		const auto &func_name = aggr.FunctionName();
-		if (func_name == "mode") {
+		if (func.IsFunctionOrAlias("mode")) {
 			ordered_set_agg = 1;
-		} else if (func_name == "quantile_cont" || func_name == "quantile_disc") {
+		} else if (func.IsFunctionOrAlias("quantile_cont") || func.IsFunctionOrAlias("quantile_disc")) {
 			ordered_set_agg = 2;
 
 			auto &config = DBConfig::GetConfig(context);
@@ -215,8 +215,9 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 		}
 	}
 
-	// We have to negate the fractions for PERCENTILE_XXXX DESC, but only an ORDER BY of the input reverses it
-	if (!error.HasError() && ordered_set_agg && !bound_arguments.empty()) {
+	// We have to negate the fractions for PERCENTILE_XXXX DESC, but only an ORDER BY of the input reverses it.
+	// Only the quantiles have a fraction: the last argument of mode is its input.
+	if (!error.HasError() && ordered_set_agg == 2 && !bound_arguments.empty()) {
 		if (negate_fractions && aggr.GetArguments().size() >= ordered_set_agg) {
 			// a bound subquery never equals another one, so equal parsed expressions count as well
 			const auto &order_expr = *aggr.OrderBy()->orders[0].expression;
@@ -249,7 +250,7 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	// an order-insensitive ordered-set aggregate consumes its ORDER BY as an argument
 	bool sort_arguments = !aggr.OrderBy()->orders.empty();
 	if (ordered_set_agg) {
-		const bool order_sensitive = (aggr.FunctionName() == "mode");
+		const bool order_sensitive = func.IsFunctionOrAlias("mode");
 		// Inject missing ordering arguments as positional arguments
 		if (aggr.GetArguments().size() < ordered_set_agg) {
 			for (auto &bound_order : bound_orders) {

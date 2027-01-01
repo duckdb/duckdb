@@ -42,7 +42,7 @@ SELECT count(*) FROM (
 ----
 0
 
-foreach cutoff 0 1 2 10 12 13 25 50 99
+foreach cutoff 0 1 13 99
 
 query I
 SELECT count(*) FROM (

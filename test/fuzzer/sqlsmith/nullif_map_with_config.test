@@ -10,7 +10,7 @@ load {TEST_DIR}/nullif_map_issue.db
 # in the in-memory local storage despite the tight memory constraint of the test.
 # When going to disk, the base table has a size of 32768 bytes (2 blocks).
 
-# First try with the default block size.
+# First try with the default block size, allowing room for a checkpoint.
 
 statement ok
 SET default_block_size = 262144;
@@ -19,7 +19,7 @@ statement ok
 SET storage_compatibility_version = 'latest';
 
 statement ok
-SET max_memory = '1234kb';
+SET max_memory = '2MB';
 
 statement ok
 ATTACH '{TEST_DIR}/issue5232.db' AS issue5232 (STORAGE_VERSION 'latest');

@@ -1,0 +1,13 @@
+{
+  "description": "Run SQL tests with forced asynchronous blocking.",
+  "skip_tests": [
+    {
+      "reason": "These tests assert the exact pools in the scheduling log, which also contains injected tasks in this build.",
+      "paths": [
+        "test/sql/parallelism/async_task_schedule_pool.test",
+        "test/sql/storage/prefetch/async_native_scan_pool.test",
+        "test/sql/storage/prefetch/async_native_scan_read_ahead.test"
+      ]
+    }
+  ]
+}

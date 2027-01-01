@@ -1,4 +1,5 @@
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "catch.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/vector.hpp"

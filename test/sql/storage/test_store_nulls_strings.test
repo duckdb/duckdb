@@ -12,38 +12,42 @@ SET force_compression='{compression}'
 
 # create a database and insert values
 statement ok
-CREATE TABLE test (a INTEGER, b STRING);
+CREATE TABLE nullable_strings_{compression} (a INTEGER, b STRING);
 
 statement ok
-INSERT INTO test VALUES (NULL, 'hello'), (13, 'abcdefgh'), (12, NULL)
+INSERT INTO nullable_strings_{compression} VALUES (NULL, 'hello'), (13, 'abcdefgh'), (12, NULL)
 
 statement ok
 CHECKPOINT
 
 query II
-SELECT a, b FROM test ORDER BY a
+SELECT a, b FROM nullable_strings_{compression} ORDER BY a
 ----
 12	NULL
 13	abcdefgh
 NULL	hello
 
+endloop
+
 restart
 
+foreach compression <compression>
+
 query II
-SELECT a, b FROM test ORDER BY a
+SELECT a, b FROM nullable_strings_{compression} ORDER BY a
 ----
 12	NULL
 13	abcdefgh
 NULL	hello
 
 statement error
-CREATE TABLE test (a INTEGER, b STRING);
+CREATE TABLE nullable_strings_{compression} (a INTEGER, b STRING);
 ----
 
 statement ok
-CREATE TABLE IF NOT EXISTS test (a INTEGER, b STRING);
+CREATE TABLE IF NOT EXISTS nullable_strings_{compression} (a INTEGER, b STRING);
 
 statement ok
-DROP TABLE test
+DROP TABLE nullable_strings_{compression}
 
 endloop

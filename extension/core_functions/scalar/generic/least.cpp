@@ -1,4 +1,6 @@
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
@@ -464,16 +466,17 @@ void LeastGreatestResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	case PhysicalType::UINT128:
 		bound_function.SetFunctionCallback(LeastGreatestFunction<uhugeint_t, OP>);
 		break;
+	case PhysicalType::VARCHAR:
+		bound_function.SetFunctionCallback(LeastGreatestFunction<string_t, OP, StandardLeastGreatest<true>>);
+		break;
+#endif
+	// The sort key fallback canonicalizes signed zero.
 	case PhysicalType::FLOAT:
 		bound_function.SetFunctionCallback(LeastGreatestFunction<float, OP>);
 		break;
 	case PhysicalType::DOUBLE:
 		bound_function.SetFunctionCallback(LeastGreatestFunction<double, OP>);
 		break;
-	case PhysicalType::VARCHAR:
-		bound_function.SetFunctionCallback(LeastGreatestFunction<string_t, OP, StandardLeastGreatest<true>>);
-		break;
-#endif
 	case PhysicalType::INTERVAL:
 		// sort keys do not normalize intervals, so compare them as interval_t
 		bound_function.SetFunctionCallback(LeastGreatestFunction<interval_t, OP>);

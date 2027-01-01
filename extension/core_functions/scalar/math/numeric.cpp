@@ -633,7 +633,8 @@ ScalarFunctionSet CeilFun::GetFunctions() {
 		ceil_function.SetResolveTypesCallback(resolve_func);
 		ceil.AddFunction(NameXArgument(std::move(ceil_function), type));
 	}
-	ceil.SetUnaryArgProperties(ArgProperties().NonDecreasing().RoundsToInteger(IntegerRounding::CEIL));
+	ceil.SetUnaryArgProperties(
+	    ArgProperties().NonDecreasing().RoundsToInteger(IntegerRounding::CEIL).TotalOnFiniteDomain());
 	return ceil;
 }
 
@@ -675,7 +676,8 @@ ScalarFunctionSet FloorFun::GetFunctions() {
 		floor_function.SetResolveTypesCallback(resolve_func);
 		floor.AddFunction(NameXArgument(std::move(floor_function), type));
 	}
-	floor.SetUnaryArgProperties(ArgProperties().NonDecreasing().RoundsToInteger(IntegerRounding::FLOOR));
+	floor.SetUnaryArgProperties(
+	    ArgProperties().NonDecreasing().RoundsToInteger(IntegerRounding::FLOOR).TotalOnFiniteDomain());
 	return floor;
 }
 
@@ -999,7 +1001,7 @@ ScalarFunctionSet TruncFun::GetFunctions() {
 		ScalarFunction trunc_function({}, type, trunc_func);
 		trunc_function.SetResolveTypesCallback(resolve_func);
 		trunc_function.SetUnaryArgProperties(
-		    ArgProperties().NonDecreasing().RoundsToInteger(IntegerRounding::TRUNCATE));
+		    ArgProperties().NonDecreasing().RoundsToInteger(IntegerRounding::TRUNCATE).TotalOnFiniteDomain());
 		trunc.AddFunction(NameXArgument(std::move(trunc_function), type));
 		ScalarFunction trunc_prec_function({}, type, trunc_prec_func, bind_prec_func);
 		trunc_prec_function.SetResolveTypesCallback(resolve_prec_func);
@@ -1437,11 +1439,10 @@ struct CbRtOperator {
 } // namespace
 
 ScalarFunction CbrtFun::GetFunction() {
-	auto func = NameXArgument(
+	// not annotated monotone: libm cbrt is not monotone on every platform (glibc libm inverts adjacent doubles)
+	return NameXArgument(
 	    ScalarFunction({}, LogicalType::DOUBLE, ScalarFunction::UnaryFunction<double, double, CbRtOperator>),
 	    LogicalType::DOUBLE);
-	func.SetUnaryArgProperties(ArgProperties().NonDecreasing());
-	return func;
 }
 
 //===--------------------------------------------------------------------===//

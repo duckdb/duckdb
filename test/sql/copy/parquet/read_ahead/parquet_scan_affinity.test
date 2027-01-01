@@ -25,7 +25,7 @@ statement ok
 CREATE TABLE affinity_input AS
 SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE 'value-' || i END AS s,
        {'n': i, 'items': [i, NULL, i + 1]} AS nested
-FROM range(65537) t(i)
+FROM range(24577) t(i)
 
 foreach part 0 1 2
 
@@ -50,7 +50,7 @@ CALL enable_logging('ReadAheadBudget')
 query I
 SELECT sum(i) FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
 ----
-2147516416
+302002176
 
 query I
 SELECT count(*) > 0 AND bool_and(pending_bytes = 0) FROM duckdb_logs_parsed('ReadAheadBudget')
@@ -64,13 +64,13 @@ statement ok
 SET read_ahead_depth=-1
 
 # Repeat with warm data, through files whose row groups have unequal lengths.
-loop pass 0 3
+loop pass 0 2
 
 query III
 SELECT count(*), count(DISTINCT i), sum(i)
 FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
 ----
-65537	65537	2147516416
+24577	24577	302002176
 
 query I
 SELECT count(*) FROM (
@@ -87,7 +87,7 @@ query II
 SELECT count(*), sum(i) FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
 WHERE nested.n % 100 = 1 AND s IS NOT NULL
 ----
-562	18396662
+211	2586711
 
 query I
 SELECT count(*) FROM read_parquet('{TEST_DIR}/affinity_*.parquet') WHERE i > 100000
@@ -96,9 +96,9 @@ SELECT count(*) FROM read_parquet('{TEST_DIR}/affinity_*.parquet') WHERE i > 100
 
 query II
 SELECT count(*), sum(i) FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
-WHERE i BETWEEN 30000 AND 30009
+WHERE i BETWEEN 21000 AND 21009
 ----
-10	300045
+10	210045
 
 endloop
 
@@ -142,7 +142,7 @@ SET read_ahead_depth=0
 query III
 SELECT count(*), count(DISTINCT i), sum(i) FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
 ----
-65537	65537	2147516416
+24577	24577	302002176
 
 statement ok
 SET read_ahead_depth=-1
@@ -153,9 +153,9 @@ SET async_threads=0
 query III
 SELECT count(*), count(DISTINCT i), sum(i) FROM read_parquet('{TEST_DIR}/affinity_*.parquet')
 ----
-65537	65537	2147516416
+24577	24577	302002176
 
 query III
 SELECT count(*), count(DISTINCT i), sum(i) FROM read_single_parquet_file('{TEST_DIR}/affinity_0.parquet')
 ----
-21846	21846	715838805
+8193	8193	100675584

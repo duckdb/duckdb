@@ -1,4 +1,6 @@
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
@@ -13,6 +15,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
+#include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/function/replacement_scan.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -295,9 +298,11 @@ static bool CastVarcharToJSON(Vector &source, Vector &result, idx_t count, CastP
 	return success;
 }
 
-static bool CastJSONListToVarchar(Vector &source, Vector &result, idx_t count, CastParameters &) {
-	static constexpr char const *NULL_STRING = "NULL";
+template <bool IS_JSON>
+static bool CastJSONList(Vector &source, Vector &result, idx_t count, CastParameters &) {
+	static constexpr char const *NULL_STRING = IS_JSON ? "null" : "NULL";
 	static constexpr idx_t NULL_STRING_LENGTH = 4;
+	static constexpr idx_t SEPARATOR_LENGTH = IS_JSON ? 1 : 2;
 
 	auto input_jsons = source.Values<VectorListType<string_t>>();
 	auto result_data = FlatVector::Writer<string_t>(result, count);
@@ -312,7 +317,7 @@ static bool CastJSONListToVarchar(Vector &source, Vector &result, idx_t count, C
 		bool seen_value = false;
 		for (auto child : entry.GetChildValues()) {
 			if (seen_value) {
-				len += 2;
+				len += SEPARATOR_LENGTH;
 			}
 			if (child.IsValid()) {
 				len += child.GetValue().GetSize();
@@ -332,7 +337,9 @@ static bool CastJSONListToVarchar(Vector &source, Vector &result, idx_t count, C
 		for (auto child : entry.GetChildValues()) {
 			if (seen_value) {
 				*ptr++ = ',';
-				*ptr++ = ' ';
+				if (!IS_JSON) {
+					*ptr++ = ' ';
+				}
 			}
 			if (child.IsValid()) {
 				auto &input_json = child.GetValue();
@@ -361,8 +368,30 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 	    source, result, count, [&](const string_t &input) -> optional<list_entry_t> {
 		    // Figure out if the cast can succeed
 		    yyjson_read_err error;
-		    const auto doc = JSONCommon::ReadDocumentUnsafe(input.GetDataWriteable(), input.GetSize(),
-		                                                    JSONCommon::READ_FLAG, alc, &error);
+
+		    // Retry if the list contains an uppercase SQL NULL token.
+		    // If the retry succeeds, update the doc and keep the SQL NULL positions
+		    auto doc = JSONCommon::ReadDocumentUnsafe(input, JSONCommon::READ_FLAG, alc, &error);
+		    string normalized;
+		    vector<idx_t> sql_nulls;
+		    if (!doc && error.pos + 4 <= input.GetSize() && memcmp(input.GetData() + error.pos, "NULL", 4) == 0) {
+			    vector<VectorStringToList::ListElementRange> ranges;
+			    if (VectorStringToList::SplitStringListRanges(input, ranges)) {
+				    normalized = input.GetString();
+				    for (idx_t i = 0; i < ranges.size(); i++) {
+					    const auto &range = ranges[i];
+					    if (range.end - range.start == 4 && normalized.compare(range.start, 4, "NULL") == 0) {
+						    normalized.replace(range.start, 4, "null");
+						    sql_nulls.push_back(i);
+					    }
+				    }
+				    if (!sql_nulls.empty()) {
+					    doc = JSONCommon::ReadDocumentUnsafe(normalized.data(), normalized.size(),
+					                                         JSONCommon::READ_FLAG, alc, &error);
+				    }
+			    }
+		    }
+
 		    if (!doc || !unsafe_yyjson_is_arr(doc->root)) {
 			    if (success) {
 				    if (!doc) {
@@ -391,12 +420,21 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 			    ListVector::Reserve(result, new_size);
 		    }
 
-		    // Populate list
-		    const auto result_jsons = FlatVector::GetDataMutable<string_t>(ListVector::GetChildMutable(result));
+		    // Populate list - record the marked element as SQL NULL
+		    auto &child = ListVector::GetChildMutable(result);
+		    auto result_jsons = FlatVector::GetDataMutable<string_t>(child);
+		    idx_t next_sql_null = 0;
 		    size_t arr_idx, max;
 		    yyjson_val *val;
 		    yyjson_arr_foreach(doc->root, arr_idx, max, val) {
-			    result_jsons[current_size + arr_idx] = JSONCommon::WriteVal(val, alc);
+			    const auto child_idx = current_size + arr_idx;
+			    const bool is_sql_null = next_sql_null < sql_nulls.size() && sql_nulls[next_sql_null] == arr_idx;
+			    if (is_sql_null) {
+				    FlatVector::SetNull(child, child_idx, true);
+				    next_sql_null++;
+			    } else {
+				    result_jsons[child_idx] = JSONCommon::WriteVal(val, alc);
+			    }
 		    }
 
 		    // Update size
@@ -431,12 +469,11 @@ void JSONFunctions::RegisterSimpleCastFunctions(ExtensionLoader &loader) {
 	// JSON[] to VARCHAR (this needs a special case otherwise the cast will escape quotes)
 	const auto json_list_to_varchar_cost =
 	    CastFunctionSet::ImplicitCastCost(db, LogicalType::LIST(LogicalType::JSON()), LogicalTypeId::VARCHAR) - 1;
-	loader.RegisterCastFunction(LogicalType::LIST(LogicalType::JSON()), LogicalTypeId::VARCHAR, CastJSONListToVarchar,
+	loader.RegisterCastFunction(LogicalType::LIST(LogicalType::JSON()), LogicalTypeId::VARCHAR, CastJSONList<false>,
 	                            json_list_to_varchar_cost);
 
 	// JSON[] to JSON is allowed implicitly
-	loader.RegisterCastFunction(LogicalType::LIST(LogicalType::JSON()), LogicalType::JSON(), CastJSONListToVarchar,
-	                            100);
+	loader.RegisterCastFunction(LogicalType::LIST(LogicalType::JSON()), LogicalType::JSON(), CastJSONList<true>, 100);
 
 	// VARCHAR to JSON[] (also needs a special case otherwise we get a VARCHAR -> VARCHAR[] cast first)
 	const auto varchar_to_json_list_cost =

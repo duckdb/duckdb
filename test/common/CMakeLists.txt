@@ -7,6 +7,7 @@ set(TEST_COMMON_MEMORY
     test_allocator_debug_info.cpp
     test_buffer_pool_reservation.cpp
     test_jemalloc_tcache.cpp
+    test_hash_join_memory.cpp
     test_temporary_memory_manager.cpp
     test_tuple_data_allocation.cpp)
 set_source_files_properties(${TEST_COMMON_MEMORY} PROPERTIES UNITY_GROUP memory)
@@ -29,6 +30,7 @@ set(TEST_COMMON_FILES
     test_file_system.cpp
     test_external_file_cache.cpp
     test_csv_error_handler.cpp
+    test_csv_value_parser.cpp
     test_parse_memory_limit_slurm.cpp
     test_storage_fuzz.cpp)
 set_source_files_properties(${TEST_COMMON_FILES} PROPERTIES UNITY_GROUP files)

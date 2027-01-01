@@ -1,4 +1,5 @@
 #include "duckdb/storage/compression/dict_fsst/decompression.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/fsst.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
@@ -177,28 +178,29 @@ void CompressedStringScanState::Initialize() {
 }
 
 void CompressedStringScanState::LoadStringLengths() {
-	if (!string_lengths.empty()) {
+	if (string_lengths) {
 		return;
 	}
 	constexpr auto group_size = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
-	string_lengths.resize(AlignValue<idx_t, group_size>(layout.dict_count));
-	BitpackingPrimitives::UnPackBufferWithFrame<uint32_t>(data_ptr_cast(string_lengths.data()),
-	                                                      layout.string_lengths.data(), string_lengths.size(),
-	                                                      layout.string_lengths_width, 0);
+	const auto aligned_count = AlignValue<idx_t, group_size>(layout.dict_count);
+	auto lengths = make_unsafe_uniq_array_uninitialized<uint32_t>(aligned_count);
+	BitpackingPrimitives::UnPackBufferWithFrame<uint32_t>(data_ptr_cast(lengths.get()), layout.string_lengths.data(),
+	                                                      aligned_count, layout.string_lengths_width, 0);
 
 	// Both the entry count and each length fit in uint32_t, so their sum fits in uint64_t.
 	uint64_t total_bytes = 0;
 	for (idx_t i = 0; i < layout.dict_count; i++) {
-		total_bytes += string_lengths[i];
+		total_bytes += lengths[i];
 	}
 	if (total_bytes > layout.dictionary.Size()) {
 		ThrowStringLengthsOutOfBounds();
 	}
 
 	// Index 0 represents NULL, so its length must be 0
-	if (string_lengths[0] != 0) {
+	if (lengths[0] != 0) {
 		ThrowInvalidNullLength();
 	}
+	string_lengths = std::move(lengths);
 }
 
 const uint32_t *CompressedStringScanState::GetStringLengthGroup(idx_t group_start) {
@@ -215,7 +217,8 @@ const uint32_t *CompressedStringScanState::GetStringLengthGroup(idx_t group_star
 }
 
 uint32_t CompressedStringScanState::GetStringLength(idx_t dict_idx) {
-	if (!string_lengths.empty()) {
+	D_ASSERT(dict_idx < layout.dict_count);
+	if (string_lengths) {
 		return string_lengths[dict_idx];
 	}
 	const auto group_offset = dict_idx % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
@@ -223,9 +226,10 @@ uint32_t CompressedStringScanState::GetStringLength(idx_t dict_idx) {
 }
 
 idx_t CompressedStringScanState::SumStringLengths(idx_t start, idx_t end) {
+	D_ASSERT(start <= end && end <= layout.dict_count);
 	idx_t sum = 0;
-	if (!string_lengths.empty()) {
-		const auto lengths = string_lengths.data();
+	if (string_lengths) {
+		const auto lengths = string_lengths.get();
 		for (auto i = start; i < end; i++) {
 			sum += lengths[i];
 		}
@@ -272,18 +276,20 @@ bool CompressedStringScanState::EnsureDictionary() {
 
 uint32_t CompressedStringScanState::GetStringOffset(idx_t string_number, bool allow_restart) {
 	D_ASSERT(string_number < layout.dict_count);
-	if (!string_offsets.empty()) {
+	if (string_offsets) {
 		return string_offsets[string_number];
 	}
 	if (string_number < decompress_position) {
 		if (!allow_restart || summed_lengths >= layout.dict_count) {
 			LoadStringLengths();
-			string_offsets.resize(layout.dict_count);
+			auto offsets = make_unsafe_uniq_array_uninitialized<uint32_t>(layout.dict_count);
+			const auto lengths = string_lengths.get();
 			uint32_t offset = 0;
-			for (uint32_t i = 0; i < layout.dict_count; i++) {
-				string_offsets[i] = offset;
-				offset += string_lengths[i];
+			for (idx_t i = 0; i < layout.dict_count; i++) {
+				offsets[i] = offset;
+				offset += lengths[i];
 			}
+			string_offsets = std::move(offsets);
 			return string_offsets[string_number];
 		}
 		decompress_position = 0;
@@ -398,6 +404,9 @@ void CompressedStringScanState::Select(Vector &result, idx_t result_offset, idx_
 		}
 	} else {
 		LoadStringLengths();
+		const auto lengths = string_lengths.get();
+		auto pos = decompress_position;
+		auto offset = decompress_offset;
 		optional_ptr<ArenaAllocator> str_allocator;
 		for (idx_t i = 0; i < sel_count; i++) {
 			// Lookup dict offset in index buffer
@@ -406,14 +415,17 @@ void CompressedStringScanState::Select(Vector &result, idx_t result_offset, idx_
 				result_data.WriteNull();
 				continue;
 			}
-			if (decompress_position > string_number) {
+			if (pos > string_number) {
 				throw InternalException("DICT_FSST: not performing a sequential scan?");
 			}
-			for (; decompress_position < string_number; decompress_position++) {
-				decompress_offset += string_lengths[decompress_position];
+			D_ASSERT(string_number < layout.dict_count);
+			for (; pos < string_number; pos++) {
+				offset += lengths[pos];
 			}
-			result_data.WriteStringRef(FetchStringFromDict(result, decompress_offset, string_number, str_allocator));
+			result_data.WriteStringRef(FetchStringFromDict(result, offset, string_number, str_allocator));
 		}
+		decompress_position = pos;
+		decompress_offset = offset;
 	}
 }
 

@@ -9,8 +9,8 @@
 #pragma once
 
 #include "duckdb/catalog/catalog_entry/sequence_catalog_entry.hpp"
-#include "duckdb/function/scalar_function.hpp"
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
+#include "duckdb/function/function_set_base.hpp"
 #include "duckdb/function/built_in_functions.hpp"
 
 namespace duckdb {

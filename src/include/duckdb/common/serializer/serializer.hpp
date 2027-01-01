@@ -40,9 +40,12 @@ public:
 class Serializer {
 protected:
 	SerializationOptions options;
-	SerializationData data;
+	unique_ptr<SerializationData> data;
 
 public:
+	Serializer() = default;
+	explicit Serializer(SerializationOptions options_p) : options(std::move(options_p)) {
+	}
 	virtual ~Serializer() {
 	}
 
@@ -80,11 +83,18 @@ public:
 		return options;
 	}
 	SerializationData &GetSerializationData() {
-		return data;
+		if (!data) {
+			data = make_uniq<SerializationData>();
+		}
+		return *data;
 	}
 
 	void SetSerializationData(const SerializationData &other) {
-		data = other;
+		if (data) {
+			*data = other;
+		} else {
+			data = make_uniq<SerializationData>(other);
+		}
 	}
 
 	// Serialize a value

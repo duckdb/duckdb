@@ -4,6 +4,12 @@ import glob
 import subprocess
 import os
 import tempfile
+from shlex import join, quote
+
+if __package__:
+    from .extension_patch_command import extension_patch_command
+else:
+    from extension_patch_command import extension_patch_command
 
 # Get the directory and construct the patch file pattern
 directory = sys.argv[1]
@@ -60,15 +66,11 @@ subprocess.run(["git", "submodule", "foreach", "git", "reset", "--hard", "HEAD"]
 
 
 def apply_patch(patch_file):
-    ARGUMENTS = ["patch", "-p1", "--forward", "-i"]
-    arguments = []
-    arguments.extend(ARGUMENTS)
-    arguments.append(patch_file)
+    arguments = extension_patch_command(patch_file)
     try:
         subprocess.run(arguments, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except subprocess.CalledProcessError as e:
-        arguments[1:1] = ['-d', current_dir]
-        command = " ".join(arguments)
+        command = f"cd {quote(current_dir)} && {join(arguments)}"
         print(f"Failed to apply patch, command to reproduce locally:\n{command}")
         print("\nError output:")
         print(e.stderr.decode('utf-8'))

@@ -1,0 +1,32 @@
+# name: test/sql/copy/csv/test_csv_rule_options_compressed_bgzf.test
+# description: The parsing rule options on compressed files, whose blocks one scanner releases or several decode out of order
+# group: [csv]
+
+# BGZF members are decoded out of order, here 2 MiB in which every 128 KiB block starts with the line feed of a row,
+# in members of 4080 rows, which stay under the 64 KiB a BGZF member holds
+statement ok
+COPY (
+	SELECT from_hex('1f8b08040000000000ff060042430200') || from_hex(printf('%02x%02x', (octet_length(member) + 7) % 256, (octet_length(member) + 7) // 256)) || member[11:]
+	FROM (
+		SELECT i // 4080 AS m, system.compression.gzip_compress(string_agg(CASE WHEN i = 0 THEN repeat('x', 16) ELSE lpad((i - 1)::VARCHAR, 15, '0') END || chr(10), '' ORDER BY i)::BLOB) AS member
+		FROM range(131072) t(i)
+		GROUP BY m
+	)
+	ORDER BY m
+) TO '{TEST_DIR}/rule_comp_bgzf.csv.gz' (FORMAT BLOB, COMPRESSION none);
+
+statement ok
+SET threads=8;
+
+foreach ignore_errors false true
+
+loop i 0 8
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_bgzf.csv.gz', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, new_line=['\n', '\r\n'], buffer_size=131072, ignore_errors={ignore_errors});
+----
+131072
+
+endloop
+
+endloop

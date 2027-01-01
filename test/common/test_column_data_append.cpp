@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
@@ -724,7 +725,8 @@ TEST_CASE("ColumnDataCollection appends selected rows to several collections in 
 	auto chunk = SelectionInputChunk(con, ALL_COLUMNS);
 	const idx_t size = chunk->size();
 	auto order = SelectionInputOrder(size);
-	SECTION("every column shape") {
+	{
+		INFO("every column shape");
 		CheckedCollections out(buffer_manager, chunk->GetTypes(), 16);
 		SplitBatch(out, *chunk, order, size, {1, 3, 32, 5});
 		out.Check();
@@ -732,14 +734,26 @@ TEST_CASE("ColumnDataCollection appends selected rows to several collections in 
 		SplitBatch(halves, *chunk, order, size, {size / 2});
 		halves.Check();
 	}
-	SECTION("a prefix of the columns, part of the order") {
+	{
+		INFO("a prefix of the columns, part of the order");
 		auto types = chunk->GetTypes();
 		types.resize(2);
 		CheckedCollections out(buffer_manager, types, 5);
 		SplitBatch(out, *chunk, order, size / 2, {7});
 		out.Check();
 	}
-	SECTION("a dictionary input, then constant inputs") {
+	{
+		INFO("across a collection's chunk boundary, mixed with single appends");
+		CheckedCollections out(buffer_manager, chunk->GetTypes(), 2);
+		// collection 0 holds 8 rows fewer than a chunk, so its first stretch in the batch crosses the chunk's end
+		Split(out, *chunk, order, size - 8, {size - 8});
+		SplitBatch(out, *chunk, SelectionInputOrder(size, 3), size, {100});
+		Split(out, *chunk, order, size / 2, {9});
+		out.Check();
+		REQUIRE(out.collections[0]->ChunkCount() == 2);
+	}
+	{
+		INFO("a dictionary input, then constant inputs");
 		CheckedCollections out(buffer_manager, chunk->GetTypes(), 8);
 		auto dict = SelectionInputChunk(con, ALL_COLUMNS);
 		SelectionVector sel(size / 2);
@@ -764,15 +778,6 @@ TEST_CASE("ColumnDataCollection appends selected rows to several collections in 
 				REQUIRE(CountNullArraysWithNullElements(*collection, col) > 0);
 			}
 		}
-	}
-	SECTION("across a collection's chunk boundary, mixed with single appends") {
-		CheckedCollections out(buffer_manager, chunk->GetTypes(), 2);
-		// collection 0 holds 8 rows fewer than a chunk, so its first stretch in the batch crosses the chunk's end
-		Split(out, *chunk, order, size - 8, {size - 8});
-		SplitBatch(out, *chunk, SelectionInputOrder(size, 3), size, {100});
-		Split(out, *chunk, order, size / 2, {9});
-		out.Check();
-		REQUIRE(out.collections[0]->ChunkCount() == 2);
 	}
 }
 

@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/common/types/string_type.hpp"
 #include <bitset>
 #include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/extension_type_info.hpp"

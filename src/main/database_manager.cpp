@@ -1,4 +1,5 @@
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/file_system.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
@@ -24,7 +25,8 @@ namespace duckdb {
 // Oids are started at 20000 to avoid colliding with Postgres builtin types, which end at 16383:
 // https://github.com/postgres/postgres/blob/db93988ab0e78396f2ed9e96c826ff988d12b9f2/src/include/access/transam.h#L156-L197
 DatabaseManager::DatabaseManager(DatabaseInstance &db)
-    : db(db), next_oid(20000), current_query_number(1), current_transaction_id(0), remote_catalog_count(0) {
+    : db(db), next_oid(20000), current_query_number(1), current_transaction_id(0), remote_catalog_count(0),
+      has_pending_teardowns(false) {
 	system = make_shared_ptr<AttachedDatabase>(db);
 	auto &config = DBConfig::GetConfig(db);
 	path_manager = config.path_manager;
@@ -314,14 +316,19 @@ void DatabaseManager::DetachDatabase(ClientContext &context, const Identifier &n
 void DatabaseManager::AddPendingTeardown(unique_ptr<ResourceDeleter> deleter) {
 	lock_guard<mutex> guard(pending_teardowns_lock);
 	pending_teardowns.push_back(std::move(deleter));
+	has_pending_teardowns.store(true, std::memory_order_release);
 }
 
 void DatabaseManager::DrainPendingTeardowns() {
+	if (!has_pending_teardowns.load(std::memory_order_acquire)) {
+		return;
+	}
 	vector<unique_ptr<ResourceDeleter>> to_run;
 	{
 		lock_guard<mutex> guard(pending_teardowns_lock);
 		to_run = std::move(pending_teardowns);
 		pending_teardowns.clear();
+		has_pending_teardowns.store(false, std::memory_order_release);
 	}
 	// Best-effort: the statement that owned these resources is gone, so a failure can only be logged.
 	for (auto &deleter : to_run) {

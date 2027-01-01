@@ -1,4 +1,5 @@
 #include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/function/match_recognize.hpp"
 

@@ -1,7 +1,9 @@
 #include "sql_export_test_helpers.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -95,15 +97,26 @@ TEST_CASE("Logical plan SQL export copies owned chunk data and selected columns"
           "[sql_export][logical_plan_sql_export][chunk_sql_export]") {
 	DuckDB db(nullptr);
 	Connection connection(db);
-	for (idx_t rows : {0, 5, 4097}) {
+	// Combine two collections to exercise multiple chunks with only a few rows.
+	for (idx_t rows : {0, 5, 10}) {
 		for (bool binary : {false, true}) {
 			CAPTURE(rows, binary);
-			auto result = connection.Query("SELECT i::SMALLINT, CASE WHEN i%3=0 THEN NULL ELSE [i,NULL] END xs, "
-			                               "CASE WHEN i%2=0 THEN NULL ELSE 'a''b' END s FROM range(" +
-			                               to_string(rows) + ") t(i)");
-			REQUIRE_NO_FAIL(*result);
+			auto query_rows = [&](idx_t begin, idx_t end) {
+				auto result = connection.Query("SELECT i::SMALLINT, CASE WHEN i%3=0 THEN NULL ELSE [i,NULL] END xs, "
+				                               "CASE WHEN i%2=0 THEN NULL ELSE 'a''b' END s FROM range(" +
+				                               to_string(begin) + ", " + to_string(end) + ") t(i)");
+				REQUIRE_NO_FAIL(*result);
+				return result;
+			};
+			auto result = query_rows(0, MinValue<idx_t>(rows, 5));
+			auto collection = result->TakeCollection();
+			if (rows == 10) {
+				auto other = query_rows(5, rows)->TakeCollection();
+				collection->Combine(*other);
+				REQUIRE(collection->ChunkCount() > 1);
+			}
 			connection.BeginTransaction();
-			auto get = make_uniq<LogicalColumnDataGet>(TableIndex(1001), result->GetTypes(), result->TakeCollection());
+			auto get = make_uniq<LogicalColumnDataGet>(TableIndex(1001), result->GetTypes(), std::move(collection));
 			get->SetColumnIds({2, 0, 2, 1});
 			unique_ptr<LogicalOperator> plan = std::move(get);
 			if (binary) {
@@ -392,15 +405,15 @@ TEST_CASE("Owned chunk SQL export requires an explicit consumer evaluation contr
 
 TEST_CASE("Owned chunk SQL export accounts for intrinsic SINGLE join errors",
           "[sql_export][logical_plan_sql_export][chunk_sql_export]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	// Isolate source chunk boundaries from join-result coalescing.
+	REQUIRE_NO_FAIL(
+	    connection.Query("SET threads=1; SET max_streaming_buffer_size='1b'; SET enable_caching_operators=false"));
 	for (idx_t count : vector<idx_t> {STANDARD_VECTOR_SIZE, STANDARD_VECTOR_SIZE + STANDARD_VECTOR_SIZE / 2}) {
 		for (bool combined : {false, true}) {
 			for (bool error_on_multiple : {false, true}) {
 				CAPTURE(count, combined, error_on_multiple);
-				DuckDB db(nullptr);
-				Connection connection(db);
-				// Isolate source chunk boundaries from join-result coalescing.
-				REQUIRE_NO_FAIL(connection.Query(
-				    "SET threads=1; SET max_streaming_buffer_size='1b'; SET enable_caching_operators=false"));
 				REQUIRE_NO_FAIL(connection.Query(string("SET scalar_subquery_error_on_multiple_rows=") +
 				                                 (error_on_multiple ? "true" : "false")));
 				auto first = connection.Query(combined ? "SELECT 0::BIGINT FROM range(" + to_string(count) + ")"
@@ -453,10 +466,13 @@ TEST_CASE("Owned chunk SQL export accounts for intrinsic SINGLE join errors",
 						if (!chunk) {
 							break;
 						}
+						auto lhs = chunk->data[0].Values<int64_t>();
+						auto rhs = chunk->data[1].Values<int64_t>();
 						bool equal = true;
 						for (idx_t i = 0; i < chunk->size(); i++) {
-							auto expected = Value::BIGINT(rows + i == count ? 1 : 0);
-							equal &= chunk->GetValue(0, i) == expected && chunk->GetValue(1, i) == expected;
+							const int64_t expected = rows + i == count ? 1 : 0;
+							equal &= lhs[i].IsValid() && rhs[i].IsValid() && lhs[i].GetValue() == expected &&
+							         rhs[i].GetValue() == expected;
 						}
 						REQUIRE(equal);
 						rows += chunk->size();

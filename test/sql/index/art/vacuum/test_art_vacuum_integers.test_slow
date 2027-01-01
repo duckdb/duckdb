@@ -8,7 +8,7 @@ CREATE FUNCTION mem_to_bytes(x) AS CASE
     WHEN CONTAINS(x, 'MiB') THEN REPLACE(x, 'MiB', '')::INT * 1024.0 * 1024
     WHEN CONTAINS(x, 'GiB') THEN REPLACE(x, 'GiB', '')::INT * 1024.0 * 1024 * 1024
     WHEN CONTAINS(x, 'TiB') THEN REPLACE(x, 'TiB', '')::INT * 1024.0 * 1024 * 1024 * 1024
-    WHEN x = '0 bytes' THEN 0
+    WHEN ENDS_WITH(x, ' bytes') THEN REPLACE(x, ' bytes', '')::BIGINT
     ELSE x::INT END;
 
 # store the memory usage of 1M integers in base table

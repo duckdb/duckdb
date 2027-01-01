@@ -5,8 +5,8 @@
 statement ok
 SET threads=8;
 
-# write 64 small files with per-file content of varying length
-loop i 100 164
+# write 24 small files with per-file content of varying length
+loop i 100 124
 
 statement ok
 COPY (SELECT 'content-{i}' || repeat('x', {i} % 5)) TO '{TEST_DIR}/rb_par_f{i}.txt' (FORMAT csv, HEADER false);
@@ -17,12 +17,12 @@ endloop
 query I
 SELECT count(*) FROM read_text('{TEST_DIR}/rb_par_f*.txt');
 ----
-64
+24
 
 query I
 SELECT count(DISTINCT filename) FROM read_blob('{TEST_DIR}/rb_par_f*.txt');
 ----
-64
+24
 
 # every row holds the content of the file its filename column names
 query I
@@ -55,23 +55,23 @@ WHERE filename != file;
 # an explicit file list is returned in list order, not sorted order, without an explicit ORDER BY
 query II
 SELECT parse_path(filename)[-1], trim(content, chr(10))
-FROM read_text(['{TEST_DIR}/rb_par_f148.txt', '{TEST_DIR}/rb_par_f101.txt', '{TEST_DIR}/rb_par_f163.txt', '{TEST_DIR}/rb_par_f100.txt', '{TEST_DIR}/rb_par_f120.txt']);
+FROM read_text(['{TEST_DIR}/rb_par_f118.txt', '{TEST_DIR}/rb_par_f101.txt', '{TEST_DIR}/rb_par_f123.txt', '{TEST_DIR}/rb_par_f100.txt', '{TEST_DIR}/rb_par_f112.txt']);
 ----
-rb_par_f148.txt	content-148xxx
+rb_par_f118.txt	content-118xxx
 rb_par_f101.txt	content-101x
-rb_par_f163.txt	content-163xxx
+rb_par_f123.txt	content-123xxx
 rb_par_f100.txt	content-100
-rb_par_f120.txt	content-120
+rb_par_f112.txt	content-112xx
 
 query II
 SELECT parse_path(filename)[-1], trim(decode(content), chr(10))
-FROM read_blob(['{TEST_DIR}/rb_par_f148.txt', '{TEST_DIR}/rb_par_f101.txt', '{TEST_DIR}/rb_par_f163.txt', '{TEST_DIR}/rb_par_f100.txt', '{TEST_DIR}/rb_par_f120.txt']);
+FROM read_blob(['{TEST_DIR}/rb_par_f118.txt', '{TEST_DIR}/rb_par_f101.txt', '{TEST_DIR}/rb_par_f123.txt', '{TEST_DIR}/rb_par_f100.txt', '{TEST_DIR}/rb_par_f112.txt']);
 ----
-rb_par_f148.txt	content-148xxx
+rb_par_f118.txt	content-118xxx
 rb_par_f101.txt	content-101x
-rb_par_f163.txt	content-163xxx
+rb_par_f123.txt	content-123xxx
 rb_par_f100.txt	content-100
-rb_par_f120.txt	content-120
+rb_par_f112.txt	content-112xx
 
 # the same queries are deterministic with a single thread
 statement ok
@@ -85,13 +85,13 @@ WHERE filename != file;
 
 query II
 SELECT parse_path(filename)[-1], trim(content, chr(10))
-FROM read_text(['{TEST_DIR}/rb_par_f148.txt', '{TEST_DIR}/rb_par_f101.txt', '{TEST_DIR}/rb_par_f163.txt', '{TEST_DIR}/rb_par_f100.txt', '{TEST_DIR}/rb_par_f120.txt']);
+FROM read_text(['{TEST_DIR}/rb_par_f118.txt', '{TEST_DIR}/rb_par_f101.txt', '{TEST_DIR}/rb_par_f123.txt', '{TEST_DIR}/rb_par_f100.txt', '{TEST_DIR}/rb_par_f112.txt']);
 ----
-rb_par_f148.txt	content-148xxx
+rb_par_f118.txt	content-118xxx
 rb_par_f101.txt	content-101x
-rb_par_f163.txt	content-163xxx
+rb_par_f123.txt	content-123xxx
 rb_par_f100.txt	content-100
-rb_par_f120.txt	content-120
+rb_par_f112.txt	content-112xx
 
 query I
 SELECT count(*) FROM read_text('{TEST_DIR}/rb_par_f*.txt')

@@ -1457,6 +1457,8 @@ bool ParseTimeTzText(std::string_view text, int64_t &micros, int32_t &offset, bo
 		if (!IsFinite(instant)) {
 			return false;
 		}
+		// Timestamp parsing already applied an explicit offset, including a named UTC suffix.
+		has_offset = timestamp.has_offset || !timestamp.tz_name.empty();
 		micros = Timestamp::GetTime(instant).micros;
 		return true;
 	}

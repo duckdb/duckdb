@@ -1,5 +1,8 @@
 #include "duckdb/function/table/range.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/types/interval.hpp"
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/summary.hpp"
 #include "duckdb/function/table_function.hpp"

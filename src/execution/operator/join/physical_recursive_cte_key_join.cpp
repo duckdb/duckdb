@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_recursive_cte_key_join.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 #include "duckdb/common/chrono.hpp"
 #include "duckdb/common/row_operations/row_operations.hpp"

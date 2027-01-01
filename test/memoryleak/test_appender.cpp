@@ -73,9 +73,12 @@ TEST_CASE("Test repeated appending small chunks to a table", "[memoryleak]") {
 			fprintf(stderr, "err: %d", state);
 			FAIL("Failed to destroy appender");
 		}
-		if (i % 500 == 0) {
-			printf("completed %d\n", i);
-			duckdb_query(con, "checkpoint", NULL);
+		if ((i + 1) % 500 == 0) {
+			printf("completed %d\n", i + 1);
+			REQUIRE(duckdb_query(con, "CHECKPOINT", nullptr) == DuckDBSuccess);
+			// Keep the live table size bounded while exercising committed appends and checkpoints.
+			REQUIRE(duckdb_query(con, "TRUNCATE TABLE test", nullptr) == DuckDBSuccess);
+			REQUIRE(duckdb_query(con, "CHECKPOINT", nullptr) == DuckDBSuccess);
 		}
 	}
 

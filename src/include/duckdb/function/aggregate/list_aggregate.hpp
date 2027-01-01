@@ -8,9 +8,12 @@
 
 #pragma once
 
+#include "duckdb/common/vector/vector_iterator.hpp"
+
 #include "duckdb/common/types/list_segment.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
-#include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/aggregate_function_input.hpp"
 
 namespace duckdb {
 

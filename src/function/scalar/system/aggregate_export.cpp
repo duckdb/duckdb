@@ -1,4 +1,6 @@
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
@@ -32,6 +34,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 

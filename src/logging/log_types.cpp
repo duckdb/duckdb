@@ -1,4 +1,5 @@
 #include "duckdb/logging/log_type.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/static_string_table.hpp"
 
@@ -287,15 +288,9 @@ string HTTPLogType::ConstructLogMessage(BaseRequest &request, optional_ptr<HTTPR
 	    {"type", Value(EnumUtil::ToString(request.type))},
 	    {"url", Value(BuildLogURL(request, redact_http_logs))},
 	    {"headers", CreateHTTPHeadersValue(request.headers, HTTPRequestHeaderAllowList(), redact_http_logs)},
-	    {"start_time", request.have_request_timing ? Value::TIMESTAMP(request.request_system_start) : Value()},
-	    {"duration_ms",
-	     request.have_request_timing
-	         ? Value::BIGINT(TimePoint::ElapsedMillis(request.request_monotonic_start, request.request_monotonic_end))
-	         : Value()},
-	    {"duration_us",
-	     request.have_request_timing
-	         ? Value::BIGINT(TimePoint::ElapsedMicros(request.request_monotonic_start, request.request_monotonic_end))
-	         : Value()},
+	    {"start_time", request.metrics.start_time ? Value::TIMESTAMP(*request.metrics.start_time) : Value()},
+	    {"duration_ms", request.metrics.duration_us ? Value::BIGINT(*request.metrics.duration_us / 1000) : Value()},
+	    {"duration_us", request.metrics.duration_us ? Value::BIGINT(*request.metrics.duration_us) : Value()},
 	    {"request_body_length", request.request_body_length ? Value::UBIGINT(request.request_body_length) : Value()}};
 	auto request_value = Value::STRUCT(request_child_list);
 	Value response_value;
