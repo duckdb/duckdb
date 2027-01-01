@@ -56,8 +56,8 @@ bool SkipResult::EmptyLine(SkipResult &result, const idx_t buffer_pos) {
 }
 
 SkipScanner::SkipScanner(shared_ptr<CSVBufferManager> buffer_manager, const shared_ptr<CSVStateMachine> &state_machine,
-                         shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip)
-    : BaseScanner(std::move(buffer_manager), state_machine, std::move(error_handler)),
+                         shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip, const CSVIterator &start)
+    : BaseScanner(std::move(buffer_manager), state_machine, std::move(error_handler), false, nullptr, start),
       result(states, *state_machine, rows_to_skip) {
 }
 

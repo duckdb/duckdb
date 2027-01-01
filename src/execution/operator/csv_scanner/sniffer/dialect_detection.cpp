@@ -338,22 +338,22 @@ bool CSVSniffer::IsRowWithoutComment(const CSVStateMachine &uncommented, string 
 }
 
 SetColumnsRow CSVSniffer::CompareWithSetColumns(const CSVStateMachine &state_machine, const idx_t lines_in_front,
-                                                const bool strict) const {
+                                                const bool strict, const CSVIterator &start) const {
 	auto row_machine =
 	    make_shared_ptr<CSVStateMachine>(options, state_machine.state_machine_options, state_machine_cache);
 	row_machine->dialect_options.num_cols = set_columns.Size();
-	const auto row_start = BaseScanner::SkipCSVRows(buffer_manager, row_machine, lines_in_front);
-	const auto row_end = BaseScanner::SkipCSVRows(buffer_manager, row_machine, lines_in_front + 1).pos;
+	const auto row_start = BaseScanner::SkipCSVRows(buffer_manager, row_machine, lines_in_front, start);
+	const auto row_end = BaseScanner::SkipCSVRows(buffer_manager, row_machine, lines_in_front + 1, start).pos;
 	if (row_start.done) {
 		return SetColumnsRow::UNKNOWN;
 	}
-	StringValueScanner scanner(0U, buffer_manager, row_machine, make_shared_ptr<CSVErrorHandler>(true), nullptr, true,
+	StringValueScanner scanner(0U, buffer_manager, row_machine, make_shared_ptr<CSVErrorHandler>(), nullptr, true,
 	                           row_start, 1);
 	optional_ptr<StringValueResult> result;
 	try {
 		result = scanner.ParseChunk();
 	} catch (const InvalidInputException &) {
-		// Only the scan reports invalid UTF-8, and only in the columns that are read
+		// Only the scan reports the error of a row, and invalid UTF-8 only in the columns that are read
 		return SetColumnsRow::UNKNOWN;
 	}
 	auto &row = result->ToChunk();

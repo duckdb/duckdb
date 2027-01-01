@@ -49,7 +49,7 @@ public:
 class SkipScanner : public BaseScanner {
 public:
 	SkipScanner(shared_ptr<CSVBufferManager> buffer_manager, const shared_ptr<CSVStateMachine> &state_machine,
-	            shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip);
+	            shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip, const CSVIterator &start = {});
 
 	SkipResult &ParseChunk() override;
 

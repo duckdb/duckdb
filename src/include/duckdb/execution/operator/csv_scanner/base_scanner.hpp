@@ -219,7 +219,8 @@ public:
 	//! Skips Notes and/or parts of the data, starting from the top.
 	//! notes are dirty lines on top of the file, before the actual data
 	static CSVIterator SkipCSVRows(shared_ptr<CSVBufferManager> buffer_manager,
-	                               const shared_ptr<CSVStateMachine> &state_machine, idx_t rows_to_skip);
+	                               const shared_ptr<CSVStateMachine> &state_machine, idx_t rows_to_skip,
+	                               const CSVIterator &start = {});
 
 protected:
 	//! Boundaries of this scanner

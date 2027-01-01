@@ -321,8 +321,13 @@ bool CSVSniffer::FoundLinesTakeRow(const DialectOptions &first_file) const {
 	if (has_columns) {
 		return true;
 	}
+	// Each line is compared from the end of the one before
+	CSVIterator start;
+	idx_t start_line = 0;
 	for (const auto row_line : lines) {
-		const auto row = CompareWithSetColumns(*machine, row_line);
+		start = BaseScanner::SkipCSVRows(buffer_manager, machine, row_line - start_line, start);
+		start_line = row_line;
+		const auto row = CompareWithSetColumns(*machine, 0, true, start);
 		if (row == SetColumnsRow::NAMES || row == SetColumnsRow::VALUES) {
 			// A row, or the given names with a line behind them
 			return true;

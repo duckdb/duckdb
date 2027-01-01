@@ -218,9 +218,9 @@ private:
 	bool GuessedCommentTakesRows(const ColumnCountScanner &candidate, const CSVIterator &start,
 	                             const bool skips_header) const;
 
-	//! Compares the row behind the given number of lines with the given columns
+	//! Compares the row behind the given number of lines with the given columns, the lines count from the start given
 	SetColumnsRow CompareWithSetColumns(const CSVStateMachine &state_machine, const idx_t lines_in_front,
-	                                    const bool strict = true) const;
+	                                    const bool strict = true, const CSVIterator &start = {}) const;
 
 	//! ------------------------------------------------------//
 	//! ------------------- Type Detection ------------------ //
