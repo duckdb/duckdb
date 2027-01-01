@@ -302,25 +302,32 @@ unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const Expression
 	}
 }
 
+bool ExpressionExecutor::RequiresOutputBuffer(const Expression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_REF:
+	case ExpressionClass::BOUND_CASE_OPERAND:
+	case ExpressionClass::BOUND_CONSTANT:
+	case ExpressionClass::BOUND_PARAMETER:
+		return false;
+	default:
+		return true;
+	}
+}
+
 void ExpressionExecutor::Execute(const Expression &expr, ExpressionState *state, const SelectionVector *sel,
                                  idx_t count, Vector &result) {
-#ifdef DEBUG
-	// The result vector must be used for the first time, or must be reset.
-	// Otherwise, the validity mask can contain previous (now incorrect) data.
-	if (result.GetVectorType() == VectorType::FLAT_VECTOR) {
-		// We do not initialize vector caches for these expressions.
-		if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF &&
-		    expr.GetExpressionClass() != ExpressionClass::BOUND_CASE_OPERAND &&
-		    expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT &&
-		    expr.GetExpressionClass() != ExpressionClass::BOUND_PARAMETER) {
-			D_ASSERT(FlatVector::Validity(result).CheckAllValid(count));
-		}
-	}
-#endif
-
 	if (count == 0) {
 		return;
 	}
+#ifdef DEBUG
+	// The result vector must be used for the first time, or must be reset.
+	// Otherwise, the validity mask can contain previous (now incorrect) data.
+	if (result.GetVectorType() == VectorType::FLAT_VECTOR && RequiresOutputBuffer(expr)) {
+		D_ASSERT(result.GetBufferRef());
+		D_ASSERT(FlatVector::Validity(result).CheckAllValid(count));
+	}
+#endif
+
 	if (!ResultTypeMatches(expr, result)) {
 		throw InternalException(
 		    "ExpressionExecutor::Execute called with a result vector of type %s that does not match expression type %s",

@@ -19,10 +19,7 @@ void ExpressionState::AddChild(const Expression &child_expr) {
 	auto child_state = ExpressionExecutor::InitializeState(child_expr, root);
 	child_states.push_back(std::move(child_state));
 
-	auto expr_class = child_expr.GetExpressionClass();
-	auto initialize_child = expr_class != ExpressionClass::BOUND_REF && expr_class != ExpressionClass::BOUND_CONSTANT &&
-	                        expr_class != ExpressionClass::BOUND_PARAMETER;
-	initialize.push_back(initialize_child);
+	initialize.push_back(ExpressionExecutor::RequiresOutputBuffer(child_expr));
 }
 
 void ExpressionState::Finalize() {

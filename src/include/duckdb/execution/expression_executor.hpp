@@ -101,6 +101,8 @@ public:
 
 	//! Initialize the state of a given expression
 	static unique_ptr<ExpressionState> InitializeState(const Expression &expr, ExpressionExecutorState &state);
+	//! Whether executing the expression requires an initialized output vector buffer
+	DUCKDB_API static bool RequiresOutputBuffer(const Expression &expr);
 
 	inline void SetChunk(DataChunk *chunk) {
 		this->chunk = chunk;
