@@ -83,6 +83,10 @@ bool TableFunctionFileReader::SupportsDeletionFilter() const {
 	return settings.supports_deletion_filter;
 }
 
+bool TableFunctionFileReader::ValidateNullColumns() const {
+	return settings.validates_null_columns;
+}
+
 void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFunctionFileReaderOptions &options,
                                            const MultiFileOptions &file_options, bool schema_only,
                                            optional_ptr<const FunctionData> file_bind_data) {
@@ -563,11 +567,12 @@ optional_idx TableFunctionMultiFileWrapper::MaxThreads(ClientContext &context, c
 
 void TableFunctionMultiFileWrapper::CombineSchemas(ClientContext &context,
                                                    const vector<shared_ptr<BaseUnionData>> &union_data,
-                                                   bool union_by_name, vector<LogicalType> &return_types,
-                                                   vector<Identifier> &names) {
+                                                   bool union_by_name, bool sampled_all_files,
+                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
 	schema_combined = true;
 	// combine the types of the files by name - the function can replace or adjust the result
-	MultiFileReaderInterface::CombineSchemas(context, union_data, union_by_name, return_types, names);
+	MultiFileReaderInterface::CombineSchemas(context, union_data, union_by_name, sampled_all_files, return_types,
+	                                         names);
 	if (settings.combine_schema) {
 		vector<reference<const FunctionData>> bind_data;
 		bool have_all_bind_data = true;
@@ -582,7 +587,7 @@ void TableFunctionMultiFileWrapper::CombineSchemas(ClientContext &context,
 		if (have_all_bind_data) {
 			// when the function returns bind data, every file is read using it - otherwise the files are bound
 			// individually and reconciled with the schema below
-			TableFunctionCombineSchemaInput input(bind_data, union_by_name);
+			TableFunctionCombineSchemaInput input(bind_data, union_by_name, sampled_all_files);
 			combined_bind_data = settings.combine_schema(context, input, return_types, names);
 		}
 	}

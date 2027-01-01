@@ -68,6 +68,8 @@ public:
 	unique_ptr<JSONStructureNode> structure;
 	//! Whether scanning stopped at sample_size before the end of the input
 	bool sample_truncated = false;
+	//! Whether the scan reads more files than the ones that were bound here
+	bool multi_file_scan = false;
 };
 
 struct JSONScanInfo : public TableFunctionInfo {

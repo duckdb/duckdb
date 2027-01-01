@@ -70,11 +70,12 @@ vector<shared_ptr<BaseUnionData>> UnionByName::UnionCols(ClientContext &context,
                                                          vector<Identifier> &union_col_names,
                                                          BaseFileReaderOptions &options, MultiFileOptions &file_options,
                                                          MultiFileReader &multi_file_reader,
-                                                         MultiFileReaderInterface &interface) {
+                                                         MultiFileReaderInterface &interface, bool sampled_all_files) {
 	auto union_readers = ReadUnionData(context, files, options, file_options, multi_file_reader, interface);
 
 	// now combine the result schemas
-	interface.CombineSchemas(context, union_readers, file_options.union_by_name, union_col_types, union_col_names);
+	interface.CombineSchemas(context, union_readers, file_options.union_by_name, sampled_all_files, union_col_types,
+	                         union_col_names);
 	return union_readers;
 }
 

@@ -304,9 +304,12 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
                                   vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
                                   vector<Identifier> &names, bool sample_truncated) {
+	// Containers that were always empty only carry no type information when the sample covered every row
+	// A file without any rows did not observe an empty container, so its column stays JSON
+	LogicalType null_type = !sample_truncated && node.count > 0 ? LogicalType::SQLNULL : LogicalType::JSON();
 	// Convert structure to logical type
 	auto type = JSONStructure::StructureToType(context, node, options.max_depth, options.field_appearance_threshold,
-	                                           options.map_inference_threshold);
+	                                           options.map_inference_threshold, 0, null_type);
 	if (sample_truncated) {
 		// after the type is chosen: VARCHAR does not match nested types and would turn a MAP into a STRUCT.
 		type = ExpressionBinder::ExchangeType(type, LogicalTypeId::SQLNULL, LogicalType::VARCHAR);
@@ -366,7 +369,7 @@ void JSONScan::AutoDetect(ClientContext &context, JSONScanData &json_data, const
 	json_data.record_type_auto_detected = json_data.options.record_type == JSONRecordType::AUTO_DETECT;
 	auto node = DetectStructure(context, json_data, files, sampled_readers);
 	StructureToColumns(context, json_data.options, *node, json_data.feature_columns, return_types, names,
-	                   json_data.sample_truncated);
+	                   json_data.sample_truncated || json_data.multi_file_scan);
 	if (json_data.keep_structure) {
 		// keep the structure around so it can be combined with the structures of other files later on
 		json_data.structure = std::move(node);

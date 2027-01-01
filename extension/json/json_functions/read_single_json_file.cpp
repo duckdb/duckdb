@@ -140,6 +140,7 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 	// keep the detected structure around - it is used to combine the schema of this file with that of other files
 	// when this function is wrapped into a multi-file function. This is only needed when the columns are not known
 	result->keep_structure = options.name_list.empty();
+	result->multi_file_scan = file_input.multi_file_scan;
 
 	SimpleMultiFileList file_list(vector<OpenFileInfo> {result->file});
 	vector<shared_ptr<JSONReader>> sampled_readers;
@@ -262,7 +263,7 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	}
 	auto &first_file = input.bind_data[0].get().Cast<ReadSingleJSONFileData>();
 	JSONStructureNode merged(first_file.options.case_insensitive_keys);
-	bool any_sample_truncated = false;
+	bool any_sample_truncated = !input.sampled_all_files;
 	for (auto &bind_data : input.bind_data) {
 		auto &json_data = bind_data.get().Cast<ReadSingleJSONFileData>();
 		if (!json_data.structure) {
@@ -285,6 +286,7 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	// the merged structure describes the schema of the scan by itself
 	return_types.clear();
 	names.clear();
+	result->sample_truncated = any_sample_truncated;
 	JSONScan::StructureToColumns(context, result->options, merged, result->feature_columns, return_types, names,
 	                             any_sample_truncated);
 
@@ -357,6 +359,7 @@ TableFunction JSONFunctions::GetJSONTableFunction(Identifier name, shared_ptr<JS
 	settings.combine_schema = ReadSingleJSONFileCombineSchema;
 	settings.claim_batch = ReadSingleJSONFileClaimBatch;
 	settings.finish_batch = ReadSingleJSONFileFinishBatch;
+	settings.validates_null_columns = true;
 	settings.reports_bytes_scanned = true;
 	auto result = TableFunctionMultiFileWrapper::CreateFunction(std::move(single_file_function), std::move(name),
 	                                                            std::move(settings));

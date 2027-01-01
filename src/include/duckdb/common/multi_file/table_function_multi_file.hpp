@@ -104,8 +104,9 @@ struct TableFunctionFileInitInput {
 
 //! Input for combining the schemas of several files that were bound individually into one schema
 struct TableFunctionCombineSchemaInput {
-	TableFunctionCombineSchemaInput(const vector<reference<const FunctionData>> &bind_data_p, bool union_by_name_p)
-	    : bind_data(bind_data_p), union_by_name(union_by_name_p) {
+	TableFunctionCombineSchemaInput(const vector<reference<const FunctionData>> &bind_data_p, bool union_by_name_p,
+	                                bool sampled_all_files_p)
+	    : bind_data(bind_data_p), union_by_name(union_by_name_p), sampled_all_files(sampled_all_files_p) {
 	}
 
 	//! The bind data of each of the files whose schemas are being combined - in file order
@@ -114,6 +115,8 @@ struct TableFunctionCombineSchemaInput {
 	//! columns, which are unified by name. Otherwise the files are expected to have the same columns, and the
 	//! schemas are combined to determine the schema of the scan more accurately
 	bool union_by_name;
+	//! Whether the files whose schemas are combined are all the files of the scan, not just a sample of them
+	bool sampled_all_files;
 };
 
 //! Claims the next batch for the given local state - returns false when there is nothing left to scan.
@@ -220,6 +223,9 @@ struct TableFunctionMultiFileSettings {
 	//! TableFunctionFileInitInput::cast_map. The function then reports the schema of its own file, and still
 	//! produces the types of the scan
 	bool supports_cast_map = false;
+	//! Whether the function converts values to the bound types while reading, so columns and fields of type NULL must
+	//! be passed to the function instead of being replaced with NULL
+	bool validates_null_columns = false;
 	//! Whether the function counts the bytes it scans, reported as operator.bytes_scanned of the scan
 	bool reports_bytes_scanned = false;
 	//! Whether the function only produces the rows that TableFunctionFileInitInput::deletion_filter selects
@@ -267,6 +273,7 @@ public:
 	string GetReaderType() const override;
 	bool UseCastMap() const override;
 	bool SupportsDeletionFilter() const override;
+	bool ValidateNullColumns() const override;
 	shared_ptr<BaseUnionData> GetUnionData(idx_t file_idx) override;
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name) override;
 	unique_ptr<BaseStatistics> GetVirtualColumnStatistics(ClientContext &context, column_t virtual_column_id) override;
@@ -436,7 +443,7 @@ public:
 	void BindReader(ClientContext &context, vector<LogicalType> &return_types, vector<Identifier> &names,
 	                MultiFileBindData &bind_data) override;
 	void CombineSchemas(ClientContext &context, const vector<shared_ptr<BaseUnionData>> &union_data, bool union_by_name,
-	                    vector<LogicalType> &return_types, vector<Identifier> &names) override;
+	                    bool sampled_all_files, vector<LogicalType> &return_types, vector<Identifier> &names) override;
 	void ReadFilesForStatistics(ClientContext &context, MultiFileBindData &bind_data) override;
 	void FinalizeBindData(MultiFileBindData &multi_file_data) override;
 	void GetVirtualColumns(ClientContext &context, MultiFileBindData &bind_data, virtual_column_map_t &result) override;
