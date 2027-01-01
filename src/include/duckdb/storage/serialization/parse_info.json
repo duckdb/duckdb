@@ -436,6 +436,14 @@
         "id": 302,
         "name": "owner_name",
         "type": "Identifier"
+      },
+      {
+        "id": 303,
+        "name": "owner",
+        "type": "QualifiedName",
+        "version": "v2.0.0",
+        "serialize_condition": "owner.Path().size() > 2",
+        "deserialize_default": "QualifiedName()"
       }
     ]
   },

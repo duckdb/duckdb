@@ -33,8 +33,13 @@ struct ChangeOwnershipInfo : public AlterInfo {
 
 	Identifier owner_schema;
 	Identifier owner_name;
+	//! The name of the owner as written, and its schema path and name once bound
+	QualifiedName owner;
 
 public:
+	//! The (possibly nested) schema of the owner
+	vector<Identifier> OwnerSchemaPath() const;
+
 	CatalogType GetCatalogType() const override;
 	unique_ptr<AlterInfo> Copy() const override;
 	string ToString() const override;

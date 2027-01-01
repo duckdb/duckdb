@@ -27,10 +27,21 @@ CatalogType ChangeOwnershipInfo::GetCatalogType() const {
 	return entry_catalog_type;
 }
 
+vector<Identifier> ChangeOwnershipInfo::OwnerSchemaPath() const {
+	if (owner.Path().size() < 2) {
+		// not qualified, or read from a version that only has the schema and the name
+		return {owner_schema};
+	}
+	return owner.Parent().Path();
+}
+
 unique_ptr<AlterInfo> ChangeOwnershipInfo::Copy() const {
-	return make_uniq_base<AlterInfo, ChangeOwnershipInfo>(entry_catalog_type, GetQualifiedName().Catalog(),
-	                                                      GetQualifiedName().Schema(), GetQualifiedName().Name(),
-	                                                      owner_schema, owner_name, if_not_found);
+	auto result =
+	    make_uniq<ChangeOwnershipInfo>(entry_catalog_type, "", "", "", owner_schema, owner_name, if_not_found);
+	// the altered entry can be in a nested schema
+	result->SetQualifiedName(GetQualifiedName());
+	result->owner = owner;
+	return std::move(result);
 }
 
 string ChangeOwnershipInfo::ToString() const {
@@ -44,8 +55,8 @@ string ChangeOwnershipInfo::ToString() const {
 	}
 	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
 	result += " OWNED BY ";
-	result += QualifiedName(GetQualifiedName().Catalog(), owner_schema, owner_name)
-	              .ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	auto printed_owner = owner.Path().empty() ? QualifiedName(Identifier(), owner_schema, owner_name) : owner;
+	result += printed_owner.ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
 	result += ";";
 	return result;
 }

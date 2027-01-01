@@ -15,6 +15,7 @@
       "reason": "Nested schemas need storage v2.0.0 or newer in the default database.",
       "paths": [
         "test/sql/catalog/dependencies/dependency_nested_schema_same_key.test",
+        "test/sql/catalog/nested_schema/nested_alter_sequence_owned_by.test",
         "test/sql/tpch/dbgen_search_path_shorthand.test"
       ]
     },
