@@ -396,7 +396,7 @@ auto ExecutePreparedStatementV2(const shared_ptr<ClientContext> &context, Prepar
 	wrapper->format = std::move(format);
 	// The engine refuses the submission while another statement on the connection is running
 	wrapper->BeginPending(prepared.Submit(values, QueryParameters(wrapper->format)), prepared.GetStatementType());
-	// A statement prepared while CONNECT-ed runs as a SELECT over what the connected database returns
+	// While CONNECT-ed, a prepared statement runs as a SELECT over what the connected database returns
 	wrapper->statement_type = prepared.GetStatementType();
 	return wrapper;
 }

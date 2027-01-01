@@ -3717,7 +3717,8 @@ public:
 	/// statement that expands into several; step the result first.
 	auto GetResultType() const -> ResultType;
 
-	/// The kind of SQL statement this result came from, as written: MULTI for one that expands into several.
+	/// The kind of SQL statement this result came from: MULTI for one that expands into several, and the kind of the
+	/// prepared statement for an `EXECUTE` run directly.
 	auto GetStatementType() const -> StatementType;
 
 	/// Does a bounded amount of work and returns without blocking.
@@ -3808,7 +3809,8 @@ public:
 	/// statement that expands into several; step the result first.
 	auto GetResultType() const -> ResultType;
 
-	/// The kind of SQL statement this result came from, as written: MULTI for one that expands into several.
+	/// The kind of SQL statement this result came from: MULTI for one that expands into several, and the kind of the
+	/// prepared statement for an `EXECUTE` run directly.
 	auto GetStatementType() const -> StatementType;
 
 	/// Does a bounded amount of work and returns without blocking.

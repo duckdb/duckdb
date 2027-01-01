@@ -570,7 +570,7 @@ TEST_CASE("A prepared statement result reports the type of the prepared statemen
 		REQUIRE_NO_FAIL(*via_pending);
 		REQUIRE(duckdb_result_statement_type(via_pending->InternalResult()) == expected.type);
 
-		// a search path change prepares the statement again, for this execution and later ones
+		// a search path change prepares the INSERTs again, the other statements are planned for every execution
 		REQUIRE_NO_FAIL(tester.Query("SET search_path = 'other,main'"));
 		for (idx_t i = 0; i < 2; i++) {
 			auto replaced = tester.QueryPrepared(prepared.prepared);

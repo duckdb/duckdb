@@ -63,6 +63,23 @@ def test_last_result_error(shell):
     result = test.run()
     assert '420' in result.stdout
 
+# an EXECUTE replaces the last result in every output mode, whether or not it reuses its plan
+@pytest.mark.parametrize("mode", ["duckbox", "csv", "json", "line"])
+@pytest.mark.parametrize("prepared", ["SELECT 42 AS newest", "SELECT newest FROM t"])
+def test_last_result_execute(shell, mode, prepared):
+    test = (
+        ShellTest(shell)
+        .statement("CREATE TABLE t AS SELECT 42 AS newest")
+        .statement(f"PREPARE s AS {prepared}")
+        .statement("SELECT 1 AS older")
+        .statement(f".mode {mode}")
+        .statement("EXECUTE s")
+        .statement(".mode csv")
+        .statement("SELECT newest + 100 AS next FROM _")
+    )
+    result = test.run()
+    result.check_stdout("142")
+
 # alias on _ is reachable from a qualified column reference
 def test_last_result_alias(shell):
     test = (
