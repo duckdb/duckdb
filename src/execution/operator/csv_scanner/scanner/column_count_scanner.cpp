@@ -117,8 +117,7 @@ void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) 
 		// The last byte of a buffer is still part of the same comment
 		return;
 	}
-	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
-	    !result.states.IsDelimiterBytes()) {
+	if (result.CommentStartsLine()) {
 		result.cur_line_starts_as_comment = true;
 	}
 	if (!result.comment) {

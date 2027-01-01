@@ -94,6 +94,14 @@ public:
 		return states.states[1] == state;
 	}
 
+	//! If the comment that starts here is the start of its line, a value or a delimiter can stand in front of it
+	bool CommentStartsLine() const {
+		auto &options = state_machine.options;
+		const bool given = options.columns_set && options.dialect_options.state_machine_options.comment.IsSetByUser();
+		return !states.WasStandard() && !states.WasState(CSVState::DELIMITER) && !states.IsDelimiterBytes() &&
+		       !(given && states.IsUnquoted());
+	}
+
 	//! Results that materialize values override these, so the block scan skips the values nobody asked for
 	template <class T>
 	static inline bool CanSkipValue(const T &result) {
