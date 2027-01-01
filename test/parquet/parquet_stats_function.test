@@ -99,3 +99,14 @@ query II
 SELECT stats(f), stats(d) FROM read_parquet('{DATA_DIR}/parquet-testing/arrow_nan.parquet', can_have_nan=true) LIMIT 1
 ----
 {'has_no_null': true, 'has_null': false, 'max': nan, 'min': -1.0}	{'has_no_null': true, 'has_null': false, 'max': nan, 'min': -1.0}
+
+# an infinity is no usable bound: the second row group has no min for lo and no max for hi, so the file has none either
+statement ok
+copy (
+	select case when i < 2048 then 50 when i = 2048 then '-inf'::double else 1 end lo, -lo hi from range(4096) t(i)
+) to '{TEST_DIR}/one_sided_stats.parquet' (row_group_size 2048)
+
+query II
+select count(*) filter (lo < 20), count(*) filter (hi > -20) from '{TEST_DIR}/one_sided_stats.parquet'
+----
+2048	2048
