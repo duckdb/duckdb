@@ -155,7 +155,7 @@ jobs:
           - name: Parser
             benchmark: .github/regression/pr_parser.csv
             threads: 2
-            # parser runs start in milliseconds: alternate binaries every run to cancel runner drift
+            # one timed run per invocation, since parser benchmarks start fast and runner speed drifts
             arguments: --batch-size 1
             additional_benchmark: .github/regression/pr_local_io.csv
 

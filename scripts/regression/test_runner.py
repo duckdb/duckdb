@@ -120,8 +120,9 @@ def parse_arguments():
     parser.add_argument(
         "--batch-size",
         type=positive_integer,
+        choices=(1, SAMPLE_BATCH_SIZE),
         default=SAMPLE_BATCH_SIZE,
-        help="Timed runs per runner invocation before switching binaries; smaller batches resist runner drift.",
+        help="Timed runs per runner invocation; batches run in base, PR, PR, base order.",
     )
     parser.add_argument(
         "--early-stop", action="store_true", help="Stop after a ten-sample checkpoint within ±3 percent."
