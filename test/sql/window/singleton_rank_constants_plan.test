@@ -1,0 +1,68 @@
+# name: test/sql/window/singleton_rank_constants_plan.test
+# description: Simplify filters on provably constant window ranks before join ordering
+# group: [window]
+
+statement ok
+SET explain_output='optimized_only';
+
+statement ok
+CREATE TABLE rank_input AS SELECT i % 10 k, i % 3 j, i v FROM range(100) t(i);
+
+# The complete grouping key establishes singleton partitions for all ranking functions.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT k, j,
+       rank() OVER (PARTITION BY k, j ORDER BY sum(v)),
+       dense_rank() OVER (PARTITION BY k, j ORDER BY sum(v) DESC),
+       row_number() OVER (PARTITION BY k, j)
+FROM rank_input GROUP BY k, j;
+----
+logical_opt	<!REGEX>:.*WINDOW.*
+
+# The redundant filter in TPC-DS Q70 can disappear before common-subplan extraction.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT k FROM rank_input GROUP BY k
+QUALIFY rank() OVER (PARTITION BY k ORDER BY sum(v)) <= 5;
+----
+logical_opt	<!REGEX>:.*(WINDOW|FILTER).*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT k FROM rank_input GROUP BY k
+QUALIFY rank() OVER (PARTITION BY k ORDER BY sum(v)) > 1;
+----
+logical_opt	<REGEX>:.*EMPTY_RESULT.*
+
+# Only a subset of the grouping key does not establish singleton partitions.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT k, j, rank() OVER (PARTITION BY k ORDER BY sum(v))
+FROM rank_input GROUP BY k, j;
+----
+logical_opt	<REGEX>:.*WINDOW.*
+
+statement ok
+CREATE TABLE unique_rank_input(k INTEGER PRIMARY KEY, v VARCHAR);
+
+statement ok
+INSERT INTO unique_rank_input VALUES (1, 'abc'), (2, 'def');
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT k, rank() OVER (PARTITION BY k::BIGINT ORDER BY v) FROM unique_rank_input;
+----
+logical_opt	<!REGEX>:.*WINDOW.*
+
+# Keep volatile and fallible expressions even when their rank would be constant.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT k, rank() OVER (PARTITION BY k ORDER BY random()) FROM unique_rank_input;
+----
+logical_opt	<REGEX>:.*WINDOW.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT k, rank() OVER (PARTITION BY k ORDER BY v::INTEGER) FROM unique_rank_input;
+----
+logical_opt	<REGEX>:.*WINDOW.*
