@@ -162,11 +162,35 @@ void Utf8Proc::MakeValid(char *s, size_t len, char special_flag) {
 	D_ASSERT(Utf8Proc::IsValid(s, len));
 }
 
-char *Utf8Proc::Normalize(const char *s, size_t len) {
+template <NormalizationForm Form>
+size_t Utf8Proc::Normalize(const char *s, size_t len, char **normalized_ptr) {
 	assert(s);
-	assert(Utf8Proc::Analyze(s, len) != UnicodeType::INVALID);
-	return (char *)utf8proc_NFC((const utf8proc_uint8_t *)s, len);
+	assert(IsValid(s, len));
+	utf8proc_option_t options;
+	if constexpr (Form == NormalizationForm::NFC) {
+		options = (utf8proc_option_t)UTF8PROC_COMPOSE;
+	} else if constexpr (Form == NormalizationForm::NFD) {
+		options = (utf8proc_option_t)UTF8PROC_DECOMPOSE;
+	} else if constexpr (Form == NormalizationForm::NFKC) {
+		options = (utf8proc_option_t)(UTF8PROC_COMPOSE | UTF8PROC_COMPAT);
+	} else if constexpr (Form == NormalizationForm::NFKD) {
+		options = (utf8proc_option_t)(UTF8PROC_DECOMPOSE | UTF8PROC_COMPAT);
+	} else {
+		static_assert(Form == NormalizationForm::STRIP_ACCENTS, "Should have cases for all forms");
+		options = (utf8proc_option_t)(UTF8PROC_COMPOSE | UTF8PROC_STRIPMARK);
+	}
+	auto normalized_size = utf8proc_map((const utf8proc_uint8_t *)s, (utf8proc_ssize_t)len, (utf8proc_uint8_t **)normalized_ptr, (utf8proc_option_t)(UTF8PROC_STABLE | options));
+	if (normalized_size < 0) {
+		*normalized_ptr = nullptr;
+	}
+	return (size_t)normalized_size;
 }
+
+template size_t Utf8Proc::Normalize<NormalizationForm::NFC>(const char *, size_t, char **);
+template size_t Utf8Proc::Normalize<NormalizationForm::NFD>(const char *, size_t, char **);
+template size_t Utf8Proc::Normalize<NormalizationForm::NFKC>(const char *, size_t, char **);
+template size_t Utf8Proc::Normalize<NormalizationForm::NFKD>(const char *, size_t, char **);
+template size_t Utf8Proc::Normalize<NormalizationForm::STRIP_ACCENTS>(const char *, size_t, char **);
 
 bool Utf8Proc::IsValid(const char *s, size_t len) {
 	return Utf8Proc::Analyze(s, len) != UnicodeType::INVALID;

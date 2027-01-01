@@ -18,13 +18,15 @@ class GraphemeIterator;
 
 enum class UnicodeType { INVALID, ASCII, UTF8 };
 enum class UnicodeInvalidReason { BYTE_MISMATCH, INVALID_UNICODE };
+enum class NormalizationForm { NFC, NFD, NFKC, NFKD, STRIP_ACCENTS };
 
 class Utf8Proc {
 public:
 	//! Distinguishes ASCII, Valid UTF8 and Invalid UTF8 strings
 	static UnicodeType Analyze(const char *s, size_t len, UnicodeInvalidReason *invalid_reason = nullptr, size_t *invalid_pos = nullptr);
-	//! Performs UTF NFC normalization of string, return value needs to be free'd
-	static char* Normalize(const char* s, size_t len);
+	//! Performs UTF-8 normalization of string, return value needs to be free'd
+	template <NormalizationForm Form>
+	static size_t Normalize(const char* s, size_t len, char **dst_ptr);
 	//! Returns whether or not the UTF8 string is valid
 	static bool IsValid(const char *s, size_t len);
 	//! Makes Invalid Unicode valid by replacing invalid parts with a given character

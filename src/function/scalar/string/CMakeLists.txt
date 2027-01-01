@@ -9,7 +9,7 @@ add_library_unity(
   length.cpp
   like.cpp
   md5.cpp
-  nfc_normalize.cpp
+  normalize.cpp
   overlay.cpp
   regexp.cpp
   path_join.cpp
@@ -18,7 +18,6 @@ add_library_unity(
   regexp_escape.cpp
   sha1.cpp
   sha256.cpp
-  strip_accents.cpp
   string_common.cpp
   string_split.cpp
   string_slice.cpp
