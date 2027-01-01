@@ -323,6 +323,7 @@ bool BufferPool::AddToEvictionQueue(BlockLock &lock, shared_ptr<BlockHandle> &ha
 	// (uncontended) lock of the freshly created block before calling.
 	memory.VerifyMutex(lock);
 	D_ASSERT(memory.GetReaders() == 0);
+	D_ASSERT(memory.GetBufferType() != FileBufferType::TINY_BUFFER);
 	// Reusing the entry keeps a stale queue position, so a block in active use can be evicted earlier under pressure.
 	const auto tag = memory.GetMemoryTag();
 	if (!track_eviction_timestamps && memory.GetBufferType() == FileBufferType::MANAGED_BUFFER &&
