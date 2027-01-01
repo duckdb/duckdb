@@ -2,6 +2,8 @@
 # description: UNION_BY_NAME does not keep every CSV file open after binding it
 # group: [csv]
 
+require skip_reload
+
 statement ok
 SET threads=1;
 
@@ -33,3 +35,17 @@ query II
 SELECT count(*), sum(id) FROM read_csv('{TEST_DIR}/union_open_files/**/*.csv', union_by_name=true);
 ----
 100	4950
+
+# pruning the first file does not disable read-ahead for the remaining files
+statement ok
+CALL enable_logging('ReadAheadBudget', storage='memory');
+
+query II
+SELECT count(*), sum(id) FROM read_csv('{TEST_DIR}/union_open_files/**/*.csv', union_by_name=true) WHERE id > 0;
+----
+99	4950
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs WHERE type = 'ReadAheadBudget';
+----
+true

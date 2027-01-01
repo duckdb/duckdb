@@ -22,6 +22,8 @@ struct ReadSingleCSVFileData : public ReadCSVData {
 	//! The names/types this file is read with
 	vector<Identifier> csv_names;
 	vector<LogicalType> csv_types;
+	//! Whether the file can be read ahead, kept for when the buffer manager is released
+	bool supports_read_ahead = false;
 
 	//! The schema is read from the file during binding
 	bool SupportStatementCache() const override {
@@ -419,9 +421,11 @@ static bool ReadSingleCSVFileSupportsReadAhead(optional_ptr<const FunctionData> 
 		return false;
 	}
 	auto &csv_data = bind_data->Cast<ReadSingleCSVFileData>();
-	return csv_data.buffer_manager && csv_data.buffer_manager->file_handle &&
-	       (csv_data.buffer_manager->file_handle->HasKnownBufferRanges() ||
-	        csv_data.buffer_manager->HasPredictableBufferRanges());
+	if (!csv_data.buffer_manager) {
+		return csv_data.supports_read_ahead;
+	}
+	return csv_data.buffer_manager->file_handle && (csv_data.buffer_manager->file_handle->HasKnownBufferRanges() ||
+	                                                csv_data.buffer_manager->HasPredictableBufferRanges());
 }
 
 //! A compressed file holds its decompressed buffers and its decoder while it is open: a plain one is read again instead
@@ -558,10 +562,8 @@ static unique_ptr<NodeStatistics> ReadSingleCSVFileCardinality(ClientContext &co
 
 static void ReadSingleCSVFileRelease(FunctionData &bind_data) {
 	auto &csv_data = bind_data.Cast<ReadSingleCSVFileData>();
-	// the scan opens the file again - a pipe cannot be read a second time, so it is kept
-	if (csv_data.buffer_manager && !csv_data.buffer_manager->file_handle->IsPipe()) {
-		csv_data.buffer_manager.reset();
-	}
+	csv_data.supports_read_ahead = ReadSingleCSVFileSupportsReadAhead(&bind_data);
+	csv_data.buffer_manager.reset();
 }
 
 TableFunction ReadCSVTableFunction::GetSingleFileFunction() {
