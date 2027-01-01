@@ -39,6 +39,8 @@ public:
 
 	//! Insert a byte.
 	static void InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte);
+	//! Insert disjoint bytes into the leaf.
+	static void InsertBytes(ART &art, NodePtr &node_ptr, const array_ptr<const uint8_t> bytes);
 	//! Delete a byte.
 	static void DeleteByte(ART &art, NodePtr &node_ptr, const uint8_t byte);
 
@@ -47,9 +49,14 @@ public:
 
 	//! Copies the bytes of the leaf into bytes in ascending order, and returns their count.
 	idx_t GetBytes(array_ptr<uint8_t> bytes) const;
+	//! Insert disjoint bytes into this leaf.
+	void InsertBytes(const array_ptr<const uint8_t> bytes);
+	//! Merge another disjoint Node256Leaf into this leaf.
+	void Merge(const Node256Leaf &other);
 
 private:
-	static void GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &node15_leaf_ptr);
+	static void GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &node15_leaf_ptr,
+	                           const array_ptr<const uint8_t> bytes);
 };
 
 } // namespace duckdb

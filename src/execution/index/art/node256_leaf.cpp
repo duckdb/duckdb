@@ -29,6 +29,14 @@ void Node256Leaf::InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte) {
 	mask.SetValid(byte);
 }
 
+void Node256Leaf::InsertBytes(ART &art, NodePtr &node_ptr, const array_ptr<const uint8_t> bytes) {
+	if (bytes.empty()) {
+		return;
+	}
+	NodeHandle handle(art, node_ptr);
+	handle.Get<Node256Leaf>().InsertBytes(bytes);
+}
+
 void Node256Leaf::DeleteByte(ART &art, NodePtr &node_ptr, const uint8_t byte) {
 	{
 		NodeHandle handle(art, node_ptr);
@@ -77,7 +85,29 @@ idx_t Node256Leaf::GetBytes(array_ptr<uint8_t> bytes) const {
 	return ptr_idx;
 }
 
-void Node256Leaf::GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &node15_leaf_ptr) {
+void Node256Leaf::InsertBytes(const array_ptr<const uint8_t> bytes) {
+	D_ASSERT(count + bytes.size() <= CAPACITY);
+	ValidityMask validity_mask(&mask[0], CAPACITY);
+	for (idx_t i = 0; i < bytes.size(); i++) {
+		const auto byte = bytes[i];
+		D_ASSERT(!validity_mask.RowIsValidUnsafe(byte));
+		validity_mask.SetValidUnsafe(byte);
+	}
+	count = UnsafeNumericCast<uint16_t>(count + bytes.size());
+}
+
+void Node256Leaf::Merge(const Node256Leaf &other) {
+	D_ASSERT(count + other.count <= CAPACITY);
+	constexpr idx_t ENTRY_COUNT = CAPACITY / ValidityMask::BITS_PER_VALUE;
+	for (idx_t i = 0; i < ENTRY_COUNT; i++) {
+		D_ASSERT((mask[i] & other.mask[i]) == 0);
+		mask[i] |= other.mask[i];
+	}
+	count = UnsafeNumericCast<uint16_t>(count + other.count);
+}
+
+void Node256Leaf::GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &node15_leaf_ptr,
+                                 const array_ptr<const uint8_t> bytes) {
 	{
 		NodeHandle n15_handle(art, node15_leaf_ptr);
 		auto &n15 = n15_handle.Get<Node15Leaf>();
@@ -86,11 +116,8 @@ void Node256Leaf::GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &n
 		auto &n256 = n256_handle.Get<Node256Leaf>();
 		node256_leaf_ptr.SetGateStatus(node15_leaf_ptr.GetGateStatus());
 
-		n256.count = n15.count;
-		ValidityMask mask(&n256.mask[0], Node256::CAPACITY);
-		for (uint8_t i = 0; i < n15.count; i++) {
-			mask.SetValid(n15.key[i]);
-		}
+		n256.InsertBytes(array_ptr<const uint8_t>(n15.key, n15.count));
+		n256.InsertBytes(bytes);
 	}
 	NodePtr::FreeNode(art, node15_leaf_ptr);
 }
