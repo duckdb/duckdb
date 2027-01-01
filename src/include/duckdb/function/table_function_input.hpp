@@ -229,6 +229,18 @@ public:
 	optional_ptr<const FunctionData> bind_data;
 };
 
+struct TableFunctionModifiedDatabasesInput {
+public:
+	TableFunctionModifiedDatabasesInput(optional_ptr<const FunctionData> bind_data_p, StatementProperties &properties_p)
+	    : bind_data(bind_data_p), properties(properties_p) {
+	}
+
+public:
+	optional_ptr<const FunctionData> bind_data;
+	//! The properties of the statement the call is bound in - see StatementProperties::RegisterDBModify
+	StatementProperties &properties;
+};
+
 struct TableFunctionGetMetricsInput {
 public:
 	TableFunctionGetMetricsInput(ClientContext &context, optional_ptr<const FunctionData> bind_data_p,

@@ -1,0 +1,413 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_statement_properties.test
+# description: A CSV scan that stores its rejects is bound as a statement that modifies the temporary database
+# group: [rejects]
+
+require skip_reload
+
+require parquet
+
+statement ok
+COPY (SELECT i a FROM range(10) t(i)) TO '{TEST_DIR}/csv_rejects_statement_properties.parquet'
+
+# a filter query only reads: one that scans a CSV file without storing rejects is accepted
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(col1)::BIGINT, NULL::BIT FROM read_csv(''{DATA_DIR}/csv/error/mismatch/bad.csv'',
+        columns = {''col0'': ''INTEGER'', ''col1'': ''INTEGER'', ''col2'': ''VARCHAR''}, auto_detect = true, ignore_errors = true)'}])
+----
+2
+
+# storing the rejects creates tables and writes to them, however the option is spelled
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(col1)::BIGINT, NULL::BIT FROM read_csv(''{DATA_DIR}/csv/error/mismatch/bad.csv'',
+        columns = {''col0'': ''INTEGER'', ''col1'': ''INTEGER'', ''col2'': ''VARCHAR''}, auto_detect = true, store_rejects = true)'}])
+----
+The filter query must not modify a database
+
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(col1)::BIGINT, NULL::BIT FROM read_csv_auto(''{DATA_DIR}/csv/error/mismatch/bad.csv'',
+        columns = {''col0'': ''INTEGER'', ''col1'': ''INTEGER'', ''col2'': ''VARCHAR''}, auto_detect = true, rejects_table = ''filter_errors'')'}])
+----
+The filter query must not modify a database
+
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(col1)::BIGINT, NULL::BIT FROM read_csv(''{DATA_DIR}/csv/error/mismatch/bad*.csv'',
+        columns = {''col0'': ''INTEGER'', ''col1'': ''INTEGER'', ''col2'': ''VARCHAR''}, auto_detect = true, rejects_scan = ''filter_scans'')'}])
+----
+The filter query must not modify a database
+
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(col1)::BIGINT, NULL::BIT FROM read_single_csv_file(''{DATA_DIR}/csv/error/mismatch/bad.csv'',
+        columns = {''col0'': ''INTEGER'', ''col1'': ''INTEGER'', ''col2'': ''VARCHAR''}, auto_detect = true, store_rejects = true)'}])
+----
+The filter query must not modify a database
+
+# also below a view and a macro
+statement ok
+CREATE VIEW rejects_view AS SELECT * FROM read_csv('{DATA_DIR}/csv/error/mismatch/bad.csv',
+    columns = {'col0': 'INTEGER', 'col1': 'INTEGER', 'col2': 'VARCHAR'}, auto_detect = true, store_rejects = true)
+
+statement ok
+CREATE MACRO rejects_macro() AS TABLE SELECT * FROM read_csv('{DATA_DIR}/csv/error/mismatch/bad.csv',
+    columns = {'col0': 'INTEGER', 'col1': 'INTEGER', 'col2': 'VARCHAR'}, auto_detect = true, store_rejects = true)
+
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(col1)::BIGINT, NULL::BIT FROM rejects_view'}])
+----
+The filter query must not modify a database
+
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(col1)::BIGINT, NULL::BIT FROM rejects_macro()'}])
+----
+The filter query must not modify a database
+
+# store_rejects = false stays a scan that only reads
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(col1)::BIGINT, NULL::BIT FROM read_csv(''{DATA_DIR}/csv/error/mismatch/bad.csv'',
+        columns = {''col0'': ''INTEGER'', ''col1'': ''INTEGER'', ''col2'': ''VARCHAR''}, auto_detect = true, store_rejects = false, ignore_errors = true)'}])
+----
+2
+
+# a statement that only binds the scan states the write as well, as one that only binds nextval does
+statement ok
+CREATE SEQUENCE bound_sequence
+
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM (DESCRIBE SELECT nextval(''bound_sequence''))'}])
+----
+The filter query must not modify a database
+
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM (DESCRIBE SELECT * FROM rejects_view)'}])
+----
+The filter query must not modify a database
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM (DESCRIBE SELECT * FROM read_csv(''{DATA_DIR}/csv/error/mismatch/bad.csv'',
+        columns = {''col0'': ''INTEGER'', ''col1'': ''INTEGER'', ''col2'': ''VARCHAR''}, auto_detect = true, ignore_errors = true))'}])
+----
+3
+
+# none of the refused filter queries left a table behind
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name IN ('reject_errors', 'reject_scans', 'filter_errors', 'filter_scans')
+----
+0
+
+# the rejects tables are temporary, so a read-only transaction still stores them
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+query III rowsort
+SELECT * FROM read_csv('{DATA_DIR}/csv/error/mismatch/bad.csv',
+    columns = {'col0': 'INTEGER', 'col1': 'INTEGER', 'col2': 'VARCHAR'}, auto_detect = true, store_rejects = true)
+----
+1	2	AAA
+6	7	CCC
+
+query III rowsort
+SELECT * FROM rejects_view
+----
+1	2	AAA
+6	7	CCC
+
+statement ok
+COMMIT
+
+query III
+SELECT file_id, line, column_name FROM reject_errors ORDER BY ALL
+----
+0	2	col1
+0	2	col1
+
+query I
+SELECT count(*) FROM reject_scans
+----
+2
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# a statement that fails after it stored rejects aborts an explicit transaction
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE in_transaction(i INTEGER)
+
+statement error
+SELECT error('boom') FROM read_csv('{DATA_DIR}/csv/error/mismatch/bad.csv',
+    columns = {'col0': 'INTEGER', 'col1': 'INTEGER', 'col2': 'VARCHAR'}, auto_detect = true, store_rejects = true)
+----
+boom
+
+statement error
+SELECT count(*) FROM in_transaction
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK
+
+# the rejects of a file are stored when the file is finished. A scan that ends below a LIMIT before that has created the
+# tables and stored nothing, not even the line it read and rejected, and the transaction goes on
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN 'x' ELSE i::VARCHAR END FROM range(10000) t(i))
+TO '{TEST_DIR}/csv_rejects_first_line.csv' (HEADER false)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE in_transaction(i INTEGER)
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/csv_rejects_first_line.csv', columns = {'a': 'BIGINT'}, auto_detect = false, header = false,
+    store_rejects = true) LIMIT 1
+----
+1
+
+statement ok
+INSERT INTO in_transaction VALUES (1)
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM in_transaction
+----
+1
+
+query II
+SELECT (SELECT count(*) FROM reject_errors), (SELECT count(*) FROM reject_scans)
+----
+0	0
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# of several files, the one the scan finished has stored its rejects and the one it did not finish has not
+statement ok
+COPY (SELECT * FROM (VALUES ('1'), ('x'), ('3')) t(a)) TO '{TEST_DIR}/csv_rejects_finished.csv' (HEADER false)
+
+statement ok
+SET threads = 1
+
+query I
+SELECT a FROM read_csv(['{TEST_DIR}/csv_rejects_finished.csv', '{TEST_DIR}/csv_rejects_first_line.csv'],
+    columns = {'a': 'BIGINT'}, auto_detect = false, header = false, store_rejects = true) LIMIT 3
+----
+1
+3
+1
+
+statement ok
+RESET threads
+
+query III
+SELECT file_id, line, column_name FROM reject_errors
+----
+0	2	a
+
+query I
+SELECT count(*) FROM reject_scans
+----
+1
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# the scan that reads the file to its end stores the line
+query I
+SELECT count(a) FROM read_csv('{TEST_DIR}/csv_rejects_first_line.csv', columns = {'a': 'BIGINT'}, auto_detect = false, header = false,
+    store_rejects = true)
+----
+9999
+
+query II
+SELECT line, column_name FROM reject_errors
+----
+1	a
+
+query I
+SELECT count(*) FROM reject_scans
+----
+1
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# next to a write of the statement itself
+query II
+WITH ins AS (INSERT INTO in_transaction VALUES (2) RETURNING i)
+SELECT (SELECT count(*) FROM ins), count(col1) FROM read_csv('{DATA_DIR}/csv/error/mismatch/bad.csv',
+    columns = {'col0': 'INTEGER', 'col1': 'INTEGER', 'col2': 'VARCHAR'}, auto_detect = true, store_rejects = true)
+----
+1	2
+
+query II
+SELECT (SELECT count(*) FROM in_transaction), (SELECT count(*) FROM reject_errors)
+----
+2	1
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# COPY writes its target as well: a temporary one in a read-only transaction, not a persistent one
+statement ok
+CREATE TABLE persistent_target(col0 INTEGER, col1 INTEGER, col2 VARCHAR)
+
+statement ok
+CREATE TEMP TABLE temp_target(col0 INTEGER, col1 INTEGER, col2 VARCHAR)
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+COPY temp_target FROM '{DATA_DIR}/csv/error/mismatch/bad.csv' (HEADER false, STORE_REJECTS true)
+
+statement error
+COPY persistent_target FROM '{DATA_DIR}/csv/error/mismatch/bad.csv' (HEADER false, STORE_REJECTS true)
+----
+<REGEX>:.*transaction is launched in read-only mode.*
+
+statement ok
+ROLLBACK
+
+statement ok
+COPY persistent_target FROM '{DATA_DIR}/csv/error/mismatch/bad.csv' (HEADER false, STORE_REJECTS true)
+
+query III
+SELECT * FROM persistent_target ORDER BY ALL
+----
+1	2	AAA
+6	7	CCC
+
+query III
+SELECT file_id, line, column_name FROM reject_errors
+----
+0	2	col1
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# a prepared scan stores the rejects of every execution
+statement ok
+PREPARE rejects_scan AS SELECT count(col1) FROM read_csv('{DATA_DIR}/csv/error/mismatch/bad.csv',
+    columns = {'col0': 'INTEGER', 'col1': 'INTEGER', 'col2': 'VARCHAR'}, auto_detect = true, store_rejects = true)
+
+query I
+EXECUTE rejects_scan
+----
+2
+
+query I
+EXECUTE rejects_scan
+----
+2
+
+query II
+SELECT count(*), count(DISTINCT scan_id) FROM reject_errors
+----
+2	2
+
+statement ok
+DEALLOCATE rejects_scan
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# and so does a database that is attached read-only
+statement ok
+ATTACH '{TEST_DIR}/csv_rejects_statement_properties.db' AS ro
+
+statement ok
+CREATE TABLE ro.persistent_target(col0 INTEGER, col1 INTEGER, col2 VARCHAR)
+
+statement ok
+DETACH ro
+
+statement ok
+ATTACH '{TEST_DIR}/csv_rejects_statement_properties.db' AS ro (READ_ONLY)
+
+statement ok
+USE ro
+
+query III rowsort
+SELECT * FROM read_csv('{DATA_DIR}/csv/error/mismatch/bad.csv',
+    columns = {'col0': 'INTEGER', 'col1': 'INTEGER', 'col2': 'VARCHAR'}, auto_detect = true, store_rejects = true)
+----
+1	2	AAA
+6	7	CCC
+
+query III
+SELECT file_id, line, column_name FROM reject_errors
+----
+0	2	col1
+
+statement ok
+CREATE TEMP TABLE ro_temp_target(col0 INTEGER, col1 INTEGER, col2 VARCHAR)
+
+statement ok
+COPY ro_temp_target FROM '{DATA_DIR}/csv/error/mismatch/bad.csv' (HEADER false, REJECTS_TABLE 'copy_errors', REJECTS_SCAN 'copy_scans')
+
+query I
+SELECT count(*) FROM copy_errors
+----
+1
+
+statement error
+COPY persistent_target FROM '{DATA_DIR}/csv/error/mismatch/bad.csv' (HEADER false, STORE_REJECTS true)
+----
+attached in read-only mode
+
+# and so does a database that is opened read-only
+load {TEST_DIR}/csv_rejects_statement_properties.db readonly
+
+query III rowsort
+SELECT * FROM read_csv('{DATA_DIR}/csv/error/mismatch/bad.csv',
+    columns = {'col0': 'INTEGER', 'col1': 'INTEGER', 'col2': 'VARCHAR'}, auto_detect = true, rejects_table = 'read_only_errors')
+----
+1	2	AAA
+6	7	CCC
+
+query III
+SELECT file_id, line, column_name FROM read_only_errors
+----
+0	2	col1
+
+statement error
+COPY persistent_target FROM '{DATA_DIR}/csv/error/mismatch/bad.csv' (HEADER false, STORE_REJECTS true)
+----
+read-only mode

@@ -337,6 +337,10 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 			                      table_function.GetName());
 		}
 		bind_data = table_function.bind(context, bind_input, return_types, return_names);
+		if (table_function.get_modified_databases) {
+			TableFunctionModifiedDatabasesInput modified_input(bind_data.get(), GetStatementProperties());
+			table_function.get_modified_databases(context, modified_input);
+		}
 		if (ref.with_ordinality == OrdinalityType::WITH_ORDINALITY) {
 			// check if column name 'ordinality' already exists and if so, replace it iteratively until free name is
 			// found

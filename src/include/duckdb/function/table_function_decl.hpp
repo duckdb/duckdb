@@ -35,6 +35,7 @@ struct TableFunctionGetStatisticsInput;
 struct GetPartitionStatsInput;
 struct TableFunctionGetBindInfoInput;
 struct TableFunctionGetMetricsInput;
+struct TableFunctionModifiedDatabasesInput;
 enum class TablePartitionInfo : uint8_t;
 struct PartitionStatistics;
 struct TableFunctionFileBindInput;
@@ -110,6 +111,10 @@ typedef OperatorPartitionData (*table_function_get_partition_data_t)(ClientConte
 typedef BindInfo (*table_function_get_bind_info_t)(TableFunctionGetBindInfoInput &input);
 //! The table a bound call scans, if it scans one - see LogicalGet::GetTable
 typedef optional_ptr<TableCatalogEntry> (*table_function_get_table_entry_t)(optional_ptr<const FunctionData> bind_data);
+
+//! Registers the databases a bound call modifies while it is scanned in the properties of its statement
+typedef void (*table_function_get_modified_databases_t)(ClientContext &context,
+                                                        TableFunctionModifiedDatabasesInput &input);
 
 typedef unique_ptr<MultiFileReader> (*table_function_get_multi_file_reader_t)(const BoundTableFunction &);
 
@@ -266,6 +271,9 @@ public:
 	table_function_get_bind_info_t get_bind_info;
 	//! (Optional) the table a bound call scans, e.g. for a scan of a catalog table
 	table_function_get_table_entry_t get_table_entry;
+	//! (Optional) the databases a bound call modifies while it is scanned, e.g. a scan that records rows in a table.
+	//! Called after the bind, so that the statement states what it writes before it runs
+	table_function_get_modified_databases_t get_modified_databases = nullptr;
 	//! (Optional) pushes down projection expressions like len() in "SELECT len(str)" or
 	//! casts like "col as UINTEGER" in "SELECT col::UINTEGER" to scanner.
 	//! Returns true if pushdown was successful
