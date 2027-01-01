@@ -35,6 +35,26 @@ void Node48::InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const 
 	Node256::InsertChild(art, node_ptr, byte, child_ptr);
 }
 
+void Node48::InsertChildren(Node48 &n, const array_ptr<const uint8_t> bytes,
+                            const array_ptr<const NodePtr> new_children) {
+	D_ASSERT(bytes.size() == new_children.size());
+	D_ASSERT(n.count + bytes.size() <= CAPACITY);
+
+	uint8_t child_pos = n.count;
+	for (idx_t i = 0; i < bytes.size(); i++) {
+		while (child_pos == CAPACITY || n.children[child_pos].HasMetadata()) {
+			child_pos = child_pos == CAPACITY ? 0 : child_pos + 1;
+		}
+		D_ASSERT(child_pos < CAPACITY);
+		D_ASSERT(n.child_index[bytes[i]] == EMPTY_MARKER);
+		D_ASSERT(new_children[i].HasMetadata());
+		n.children[child_pos] = new_children[i];
+		n.child_index[bytes[i]] = child_pos;
+		child_pos++;
+	}
+	n.count += UnsafeNumericCast<uint8_t>(bytes.size());
+}
+
 void Node48::DeleteChild(ART &art, NodePtr &node_ptr, const uint8_t byte) {
 	{
 		NodeHandle handle(art, node_ptr);

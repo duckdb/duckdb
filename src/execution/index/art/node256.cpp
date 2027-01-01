@@ -11,6 +11,18 @@ void Node256::InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const
 	n.children[byte] = child_ptr;
 }
 
+void Node256::InsertChildren(Node256 &n, const array_ptr<const uint8_t> bytes,
+                             const array_ptr<const NodePtr> new_children) {
+	D_ASSERT(bytes.size() == new_children.size());
+	D_ASSERT(n.count + bytes.size() <= CAPACITY);
+	for (idx_t i = 0; i < bytes.size(); i++) {
+		D_ASSERT(!n.children[bytes[i]].HasMetadata());
+		D_ASSERT(new_children[i].HasMetadata());
+		n.children[bytes[i]] = new_children[i];
+	}
+	n.count += UnsafeNumericCast<uint16_t>(bytes.size());
+}
+
 void Node256::DeleteChild(ART &art, NodePtr &node_ptr, const uint8_t byte) {
 	{
 		NodeHandle handle(art, node_ptr);

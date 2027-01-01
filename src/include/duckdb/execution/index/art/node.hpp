@@ -133,6 +133,10 @@ public:
 
 	//! Insert the child at byte.
 	static void InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const NodePtr child_ptr = NodePtr());
+	//! Insert strictly ascending, non-existing children with valid metadata into an internal node.
+	//! node_handle must pin node_ptr; both are updated if the node grows.
+	static void InsertChildren(ART &art, NodePtr &node_ptr, NodeHandle &node_handle,
+	                           const array_ptr<const uint8_t> bytes, const array_ptr<const NodePtr> children);
 	//! Delete the child at byte of the node that node_ptr_handle's NodePtr points to.
 	//! Takes over node_ptr_handle's pin and releases it before freeing the node that stores its NodePtr.
 	//! The caller must keep the storage containing parent_ptr valid for the duration of the call,
@@ -234,17 +238,6 @@ private:
 	static bool HasNoStorageVersion(const ART &art);
 	//! Prints only the children of an internal node (used for tree-style printing).
 	string ToStringChildren(ART &art, const ToStringOptions &options) const;
-};
-
-//! NodeChildren holds the extracted bytes of a node, and their respective children.
-//! The bytes and children are valid as long as the arena is valid,
-//! even if the original node has been freed.
-struct NodeChildren {
-	NodeChildren() = delete;
-	NodeChildren(array_ptr<uint8_t> bytes, array_ptr<NodePtr> children) : bytes(bytes), children(children) {};
-
-	array_ptr<uint8_t> bytes;
-	array_ptr<NodePtr> children;
 };
 
 //! OptionalNodePtr holds a copied NodePtr value or is empty.

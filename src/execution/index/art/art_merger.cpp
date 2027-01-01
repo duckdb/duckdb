@@ -8,6 +8,7 @@
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
 #include "duckdb/execution/index/art/base_node.hpp"
+#include "duckdb/execution/index/art/node256.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
 #include "duckdb/execution/index/art/leaf.hpp"
 #include "duckdb/execution/index/art/art_key.hpp"
@@ -159,20 +160,74 @@ void ARTMerger::MergeLeaves(NodePtr &left_ptr, NodeEntry &entry) {
 	NodePtr::FreeNode(art, entry.right_ptr);
 }
 
-NodeChildren ARTMerger::ExtractChildren(NodePtr &node_ptr) {
+namespace {
+
+struct ChildBatch {
+	array<uint8_t, Node48::CAPACITY> bytes;
+	array<NodePtr, Node48::CAPACITY> children;
+	idx_t count = 0;
+
+	void Push(const uint8_t byte, const NodePtr child) {
+		bytes[count] = byte;
+		children[count] = child;
+		count++;
+	}
+
+	array_ptr<const uint8_t> Bytes() const {
+		return array_ptr<const uint8_t>(bytes.data(), count);
+	}
+
+	array_ptr<const NodePtr> Children() const {
+		return array_ptr<const NodePtr>(children.data(), count);
+	}
+};
+
+template <class NODE>
+void ClassifyBaseNodeChildren(const NODE &left_node, const ChildBatch &right, ChildBatch &to_insert,
+                              array<uint8_t, Node48::CAPACITY> &remaining, idx_t &remaining_count) {
+	const auto left_count = left_node.GetCount();
+	uint8_t left_idx = 0;
+	for (idx_t i = 0; i < right.count; i++) {
+		const auto byte = right.bytes[i];
+		while (left_idx < left_count && left_node.GetKey(left_idx) < byte) {
+			left_idx++;
+		}
+		if (left_idx < left_count && left_node.GetKey(left_idx) == byte) {
+			remaining[remaining_count++] = UnsafeNumericCast<uint8_t>(i);
+			left_idx++;
+		} else {
+			to_insert.Push(byte, right.children[i]);
+		}
+	}
+}
+
+template <class NODE>
+void ClassifyIndexedChildren(const NODE &left_node, const ChildBatch &right, ChildBatch &to_insert,
+                             array<uint8_t, Node48::CAPACITY> &remaining, idx_t &remaining_count) {
+	for (idx_t i = 0; i < right.count; i++) {
+		const auto byte = right.bytes[i];
+		if (!NODE::GetChildNode(left_node, byte)) {
+			to_insert.Push(byte, right.children[i]);
+		} else {
+			remaining[remaining_count++] = UnsafeNumericCast<uint8_t>(i);
+		}
+	}
+}
+
+} // namespace
+
+idx_t ARTMerger::ExtractChildren(const NodePtr node_ptr, array_ptr<uint8_t> bytes, array_ptr<NodePtr> children) {
 	const auto type = node_ptr.GetType();
 	ConstNodeHandle handle(art, node_ptr);
 	switch (type) {
 	case NType::NODE_4:
-		return handle.Get<Node4>().ExtractChildren(arena);
+		return handle.Get<Node4>().ExtractChildren(bytes, children);
 	case NType::NODE_16:
-		return handle.Get<Node16>().ExtractChildren(arena);
+		return handle.Get<Node16>().ExtractChildren(bytes, children);
 	case NType::NODE_48:
-		return handle.Get<Node48>().ExtractChildren(arena);
-	case NType::NODE_256:
-		return handle.Get<Node256>().ExtractChildren(arena);
+		return handle.Get<Node48>().ExtractChildren(bytes, children);
 	default:
-		throw InternalException("invalid node type for ARTMerger::GetChildren: %s", EnumUtil::ToString(type));
+		throw InternalException("invalid node type for ARTMerger::ExtractChildren: %s", EnumUtil::ToString(type));
 	}
 }
 
@@ -185,39 +240,62 @@ void ARTMerger::MergeNodes(NodePtr &left_ptr, NodeEntry &entry) {
 		swap(left_ptr, entry.right_ptr);
 	}
 
-	// Get the children of the right node.
-	// Then, copy them into left.
-	auto children = ExtractChildren(entry.right_ptr);
-	// As long as the arena is valid,
-	// the copied-out nodes (and their references) are valid.
-	NodePtr::FreeNode(art, entry.right_ptr);
-
-	// First, we iterate and insert children.
-	// This might grow the node, so we need to do it prior to Emplace.
-	vector<idx_t> remaining;
-	for (idx_t i = 0; i < children.bytes.size(); i++) {
-		const auto byte = children.bytes[i];
-		if (!left_ptr.GetChildNode(art, byte)) {
-			// There is no child at this byte.
-			// We can insert the right node's child at byte and are done.
-			auto &right_child_ptr = children.children[i];
-			NodePtr::InsertChild(art, left_ptr, byte, right_child_ptr);
-			continue;
+	// Merging two Node256 nodes never grows left, so merge directly under a single pin each.
+	if (entry.right_ptr.GetType() == NType::NODE_256) {
+		D_ASSERT(left_ptr.GetType() == NType::NODE_256);
+		{
+			NodeHandle left_handle(art, left_ptr);
+			ConstNodeHandle right_handle(art, entry.right_ptr);
+			left_handle.Get<Node256>().Merge(
+			    right_handle.Get<Node256>(), [&](NodePtr &left_child, const uint8_t byte, const NodePtr right_child) {
+				    Emplace(left_child, left_ptr, byte, right_child, entry.status, entry.depth + 1);
+			    });
 		}
-		// There is a left and a right child at this byte.
-		// We remember to emplace the two children.
-		remaining.emplace_back(i);
+		NodePtr::FreeNode(art, entry.right_ptr);
+		return;
 	}
 
-	// Emplace all remaining children.
-	// The node no longer grows, so the entries can store it as their parent.
-	NodeHandle node_handle(art, left_ptr);
-	for (idx_t i = 0; i < remaining.size(); i++) {
-		const auto byte = children.bytes[remaining[i]];
-		auto right_child_ptr = children.children[remaining[i]];
-		auto child_ptr = NodePtr::GetChildMutable(node_handle, byte);
+	// Right is at most Node48, so its children fit in fixed stack arrays in ascending byte order.
+	ChildBatch right;
+	right.count = ExtractChildren(entry.right_ptr, array_ptr<uint8_t>(right.bytes.data(), right.bytes.size()),
+	                              array_ptr<NodePtr>(right.children.data(), right.children.size()));
+	NodePtr::FreeNode(art, entry.right_ptr);
+
+	ChildBatch to_insert;
+	array<uint8_t, Node48::CAPACITY> remaining;
+	idx_t remaining_count = 0;
+
+	// Pin left once to classify right's children, batch-insert non-colliding ones, and emplace collisions.
+	NodeHandle left_handle(art, left_ptr);
+	switch (left_ptr.GetType()) {
+	case NType::NODE_4:
+		ClassifyBaseNodeChildren(left_handle.Get<Node4>(), right, to_insert, remaining, remaining_count);
+		break;
+	case NType::NODE_16:
+		ClassifyBaseNodeChildren(left_handle.Get<Node16>(), right, to_insert, remaining, remaining_count);
+		break;
+	case NType::NODE_48:
+		ClassifyIndexedChildren(left_handle.Get<Node48>(), right, to_insert, remaining, remaining_count);
+		break;
+	case NType::NODE_256:
+		ClassifyIndexedChildren(left_handle.Get<Node256>(), right, to_insert, remaining, remaining_count);
+		break;
+	default:
+		throw InternalException("invalid node type for ARTMerger::MergeNodes: %s",
+		                        EnumUtil::ToString(left_ptr.GetType()));
+	}
+
+	if (to_insert.count > 0) {
+		NodePtr::InsertChildren(art, left_ptr, left_handle, to_insert.Bytes(), to_insert.Children());
+	}
+
+	// Emplace all remaining children under the live pin on the final left node.
+	for (idx_t i = 0; i < remaining_count; i++) {
+		const auto idx = remaining[i];
+		const auto byte = right.bytes[idx];
+		auto child_ptr = NodePtr::GetChildMutable(left_handle, byte);
 		D_ASSERT(child_ptr);
-		Emplace(*child_ptr, left_ptr, byte, right_child_ptr, entry.status, entry.depth + 1);
+		Emplace(*child_ptr, left_ptr, byte, right.children[idx], entry.status, entry.depth + 1);
 	}
 }
 
