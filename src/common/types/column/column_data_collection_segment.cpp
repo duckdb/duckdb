@@ -9,6 +9,7 @@
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/types/column/column_data_collection_segment.hpp"
 
+#include "duckdb/common/types/vector_cache.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
@@ -361,10 +362,18 @@ bool TypeHasData(const LogicalType &type) {
 }
 
 void ColumnDataCollectionSegment::UnswizzleEntryPointers(ChunkManagementState &state, VectorMetaData &vdata,
-                                                         Vector &result) {
+                                                         const LogicalType &type) {
+	if (vdata.swizzle_data.empty()) {
+		return;
+	}
+	D_ASSERT(vdata.is_allocated);
+	const auto capacity = GetVectorCapacity(vdata);
+	auto base_ptr = allocator->GetDataPointer(state, vdata.block_id, vdata.offset);
+	auto validity_data = GetValidityPointerForWriting(base_ptr, sizeof(string_t), capacity);
+	ValidityMask validity(validity_data, capacity);
 	for (auto &swizzle_segment : vdata.swizzle_data) {
 		auto &string_heap_segment = GetVectorData(swizzle_segment.child_index);
-		allocator->UnswizzlePointers(state, result, swizzle_segment, string_heap_segment, 0, false);
+		allocator->UnswizzlePointers(state, base_ptr, validity, type, swizzle_segment, string_heap_segment);
 	}
 }
 
@@ -386,12 +395,12 @@ Vector ColumnDataCollectionSegment::ReadSegmentDictionary(ChunkManagementState &
 	auto &dict_data = dictionaries[slot];
 	auto &dict_vdata = GetVectorData(dict_data.data_index);
 	D_ASSERT(!dict_vdata.next_data.IsValid());
+	UnswizzleEntryPointers(state, dict_vdata, dict_data.type);
 	auto type_size = GetTypeIdSize(dict_data.type.InternalType());
 	auto base_ptr = allocator->GetDataPointer(state, dict_vdata.block_id, dict_vdata.offset);
 	auto validity_data = GetValidityPointer(base_ptr, type_size, dict_vdata.count);
 	Vector dict(dict_data.type, base_ptr, dict_vdata.count);
 	FlatVector::ValidityMutable(dict).Initialize(validity_data, STANDARD_VECTOR_SIZE);
-	UnswizzleEntryPointers(state, dict_vdata, dict);
 	return dict;
 }
 
@@ -552,6 +561,15 @@ idx_t ColumnDataCollectionSegment::ReadVector(ChunkManagementState &state, Vecto
 	    vdata.representation == ColumnDataRepresentation::DICTIONARY) {
 		return ReadCompactVector(state, vector_index, result);
 	}
+	if (internal_type == PhysicalType::VARCHAR &&
+	    allocator->GetType() == ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR) {
+		auto next_index = vector_index;
+		while (next_index.IsValid()) {
+			auto &current_vdata = GetVectorData(next_index);
+			UnswizzleEntryPointers(state, current_vdata, vector_type);
+			next_index = current_vdata.next_data;
+		}
+	}
 	auto vcount = ReadVectorInternal(state, vector_index, result);
 	if (internal_type == PhysicalType::LIST) {
 		// list: copy child
@@ -571,21 +589,6 @@ idx_t ColumnDataCollectionSegment::ReadVector(ChunkManagementState &state, Vecto
 			}
 		}
 	} else if (internal_type == PhysicalType::VARCHAR) {
-		if (allocator->GetType() == ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR) {
-			auto next_index = vector_index;
-			const auto copied =
-			    vdata.next_data.IsValid() || state.properties == ColumnDataScanProperties::DISALLOW_ZERO_COPY;
-			idx_t offset = 0;
-			while (next_index.IsValid()) {
-				auto &current_vdata = GetVectorData(next_index);
-				for (auto &swizzle_segment : current_vdata.swizzle_data) {
-					auto &string_heap_segment = GetVectorData(swizzle_segment.child_index);
-					allocator->UnswizzlePointers(state, result, swizzle_segment, string_heap_segment, offset, copied);
-				}
-				offset += current_vdata.count;
-				next_index = current_vdata.next_data;
-			}
-		}
 		if (state.properties == ColumnDataScanProperties::DISALLOW_ZERO_COPY) {
 			VectorOperations::Copy(result, result, vcount, 0, 0);
 		}
@@ -606,6 +609,103 @@ void ColumnDataCollectionSegment::ReadChunk(idx_t chunk_index, ChunkManagementSt
 		ReadVector(state, chunk_meta.vector_data[vector_idx], chunk.data[i]);
 	}
 	chunk.SetChildCardinality(chunk_meta.count);
+}
+
+Value ColumnDataCollectionSegment::ReadFlatValue(const LogicalType &type, const VectorMetaData &vdata,
+                                                 idx_t row_index) {
+	D_ASSERT(!type.IsNested());
+	D_ASSERT(vdata.representation == ColumnDataRepresentation::FLAT);
+	D_ASSERT(!vdata.next_data.IsValid());
+	D_ASSERT(vdata.is_allocated);
+	D_ASSERT(row_index < vdata.count);
+
+	auto internal_type = type.InternalType();
+	auto type_size = GetTypeIdSize(internal_type);
+	auto capacity = GetVectorCapacity(vdata);
+
+	BufferHandle data_handle;
+	auto base_ptr = allocator->GetDataPointer(vdata.block_id, vdata.offset, data_handle);
+	auto validity_data = reinterpret_cast<validity_t *>(base_ptr + GetDataSize(type_size, capacity));
+	ValidityMask validity(validity_data, capacity);
+	if (!validity.RowIsValid(row_index)) {
+		return Value(type);
+	}
+	if (internal_type == PhysicalType::VARCHAR &&
+	    allocator->GetType() == ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR) {
+		const auto entries = reinterpret_cast<const string_t *>(base_ptr);
+		if (entries[row_index].IsInlined()) {
+			return StandardVectorBuffer::GetValueFromData(type, base_ptr, row_index);
+		}
+		for (const auto &swizzle : vdata.swizzle_data) {
+			if (row_index < swizzle.offset || row_index >= static_cast<idx_t>(swizzle.offset) + swizzle.count) {
+				continue;
+			}
+			auto &heap_vdata = GetVectorData(swizzle.child_index);
+			BufferHandle heap_handle;
+			data_ptr_t heap_ptr;
+			if (heap_vdata.block_id == vdata.block_id) {
+				heap_ptr = data_handle.GetDataMutable() + heap_vdata.offset;
+			} else {
+				heap_ptr = allocator->GetDataPointer(heap_vdata.block_id, heap_vdata.offset, heap_handle);
+			}
+			auto resolved = allocator->UnswizzleString(entries[row_index], swizzle, heap_ptr);
+			return StandardVectorBuffer::GetValueFromData(type, const_data_ptr_cast(&resolved), 0);
+		}
+		throw InternalException("Failed to find string swizzle metadata in ColumnDataCollectionSegment");
+	}
+	return StandardVectorBuffer::GetValueFromData(type, base_ptr, row_index);
+}
+
+Value ColumnDataCollectionSegment::ReadValue(idx_t chunk_index, idx_t column_index, idx_t row_index) {
+	D_ASSERT(chunk_index < chunk_data.size());
+	auto &chunk_meta = chunk_data[chunk_index];
+	D_ASSERT(column_index < chunk_meta.vector_data.size());
+	D_ASSERT(row_index < chunk_meta.count);
+
+	auto &type = types[column_index];
+	auto vector_idx = chunk_meta.vector_data[column_index];
+	auto &vdata = GetVectorData(vector_idx);
+	if (!type.IsNested() && !vdata.next_data.IsValid()) {
+		switch (vdata.representation) {
+		case ColumnDataRepresentation::FLAT:
+			return ReadFlatValue(type, vdata, row_index);
+		case ColumnDataRepresentation::CONSTANT: {
+			if (!vdata.constant.is_valid) {
+				return Value(type);
+			}
+			if (type.InternalType() == PhysicalType::VARCHAR && vdata.constant.heap_index.IsValid()) {
+				auto stored = Load<string_t>(vdata.constant.data);
+				auto &heap_vdata = GetVectorData(vdata.constant.heap_index);
+				BufferHandle heap_handle;
+				auto heap_ptr = allocator->GetDataPointer(heap_vdata.block_id, heap_vdata.offset, heap_handle);
+				string_t resolved(const_char_ptr_cast(heap_ptr), UnsafeNumericCast<uint32_t>(stored.GetSize()));
+				return StandardVectorBuffer::GetValueFromData(type, const_data_ptr_cast(&resolved), 0);
+			}
+			return StandardVectorBuffer::GetValueFromData(type, vdata.constant.data, 0);
+		}
+		case ColumnDataRepresentation::DICTIONARY: {
+			sel_t code;
+			{
+				BufferHandle code_handle;
+				auto codes = reinterpret_cast<const sel_t *>(
+				    allocator->GetDataPointer(vdata.block_id, vdata.offset, code_handle));
+				code = codes[row_index];
+			}
+			auto &dict_vdata = GetVectorData(dictionaries[vdata.dictionary_slot].data_index);
+			return ReadFlatValue(type, dict_vdata, code);
+		}
+		default:
+			break;
+		}
+	}
+
+	ChunkManagementState state;
+	state.properties = ColumnDataScanProperties::ALLOW_ZERO_COPY;
+	InitializeChunkState(chunk_index, state);
+	VectorCache cache(allocator->GetAllocator(), type);
+	Vector result(cache);
+	ReadVector(state, vector_idx, result);
+	return result.GetValue(row_index);
 }
 
 idx_t ColumnDataCollectionSegment::ChunkCount() const {

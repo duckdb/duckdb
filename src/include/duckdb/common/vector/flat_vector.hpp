@@ -49,6 +49,7 @@ public:
 	buffer_ptr<VectorBuffer> Flatten(const LogicalType &type) const override;
 	Value GetValue(const LogicalType &type, idx_t index) const override;
 	void SetValue(const LogicalType &type, idx_t index, const Value &val) override;
+	static Value GetValueFromData(const LogicalType &type, const_data_ptr_t data_ptr, idx_t index);
 
 protected:
 	DUCKDB_API void EnsureDataAllocated();

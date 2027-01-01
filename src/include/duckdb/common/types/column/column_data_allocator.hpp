@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/main/result_set_manager.hpp"
 
 namespace duckdb {
@@ -96,8 +97,11 @@ public:
 	void Initialize(ColumnDataAllocator &other);
 	void InitializeChunkState(ChunkManagementState &state, ChunkMetaData &meta_data);
 	data_ptr_t GetDataPointer(ChunkManagementState &state, uint32_t block_id, uint32_t offset);
-	void UnswizzlePointers(ChunkManagementState &state, Vector &result, SwizzleMetaData &swizzle_segment,
-	                       const VectorMetaData &string_heap_segment, const idx_t &v_offset, const bool &copied);
+	data_ptr_t GetDataPointer(uint32_t block_id, uint32_t offset, BufferHandle &handle);
+	void UnswizzlePointers(ChunkManagementState &state, data_ptr_t base_ptr, const ValidityMask &validity,
+	                       const LogicalType &type, SwizzleMetaData &swizzle_segment,
+	                       const VectorMetaData &string_heap_segment);
+	string_t UnswizzleString(const string_t &entry, const SwizzleMetaData &swizzle_segment, data_ptr_t new_base_ptr);
 
 	//! Prevents the block with the given id from being added to the eviction queue
 	void SetDestroyBufferUponUnpin(uint32_t block_id);
