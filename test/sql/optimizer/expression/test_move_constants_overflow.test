@@ -219,3 +219,16 @@ SELECT count(*) FROM pm_vals WHERE v - 1::{type} = 1::{type};
 1
 
 endloop
+
+# issue https://github.com/duckdb/duckdb/issues/30779
+# a subtraction of two constants that overflows must still raise.
+statement ok
+CREATE TABLE t0 (f1 BOOLEAN); 
+
+statement ok
+INSERT INTO t0 VALUES (FALSE);
+
+statement error
+SELECT (f1 = (127 = (110 - CAST(-2147483648 AS INT)))) AS res FROM t0 WHERE f1 = FALSE;
+----
+Out of Range Error: Overflow in subtraction of INT32 (110 - -2147483648)!
