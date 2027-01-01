@@ -210,6 +210,9 @@ public:
 	void WriteTemporaryBuffer(Context &context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer) override {
 		return Inner().WriteTemporaryBuffer(context, tag, block_id, buffer);
 	}
+	bool TryWriteTemporaryBuffer(Context &context, BlockMemory &memory) override {
+		return Inner().TryWriteTemporaryBuffer(context, memory);
+	}
 	unique_ptr<FileBuffer> ReadTemporaryBuffer(Context &context, MemoryTag tag, BlockHandle &block,
 	                                           unique_ptr<FileBuffer> buffer) override {
 		return Inner().ReadTemporaryBuffer(context, tag, block, std::move(buffer));
