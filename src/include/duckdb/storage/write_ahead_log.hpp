@@ -130,8 +130,8 @@ public:
 	//! Write a WAL_FLUSH marker and push the buffer to the OS without syncing it. Returns the
 	//! offset covering the marker, to be passed to SyncUpTo. Caller must hold the WAL lock
 	idx_t FlushMarker();
-	//! Block until the WAL is durable up to the given offset
-	void SyncUpTo(idx_t offset);
+	//! Block until the WAL is durable up to the given offset and return the durable offset reached
+	idx_t SyncUpTo(idx_t offset);
 	//! Flush and sync pending bytes directly without writing a WAL_FLUSH marker.
 	//! Bypasses SyncUpTo's batching and failure handling; for simulated-crash testing only.
 	void Sync();

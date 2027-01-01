@@ -626,7 +626,7 @@ idx_t WriteAheadLog::FlushMarker() {
 	return marker_offset;
 }
 
-void WriteAheadLog::SyncUpTo(idx_t offset) {
+idx_t WriteAheadLog::SyncUpTo(idx_t offset) {
 	D_ASSERT(writer && offset > 0);
 	auto &db_instance = GetDatabase().GetDatabase();
 	auto fsync_sleep_ms = Settings::Get<DebugWalFsyncSleepMsSetting>(db_instance);
@@ -675,6 +675,7 @@ void WriteAheadLog::SyncUpTo(idx_t offset) {
 			error.Throw();
 		}
 	}
+	return durable_offset;
 }
 
 void WriteAheadLog::Sync() {
