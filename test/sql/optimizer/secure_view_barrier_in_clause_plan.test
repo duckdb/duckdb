@@ -1,0 +1,95 @@
+# name: test/sql/optimizer/secure_view_barrier_in_clause_plan.test
+# description: Where the IN-clause rewriter places the mark join of a barred IN
+# group: [optimizer]
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES (1, 'top_secret', '1'), (2, '42', '1'), (3, '7', '1'), (4, '8', '0'), (13, '9', '1'), (14, '10', '1')) v(id, s, k);
+
+# plan shape (EXPLAIN hides the inside of a secure view, so the view's own plan is used with the barrier written out).
+# The view's predicate can throw and the base is not a table, so it stays in the filter with the caller's
+statement ok
+SET explain_output = 'optimized_only'
+
+statement ok
+CREATE VIEW vt AS SELECT * FROM (VALUES (1, 'top_secret', '1'), (2, '42', '1'), (3, '7', '1'), (4, 'ov_secret', '0'), (13, '9', '1'), (14, '10', '1')) v(id, s, k);
+
+# an IN that needs no barrier is still rewritten (the mark join may become a semi join)
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM vt WHERE id + k::INT > 3) WHERE id IN (3, 4, 13, 14, 15, 16, 17)
+----
+logical_opt	<REGEX>:[\s\S]*(MARK|SEMI)[\s\S]*
+
+# five constants reach the rewrite threshold, four do not
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM vt WHERE id + k::INT > 3) WHERE __internal_barrier(s::INT IN (42, 7, 8, 9, 10))
+----
+logical_opt	<REGEX>:[\s\S]*MARK[\s\S]*
+
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM vt WHERE id + k::INT > 3) WHERE __internal_barrier(s::INT IN (42, 7, 8, 9))
+----
+logical_opt	<!REGEX>:[\s\S]*MARK[\s\S]*
+
+# the barred IN is a mark join, the view's predicate is a filter below it
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM vt WHERE id + k::INT > 3) WHERE __internal_barrier(s::INT IN (42, 7, 8, 9, 10, 11, 12))
+----
+logical_opt	<REGEX>:[\s\S]*Filter[\s\S]*__internal_barrier\(IN \(\.\.\.\)\)[\s\S]*MARK[\s\S]*CAST\(s AS INTEGER\) = #0[\s\S]*Filter[\s\S]*\(id \+ CAST\(k AS INTEGER\)\) > 3[\s\S]*
+
+# a harmless IN beside it is rewritten too, under the view's predicate
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM vt WHERE id + k::INT > 3) WHERE __internal_barrier(s::INT IN (42, 7, 8, 9, 10, 11, 12)) AND id IN (3, 4, 13, 14, 15, 16, 17)
+----
+logical_opt	<REGEX>:[\s\S]*__internal_barrier\(IN \(\.\.\.\)\)[\s\S]*CAST\(s AS INTEGER\) = #0[\s\S]*\(id \+ CAST\(k AS INTEGER\)\) > 3[\s\S]*id = #0[\s\S]*
+
+# a barred expression with no IN leaves the filter as pushdown built it: one node
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM vt WHERE id + k::INT > 3) WHERE __internal_barrier(s::INT = 7)
+----
+logical_opt	<REGEX>:[\s\S]*Filter[\s\S]*\(id \+ CAST\(k AS INTEGER\)\) > 3,[^╭]*__internal_barrier\(\(CAST\(s AS INTEGER\) = 7\)\)[\s\S]*
+
+# a barred IN that is not rewritten (not the first child of a CASE) leaves the filter as pushdown built it: one node
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM vt WHERE id + k::INT > 3) WHERE __internal_barrier(CASE WHEN id > 3 THEN s::INT IN (42, 7, 8, 9, 10) ELSE false END)
+----
+logical_opt	<REGEX>:[\s\S]*Filter[\s\S]*\(id \+ CAST\(k AS INTEGER\)\) > 3,[^╭]*__internal_barrier\(CASE[\s\S]*
+
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM vt WHERE id + k::INT > 3) WHERE __internal_barrier(CASE WHEN id > 3 THEN s::INT IN (42, 7, 8, 9, 10) ELSE false END)
+----
+logical_opt	<!REGEX>:[\s\S]*MARK[\s\S]*
+
+# the same for an IN that is not the first child of an OR
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM vt WHERE id + k::INT > 3) WHERE __internal_barrier(id > 3 OR s::INT IN (42, 7, 8, 9, 10))
+----
+logical_opt	<REGEX>:[\s\S]*Filter[\s\S]*\(id \+ CAST\(k AS INTEGER\)\) > 3,[^╭]*__internal_barrier\([\s\S]*
+
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM vt WHERE id + k::INT > 3) WHERE __internal_barrier(id > 3 OR s::INT IN (42, 7, 8, 9, 10))
+----
+logical_opt	<!REGEX>:[\s\S]*MARK[\s\S]*
+
+# a barred predicate listed before the IN (an enclosing view's) stays below the join. A base that is not a table keeps
+# every predicate in the filter, as a view over parquet does
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM (VALUES (1, 'top_secret', '1'), (2, '42', '1'), (3, '7', '1'), (4, 'ov_secret', '0'), (13, '9', '1'), (14, '10', '1')) v(id, s, k) WHERE id % 10 > 2) WHERE __internal_barrier(k::INT > 0) AND __internal_barrier(s::INT IN (42, 7, 8, 9, 10, 11, 12))
+----
+logical_opt	<REGEX>:[\s\S]*__internal_barrier\(IN \(\.\.\.\)\)[\s\S]*MARK[\s\S]*CAST\(s AS INTEGER\) = #0[\s\S]*Filter[\s\S]*__internal_barrier\(\(CAST\(k AS INTEGER\) > 0\)\)[\s\S]*
+
+# two barred INs with a barred predicate between: one filter per IN, the predicate between them below the second join
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM (VALUES (1, 'top_secret', '1'), (2, '42', '1'), (3, '7', '1'), (4, 'ov_secret', '0'), (13, '9', '1'), (14, '10', '1')) v(id, s, k) WHERE id % 10 > 2) WHERE __internal_barrier(k::INT > 0) AND __internal_barrier(s::INT IN (42, 7, 8, 9, 10, 11, 12)) AND __internal_barrier(k::INT < 5) AND __internal_barrier(s::INT IN (7, 8, 9, 10, 11, 99))
+----
+logical_opt	<REGEX>:[\s\S]*MARK[\s\S]*Filter[\s\S]*__internal_barrier\(IN \(\.\.\.\)\),[\s\S]*__internal_barrier\(\(CAST\(k AS INTEGER\) < 5\)\)[\s\S]*MARK[\s\S]*Filter[\s\S]*__internal_barrier\(\(CAST\(k AS INTEGER\) > 0\)\)[\s\S]*
+
+# a single barred IN over a table-filter predicate: nothing to cut, the join sits directly on the scan
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM (SELECT id, s FROM t) WHERE id > 2) WHERE __internal_barrier((s::INT + id) IN (10, 12, 22, 24, 99, 98))
+----
+logical_opt	<!REGEX>:[\s\S]*MARK[\s\S]*Filter[\s\S]*Seq Scan[\s\S]*
+
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM (SELECT id, s FROM t) WHERE id > 2) WHERE __internal_barrier((s::INT + id) IN (10, 12, 22, 24, 99, 98))
+----
+logical_opt	<REGEX>:[\s\S]*MARK[\s\S]*Seq Scan[\s\S]*

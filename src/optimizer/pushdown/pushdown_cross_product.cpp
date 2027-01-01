@@ -91,8 +91,12 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<Logi
 			}
 			if (side == JoinSide::LEFT) {
 				// bindings match left side: push into left
+				f->filter = BarInsideSecureView(std::move(f->filter));
+				f->ExtractBarrier();
 				left_pushdown.filters.push_back(std::move(f));
 			} else if (side == JoinSide::RIGHT) {
+				f->filter = BarInsideSecureView(std::move(f->filter));
+				f->ExtractBarrier();
 				right_pushdown.filters.push_back(std::move(f));
 			} else {
 				D_ASSERT(side == JoinSide::BOTH || side == JoinSide::NONE);

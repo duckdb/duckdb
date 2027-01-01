@@ -28,6 +28,15 @@ static bool RetainSecureViewFilter(unique_ptr<Expression> &expression, const Log
 	return valid;
 }
 
+unique_ptr<Expression> FilterPushdown::BarInsideSecureView(unique_ptr<Expression> expr) {
+	// a filter that can throw and is handed to one side of a join inside a secure view is barred, like one that
+	// crosses the view's boundary, so that it runs after that side's own predicates
+	if (inside_secure_view && !ExpressionBarrier::Contains(*expr) && ExpressionBarrier::Required(*expr)) {
+		expr = ExpressionBarrier::Wrap(std::move(expr));
+	}
+	return expr;
+}
+
 unique_ptr<LogicalOperator> FilterPushdown::PushdownSecureView(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_SECURE_VIEW);
 	// filters can be pushed into a secure view, but only if evaluating them on rows that the view does not emit
@@ -43,6 +52,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownSecureView(unique_ptr<Logica
 	}
 
 	auto child_pushdown = CreateChildPushdown();
+	child_pushdown.inside_secure_view = true;
+	// filters barred at this boundary go before the ones that arrive already barred, which keep their order
+	vector<unique_ptr<Expression>> barred_before;
+	vector<unique_ptr<Expression>> plain_or_new;
 	for (auto &f : filters) {
 		auto expr = std::move(f->filter);
 		if (secure_view.has_source) {
@@ -54,9 +67,19 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownSecureView(unique_ptr<Logica
 		}
 		// the operators inside the view are never shown - report the filter as part of the boundary node instead
 		secure_view.pushed_filters.push_back(expr->ToString());
-		if (ExpressionBarrier::Required(*expr) && !ExpressionBarrier::Contains(*expr)) {
+		if (ExpressionBarrier::Contains(*expr)) {
+			barred_before.push_back(std::move(expr));
+			continue;
+		}
+		if (ExpressionBarrier::Required(*expr)) {
 			expr = ExpressionBarrier::Wrap(std::move(expr));
 		}
+		plain_or_new.push_back(std::move(expr));
+	}
+	for (auto &expr : barred_before) {
+		plain_or_new.push_back(std::move(expr));
+	}
+	for (auto &expr : plain_or_new) {
 		if (child_pushdown.AddFilter(std::move(expr)) == FilterResult::UNSATISFIABLE) {
 			// filter statically evaluates to false, strip tree
 			return make_uniq<LogicalEmptyResult>(std::move(op));
