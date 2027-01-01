@@ -127,6 +127,24 @@ struct MadAccessor<dtime_t, interval_t, dtime_t> {
 	}
 };
 
+// dtime_tz_t - dtime_tz_t => interval_t, between the times normalized to offset +00:00:00
+template <>
+struct MadAccessor<dtime_tz_t, interval_t, dtime_tz_t> {
+	using INPUT_TYPE = dtime_tz_t;
+	using RESULT_TYPE = interval_t;
+	using MEDIAN_TYPE = dtime_tz_t;
+	const MEDIAN_TYPE &median;
+	explicit MadAccessor(const MEDIAN_TYPE &median_p) : median(median_p) {
+	}
+	static inline int64_t NormalizedMicros(const dtime_tz_t &value) {
+		return value.time().value - int64_t(value.offset()) * int64_t(dtime_tz_t::OFFSET_MICROS);
+	}
+	inline RESULT_TYPE operator()(const INPUT_TYPE &input) const {
+		const auto delta = NormalizedMicros(input) - NormalizedMicros(median);
+		return Interval::FromMicro(TryAbsOperator::Operation<int64_t, int64_t>(delta));
+	}
+};
+
 // Find the element at zero-based rank k in the union of two sorted ranges.
 // Instead of combining and sorting the ranges, partition each range so that their two lower partitions together
 // contain the first k + 1 elements of the union. The largest element in that combined partition is the element at
@@ -357,9 +375,12 @@ AggregateFunction GetMedianAbsoluteDeviationAggregateFunctionInternal(const Logi
 		return GetTypedMedianAbsoluteDeviationAggregateFunction<timestamp_t, timestamp_t, interval_t>(
 		    type, LogicalType::INTERVAL);
 	case LogicalTypeId::TIME:
-	case LogicalTypeId::TIME_TZ:
 		return GetTypedMedianAbsoluteDeviationAggregateFunction<dtime_t, dtime_t, interval_t>(type,
 		                                                                                      LogicalType::INTERVAL);
+	case LogicalTypeId::TIME_TZ:
+		// TIMETZ is ordered by its normalized time, not by its raw bits
+		return GetTypedMedianAbsoluteDeviationAggregateFunction<dtime_tz_t, dtime_tz_t, interval_t>(
+		    type, LogicalType::INTERVAL);
 
 	default:
 		throw NotImplementedException("Unimplemented Median Absolute Deviation aggregate");
