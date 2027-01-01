@@ -81,7 +81,7 @@ public:
 	                              vector<FilterPushdownResult> &pushdown_results);
 
 	FilterPushdownResult TryPushdownGenericExpression(LogicalGet &get, Expression &expr);
-	//! Push a pruning-only copy of expr into the scan, if it reads one column and cannot throw
+	//! Push a pruning-only copy of expr, which cannot throw, into the scan if it reads one column
 	void PushdownPruningFilter(LogicalGet &get, const Expression &expr);
 
 private:

@@ -9,10 +9,28 @@
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 
 namespace duckdb {
 
+static bool IsInClause(const Expression &expr) {
+	return expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
+	       expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN;
+}
+
+// True for a foldable list and at least min_children children, including the probe
+static bool IsConstantInClause(const Expression &expr, idx_t min_children) {
+	if (!IsInClause(expr)) {
+		return false;
+	}
+	auto &children = expr.Cast<BoundOperatorExpression>().GetChildren();
+	return children.size() >= min_children &&
+	       std::all_of(children.begin() + 1, children.end(),
+	                   [](const unique_ptr<Expression> &child) { return child->IsFoldable(); });
+}
+
+// True if only the first child is evaluated for every row
 static bool IsGuarded(const Expression &expr) {
 	return expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION ||
 	       expr.GetExpressionClass() == ExpressionClass::BOUND_CASE ||
@@ -21,19 +39,13 @@ static bool IsGuarded(const Expression &expr) {
 
 // True if every IN / NOT IN in this tree compares a column reference
 static bool ProbesOnlyColumns(const Expression &expr) {
-	if (expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
-	    expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN) {
-		if (expr.Cast<BoundOperatorExpression>().GetChildren()[0]->GetExpressionClass() !=
-		    ExpressionClass::BOUND_COLUMN_REF) {
-			return false;
-		}
+	if (IsInClause(expr) && expr.Cast<BoundOperatorExpression>().GetChildren()[0]->GetExpressionClass() !=
+	                            ExpressionClass::BOUND_COLUMN_REF) {
+		return false;
 	}
 	bool result = true;
-	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
-		if (result && !ProbesOnlyColumns(child)) {
-			result = false;
-		}
-	});
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { result = result && ProbesOnlyColumns(child); });
 	return result;
 }
 
@@ -46,33 +58,34 @@ static bool RecurseIntoChild(const Expression &parent, const Expression &child, 
 	return !IsGuarded(parent) || first || (!child.CanThrow() && !child.IsVolatile() && ProbesOnlyColumns(child));
 }
 
-bool InClauseRewriter::HasRewritableInClause(const Expression &expr, idx_t min_children) {
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
-	    (expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
-	     expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN)) {
-		auto &op = expr.Cast<BoundOperatorExpression>();
-		if (op.GetChildren().size() >= min_children) {
-			bool all_foldable = true;
-			for (idx_t child_idx = 1; child_idx < op.GetChildren().size(); child_idx++) {
-				if (!op.GetChildren()[child_idx]->IsFoldable()) {
-					all_foldable = false;
-					break;
-				}
-			}
-			if (all_foldable) {
-				return true;
-			}
-		}
-	}
-	bool result = false;
+static void EnumerateRewritableChildren(const Expression &expr,
+                                        const std::function<void(const Expression &child)> &callback) {
 	bool first = true;
 	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
-		if (!result && RecurseIntoChild(expr, child, first) && HasRewritableInClause(child, min_children)) {
-			result = true;
+		if (RecurseIntoChild(expr, child, first)) {
+			callback(child);
 		}
 		first = false;
 	});
+}
+
+bool InClauseRewriter::HasRewritableInClause(const Expression &expr, idx_t min_children) {
+	if (IsConstantInClause(expr, min_children)) {
+		return true;
+	}
+	bool result = false;
+	EnumerateRewritableChildren(
+	    expr, [&](const Expression &child) { result = result || HasRewritableInClause(child, min_children); });
 	return result;
+}
+
+void InClauseRewriter::CollectLongInClauses(const Expression &expr, LongInClauses &long_lists) {
+	if (IsConstantInClause(expr, LONG_IN_CLAUSE_REWRITE_THRESHOLD)) {
+		long_lists.distinct_lists.insert(expr);
+		long_lists.use_count++;
+		return;
+	}
+	EnumerateRewritableChildren(expr, [&](const Expression &child) { CollectLongInClauses(child, long_lists); });
 }
 
 unique_ptr<LogicalOperator> InClauseRewriter::Rewrite(unique_ptr<LogicalOperator> op) {
@@ -85,6 +98,11 @@ unique_ptr<LogicalOperator> InClauseRewriter::Rewrite(unique_ptr<LogicalOperator
 		    std::any_of(op->expressions.begin(), op->expressions.end(), [](const unique_ptr<Expression> &e) {
 			    return !e->CanThrow() && !e->IsVolatile() && HasRewritableInClause(*e);
 		    });
+		LongInClauses long_lists;
+		for (auto &expr : op->expressions) {
+			CollectLongInClauses(*expr, long_lists);
+		}
+		rewrite_later_arms = long_lists.WithinLimit();
 		root = std::move(op->children[0]);
 		for (idx_t i = 0; i < op->expressions.size(); i++) {
 			if (safe_in_condition && op->expressions[i]->CanThrow() && HasRewritableInClause(*op->expressions[i])) {
@@ -114,11 +132,14 @@ void InClauseRewriter::VisitExpression(unique_ptr<Expression> *expression) {
 		return;
 	}
 	if (IsGuarded(expr)) {
+		const bool parent_in_later_arm = in_later_arm;
 		bool first = true;
 		ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) {
-			if (RecurseIntoChild(expr, *child, first) &&
-			    (first || HasRewritableInClause(*child, LONG_IN_CLAUSE_REWRITE_THRESHOLD))) {
+			// Everything below a later arm was already checked with that arm
+			if (first || parent_in_later_arm || (rewrite_later_arms && RecurseIntoChild(expr, *child, false))) {
+				in_later_arm = parent_in_later_arm || !first;
 				VisitExpression(&child);
+				in_later_arm = parent_in_later_arm;
 			}
 			first = false;
 		});
@@ -144,23 +165,18 @@ void InClauseRewriter::MoveConditionsBelowJoin(vector<unique_ptr<Expression>> &c
 }
 
 unique_ptr<Expression> InClauseRewriter::VisitReplace(BoundOperatorExpression &expr, unique_ptr<Expression> *expr_ptr) {
-	if (expr.GetExpressionType() != ExpressionType::COMPARE_IN &&
-	    expr.GetExpressionType() != ExpressionType::COMPARE_NOT_IN) {
+	if (!IsInClause(expr)) {
+		return nullptr;
+	}
+	if (in_later_arm && !IsConstantInClause(expr, LONG_IN_CLAUSE_REWRITE_THRESHOLD)) {
 		return nullptr;
 	}
 	D_ASSERT(root);
 	auto in_type = expr.GetChildren()[0]->GetReturnType();
 	bool is_regular_in = expr.GetExpressionType() == ExpressionType::COMPARE_IN;
-	bool all_scalar = true;
 	// IN clause with many children: try to generate a mark join that replaces this IN expression
 	// we can only do this if the expressions in the expression list are scalar
-	for (idx_t i = 1; i < expr.GetChildren().size(); i++) {
-		if (!expr.GetChildren()[i]->IsFoldable()) {
-			// non-scalar expression
-			all_scalar = false;
-		}
-	}
-	const bool rewrite_to_join = expr.GetChildren().size() >= IN_CLAUSE_REWRITE_THRESHOLD && all_scalar;
+	const bool rewrite_to_join = IsConstantInClause(expr, IN_CLAUSE_REWRITE_THRESHOLD);
 	if (rewrite_to_join && safe_in_condition && expr.GetChildren()[0]->IsVolatile()) {
 		// a join would compute the volatile probe for rows that the other conditions remove
 		return nullptr;

@@ -202,6 +202,12 @@ EXPLAIN SELECT CASE WHEN i < 10 THEN true ELSE i NOT IN (11, 12, 13, 14, 15, 16,
 ----
 logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
 
+# also when the same arm contains a long list
+query II
+EXPLAIN SELECT count(*) FROM t WHERE id = 1 OR (b <> 2 AND (b IN (1, 2, 3, 4, 5, 6) OR id NOT IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21)))
+----
+logical_opt	<!REGEX>:.*COMPARISON_JOIN.*COMPARISON_JOIN.*
+
 # held-back filters keep a pruning-only copy in the scan
 statement ok
 CREATE TABLE z AS SELECT range AS id FROM range(500000);
@@ -399,3 +405,70 @@ query II
 EXPLAIN SELECT count(*) FROM payloads WHERE CAST(payload AS INTEGER) IN (1, 2, 3, 4, 5, 6) AND id NOT IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21)
 ----
 logical_opt	<REGEX>:.*COMPARISON_JOIN.*COMPARISON_JOIN.*
+
+# the condition that predicate factoring derives repeats every list, which does not count towards the limit of 50 lists
+statement ok
+CREATE TABLE many_lists AS SELECT range AS a, range * 7 % 1000 AS b FROM range(1000);
+
+foreach list_count 26 50
+
+statement ok
+SET VARIABLE list_query = (SELECT 'SELECT count(*) FROM many_lists WHERE ' || string_agg(format('(a <> {} AND b IN ({}))', i, array_to_string([i + j * 50 FOR j IN range(21)], ', ')), ' OR ') FROM range(${list_count}) r(i))
+
+query II
+EXPLAIN FROM query(getvariable('list_query'))
+----
+logical_opt	<REGEX>:.*MARK.*SEQ_SCAN.*optional.*
+
+query II
+EXPLAIN FROM query(getvariable('list_query'))
+----
+logical_opt	<REGEX>:.*SEMI.*SEQ_SCAN.*
+
+endloop
+
+query I
+FROM query(getvariable('list_query'))
+----
+998
+
+# more than 50 lists stay in the filter and the scan
+statement ok
+SET VARIABLE list_query = (SELECT 'SELECT count(*) FROM many_lists WHERE ' || string_agg(format('(a <> {} AND b IN ({}))', i, array_to_string([i + j * 50 FOR j IN range(21)], ', ')), ' OR ') FROM range(51) r(i))
+
+query II
+EXPLAIN FROM query(getvariable('list_query'))
+----
+logical_opt	<!REGEX>:.*JOIN.*
+
+query I
+FROM query(getvariable('list_query'))
+----
+998
+
+# every use of a repeated list becomes a join, so at most 100 uses are rewritten
+statement ok
+SET VARIABLE list_query = (SELECT 'SELECT count(*) FROM many_lists WHERE ' || string_agg(format('(a <> {} OR b NOT IN ({}))', i, array_to_string(range(21), ', ')), ' AND ') FROM range(100) r(i))
+
+query II
+EXPLAIN FROM query(getvariable('list_query'))
+----
+logical_opt	<REGEX>:.*MARK.*
+
+query I
+FROM query(getvariable('list_query'))
+----
+997
+
+statement ok
+SET VARIABLE list_query = (SELECT 'SELECT count(*) FROM many_lists WHERE ' || string_agg(format('(a <> {} OR b NOT IN ({}))', i, array_to_string(range(21), ', ')), ' AND ') FROM range(101) r(i))
+
+query II
+EXPLAIN FROM query(getvariable('list_query'))
+----
+logical_opt	<!REGEX>:.*JOIN.*
+
+query I
+FROM query(getvariable('list_query'))
+----
+997

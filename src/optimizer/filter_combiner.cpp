@@ -727,9 +727,7 @@ FilterPushdownResult FilterCombiner::TryPushdownGenericExpression(LogicalGet &ge
 }
 
 void FilterCombiner::PushdownPruningFilter(LogicalGet &get, const Expression &expr) {
-	if (expr.CanThrow()) {
-		return;
-	}
+	D_ASSERT(!expr.CanThrow());
 	auto filter = get.BindPushdownExpression(context, expr);
 	if (!filter || filter->GetColumnIndexes().size() != 1) {
 		return;

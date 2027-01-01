@@ -1,5 +1,4 @@
 #include "duckdb/common/algorithm.hpp"
-#include "duckdb/common/enums/optimizer_type.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
@@ -207,9 +206,12 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 
 	// Hold back rewritable IN filters for InClauseRewriter, unless a volatile or barrier filter depends on their order
 	bool hold_back_in_filters = !optimizer.OptimizerDisabled(OptimizerType::IN_CLAUSE) && barrier_filters.empty();
+	LongInClauses long_lists;
 	for (auto &filter : filters) {
 		hold_back_in_filters = hold_back_in_filters && !filter->filter->IsVolatile();
+		InClauseRewriter::CollectLongInClauses(*filter->filter, long_lists);
 	}
+	hold_back_in_filters = hold_back_in_filters && long_lists.WithinLimit();
 	reference_set_t<Filter> evaluate_first;
 	// for any filters we did not manage to push into specialized table filters - try to push them as a generic
 	// expression
@@ -225,8 +227,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			continue;
 		}
 		if (hold_back_in_filters && IsRewritableInFilter(expr)) {
-			combiner.PushdownPruningFilter(get, expr);
 			if (!expr.CanThrow()) {
+				combiner.PushdownPruningFilter(get, expr);
 				evaluate_first.insert(*filters[i]);
 			}
 			continue;
