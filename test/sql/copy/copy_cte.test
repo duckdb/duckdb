@@ -101,6 +101,29 @@ SELECT count(*) FROM glob('{TEST_DIR}/copy_cte_empty_consumer.csv');
 ----
 1
 
+# Both COPYs have finished when the outer projection fails. No consumer has accepted either file.
+statement error
+WITH listed AS (
+    COPY copy_cte_source TO '{TEST_DIR}/copy_cte_failed_list.csv' (FORMAT CSV, RETURN_FILES)
+), counted(n) AS (
+    COPY copy_cte_source TO '{TEST_DIR}/copy_cte_failed_count.csv' (FORMAT CSV)
+)
+SELECT error('failure after writing ' || listed.files[1] || ' and ' || counted.n::VARCHAR || ' rows')
+FROM listed, counted;
+----
+failure after writing
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/copy_cte_failed_*.csv');
+----
+0
+
+# A failure in a later statement leaves the earlier successful export in place.
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/copy_cte_empty_consumer.csv');
+----
+3
+
 # RETURN_FILES retains its existing two-column result shape inside a CTE.
 query II
 WITH copied AS (

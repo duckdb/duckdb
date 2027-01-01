@@ -40,6 +40,7 @@ blacklist = [
     "RemoveDirectoryMode",
     "CopyOutputOwnership",
     "CopyOutputPublicationState",
+    "QueryEnd",
     "PendingTaskCountMode",
     "PartitionKeyTrackerState",
     "ClaimState",

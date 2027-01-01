@@ -20,7 +20,19 @@
 
 namespace duckdb {
 class BaseQueryResult;
+class CopyOutputLifecycle;
 class QueryResult;
+
+enum class QueryEnd : uint8_t { SUCCESS, ERROR, ABANDONED };
+
+//! Keeps file records through executor teardown and the final outcome of the user statement.
+struct QueryCopyOutputs {
+	~QueryCopyOutputs();
+	void Finish(QueryEnd outcome) noexcept;
+
+	vector<shared_ptr<CopyOutputLifecycle>> writes;
+	optional_ptr<CopyOutputLifecycle> standalone;
+};
 
 //! The user statement a connection runs, from its submission until a call ends it. A statement that expands into
 //! several runs them one after another, each with its own executor, as one query
@@ -58,6 +70,9 @@ public:
 	bool statement_began = false;
 	//! The writes of the statement that is running, which stay in the transaction when the statement fails
 	atomic<idx_t> writes {0};
+	//! COPY sinks can initialize on different workers.
+	mutex copy_output_lock;
+	unique_ptr<QueryCopyOutputs> copy_outputs;
 
 public:
 	void SetOpenResult(BaseQueryResult &result) {
