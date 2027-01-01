@@ -22,6 +22,8 @@ struct ReadSingleCSVFileData : public ReadCSVData {
 	//! The names/types this file is read with
 	vector<Identifier> csv_names;
 	vector<LogicalType> csv_types;
+	//! Whether the file can be read ahead, kept for when the buffer manager is released
+	bool supports_read_ahead = false;
 
 	//! The schema is read from the file during binding
 	bool SupportStatementCache() const override {
@@ -419,9 +421,11 @@ static bool ReadSingleCSVFileSupportsReadAhead(optional_ptr<const FunctionData> 
 		return false;
 	}
 	auto &csv_data = bind_data->Cast<ReadSingleCSVFileData>();
-	return csv_data.buffer_manager && csv_data.buffer_manager->file_handle &&
-	       (csv_data.buffer_manager->file_handle->HasKnownBufferRanges() ||
-	        csv_data.buffer_manager->HasPredictableBufferRanges());
+	if (!csv_data.buffer_manager) {
+		return csv_data.supports_read_ahead;
+	}
+	return csv_data.buffer_manager->file_handle && (csv_data.buffer_manager->file_handle->HasKnownBufferRanges() ||
+	                                                csv_data.buffer_manager->HasPredictableBufferRanges());
 }
 
 //! A compressed file holds its decompressed buffers and its decoder while it is open: a plain one is read again instead
@@ -556,6 +560,12 @@ static unique_ptr<NodeStatistics> ReadSingleCSVFileCardinality(ClientContext &co
 	return make_uniq<NodeStatistics>(per_file_cardinality);
 }
 
+static void ReadSingleCSVFileRelease(FunctionData &bind_data) {
+	auto &csv_data = bind_data.Cast<ReadSingleCSVFileData>();
+	csv_data.supports_read_ahead = ReadSingleCSVFileSupportsReadAhead(&bind_data);
+	csv_data.buffer_manager.reset();
+}
+
 TableFunction ReadCSVTableFunction::GetSingleFileFunction() {
 	TableFunction read_csv("read_single_csv_file", FunctionSignature().AddPositionalOnly("file", LogicalType::ANY),
 	                       ReadSingleCSVFileFunction, ReadSingleCSVFileBind, ReadSingleCSVFileInitGlobal,
@@ -583,6 +593,7 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	settings.supports_read_ahead = ReadSingleCSVFileSupportsReadAhead;
 	settings.open_file_memory = ReadSingleCSVFileOpenFileMemory;
 	settings.schedule_io = ReadSingleCSVFileScheduleIO;
+	settings.release_file = ReadSingleCSVFileRelease;
 	// the scanner converts to the types the scan asks for while parsing, rather than casting its output
 	settings.supports_cast_map = true;
 	settings.reports_bytes_scanned = true;
