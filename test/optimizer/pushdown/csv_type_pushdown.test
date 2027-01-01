@@ -375,3 +375,59 @@ query II
 SELECT x::UTINYINT, y::UTINYINT FROM pv3 ORDER BY x DESC LIMIT 1;
 ----
 3	3
+
+# Issue #30229: Nested cast to a different type must conflict with a top-level cast
+# regardless of projection order, so the inner cast is not stripped.
+# Cast the outer expression to VARCHAR so sqllogictest checks exact equality
+# rather than DOUBLE's 1% relative tolerance.
+statement ok
+COPY (SELECT '123.45' AS c) TO '{TEST_DIR}/repro_30229.csv' (HEADER, FORMAT CSV);
+
+query TI
+SELECT CAST(CAST(c AS DECIMAL(9, 2)) AS VARCHAR) AS a,
+       CAST(c AS DECIMAL(9, 0)) AS b
+FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
+----
+123.45	123
+
+query IT
+SELECT CAST(c AS DECIMAL(9, 0)) AS b,
+       CAST(CAST(c AS DECIMAL(9, 2)) AS VARCHAR) AS a
+FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
+----
+123	123.45
+
+query TI
+SELECT CAST(round(CAST(c AS DECIMAL(9, 2)), 1) AS VARCHAR) AS a,
+       CAST(c AS DECIMAL(9, 0)) AS b
+FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
+----
+123.5	123
+
+# When both the nested cast and top-level cast target the exact same type,
+# pushdown remains valid regardless of expression order.
+query TI
+SELECT CAST(CAST(c AS DECIMAL(9, 2)) AS VARCHAR), CAST(c AS DECIMAL(9, 2))
+FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
+----
+123.45	123.45
+
+# Disable CSE so both repeated casts stay in the same projection and actually
+# exercise the non-top-level -> top-level promotion branch in CastCollect.
+statement ok
+SET disabled_optimizers = 'common_subexpressions';
+
+query II
+EXPLAIN SELECT CAST(CAST(c AS DECIMAL(9, 2)) AS DOUBLE), CAST(c AS DECIMAL(9, 2))
+FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
+----
+physical_plan	<!REGEX>:.*DECIMAL.*
+
+query II
+EXPLAIN SELECT CAST(c AS DECIMAL(9, 2)), CAST(CAST(c AS DECIMAL(9, 2)) AS DOUBLE)
+FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
+----
+physical_plan	<!REGEX>:.*DECIMAL.*
+
+statement ok
+RESET disabled_optimizers;
