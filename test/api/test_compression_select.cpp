@@ -148,6 +148,60 @@ TEST_CASE("A singleton filter result keeps a plain native dictionary block pinne
 	con.Commit();
 }
 
+TEST_CASE("A kept FSST vector keeps the block with its compressed strings pinned", "[storage][compression][fsst]") {
+	auto path = TestCreatePath("fsst_vector_block_pin.db");
+	DeleteDatabase(path);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	// The FSST codec is only written for older storage versions.
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS d (STORAGE_VERSION 'v1.1.0')"));
+	REQUIRE_NO_FAIL(con.Query("USE d"));
+	REQUIRE_NO_FAIL(con.Query("SET force_compression='fsst'"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_fsst_vectors=true"));
+	const string prefix = "a long compressible value ";
+	const auto rows = MaxValue<idx_t>(16384, STANDARD_VECTOR_SIZE);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE data AS SELECT '" + prefix + "' || (i % 4)::VARCHAR AS v FROM range(" +
+	                          std::to_string(rows) + ") t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	con.BeginTransaction();
+	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName("d", DEFAULT_SCHEMA, "data"))
+	                  .Cast<DuckTableEntry>();
+	auto &column = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0)->GetRawColumnData(0);
+	auto node = column.GetSegmentTree().GetRootSegment();
+	REQUIRE(node);
+	auto &segment = node->GetNode();
+	REQUIRE(segment.GetCompressionFunction().type == CompressionType::COMPRESSION_FSST);
+	const auto scan_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, segment.count.load());
+	auto strings_block = segment.GetBlockHandle();
+	auto &memory = strings_block->GetMemory();
+	const auto readers_before = memory.GetReaders();
+	Vector kept(LogicalType::VARCHAR);
+	{
+		ColumnScanState state(nullptr, *con.context);
+		state.current = node;
+		state.offset_in_column = node->GetRowStart();
+		segment.InitializeScan(state);
+		// A flush can move the segment to a copy of its block while the scan still reads the old block.
+		auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
+		auto copy = buffer_manager.AllocateMemory(MemoryTag::BASE_TABLE, &strings_block->GetBlockManager(), false);
+		{
+			auto copy_pin = buffer_manager.Pin(copy);
+			auto old_pin = buffer_manager.Pin(strings_block);
+			memcpy(copy_pin.GetDataMutable(), old_pin.Ptr(), strings_block->GetBlockManager().GetBlockSize());
+		}
+		segment.SetBlock(std::move(copy), NumericCast<uint32_t>(segment.GetBlockOffset()));
+		segment.Scan(state, scan_count, kept, 0, ScanVectorType::SCAN_ENTIRE_VECTOR);
+		REQUIRE(kept.GetVectorType() == VectorType::FSST_VECTOR);
+	}
+	// The kept vector must own a pin on the block its compressed strings point into.
+	REQUIRE(memory.GetReaders() == readers_before + 1);
+	for (idx_t i = 0; i < scan_count; i++) {
+		REQUIRE(kept.GetValue(i) == Value(prefix + std::to_string(i % 4)));
+	}
+	con.Commit();
+}
+
 static unique_ptr<ColumnSegment> MakeRLETestSegment(DuckDB &db, const CompressionFunction &function,
                                                     const vector<uint16_t> &counts, idx_t row_count) {
 	auto &buffers = BufferManager::GetBufferManager(*db.instance);
