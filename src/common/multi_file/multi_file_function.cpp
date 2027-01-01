@@ -23,6 +23,53 @@ MultiFileGlobalState::~MultiFileGlobalState() {
 	}
 }
 
+bool MultiFileGlobalState::UseFileRowStop() const {
+	return row_limit.IsValid() && !filters && !row_counting_broken;
+}
+
+void MultiFileGlobalState::CaptureFileRowCount(MultiFileReaderData &reader_data) {
+	if (!UseFileRowStop()) {
+		return;
+	}
+	if (!reader_data.reader || reader_data.reader->deletion_filter) {
+		// a skipped file emits no rows and a deletion filter drops an unknown number of them. Count none, so
+		// the accumulated count stays a lower bound of the emitted rows.
+		reader_data.known_row_count = 0;
+		return;
+	}
+	reader_data.known_row_count = reader_data.reader->TryGetFileRowCount();
+}
+
+void MultiFileGlobalState::UpdateCountedFileRows() {
+	if (!UseFileRowStop()) {
+		return;
+	}
+	const auto limit = row_limit.GetIndex();
+	while (counted_file_rows < limit && counted_file_index < readers.size()) {
+		auto &reader_data = *readers[counted_file_index];
+		if (!reader_data.known_row_count.IsValid()) {
+			if (reader_data.file_state == MultiFileFileState::UNOPENED ||
+			    reader_data.file_state == MultiFileFileState::OPENING) {
+				// the count may still arrive when the file is opened
+				break;
+			}
+			// the file is open and its reader cannot report a row count. The file-level stop is off for this scan.
+			row_counting_broken = true;
+			return;
+		}
+		counted_file_rows += reader_data.known_row_count.GetIndex();
+		counted_file_index++;
+	}
+}
+
+bool MultiFileGlobalState::FileIsUnneeded(idx_t file_idx) {
+	if (!UseFileRowStop()) {
+		return false;
+	}
+	UpdateCountedFileRows();
+	return !row_counting_broken && counted_file_rows >= row_limit.GetIndex() && file_idx >= counted_file_index;
+}
+
 MultiFileFilterProjection::MultiFileFilterProjection(ClientContext &context, const MultiFileReaderData &reader_data,
                                                      const MultiFileGlobalState &gstate,
                                                      ExpressionExecutor &mapping_executor) {

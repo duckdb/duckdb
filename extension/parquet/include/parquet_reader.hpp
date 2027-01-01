@@ -430,6 +430,7 @@ public:
 	bool SupportsDeletionFilter() const override {
 		return true;
 	}
+	optional_idx TryGetFileRowCount() const override;
 
 	shared_ptr<BaseUnionData> GetUnionData(idx_t file_idx) override;
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name) override;

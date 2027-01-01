@@ -1,0 +1,138 @@
+# name: test/optimizer/limit_pushdown_scan.test
+# description: LIMIT over a scan sets a row-limit hint on the scan, the limit operator stays
+# group: [optimizer]
+
+statement ok
+CREATE TABLE t AS SELECT i, i % 2 AS j FROM range(500000) r(i);
+
+# the limit is pushed into the scan as a hint, the plan keeps the limit operator
+query II
+EXPLAIN SELECT i FROM t LIMIT 10
+----
+physical_plan	<REGEX>:.*Limit.*Row Limit: 10.*
+
+# a constant offset is added to the hint
+query II
+EXPLAIN SELECT i FROM t LIMIT 10 OFFSET 20
+----
+physical_plan	<REGEX>:.*Row Limit: 30.*
+
+# the hint is set through projections
+query II
+EXPLAIN SELECT i + 1 FROM (SELECT i + 1 AS i FROM t) LIMIT 10
+----
+physical_plan	<REGEX>:.*Row Limit: 10.*
+
+# pushed table filters are fine. The limit counts the rows the scan emits
+query II
+EXPLAIN SELECT i FROM t WHERE j = 0 LIMIT 10
+----
+physical_plan	<REGEX>:.*Row Limit: 10.*
+
+# an expression offset is not constant, so the scan gets no hint
+query II
+EXPLAIN SELECT i FROM t LIMIT 10 OFFSET 20 + (SELECT count(*) FROM t WHERE i < 0)
+----
+physical_plan	<!REGEX>:.*Row Limit.*
+
+# a pushed-down system sample decides which rows the scan emits. The scan gets no hint, even though
+# the sample wraps the scan in a limit
+query II
+EXPLAIN SELECT i FROM t USING SAMPLE 10 ROWS (system)
+----
+physical_plan	<!REGEX>:.*Row Limit.*
+
+# a reservoir sample needs every row, so the scan gets no hint
+query II
+EXPLAIN SELECT i FROM t USING SAMPLE 10 ROWS (reservoir)
+----
+physical_plan	<!REGEX>:.*Row Limit.*
+
+# the limit does not push through a sort
+query II
+EXPLAIN SELECT i FROM t ORDER BY j LIMIT 10
+----
+physical_plan	<!REGEX>:.*Row Limit.*
+
+# the limit does not push through an aggregate
+query II
+EXPLAIN SELECT sum(i) FROM t LIMIT 10
+----
+physical_plan	<!REGEX>:.*Row Limit.*
+
+# the limit operator enforces the exact count and the rows are real rows
+query I
+SELECT count(*) FROM (SELECT i FROM t LIMIT 10)
+----
+10
+
+query I
+SELECT count(*) FROM (SELECT i FROM t LIMIT 10) l WHERE l.i IN (SELECT i FROM t)
+----
+10
+
+query II
+SELECT count(*), count(*) FILTER (i % 2 <> 0) FROM (SELECT i FROM t WHERE j = 0 LIMIT 10)
+----
+10	0
+
+# offset rows are dropped before the limit
+query I
+SELECT count(*) FROM (SELECT i FROM t LIMIT 10 OFFSET 499995)
+----
+5
+
+# with insertion order preserved, the hint must not change which rows a limit returns
+query I nosort ordered_limit
+SELECT i FROM t LIMIT 10 OFFSET 20
+----
+
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query II
+EXPLAIN SELECT i FROM t LIMIT 10
+----
+physical_plan	<!REGEX>:.*Row Limit.*
+
+# same rows without the hint
+query I nosort ordered_limit
+SELECT i FROM t LIMIT 10 OFFSET 20
+----
+
+statement ok
+SET disabled_optimizers = '';
+
+# without insertion-order preservation any rows are fine, but the count and membership must hold
+statement ok
+SET preserve_insertion_order = false;
+
+query I
+SELECT count(*) FROM (SELECT i FROM t LIMIT 10) l WHERE l.i IN (SELECT i FROM t)
+----
+10
+
+query II
+EXPLAIN SELECT i FROM t LIMIT 10
+----
+physical_plan	<REGEX>:.*Row Limit: 10.*
+
+statement ok
+SET preserve_insertion_order = true;
+
+# LIMIT 0 stays correct
+query I
+SELECT count(*) FROM (SELECT i FROM t LIMIT 0)
+----
+0
+
+# a nested smaller limit wins
+query II
+EXPLAIN SELECT i FROM (SELECT i FROM t LIMIT 5) LIMIT 10
+----
+physical_plan	<REGEX>:.*Row Limit: 5.*
+
+query I
+SELECT count(*) FROM (SELECT i FROM (SELECT i FROM t LIMIT 5) LIMIT 10)
+----
+5

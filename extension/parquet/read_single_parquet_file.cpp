@@ -6,7 +6,6 @@
 #include "parquet_reader.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/once_flag.hpp"
-#include "duckdb/common/operator/add.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/function/table_function_input.hpp"
@@ -154,7 +153,7 @@ static unique_ptr<FunctionData> ReadSingleParquetFileBind(ClientContext &context
 	}
 	result->columns = reader->GetColumns();
 	result->metadata = reader->metadata;
-	result->cardinality = reader->NumRows();
+	result->cardinality = reader->TryGetFileRowCount();
 	result->parquet_names = names;
 	result->parquet_types = return_types;
 	if (file_input.expected_bind_data) {
@@ -263,6 +262,8 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 		// by the caller, which outlives this scan
 		reader.deletion_filter = make_uniq<BorrowedDeleteFilter>(*file_input.deletion_filter);
 	}
+	// our caller only sets the row-limit hint when every row this reader emits reaches the scan output
+	reader.row_limit = input.row_limit;
 	result->max_threads = MaxValue<idx_t>(reader.NumRowGroups(), 1);
 	return std::move(result);
 }
@@ -410,19 +411,10 @@ static unique_ptr<NodeStatistics> ReadSingleParquetFileCardinality(ClientContext
 	if (!parquet_data.cardinality.IsValid()) {
 		return nullptr;
 	}
+	// the cardinality is the row groups' total, which is exactly what a scan of the file emits
 	auto result = make_uniq<NodeStatistics>(parquet_data.cardinality.GetIndex());
-	if (!parquet_data.metadata) {
-		return result;
-	}
-	// Execution reuses these row groups; the footer's total is not validated against their population.
-	idx_t maximum = 0;
-	for (auto &group : parquet_data.metadata->metadata->file_metadata.row_groups) {
-		if (group.num_rows < 0 || !TryAddOperator::Operation(maximum, static_cast<idx_t>(group.num_rows), maximum)) {
-			return result;
-		}
-	}
 	result->has_max_cardinality = true;
-	result->max_cardinality = maximum;
+	result->max_cardinality = parquet_data.cardinality.GetIndex();
 	return result;
 }
 
@@ -593,6 +585,8 @@ TableFunction ParquetScanFunction::GetSingleFileFunction() {
 	read_parquet.late_materialization = true;
 	read_parquet.get_row_id_columns = ReadSingleParquetFileRowIdColumns;
 	read_parquet.filter_pushdown = true;
+	// the scan stops claiming row groups once the claimed ones cover the row-limit hint
+	read_parquet.row_limit_pushdown = true;
 	// the scan emits every column it reads: the columns that are only used in filters are not pruned here
 	read_parquet.filter_prune = false;
 	ParquetScanFunction::AddNamedParameters(read_parquet);
@@ -614,6 +608,8 @@ TableFunctionMultiFileSettings ParquetScanFunction::GetMultiFileSettings() {
 	settings.reuses_local_state = true;
 	settings.reports_bytes_scanned = true;
 	settings.supports_deletion_filter = true;
+	// the cardinality is the row groups' total. That is exact, so a row-limit hint can stop at the file level.
+	settings.cardinality_is_exact = true;
 	return settings;
 }
 

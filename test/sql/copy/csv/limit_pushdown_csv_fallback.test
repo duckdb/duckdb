@@ -1,0 +1,36 @@
+# name: test/sql/copy/csv/limit_pushdown_csv_fallback.test
+# description: LIMIT over a CSV glob stays exact - read_csv does not act on the row-limit hint
+# group: [csv]
+
+statement ok
+COPY (SELECT r AS i FROM range(100) t(r)) TO '{TEST_DIR}/limit_fallback_0.csv' (HEADER);
+
+statement ok
+COPY (SELECT r + 100 AS i FROM range(100) t(r)) TO '{TEST_DIR}/limit_fallback_1.csv' (HEADER);
+
+statement ok
+COPY (SELECT r + 200 AS i FROM range(100) t(r)) TO '{TEST_DIR}/limit_fallback_2.csv' (HEADER);
+
+# a limit crossing a file boundary gets every row it needs
+query III
+SELECT count(*), min(i), max(i) FROM (SELECT i FROM read_csv('{TEST_DIR}/limit_fallback_*.csv') LIMIT 150)
+----
+150	0	149
+
+# a limit past the data returns everything
+query III
+SELECT count(*), min(i), max(i) FROM (SELECT i FROM read_csv('{TEST_DIR}/limit_fallback_*.csv') LIMIT 1000)
+----
+300	0	299
+
+# the same rows with the rule off
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query III
+SELECT count(*), min(i), max(i) FROM (SELECT i FROM read_csv('{TEST_DIR}/limit_fallback_*.csv') LIMIT 150)
+----
+150	0	149
+
+statement ok
+SET disabled_optimizers = '';

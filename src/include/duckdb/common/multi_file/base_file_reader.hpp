@@ -73,6 +73,10 @@ public:
 	vector<MultiFileGlobalIndex> filter_global_indices;
 	//! Counts the file against the open file budget of read-ahead until the reader closes it
 	shared_ptr<ReadAheadOpenFile> read_ahead_open_file;
+	//! A hint that the plan needs at most this many rows (see TableFunctionInitInput::row_limit). Only set when
+	//! every row the reader emits reaches the scan output. A reader whose rows can still be dropped above it,
+	//! such as by a filter that runs on the mapped output, never receives the hint.
+	optional_idx row_limit;
 
 public:
 	const vector<MultiFileColumnDefinition> &GetColumns() const {
@@ -88,6 +92,11 @@ public:
 	//! Whether the reader only produces the rows its deletion filter selects
 	virtual bool SupportsDeletionFilter() const {
 		return false;
+	}
+	//! The exact number of rows a full scan of the file emits before any deletion filter, when the format's
+	//! metadata knows it without reading the data (e.g. a parquet footer). Unknown by default.
+	virtual optional_idx TryGetFileRowCount() const {
+		return optional_idx();
 	}
 	//! Adds a virtual column to be projected at the end
 	virtual void AddVirtualColumn(column_t virtual_column_id) {
