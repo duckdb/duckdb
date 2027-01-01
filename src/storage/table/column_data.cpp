@@ -222,6 +222,32 @@ void ColumnData::BeginScanVectorInternal(ColumnScanState &state) {
 	InitializeSegmentScan(state);
 }
 
+#ifdef D_ASSERT_IS_ENABLED
+//! Verify that no scanned string points into the segment's block, which is unpinned once the fetch is done
+static void VerifyStringsCopied(ColumnSegment &segment, Vector &result, idx_t result_offset, idx_t count) {
+	if (segment.GetType().InternalType() != PhysicalType::VARCHAR || !segment.GetBlockHandle()) {
+		return;
+	}
+	auto &buffer_manager = segment.GetBlockHandle()->GetMemory().GetBufferManager();
+	auto handle = buffer_manager.Pin(segment.GetBlockHandle());
+	auto block_start = handle.Ptr();
+	// transient segments can be smaller than a block, so bound by the pinned buffer rather than the block size
+	auto block_end = block_start + handle.GetFileBuffer().Size();
+	auto strings = FlatVector::GetData<string_t>(result);
+	auto &validity = FlatVector::Validity(result);
+	for (idx_t i = result_offset; i < result_offset + count; i++) {
+		if (!validity.RowIsValid(i) || strings[i].IsInlined()) {
+			continue;
+		}
+		auto str_ptr = const_data_ptr_cast(strings[i].GetData());
+		if (str_ptr >= block_start && str_ptr < block_end) {
+			throw InternalException("VerifyStringsCopied: scanned string points into the segment's block, "
+			                        "the compression function ignored StringScanType::COPY_STRINGS");
+		}
+	}
+}
+#endif
+
 idx_t ColumnData::ScanVector(ColumnScanState &state, Vector &result, idx_t remaining, ScanVectorType scan_type,
                              idx_t base_result_offset) {
 	if (scan_type == ScanVectorType::SCAN_FLAT_VECTOR && result.GetVectorType() != VectorType::FLAT_VECTOR) {
@@ -240,6 +266,12 @@ idx_t ColumnData::ScanVector(ColumnScanState &state, Vector &result, idx_t remai
 				FetchScannedRows(state, *FlatVector::IncrementalSelectionVector(), scan_count, result, result_offset);
 			} else {
 				current.Scan(state, scan_count, result, result_offset, scan_type);
+#ifdef D_ASSERT_IS_ENABLED
+				if (scan_type == ScanVectorType::SCAN_FLAT_VECTOR &&
+				    state.string_scan_type == StringScanType::COPY_STRINGS) {
+					VerifyStringsCopied(current, result, result_offset, scan_count);
+				}
+#endif
 			}
 
 			state.offset_in_column += scan_count;
@@ -316,6 +348,12 @@ void ColumnData::SelectVector(ColumnScanState &state, Vector &result, idx_t targ
 			} else {
 				current.Select(state, scan_count, result, segment_sel.get(), segment_sel_count,
 				               result_offset + sel_offset, scan_type);
+#ifdef D_ASSERT_IS_ENABLED
+				if (scan_type == ScanVectorType::SCAN_FLAT_VECTOR &&
+				    state.string_scan_type == StringScanType::COPY_STRINGS) {
+					VerifyStringsCopied(current, result, result_offset + sel_offset, segment_sel_count);
+				}
+#endif
 			}
 			state.internal_index = state.offset_in_column + scan_count;
 		}
@@ -803,32 +841,6 @@ void ColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state,
 	FetchRowsAtSegmentLevel(transaction, state, offsets, sel, fetch_count, result, result_offset);
 }
 
-#ifdef D_ASSERT_IS_ENABLED
-//! Verify that no scanned string points into the segment's block, which is unpinned once the fetch is done
-static void VerifyStringsCopied(ColumnSegment &segment, Vector &result, idx_t result_offset, idx_t count) {
-	if (segment.GetType().InternalType() != PhysicalType::VARCHAR || !segment.GetBlockHandle()) {
-		return;
-	}
-	auto &buffer_manager = segment.GetBlockHandle()->GetMemory().GetBufferManager();
-	auto handle = buffer_manager.Pin(segment.GetBlockHandle());
-	auto block_start = handle.Ptr();
-	// transient segments can be smaller than a block, so bound by the pinned buffer rather than the block size
-	auto block_end = block_start + handle.GetFileBuffer().Size();
-	auto strings = FlatVector::GetData<string_t>(result);
-	auto &validity = FlatVector::Validity(result);
-	for (idx_t i = result_offset; i < result_offset + count; i++) {
-		if (!validity.RowIsValid(i) || strings[i].IsInlined()) {
-			continue;
-		}
-		auto str_ptr = const_data_ptr_cast(strings[i].GetData());
-		if (str_ptr >= block_start && str_ptr < block_end) {
-			throw InternalException("FetchRowsAtSegmentLevel: scanned string points into the segment's block, "
-			                        "the compression function ignored StringScanType::COPY_STRINGS");
-		}
-	}
-}
-#endif
-
 void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetchState &state, const idx_t *offsets,
                                          const SelectionVector &sel, idx_t fetch_count, Vector &result,
                                          idx_t result_offset) {
@@ -916,9 +928,6 @@ void ColumnData::FetchBaseRows(Context &context, const idx_t *offsets, const Sel
 				run_idx += run_count;
 			}
 		}
-#ifdef D_ASSERT_IS_ENABLED
-		VerifyStringsCopied(segment, result, result_offset + idx, window_count);
-#endif
 		idx += window_count;
 	}
 }

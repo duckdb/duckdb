@@ -227,6 +227,15 @@ idx_t StructColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t 
 	return scan_count;
 }
 
+bool StructColumnData::SupportsScanCountWithOffset() const {
+	for (const auto &sub_column : sub_columns) {
+		if (!sub_column->SupportsScanCountWithOffset()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void StructColumnData::Skip(ColumnScanState &state, idx_t count) {
 	validity->Skip(state.child_states[0], count);
 

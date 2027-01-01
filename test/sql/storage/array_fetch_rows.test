@@ -1,0 +1,502 @@
+# name: test/sql/storage/array_fetch_rows.test
+# description: Verify ArrayColumnData::FetchRows direct child scan, run coalescing, forward skip, and fallback paths
+# group: [storage]
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 0;
+
+statement ok
+ATTACH '{TEST_DIR}/array_fetch_rows.db' AS adb (STORAGE_VERSION 'latest', ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TEMP MACRO expected_rows(lo, hi) AS TABLE
+SELECT
+    i::INTEGER AS k,
+    ((i % 16) * 512 + i // 16)::INTEGER AS p,
+    (-i)::INTEGER AS rev_k,
+    (CASE
+        WHEN i IN (10, 11, 12) THEN i - 10
+        WHEN i IN (50, 51) THEN i - 47
+        WHEN i = 9 THEN 5
+        WHEN i IN (100, 101, 102, 103) THEN i - 94
+        WHEN i IN (2, 3) THEN i + 8
+        ELSE 1000 + i
+    END)::INTEGER AS mix_k,
+    CASE
+        WHEN i % 11 = 0 THEN NULL::UINTEGER[64]
+        ELSE list_transform(range(64), lambda j:
+            CASE WHEN j = 17 OR (i % 5 = 0 AND j % 2 = 0) THEN NULL
+                 ELSE ((i + j) % 200019)::UINTEGER END)::UINTEGER[64]
+    END AS wide,
+    [i::BIGINT, (i + 1)::BIGINT, (i + 2)::BIGINT, (i + 3)::BIGINT]::BIGINT[4] AS all_valid,
+    CASE
+        WHEN i % 13 = 0 THEN NULL::VARCHAR[3]
+        ELSE [
+            'long_array_string_prefix_' || i::VARCHAR,
+            CASE WHEN i % 3 = 0 THEN NULL ELSE 'second_long_string_value_' || (i % 37)::VARCHAR END,
+            CASE WHEN i % 500 = 0 THEN repeat('overflow_array_str_', 250) || i::VARCHAR
+                 ELSE 'short_' || (i % 7)::VARCHAR END
+        ]::VARCHAR[3]
+    END AS str,
+    CASE
+        WHEN i % 17 = 0 THEN NULL::INTEGER[2][2]
+        ELSE [
+            [i::INTEGER, CASE WHEN i % 2 = 0 THEN NULL ELSE (i + 1)::INTEGER END],
+            [(i + 2)::INTEGER, (i + 3)::INTEGER]
+        ]::INTEGER[2][2]
+    END AS nested,
+    CASE
+        WHEN i % 17 = 0 THEN NULL::VARCHAR[2][2]
+        ELSE [
+            ['nested_long_string_value_' || (i % 199)::VARCHAR,
+             CASE WHEN i % 7 = 0 THEN NULL ELSE 'nested_second_string_' || (i % 37)::VARCHAR END],
+            CASE WHEN i % 5 = 0 THEN NULL
+                 ELSE ['nested_third_string_' || (i % 53)::VARCHAR, 'short_' || (i % 7)::VARCHAR]
+            END
+        ]::VARCHAR[2][2]
+    END AS nested_str,
+    CASE
+        WHEN i % 19 = 0 THEN NULL::STRUCT(a INTEGER, b VARCHAR)[2]
+        ELSE [
+            {'a': i::INTEGER, 'b': 'struct_long_string_value_' || i::VARCHAR},
+            CASE WHEN i % 4 = 0 THEN NULL
+                 ELSE {'a': (i + 1)::INTEGER,
+                       'b': CASE WHEN i % 6 = 0 THEN NULL ELSE 'field_long_string_' || (i % 29)::VARCHAR END}
+            END
+        ]::STRUCT(a INTEGER, b VARCHAR)[2]
+    END AS st,
+    CASE
+        WHEN i % 23 = 0 THEN NULL::INTEGER[][2]
+        ELSE [
+            [i::INTEGER, (i + 1)::INTEGER],
+            CASE WHEN i % 3 = 0 THEN NULL ELSE [i::INTEGER] END
+        ]::INTEGER[][2]
+    END AS lst,
+    CASE
+        WHEN i % 29 = 0 THEN NULL::STRUCT(a INTEGER, b INTEGER[])[2]
+        ELSE [
+            {'a': i::INTEGER, 'b': [i::INTEGER, (i + 1)::INTEGER]},
+            CASE WHEN i % 5 = 0 THEN NULL
+                 ELSE {'a': (i + 1)::INTEGER, 'b': CASE WHEN i % 3 = 0 THEN NULL ELSE [i::INTEGER] END}
+            END
+        ]::STRUCT(a INTEGER, b INTEGER[])[2]
+    END AS st_list,
+    CASE
+        WHEN i % 31 = 0 THEN NULL::GEOMETRY[2]
+        ELSE [
+            ('POINT(' || i::VARCHAR || ' ' || (i + 1)::VARCHAR || ')')::GEOMETRY,
+            CASE WHEN i % 4 = 0 THEN NULL
+                 ELSE ('POINT(' || (i + 2)::VARCHAR || ' ' || (i + 3)::VARCHAR || ')')::GEOMETRY
+            END
+        ]::GEOMETRY[2]
+    END AS geo,
+    CASE
+        WHEN i % 37 = 0 THEN NULL::VARIANT[2]
+        ELSE [
+            i::VARIANT,
+            CASE WHEN i % 5 = 0 THEN NULL ELSE ('variant_long_string_' || i::VARCHAR)::VARIANT END
+        ]::VARIANT[2]
+    END AS var
+FROM range(lo, hi) r(i);
+
+statement ok
+CREATE TEMP MACRO comparable_expected(lo, hi) AS TABLE
+SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+FROM expected_rows(lo, hi);
+
+statement ok
+CREATE TABLE adb.t (
+    k INTEGER PRIMARY KEY,
+    p INTEGER UNIQUE,
+    rev_k INTEGER UNIQUE,
+    mix_k INTEGER UNIQUE,
+    wide UINTEGER[64],
+    all_valid BIGINT[4],
+    str VARCHAR[3],
+    nested INTEGER[2][2],
+    nested_str VARCHAR[2][2],
+    st STRUCT(a INTEGER, b VARCHAR)[2],
+    lst INTEGER[][2],
+    st_list STRUCT(a INTEGER, b INTEGER[])[2],
+    geo GEOMETRY[2],
+    var VARIANT[2]
+);
+
+statement ok
+INSERT INTO adb.t SELECT * FROM expected_rows(0, 6000);
+
+# Verify the queries actually execute via ART Index Scan (which invokes ArrayColumnData::FetchRows)
+query II
+EXPLAIN ANALYZE SELECT * FROM adb.t WHERE k BETWEEN 1950 AND 2199;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+EXPLAIN ANALYZE SELECT * FROM adb.t WHERE k BETWEEN 0 AND 4999;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+EXPLAIN ANALYZE SELECT * FROM adb.t WHERE p BETWEEN 0 AND 374;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+EXPLAIN ANALYZE SELECT * FROM adb.t WHERE rev_k BETWEEN -2100 AND -1999;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+EXPLAIN ANALYZE SELECT * FROM adb.t WHERE mix_k BETWEEN 0 AND 11;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+# ====================================================================
+# Phase 1: Before CHECKPOINT (transient segments)
+# ====================================================================
+
+# Single row lookup
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE k = 42),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE k = 42
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+1	0
+
+# Consecutive run crossing row group boundary (RG0 1950..2047, RG1 2048..2199) and > STANDARD_VECTOR_SIZE child elements
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE k BETWEEN 1950 AND 2199),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE k BETWEEN 1950 AND 2199
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+250	0
+
+# Multi-chunk index scan (> STANDARD_VECTOR_SIZE rows across all 3 row groups)
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE k BETWEEN 0 AND 4999),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE k BETWEEN 0 AND 4999
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+5000	0
+
+# Strided forward scan across all 3 row groups (row ids 0, 16, 32, ..., 5984)
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE p BETWEEN 0 AND 374),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE p BETWEEN 0 AND 374
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+375	0
+
+# Reverse-order scan crossing row group boundary backwards (row ids 2100 down to 1999)
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE rev_k BETWEEN -2100 AND -1999),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE rev_k BETWEEN -2100 AND -1999
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+102	0
+
+# Mixed runs, forward skips, and backward seeks in one batch: [10, 11, 12, 50, 51, 9, 100, 101, 102, 103, 2, 3]
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE mix_k BETWEEN 0 AND 11),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE mix_k BETWEEN 0 AND 11
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+12	0
+
+# ====================================================================
+# Phase 2: After CHECKPOINT (compressed persistent segments)
+# ====================================================================
+statement ok
+CHECKPOINT adb;
+
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE k BETWEEN 1950 AND 2199),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE k BETWEEN 1950 AND 2199
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+250	0
+
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE k BETWEEN 0 AND 4999),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE k BETWEEN 0 AND 4999
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+5000	0
+
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE p BETWEEN 0 AND 374),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE p BETWEEN 0 AND 374
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+375	0
+
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE rev_k BETWEEN -2100 AND -1999),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE rev_k BETWEEN -2100 AND -1999
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+102	0
+
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE mix_k BETWEEN 0 AND 11),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE mix_k BETWEEN 0 AND 11
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+12	0
+
+# Visibility gaps from uncommitted DELETE (non-incremental selection vector in FetchRows)
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM adb.t WHERE k % 4 = 1;
+
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE k BETWEEN 1950 AND 2199),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE k BETWEEN 1950 AND 2199
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+188	0
+
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE mix_k BETWEEN 0 AND 11),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE mix_k BETWEEN 0 AND 11
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+10	0
+
+statement ok
+ROLLBACK;
+
+# ====================================================================
+# Phase 3: Re-open persistent database from disk
+# ====================================================================
+statement ok
+DETACH adb;
+
+statement ok
+ATTACH '{TEST_DIR}/array_fetch_rows.db' AS adb;
+
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE k BETWEEN 1950 AND 2199),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE k BETWEEN 1950 AND 2199
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+250	0
+
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE k BETWEEN 0 AND 4999),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE k BETWEEN 0 AND 4999
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+5000	0
+
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE p BETWEEN 0 AND 374),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE p BETWEEN 0 AND 374
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+375	0
+
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE rev_k BETWEEN -2100 AND -1999),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE rev_k BETWEEN -2100 AND -1999
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+102	0
+
+query II
+SELECT (SELECT count(*) FROM adb.t WHERE mix_k BETWEEN 0 AND 11),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (geo, var), geo::VARCHAR AS geo, var::VARCHAR AS var
+                              FROM adb.t WHERE mix_k BETWEEN 0 AND 11
+                              EXCEPT SELECT * FROM comparable_expected(0, 6000)));
+----
+12	0
+
+statement ok
+DETACH adb;
+
+# ====================================================================
+# Phase 4: String compression backends (verify COPY_STRINGS on unpinned blocks)
+# ====================================================================
+statement ok
+CREATE TEMP MACRO expected_str_rows(lo, hi) AS TABLE
+SELECT
+    i::INTEGER AS k,
+    ((i % 8) * 512 + i // 8)::INTEGER AS p,
+    CASE
+        WHEN i % 13 = 0 THEN NULL::VARCHAR[3]
+        ELSE [
+            'long_array_string_prefix_' || (i % 250)::VARCHAR,
+            CASE WHEN i % 3 = 0 THEN NULL ELSE 'second_long_string_value_' || (i % 37)::VARCHAR END,
+            'short_' || (i % 7)::VARCHAR
+        ]::VARCHAR[3]
+    END AS str,
+    CASE
+        WHEN i % 19 = 0 THEN NULL::STRUCT(a INTEGER, b VARCHAR)[2]
+        ELSE [
+            {'a': i::INTEGER, 'b': 'struct_long_string_value_' || (i % 199)::VARCHAR},
+            CASE WHEN i % 4 = 0 THEN NULL
+                 ELSE {'a': (i + 1)::INTEGER,
+                       'b': CASE WHEN i % 6 = 0 THEN NULL ELSE 'field_long_string_' || (i % 29)::VARCHAR END}
+            END
+        ]::STRUCT(a INTEGER, b VARCHAR)[2]
+    END AS st,
+    CASE
+        WHEN i % 17 = 0 THEN NULL::VARCHAR[2][2]
+        ELSE [
+            ['nested_long_string_value_' || (i % 199)::VARCHAR,
+             CASE WHEN i % 7 = 0 THEN NULL ELSE 'nested_second_string_' || (i % 37)::VARCHAR END],
+            CASE WHEN i % 5 = 0 THEN NULL
+                 ELSE ['nested_third_string_' || (i % 53)::VARCHAR, 'short_' || (i % 7)::VARCHAR]
+            END
+        ]::VARCHAR[2][2]
+    END AS nested_str
+FROM range(lo, hi) r(i);
+
+foreach compression uncompressed dictionary fsst dict_fsst zstd
+
+statement ok
+SET force_compression = '{compression}';
+
+# dictionary and fsst are supported up to v1.2.0; dict_fsst requires v1.3.0+
+onlyif compression=dictionary
+statement ok
+ATTACH '{TEST_DIR}/array_fetch_rows_{compression}.db' AS cdb (STORAGE_VERSION 'v1.2.0', ROW_GROUP_SIZE 2048);
+
+onlyif compression=fsst
+statement ok
+ATTACH '{TEST_DIR}/array_fetch_rows_{compression}.db' AS cdb (STORAGE_VERSION 'v1.2.0', ROW_GROUP_SIZE 2048);
+
+skipif compression=dictionary
+skipif compression=fsst
+statement ok
+ATTACH '{TEST_DIR}/array_fetch_rows_{compression}.db' AS cdb (STORAGE_VERSION 'latest', ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE cdb.t (
+    k INTEGER PRIMARY KEY,
+    p INTEGER UNIQUE,
+    str VARCHAR[3],
+    st STRUCT(a INTEGER, b VARCHAR)[2],
+    nested_str VARCHAR[2][2]
+);
+
+statement ok
+INSERT INTO cdb.t SELECT * FROM expected_str_rows(0, 2500);
+
+statement ok
+CHECKPOINT cdb;
+
+statement ok
+DETACH cdb;
+
+statement ok
+ATTACH '{TEST_DIR}/array_fetch_rows_{compression}.db' AS cdb;
+
+query III
+SELECT
+    (SELECT count(*) > 0 FROM pragma_storage_info('cdb.t')
+     WHERE column_name = 'str' AND segment_type = 'VARCHAR' AND lower(compression) = '{compression}'),
+    (SELECT count(*) > 0 FROM pragma_storage_info('cdb.t')
+     WHERE column_name = 'st' AND segment_type = 'VARCHAR' AND lower(compression) = '{compression}'),
+    (SELECT count(*) > 0 FROM pragma_storage_info('cdb.t')
+     WHERE column_name = 'nested_str' AND segment_type = 'VARCHAR' AND lower(compression) = '{compression}');
+----
+true	true	true
+
+query II
+EXPLAIN ANALYZE SELECT * FROM cdb.t WHERE k BETWEEN 0 AND 2499;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT (SELECT count(*) FROM cdb.t WHERE k BETWEEN 0 AND 2499),
+       (SELECT count(*) FROM (SELECT * FROM cdb.t WHERE k BETWEEN 0 AND 2499
+                              EXCEPT SELECT * FROM expected_str_rows(0, 2500)));
+----
+2500	0
+
+query II
+SELECT (SELECT count(*) FROM cdb.t WHERE p BETWEEN 0 AND 312),
+       (SELECT count(*) FROM (SELECT * FROM cdb.t WHERE p BETWEEN 0 AND 312
+                              EXCEPT SELECT * FROM expected_str_rows(0, 2500)));
+----
+313	0
+
+statement ok
+DETACH cdb;
+
+endloop
+
+# Phase 5: On-disk uncompressed overflow strings (>4096 bytes) inside VARCHAR[2]
+statement ok
+SET force_compression = 'uncompressed';
+
+statement ok
+ATTACH '{TEST_DIR}/array_fetch_rows_overflow.db' AS odb (STORAGE_VERSION 'latest', ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE odb.t (
+    k INTEGER PRIMARY KEY,
+    str VARCHAR[2]
+);
+
+statement ok
+INSERT INTO odb.t
+SELECT i::INTEGER,
+       [repeat('overflow_array_str_', 250) || i::VARCHAR,
+        CASE WHEN i % 3 = 0 THEN NULL ELSE 'short_' || i::VARCHAR END]::VARCHAR[2]
+FROM range(64) r(i);
+
+statement ok
+CHECKPOINT odb;
+
+statement ok
+DETACH odb;
+
+statement ok
+ATTACH '{TEST_DIR}/array_fetch_rows_overflow.db' AS odb;
+
+query II
+EXPLAIN ANALYZE SELECT * FROM odb.t WHERE k BETWEEN 0 AND 63;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT (SELECT count(*) FROM odb.t WHERE k BETWEEN 0 AND 63),
+       (SELECT count(*) FROM (
+           SELECT * FROM odb.t WHERE k BETWEEN 0 AND 63
+           EXCEPT
+           SELECT i::INTEGER,
+                  [repeat('overflow_array_str_', 250) || i::VARCHAR,
+                   CASE WHEN i % 3 = 0 THEN NULL ELSE 'short_' || i::VARCHAR END]::VARCHAR[2]
+           FROM range(64) r(i)));
+----
+64	0
+
+statement ok
+DETACH odb;
+
+statement ok
+SET force_compression = 'auto';

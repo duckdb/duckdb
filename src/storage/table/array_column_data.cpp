@@ -95,6 +95,11 @@ idx_t ArrayColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t c
 	return scan_count;
 }
 
+bool ArrayColumnData::SupportsScanCountWithOffset() const {
+	D_ASSERT(child_column);
+	return child_column->SupportsScanCountWithOffset();
+}
+
 void ArrayColumnData::Select(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
                              SelectionVector &sel, idx_t sel_count) {
 	bool is_supported = !child_column->type.IsNested() && child_column->type.InternalType() != PhysicalType::VARCHAR;
@@ -244,35 +249,71 @@ unique_ptr<BaseStatistics> ArrayColumnData::GetUpdateStatistics() {
 	return nullptr;
 }
 
+static void SetCopyStrings(ColumnScanState &state) {
+	state.string_scan_type = StringScanType::COPY_STRINGS;
+	for (auto &child : state.child_states) {
+		SetCopyStrings(child);
+	}
+}
+
 void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,
                                 const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
                                 idx_t result_offset) {
-	// Create state for validity & child column
-	if (state.child_states.empty()) {
-		state.child_states.push_back(make_uniq<ColumnFetchState>(state.context));
+	if (fetch_count == 0) {
+		return;
 	}
 
 	// Fetch validity
-	validity->FetchRowsAtSegmentLevel(transaction, *state.child_states[0], offsets, sel, fetch_count, result,
-	                                  result_offset);
+	validity->FetchRowsAtSegmentLevel(transaction, state, offsets, sel, fetch_count, result, result_offset);
 
 	// Fetch child column
 	auto &child_vec = ArrayVector::GetChildMutable(result);
 	auto &child_type = ArrayType::GetChildType(type);
-	auto array_size = ArrayType::GetSize(type);
+	const auto array_size = ArrayType::GetSize(type);
 
-	for (idx_t idx = 0; idx < fetch_count; idx++) {
-		// We need to fetch between [row_id * array_size, (row_id + 1) * array_size)
-		ColumnScanState child_state(nullptr, state.context);
-		child_state.Initialize(state.context, child_type, nullptr);
+	ColumnScanState child_state(nullptr, state.context);
+	child_state.Initialize(state.context, child_type, nullptr);
 
-		const auto row_id = offsets[sel.get_index(idx)];
-		const auto child_offset = row_id * array_size;
+	if (!child_column->SupportsScanCountWithOffset()) {
+		for (idx_t idx = 0; idx < fetch_count; idx++) {
+			const auto row_id = offsets[sel.get_index(idx)];
+			child_column->InitializeScanWithOffset(child_state, row_id * array_size);
+			Vector child_scan(child_type, array_size);
+			child_column->ScanCount(child_state, child_scan, array_size);
+			VectorOperations::Copy(child_scan, child_vec, array_size, 0, (result_offset + idx) * array_size);
+		}
+		return;
+	}
 
-		child_column->InitializeScanWithOffset(child_state, child_offset);
-		Vector child_scan(child_type, array_size);
-		child_column->ScanCount(child_state, child_scan, array_size);
-		VectorOperations::Copy(child_scan, child_vec, array_size, 0, (result_offset + idx) * array_size);
+	// Scanned strings must be copied because child_state unpins segment blocks on return
+	SetCopyStrings(child_state);
+
+	optional_idx child_position;
+	idx_t idx = 0;
+	while (idx < fetch_count) {
+		const auto run_start_row = offsets[sel.get_index(idx)];
+		idx_t run_count = 1;
+		while (idx + run_count < fetch_count && offsets[sel.get_index(idx + run_count)] == run_start_row + run_count) {
+			run_count++;
+		}
+
+		const auto child_offset = run_start_row * array_size;
+		const auto scan_count = run_count * array_size;
+		const auto dst_offset = (result_offset + idx) * array_size;
+
+		if (!child_position.IsValid() || child_offset < child_position.GetIndex()) {
+			child_column->InitializeScanWithOffset(child_state, child_offset);
+		} else if (child_offset > child_position.GetIndex()) {
+			child_column->Skip(child_state, child_offset - child_position.GetIndex());
+		}
+
+		const auto scanned = child_column->ScanCount(child_state, child_vec, scan_count, dst_offset);
+		if (scanned != scan_count) {
+			throw InternalException("ArrayColumnData::FetchRows: scanned %llu child elements, expected %llu", scanned,
+			                        scan_count);
+		}
+		child_position = child_offset + scanned;
+		idx += run_count;
 	}
 }
 
