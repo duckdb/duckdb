@@ -41,9 +41,8 @@ bool ConvertUnionToVariant(ToVariantSourceData &source, ToVariantGlobalResultDat
 			if (child.GetType().id() == LogicalTypeId::SQLNULL) {
 				continue;
 			}
-			auto &member_format = member_data[child_idx - 1].source_format;
-			auto &member_validity = member_format.validity;
-			is_null = !member_validity.RowIsValid(member_format.sel->get_index(i));
+			auto &member = member_data[child_idx - 1];
+			is_null = !member.source_format.validity.RowIsValid(member[i]);
 		}
 		if (!is_null) {
 			continue;

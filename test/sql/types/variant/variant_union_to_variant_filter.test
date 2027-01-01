@@ -1,0 +1,17 @@
+# name: test/sql/types/variant/variant_union_to_variant_filter.test
+# description: UNION -> VARIANT must read the selected rows under a filter
+# group: [variant]
+
+statement ok
+CREATE TABLE t (i INTEGER, l UNION(n INTEGER, s VARCHAR)[]);
+
+statement ok
+INSERT INTO t VALUES (0, [NULL]), (1, [1]), (2, [NULL]), (3, ['a']);
+
+# filtering out row 0 must not shift the NULL values
+query I
+SELECT l::VARIANT FROM t WHERE i > 0
+----
+[1]
+[NULL]
+[a]
