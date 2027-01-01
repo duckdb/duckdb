@@ -509,18 +509,15 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 	const auto single_ht =
 	    !gstate.external && gstate.contributions.size() == 1 && gstate.contributions.front()->CanScanDirectly();
 	if (single_ht) {
-		// One worker does not repartition while sinking unless it spills. One thread scans each collection, so first
-		// split the rows when they need more partitions, or when many of them were written without partitioning.
-		// Avoid allocating additional partition blocks for results that fit in the initial hash table.
+		// One worker does not repartition while sinking unless it spills, and one thread scans each collection. Split
+		// the rows once the groups fill the first table, when they need more partitions or when one thread's share of
+		// them was written without partitioning. Fewer groups stay where they are: every partition needs a block.
 		const auto &contribution = *gstate.contributions.front();
 		const auto &unpartitioned = contribution.native[0];
 		const auto unpartitioned_size = unpartitioned.empty() ? 0 : unpartitioned[0].front()->Rows().SizeInBytes();
-		const auto count = contribution.NativeCount();
-		const auto data_size = count * GetLayout().GetRowWidth();
-		if (gstate.sink_worker_count < gstate.number_of_threads &&
-		    data_size >= 2 * RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD &&
-		    ((gstate.FillsFirstTable(count) && contribution.MaximumRadixBits() < bits) ||
-		     unpartitioned_size >= RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD)) {
+		if (gstate.sink_worker_count < gstate.number_of_threads && gstate.FillsFirstTable(contribution.NativeCount()) &&
+		    (contribution.MaximumRadixBits() < bits ||
+		     unpartitioned_size >= RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD / 4)) {
 			gstate.Repartition(bits);
 		}
 		// Scan the collections directly when every group is unique.

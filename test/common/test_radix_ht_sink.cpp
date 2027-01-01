@@ -374,6 +374,53 @@ TEST_CASE("Sequential sinks leave results that fit into their first table in pla
 	REQUIRE(fixture.ScanGroupCount(expected) == GROUPS);
 }
 
+TEST_CASE("Sequential sinks split ordered groups once they fill their first table", "[radix_ht_sink]") {
+	// The unpartitioned collection depends on the number of new groups per vector.
+	if (STANDARD_VECTOR_SIZE != 2048) {
+		return;
+	}
+	constexpr idx_t THREADS = 16;
+	constexpr idx_t ROWS_PER_GROUP = 32;
+	struct Input {
+		bool count;
+		idx_t partitioned_groups;
+		idx_t ordered_groups;
+		idx_t collections;
+	};
+	const auto input = GENERATE(
+	    // These groups fill the first table with less than 512 KiB of rows.
+	    Input {false, 0, 20480, THREADS},
+	    // These do not fill it, although they have more than 512 KiB.
+	    Input {true, 0, 18432, 1},
+	    // Keys with one row are partitioned. The ordered ones behind them have more than one thread's share of 64 KiB.
+	    Input {false, 16384, 4096, 2 * THREADS});
+	CAPTURE(input.count, input.partitioned_groups, input.ordered_groups, input.collections);
+	RadixSinkFixture fixture("512MB", input.count, LogicalType::BIGINT, THREADS, "count(*)");
+	auto &global = fixture.Global();
+	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
+	REQUIRE(global.sink_worker_count == 1);
+	const auto rows = input.partitioned_groups + input.ordered_groups * ROWS_PER_GROUP;
+	for (idx_t row = 0; row < rows; row += STANDARD_VECTOR_SIZE) {
+		fixture.chunk.Reset();
+		{
+			auto writer = FlatVector::Writer<int64_t>(fixture.chunk.data[0], STANDARD_VECTOR_SIZE);
+			for (idx_t i = row; i < row + STANDARD_VECTOR_SIZE; i++) {
+				const auto key = i < input.partitioned_groups
+				                     ? i
+				                     : input.partitioned_groups + (i - input.partitioned_groups) / ROWS_PER_GROUP;
+				writer.WriteValue(UnsafeNumericCast<int64_t>(key));
+			}
+		}
+		fixture.chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+	}
+	REQUIRE(!global.external);
+	fixture.Combine(0);
+	fixture.radix->Finalize(*fixture.con.context, *fixture.global);
+	REQUIRE(global.partitions.size() == input.collections);
+	REQUIRE(fixture.ScanGroupCount() == input.partitioned_groups + input.ordered_groups);
+}
+
 TEST_CASE("Sequential sinks split the last groups of random fixed-width keys", "[radix_ht_sink]") {
 	// The unpartitioned tail depends on the number of new groups per vector.
 	if (STANDARD_VECTOR_SIZE != 2048) {
