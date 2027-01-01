@@ -1,0 +1,49 @@
+# name: test/sql/copy/parquet/encryption/parquet_java_aad_bloom.test
+# description: Read prefixed encrypted bloom filters and nested columns
+# group: [encryption]
+
+require parquet
+
+require noforcestorage
+
+# parquet-java 1.17.1: AES_GCM_V1, external AAD prefix, two row groups of 128 rows.
+# Both id = i * 2 and details.value = 1000 + i * 2 have encrypted bloom filters.
+statement ok
+PRAGMA add_parquet_key('java_aad_bloom_key', '0123456789abcdef')
+
+statement ok
+SET threads=1
+
+# A full scan also exercises per-leaf AAD initialization for the nested column.
+query II
+SELECT sum(id), sum(details.value)
+FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/parquet_java_aad_bloom.parquet',
+    encryption_config={footer_key: 'java_aad_bloom_key', aad_prefix: 'duckdb-parquet-java-aad'});
+----
+65280	321280
+
+# Probe the encrypted bloom filter before reading data in the second row group.
+query II
+SELECT id, details.value
+FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/parquet_java_aad_bloom.parquet',
+    encryption_config={footer_key: 'java_aad_bloom_key', aad_prefix: 'duckdb-parquet-java-aad'})
+WHERE id = 300;
+----
+300	1300
+
+query II
+SELECT id, details.value
+FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/parquet_java_aad_bloom.parquet',
+    encryption_config={footer_key: 'java_aad_bloom_key', aad_prefix: 'duckdb-parquet-java-aad'})
+WHERE details.value = 1042;
+----
+42	1042
+
+# Min/max cannot exclude this absent value; the authenticated bitset must prune it.
+query II
+EXPLAIN ANALYZE SELECT sum(id)
+FROM read_parquet('{DATA_DIR}/parquet-testing/encryption/parquet_java_aad_bloom.parquet',
+    encryption_config={footer_key: 'java_aad_bloom_key', aad_prefix: 'duckdb-parquet-java-aad'})
+WHERE id = 3;
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 0 / 2.*
