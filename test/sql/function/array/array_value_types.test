@@ -1,0 +1,83 @@
+# name: test/sql/function/array/array_value_types.test
+# description: array_value with arguments of different types, NULLs, long strings and nested children
+# group: [array]
+
+# arguments of different integer types are cast to the common type
+query II
+SELECT array_value(1::INT, 2::BIGINT) AS a, typeof(a);
+----
+[1, 2]	BIGINT[2]
+
+# string arguments give a VARCHAR array
+query II
+SELECT array_value('1'::VARCHAR, '2'::VARCHAR) AS a, typeof(a);
+----
+[1, 2]	VARCHAR[2]
+
+# an integer and a decimal are combined into a wide enough decimal
+query II
+SELECT array_value(1, 1.1) AS a, typeof(a);
+----
+[1.0, 1.1]	DECIMAL(11,1)[2]
+
+# NULL elements are kept in place
+query II
+SELECT array_value(1, NULL, 3) AS a, typeof(a);
+----
+[1, NULL, 3]	INTEGER[3]
+
+# struct elements keep their field names and types
+query II
+SELECT array_value({'x': 1}, {'x': 2}) AS a, typeof(a);
+----
+[{'x': 1}, {'x': 2}]	STRUCT(x INTEGER)[2]
+
+# list elements can have different lengths
+query II
+SELECT array_value([1, 2], [3]) AS a, typeof(a);
+----
+[[1, 2], [3]]	INTEGER[][2]
+
+# long strings, NULLs and short strings are stored correctly in the same array
+query II
+SELECT array_value('a string longer than twelve chars', NULL, 'short') AS a, typeof(a);
+----
+[a string longer than twelve chars, NULL, short]	VARCHAR[3]
+
+# long strings stay intact across several chunks
+query III
+SELECT count(*),
+       count(DISTINCT a),
+       count(*) FILTER (WHERE a[1] = 'a string longer than twelve chars')
+FROM (SELECT array_value('a string longer than twelve chars', NULL, 'short' || (i % 3)::VARCHAR) AS a
+      FROM range(5000) t(i));
+----
+5000	3	5000
+
+# a column mixed with a constant gives one array per row
+query I
+SELECT array_value(i, 7) FROM range(3) t(i) ORDER BY i;
+----
+[0, 7]
+[1, 7]
+[2, 7]
+
+# all-constant arguments still give one array per row
+query I
+SELECT array_value(7, 8) FROM range(3) t(i) ORDER BY i;
+----
+[7, 8]
+[7, 8]
+[7, 8]
+
+# numbers and strings cannot be combined without an explicit cast
+statement error
+SELECT array_value(1, '2'::VARCHAR) AS a, typeof(a);
+----
+Cannot combine types INTEGER and VARCHAR
+
+# a string literal is not converted to a number
+statement error
+SELECT array_value(1, '2') AS a, typeof(a);
+----
+Cannot combine types INTEGER and VARCHAR

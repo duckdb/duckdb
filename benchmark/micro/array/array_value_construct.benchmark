@@ -1,0 +1,16 @@
+# name: benchmark/micro/array/array_value_construct.benchmark
+# description: Construct fixed-size arrays from columns with array_value
+# group: [array]
+
+name Array Value Construct
+group array
+
+load
+CREATE TABLE t AS SELECT i AS a, i + 1 AS b, i + 2 AS c FROM range(10000000) t(i);
+
+run
+SET disabled_optimizers = 'statistics_propagation';
+SELECT count(array_value(a, b, c)) FROM t;
+
+result I
+10000000
