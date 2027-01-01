@@ -723,9 +723,9 @@ ProjectedScanColumns::ProjectedScanColumns(ClientContext &context, const vector<
 	for (auto i : column_ids) {
 		returned[i] = true;
 	}
-	// VerifyScannedValues inspects verified types (including inside nested types) on surviving rows in scan order.
-	for (const auto &type : types) {
-		if (RowGroup::RequiresScannedValueVerification(type)) {
+	// The scan verifies the columns it returns itself, so only a dropped one needs the full scan.
+	for (idx_t i = 0; i < types.size(); i++) {
+		if (!returned[i] && RowGroup::RequiresScannedValueVerification(types[i])) {
 			needs_full_validation = true;
 			break;
 		}
