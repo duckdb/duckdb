@@ -2,6 +2,7 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/catalog/catalog_entry/duck_index_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/index_type.hpp"
@@ -9,6 +10,11 @@
 #include "duckdb/execution/index/art/art_operator.hpp"
 #include "duckdb/execution/index/art/iterator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/function/partition_stats.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -21,13 +27,174 @@
 namespace duckdb {
 namespace {
 
+int32_t CompareARTKeys(const ARTKey &lhs, const ARTKey &rhs) {
+	const auto min_len = MinValue(lhs.len, rhs.len);
+	if (min_len > 0) {
+		const int32_t cmp = memcmp(lhs.data, rhs.data, min_len);
+		if (cmp != 0) {
+			return cmp;
+		}
+	}
+	if (lhs.len < rhs.len) {
+		return -1;
+	}
+	return lhs.len > rhs.len ? 1 : 0;
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // Bind
 //----------------------------------------------------------------------------------------------------------------------
+enum class ARTBuildMode : uint8_t {
+	UNSORTED,           //! Insert keys one-by-one (PhysicalOrder order differs from ART key order)
+	GLOBAL_SORT,        //! PhysicalOrder globally sorts input chunks before ARTBuildSink
+	DISJOINT_ROW_GROUPS //! Skip PhysicalOrder; verify or sort each chunk in L1 before bulk ART::Build
+};
+
 class ARTBuildBindData : public IndexBuildBindData {
 public:
-	bool sorted = false;
+	ARTBuildMode mode = ARTBuildMode::UNSORTED;
 };
+
+struct RowGroupRange {
+	Value min;
+	Value max;
+	bool max_truncated = false;
+};
+
+bool StrictlyBefore(const RowGroupRange &lhs, const RowGroupRange &rhs) {
+	if (!lhs.max_truncated) {
+		return lhs.max < rhs.min;
+	}
+	const auto &lhs_max = StringValue::Get(lhs.max);
+	const auto &rhs_min = StringValue::Get(rhs.min);
+	const auto min_len = MinValue(lhs_max.size(), rhs_min.size());
+	// Truncated max represents unknown longer extensions that may overlap rhs.min.
+	return min_len > 0 && memcmp(lhs_max.data(), rhs_min.data(), min_len) < 0;
+}
+
+bool TryExtractRange(const BaseStatistics &stats, RowGroupRange &range) {
+	switch (stats.GetStatsType()) {
+	case StatisticsType::NUMERIC_STATS:
+		if (!NumericStats::HasMinMax(stats)) {
+			return false;
+		}
+		range.min = NumericStats::Min(stats);
+		range.max = NumericStats::Max(stats);
+		range.max_truncated = false;
+		return true;
+	case StatisticsType::STRING_STATS:
+		if (!StringStats::HasMinMax(stats)) {
+			return false;
+		}
+		range.min = Value::BLOB_RAW(StringStats::Min(stats));
+		range.max = Value::BLOB_RAW(StringStats::Max(stats));
+		range.max_truncated = StringStats::GetMaxType(stats) != StringStatsType::EXACT_STATS;
+		return !(range.min > range.max);
+	default:
+		return false;
+	}
+}
+
+bool IsSupportedDisjointType(const LogicalType &type) {
+	const auto stats_type = BaseStatistics::GetStatsType(type);
+	if (stats_type == StatisticsType::NUMERIC_STATS) {
+		// INTERVAL is unsupported by ART; TIME_TZ stats bits do not match SQL comparison order.
+		return type.id() != LogicalTypeId::INTERVAL && type.id() != LogicalTypeId::TIME_TZ;
+	}
+	if (stats_type == StatisticsType::STRING_STATS) {
+		// Only plain uncollated VARCHAR and BLOB match raw byte stats order.
+		return type == LogicalType::VARCHAR || type == LogicalType::BLOB;
+	}
+	return false;
+}
+
+bool TryGetLeadingStorageIndex(const IndexBuildBindInput &input, StorageIndex &storage_index) {
+	if (input.expressions.empty()) {
+		return false;
+	}
+	const auto &leading = *input.expressions[0];
+	if (leading.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return false;
+	}
+	const auto col_offset = leading.Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex();
+	if (col_offset >= input.info.column_ids.size()) {
+		return false;
+	}
+	const auto logical_col = LogicalIndex(input.info.column_ids[col_offset]);
+	const auto &columns = input.table.GetColumns();
+	if (logical_col.index >= columns.LogicalColumnCount() || columns.GetColumn(logical_col).Generated()) {
+		return false;
+	}
+	storage_index = StorageIndex(columns.LogicalToPhysical(logical_col).index);
+	return true;
+}
+
+bool HasDisjointRowGroups(const IndexBuildBindInput &input) {
+	if (input.context.transaction.IsInSharedTransaction()) {
+		return false;
+	}
+	StorageIndex storage_index;
+	if (!TryGetLeadingStorageIndex(input, storage_index)) {
+		return false;
+	}
+	if (!IsSupportedDisjointType(input.expressions[0]->GetReturnType())) {
+		return false;
+	}
+	auto &storage = input.table.GetStorage();
+	if (storage.GetRowGroupCountWithoutLoading(input.context) < 2) {
+		return false;
+	}
+	const auto partition_stats = storage.GetPartitionStats(input.context);
+	if (partition_stats.size() < 2) {
+		return false;
+	}
+	vector<RowGroupRange> ranges;
+	ranges.reserve(partition_stats.size());
+	bool ascending = true;
+	for (const auto &ps : partition_stats) {
+		if (ps.count_type == CountType::COUNT_EXACT && ps.count == 0) {
+			continue;
+		}
+		if (!ps.partition_row_group) {
+			return false;
+		}
+		auto col_stats = ps.partition_row_group->GetColumnStatistics(storage_index);
+		if (!col_stats) {
+			return false;
+		}
+		if (!col_stats->CanHaveNoNull()) {
+			continue;
+		}
+		RowGroupRange range;
+		if (!TryExtractRange(*col_stats, range)) {
+			return false;
+		}
+		if (!ranges.empty()) {
+			const auto &prev = ranges.back();
+			if (!StrictlyBefore(prev, range)) {
+				if (!StrictlyBefore(range, prev)) {
+					return false;
+				}
+				ascending = false;
+			}
+		}
+		ranges.push_back(std::move(range));
+	}
+	if (ranges.size() < 2) {
+		return false;
+	}
+	if (ascending) {
+		return true;
+	}
+	std::sort(ranges.begin(), ranges.end(),
+	          [](const RowGroupRange &lhs, const RowGroupRange &rhs) { return lhs.min < rhs.min; });
+	for (idx_t i = 1; i < ranges.size(); i++) {
+		if (!StrictlyBefore(ranges[i - 1], ranges[i])) {
+			return false;
+		}
+	}
+	return true;
+}
 
 unique_ptr<IndexBuildBindData> ARTBuildBind(IndexBuildBindInput &input) {
 	auto bind_data = make_uniq<ARTBuildBindData>();
@@ -36,12 +203,17 @@ unique_ptr<IndexBuildBindData> ARTBuildBind(IndexBuildBindInput &input) {
 
 	// We used to not sort for VARCHAR and multi-column indexes with the old sort implementation
 	// The new sorting implementation handles these cases much better and sorting improves performance now
-	bind_data->sorted = true;
+	bind_data->mode = ARTBuildMode::GLOBAL_SORT;
 	for (auto &expr : input.expressions) {
 		// The sort orders VARIANT by its physical layout, which does not match the byte order of the ART keys.
 		if (expr->GetReturnType().id() == LogicalTypeId::VARIANT) {
-			bind_data->sorted = false;
+			bind_data->mode = ARTBuildMode::UNSORTED;
+			return std::move(bind_data);
 		}
+	}
+
+	if (HasDisjointRowGroups(input)) {
+		bind_data->mode = ARTBuildMode::DISJOINT_ROW_GROUPS;
 	}
 
 	return std::move(bind_data);
@@ -49,7 +221,7 @@ unique_ptr<IndexBuildBindData> ARTBuildBind(IndexBuildBindInput &input) {
 
 bool ARTBuildSort(IndexBuildSortInput &input) {
 	auto &bind_data = input.bind_data->Cast<ARTBuildBindData>();
-	return bind_data.sorted;
+	return bind_data.mode == ARTBuildMode::GLOBAL_SORT;
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -73,6 +245,11 @@ unique_ptr<IndexBuildGlobalState> ARTBuildGlobalInit(IndexBuildInitGlobalStateIn
 //----------------------------------------------------------------------------------------------------------------------
 // Local State
 //----------------------------------------------------------------------------------------------------------------------
+struct ARTKeyRowPair {
+	ARTKey key;
+	ARTKey row_id;
+};
+
 class ARTBuildLocalState : public IndexBuildLocalState {
 public:
 	unique_ptr<BoundIndex> local_index;
@@ -80,6 +257,7 @@ public:
 
 	unsafe_vector<ARTKey> keys;
 	unsafe_vector<ARTKey> row_ids;
+	unsafe_vector<ARTKeyRowPair> sort_buffer;
 
 	explicit ARTBuildLocalState(ClientContext &context) : arena_allocator(Allocator::Get(context)) {};
 };
@@ -138,7 +316,49 @@ void ARTBuildSinkSorted(IndexBuildSinkInput &input, DataChunk &key_chunk, DataCh
 	}
 }
 
+void OrderChunkKeys(ARTBuildLocalState &lstate, const idx_t row_count) {
+	bool ascending = true;
+	bool descending = true;
+	for (idx_t i = 1; i < row_count; i++) {
+		const auto cmp = CompareARTKeys(lstate.keys[i - 1], lstate.keys[i]);
+		if (cmp > 0) {
+			ascending = false;
+			if (!descending) {
+				break;
+			}
+		} else if (cmp < 0) {
+			descending = false;
+			if (!ascending) {
+				break;
+			}
+		}
+	}
+	if (ascending) {
+		return;
+	}
+	if (descending) {
+		std::reverse(lstate.keys.data(), lstate.keys.data() + row_count);
+		std::reverse(lstate.row_ids.data(), lstate.row_ids.data() + row_count);
+		return;
+	}
+	// Locally out-of-order chunk: sort <= STANDARD_VECTOR_SIZE pairs in L1 before bulk ART::Build.
+	lstate.sort_buffer.resize(row_count);
+	for (idx_t i = 0; i < row_count; i++) {
+		lstate.sort_buffer[i] = {lstate.keys[i], lstate.row_ids[i]};
+	}
+	std::sort(lstate.sort_buffer.begin(), lstate.sort_buffer.end(),
+	          [](const ARTKeyRowPair &lhs, const ARTKeyRowPair &rhs) { return CompareARTKeys(lhs.key, rhs.key) < 0; });
+	for (idx_t i = 0; i < row_count; i++) {
+		lstate.keys[i] = lstate.sort_buffer[i].key;
+		lstate.row_ids[i] = lstate.sort_buffer[i].row_id;
+	}
+}
+
 void ARTBuildSink(IndexBuildSinkInput &input, DataChunk &key_chunk, DataChunk &row_chunk) {
+	const auto row_count = key_chunk.size();
+	if (row_count == 0) {
+		return;
+	}
 	auto &bind_data = input.bind_data->Cast<ARTBuildBindData>();
 	auto &lstate = input.local_state.Cast<ARTBuildLocalState>();
 
@@ -147,10 +367,15 @@ void ARTBuildSink(IndexBuildSinkInput &input, DataChunk &key_chunk, DataChunk &r
 	lstate.local_index->Cast<ART>().GenerateKeyVectors(lstate.arena_allocator, key_chunk, row_chunk.data[0],
 	                                                   lstate.keys, lstate.row_ids);
 
-	if (bind_data.sorted) {
+	switch (bind_data.mode) {
+	case ARTBuildMode::GLOBAL_SORT:
 		return ARTBuildSinkSorted(input, key_chunk, row_chunk);
+	case ARTBuildMode::DISJOINT_ROW_GROUPS:
+		OrderChunkKeys(lstate, row_count);
+		return ARTBuildSinkSorted(input, key_chunk, row_chunk);
+	case ARTBuildMode::UNSORTED:
+		return ARTBuildSinkUnsorted(input, key_chunk, row_chunk);
 	}
-	return ARTBuildSinkUnsorted(input, key_chunk, row_chunk);
 }
 
 //----------------------------------------------------------------------------------------------------------------------

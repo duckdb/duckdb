@@ -1,0 +1,541 @@
+# name: test/sql/index/art/create_drop/test_art_build_disjoint_row_groups.test
+# description: Test skipping global PhysicalOrder during ART build when row group key ranges are disjoint
+# group: [create_drop]
+
+statement ok
+ATTACH '{TEST_DIR}/disjoint_rg.db' AS disjoint_rg_db (ROW_GROUP_SIZE 4096);
+
+statement ok
+USE disjoint_rg_db;
+
+statement ok
+SET explain_output = 'physical_only';
+
+statement ok
+SET threads = 4;
+
+# 1. Ascending integer table across 3 row groups skips ORDER_BY.
+statement ok
+CREATE TABLE asc_t AS SELECT i::BIGINT AS k FROM range(10000) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_asc ON asc_t(k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_asc ON asc_t(k);
+
+foreach val 0 4095 4096 8191 8192 9999
+
+query I
+SELECT count(*) FROM asc_t WHERE k = {val};
+----
+1
+
+endloop
+
+query I
+SELECT count(*) FROM asc_t WHERE k = 10000;
+----
+0
+
+query I
+SELECT count(*) FROM asc_t WHERE k >= 4091 AND k <= 4101;
+----
+11
+
+# 2. ALTER TABLE ADD PRIMARY KEY skips ORDER_BY on disjoint row groups and still enforces NOT NULL.
+statement ok
+CREATE TABLE pk_t AS SELECT i::BIGINT AS k FROM range(10000) t(i);
+
+query II
+EXPLAIN ALTER TABLE pk_t ADD PRIMARY KEY (k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+ALTER TABLE pk_t ADD PRIMARY KEY (k);
+
+statement error
+INSERT INTO pk_t VALUES (4096);
+----
+<REGEX>:Constraint Error.*violates primary key constraint.*
+
+query I
+SELECT k FROM pk_t WHERE k = 8192;
+----
+8192
+
+statement ok
+CREATE TABLE pk_null_t AS
+SELECT CASE WHEN i = 5000 THEN NULL ELSE i::BIGINT END AS k
+FROM range(10000) t(i);
+
+query II
+EXPLAIN ALTER TABLE pk_null_t ADD PRIMARY KEY (k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement error
+ALTER TABLE pk_null_t ADD PRIMARY KEY (k);
+----
+<REGEX>:Constraint Error.*NOT NULL constraint failed.*
+
+# 3. Descending integer table skips ORDER_BY and reverses chunks in O(n).
+statement ok
+CREATE TABLE desc_t AS SELECT (9999 - i)::BIGINT AS k FROM range(10000) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_desc ON desc_t(k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_desc ON desc_t(k);
+
+foreach val 0 4095 4096 8191 8192 9999
+
+query I
+SELECT count(*) FROM desc_t WHERE k = {val};
+----
+1
+
+endloop
+
+# 4. Disjoint row groups stored in non-monotonic order still skip ORDER_BY.
+statement ok
+CREATE TABLE reordered_rg_t (k BIGINT);
+
+statement ok
+INSERT INTO reordered_rg_t SELECT (20000 + i)::BIGINT FROM range(4096) t(i);
+
+statement ok
+INSERT INTO reordered_rg_t SELECT i::BIGINT FROM range(4096) t(i);
+
+statement ok
+INSERT INTO reordered_rg_t SELECT (40000 + i)::BIGINT FROM range(2000) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_reordered_rg ON reordered_rg_t(k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_reordered_rg ON reordered_rg_t(k);
+
+foreach val 0 4095 20000 24095 40000 41999
+
+query I
+SELECT count(*) FROM reordered_rg_t WHERE k = {val};
+----
+1
+
+endloop
+
+# 5. Disjoint row groups with locally unsorted chunks sort each chunk in L1 before bulk ART build.
+statement ok
+CREATE TABLE local_ooo_t AS
+SELECT ((i // 16) * 16 + (15 - (i % 16)))::BIGINT AS k
+FROM range(10240) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_local_ooo ON local_ooo_t(k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_local_ooo ON local_ooo_t(k);
+
+foreach val 0 15 4095 4096 8191 10239
+
+query I
+SELECT count(*) FROM local_ooo_t WHERE k = {val};
+----
+1
+
+endloop
+
+# Non-unique index mixing sorted and unsorted chunks with duplicates within disjoint row groups.
+statement ok
+CREATE TABLE mixed_dup_t (k BIGINT);
+
+statement ok
+INSERT INTO mixed_dup_t SELECT i::BIGINT FROM range(2048) t(i);
+
+statement ok
+INSERT INTO mixed_dup_t SELECT (2048 + ((i * 17) % 128))::BIGINT FROM range(2048) t(i);
+
+statement ok
+INSERT INTO mixed_dup_t SELECT (10000 + (i // 4))::BIGINT FROM range(4096) t(i);
+
+query II
+EXPLAIN CREATE INDEX idx_mixed_dup ON mixed_dup_t(k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE INDEX idx_mixed_dup ON mixed_dup_t(k);
+
+query I
+SELECT count(*) FROM mixed_dup_t WHERE k = 2048;
+----
+16
+
+query I
+SELECT count(*) FROM mixed_dup_t WHERE k = 10010;
+----
+4
+
+# Unique constraint violation within an unsorted chunk.
+statement ok
+CREATE TABLE dup_in_chunk_t (k BIGINT);
+
+statement ok
+INSERT INTO dup_in_chunk_t
+SELECT CASE WHEN i = 100 THEN 50 ELSE (i // 16) * 16 + (15 - (i % 16)) END::BIGINT
+FROM range(4096) t(i);
+
+statement ok
+INSERT INTO dup_in_chunk_t SELECT (20000 + i)::BIGINT FROM range(4096) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_dup_in_chunk ON dup_in_chunk_t(k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement error
+CREATE UNIQUE INDEX idx_dup_in_chunk ON dup_in_chunk_t(k);
+----
+<REGEX>:Constraint Error.*contains duplicates on indexed column.*
+
+# Unique constraint violation across chunks within the same row group (sorted chunk + unsorted chunk).
+statement ok
+CREATE TABLE dup_cross_chunk_t (k BIGINT);
+
+statement ok
+INSERT INTO dup_cross_chunk_t
+SELECT CASE WHEN i = 3000 THEN 50 ELSE i END::BIGINT
+FROM range(4096) t(i);
+
+statement ok
+INSERT INTO dup_cross_chunk_t SELECT (20000 + i)::BIGINT FROM range(4096) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_dup_cross_chunk ON dup_cross_chunk_t(k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement error
+CREATE UNIQUE INDEX idx_dup_cross_chunk ON dup_cross_chunk_t(k);
+----
+<REGEX>:Constraint Error.*contains duplicates on indexed column.*
+
+# 6. Compound index where leading key is disjoint across row groups and second key is unsorted.
+statement ok
+CREATE TABLE compound_t AS
+SELECT (i // 4)::BIGINT AS a, (3 - (i % 4))::INTEGER AS b
+FROM range(10000) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_compound ON compound_t(a, b);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_compound ON compound_t(a, b);
+
+statement error
+INSERT INTO compound_t VALUES (1024, 2);
+----
+<REGEX>:Constraint Error.*violates unique constraint.*
+
+# 7. VARCHAR & BLOB keys: exact stats, disjoint truncated stats, multibyte UTF-8 truncation, and shared prefix.
+statement ok
+CREATE TABLE str_short_t AS SELECT lpad(i::VARCHAR, 8, '0') AS s FROM range(10000) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_str_short ON str_short_t(s);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_str_short ON str_short_t(s);
+
+query I
+SELECT count(*) FROM str_short_t WHERE s = '00004096';
+----
+1
+
+statement ok
+CREATE TABLE str_long_disjoint_t AS
+SELECT lpad(i::VARCHAR, 8, '0') || '_payload_suffix' AS s
+FROM range(10000) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_str_long_disjoint ON str_long_disjoint_t(s);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_str_long_disjoint ON str_long_disjoint_t(s);
+
+query I
+SELECT count(*) FROM str_long_disjoint_t WHERE s = '00008192_payload_suffix';
+----
+1
+
+# Multibyte UTF-8 strings truncated mid-codepoint at the 12-byte string stats boundary.
+statement ok
+CREATE TABLE str_utf8_trunc_t (s VARCHAR);
+
+statement ok
+INSERT INTO str_utf8_trunc_t SELECT 'a' || lpad(i::VARCHAR, 5, '0') || '😀😀😀😀' FROM range(4096) t(i);
+
+statement ok
+INSERT INTO str_utf8_trunc_t SELECT 'b' || lpad(i::VARCHAR, 5, '0') || '😀😀😀😀' FROM range(4096) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_str_utf8_trunc ON str_utf8_trunc_t(s);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_str_utf8_trunc ON str_utf8_trunc_t(s);
+
+query I
+SELECT count(*) FROM str_utf8_trunc_t WHERE s = 'b00000😀😀😀😀';
+----
+1
+
+statement ok
+CREATE TABLE str_long_shared_prefix_t AS
+SELECT 'sharedprefix_' || lpad(i::VARCHAR, 8, '0') AS s
+FROM range(10000) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_str_long_shared_prefix ON str_long_shared_prefix_t(s);
+----
+physical_plan	<REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_str_long_shared_prefix ON str_long_shared_prefix_t(s);
+
+query I
+SELECT count(*) FROM str_long_shared_prefix_t WHERE s = 'sharedprefix_00004096';
+----
+1
+
+# 8. DOUBLE keys with -inf, -0.0, +0.0, +inf, and NaN across disjoint row groups.
+statement ok
+CREATE TABLE dbl_special_t (k DOUBLE);
+
+statement ok
+INSERT INTO dbl_special_t
+SELECT CASE WHEN i = 0 THEN '-inf'::DOUBLE WHEN i = 4095 THEN '-0.0'::DOUBLE ELSE (-4095 + i)::DOUBLE END
+FROM range(4096) t(i);
+
+statement ok
+INSERT INTO dbl_special_t
+SELECT CASE WHEN i = 4094 THEN 'inf'::DOUBLE WHEN i = 4095 THEN 'nan'::DOUBLE ELSE (i + 1)::DOUBLE END
+FROM range(4096) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_dbl_special ON dbl_special_t(k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_dbl_special ON dbl_special_t(k);
+
+query I
+SELECT count(*) FROM dbl_special_t WHERE k = 0.0;
+----
+1
+
+query I
+SELECT count(*) FROM dbl_special_t WHERE k = 'nan'::DOUBLE;
+----
+1
+
+# 9. Nullable column with an all-NULL row group and disjoint non-NULL row groups.
+statement ok
+CREATE TABLE null_rg_t (k BIGINT);
+
+statement ok
+INSERT INTO null_rg_t SELECT i::BIGINT FROM range(4096) t(i);
+
+statement ok
+INSERT INTO null_rg_t SELECT NULL::BIGINT FROM range(4096) t(i);
+
+statement ok
+INSERT INTO null_rg_t
+SELECT CASE WHEN i % 10 = 0 THEN NULL ELSE (20000 + i)::BIGINT END::BIGINT
+FROM range(4096) t(i);
+
+query II
+EXPLAIN CREATE INDEX idx_null_rg ON null_rg_t(k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE INDEX idx_null_rg ON null_rg_t(k);
+
+query I
+SELECT count(*) FROM null_rg_t WHERE k = 0;
+----
+1
+
+query I
+SELECT count(*) FROM null_rg_t WHERE k = 20000;
+----
+0
+
+query I
+SELECT count(*) FROM null_rg_t WHERE k = 20001;
+----
+1
+
+# 10. Table with a generated column preceding the indexed column (logical != physical index).
+statement ok
+CREATE TABLE gen_col_t (g BIGINT GENERATED ALWAYS AS (k * 2), k BIGINT);
+
+statement ok
+INSERT INTO gen_col_t SELECT i::BIGINT FROM range(10000) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_gen_col ON gen_col_t(k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_gen_col ON gen_col_t(k);
+
+query I
+SELECT k FROM gen_col_t WHERE k = 4096;
+----
+4096
+
+# 11. Fallback cases that must keep ORDER_BY.
+statement ok
+CREATE TABLE single_rg_t AS SELECT i::BIGINT AS k FROM range(2000) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_single_rg ON single_rg_t(k);
+----
+physical_plan	<REGEX>:.*Order By.*
+
+statement ok
+CREATE TABLE overlap_t AS SELECT (i % 3000)::BIGINT AS k FROM range(10000) t(i);
+
+query II
+EXPLAIN CREATE INDEX idx_overlap ON overlap_t(k);
+----
+physical_plan	<REGEX>:.*Order By.*
+
+statement ok
+CREATE TABLE touch_boundary_t AS SELECT ((i + 1) // 2)::BIGINT AS k FROM range(10000) t(i);
+
+query II
+EXPLAIN CREATE INDEX idx_touch ON touch_boundary_t(k);
+----
+physical_plan	<REGEX>:.*Order By.*
+
+query II
+EXPLAIN CREATE INDEX idx_expr ON asc_t((k + 1));
+----
+physical_plan	<REGEX>:.*Order By.*
+
+# 12. Uncommitted transaction-local disjoint row groups skip ORDER_BY.
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+CREATE TABLE tx_local_t AS SELECT i::BIGINT AS k FROM range(10000) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_tx_local ON tx_local_t(k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_tx_local ON tx_local_t(k);
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM tx_local_t WHERE k IN (0, 4096, 8192, 9999);
+----
+4
+
+# 13. An all-deleted row group with stale overlapping stats does not block skipping ORDER_BY.
+statement ok
+CREATE TABLE del_rg_t (k BIGINT);
+
+statement ok
+INSERT INTO del_rg_t SELECT i::BIGINT FROM range(4096) t(i);
+
+statement ok
+INSERT INTO del_rg_t SELECT i::BIGINT FROM range(4096) t(i);
+
+statement ok
+INSERT INTO del_rg_t SELECT (20000 + i)::BIGINT FROM range(4096) t(i);
+
+statement ok
+DELETE FROM del_rg_t WHERE rowid >= 4096 AND rowid < 8192;
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_del_rg ON del_rg_t(k);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_del_rg ON del_rg_t(k);
+
+query I
+SELECT count(*) FROM del_rg_t WHERE k = 100 OR k = 20100;
+----
+2
+
+# 14. BLOB keys with embedded \x00 and \x01 bytes (ART key escape bytes).
+statement ok
+CREATE TABLE blob_t (b BLOB);
+
+statement ok
+INSERT INTO blob_t SELECT ('\x00\x01' || lpad(i::VARCHAR, 6, '0'))::BLOB FROM range(4096) t(i);
+
+statement ok
+INSERT INTO blob_t SELECT ('\x01\x00' || lpad(i::VARCHAR, 6, '0'))::BLOB FROM range(4096) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_blob ON blob_t(b);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_blob ON blob_t(b);
+
+query I
+SELECT count(*) FROM blob_t WHERE b = '\x00\x01000042'::BLOB OR b = '\x01\x00000042'::BLOB;
+----
+2
+
+# 15. TIMESTAMP keys across disjoint row groups skip ORDER_BY.
+statement ok
+CREATE TABLE ts_t AS
+SELECT make_timestamp(1700000000000000 + i * 1000000) AS ts
+FROM range(10000) t(i);
+
+query II
+EXPLAIN CREATE UNIQUE INDEX idx_ts ON ts_t(ts);
+----
+physical_plan	<!REGEX>:.*Order By.*
+
+statement ok
+CREATE UNIQUE INDEX idx_ts ON ts_t(ts);
+
+query I
+SELECT count(*) FROM ts_t WHERE ts = make_timestamp(1700000000000000 + 4096::BIGINT * 1000000);
+----
+1
