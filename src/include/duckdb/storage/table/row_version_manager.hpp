@@ -36,7 +36,8 @@ public:
 	void AppendVersionInfo(TransactionData transaction, idx_t count, idx_t row_group_start, idx_t row_group_end);
 	void CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count);
 	void RevertAppend(idx_t new_count);
-	void CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t row_group_start, idx_t count);
+	void CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t row_group_start, idx_t count,
+	                   bool remove_empty_buffers);
 
 	//! Writes a delete or an update into the rows of the vector (see ChunkVectorInfo::WriteRows)
 	void WriteRows(idx_t vector_idx, TransactionData transaction, const row_t ids[], idx_t count, row_t offset,

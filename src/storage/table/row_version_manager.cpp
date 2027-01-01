@@ -150,32 +150,28 @@ void RowVersionManager::CommitAppend(transaction_t commit_id, idx_t row_group_st
 	}
 }
 
-void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t row_group_start, idx_t count) {
-	if (count == 0) {
+void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t row_group_start, idx_t count,
+                                      bool remove_empty_buffers) {
+	idx_t start_vector_idx = row_group_start / STANDARD_VECTOR_SIZE;
+	idx_t end_vector_idx = (row_group_start + count) / STANDARD_VECTOR_SIZE;
+	if (start_vector_idx >= end_vector_idx) {
 		return;
 	}
-	idx_t row_group_end = row_group_start + count;
 
 	lock_guard<mutex> lock(version_lock);
-	idx_t start_vector_idx = row_group_start / STANDARD_VECTOR_SIZE;
-	idx_t end_vector_idx = (row_group_end - 1) / STANDARD_VECTOR_SIZE;
-	for (idx_t vector_idx = start_vector_idx; vector_idx <= end_vector_idx; vector_idx++) {
-		idx_t vcount =
-		    vector_idx == end_vector_idx ? row_group_end - end_vector_idx * STANDARD_VECTOR_SIZE : STANDARD_VECTOR_SIZE;
-		if (vcount != STANDARD_VECTOR_SIZE) {
-			// not written fully - skip
-			continue;
-		}
+	for (idx_t vector_idx = start_vector_idx; vector_idx < end_vector_idx; vector_idx++) {
 		if (vector_idx >= vector_info.size() || !vector_info[vector_idx]) {
 			// already vacuumed - skip
 			continue;
 		}
 		auto &info = *vector_info[vector_idx];
-		// if we wrote the entire chunk info try to compress it
-		auto cleanup = info.Cleanup(lowest_visibility_bound);
-		if (cleanup) {
+		// compress per-row insert ids and drop the entry if no delete/update info remains
+		if (info.Cleanup(lowest_visibility_bound)) {
 			vector_info[vector_idx].reset();
 		}
+	}
+	if (remove_empty_buffers) {
+		allocator.RemoveEmptyBuffers();
 	}
 }
 

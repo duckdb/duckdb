@@ -768,35 +768,37 @@ VersionCompressionResult ChunkVectorInfo::CompressVersionIds(VisibilityBound low
 			pending = true;
 		}
 	}
-	if (!HasConstantInsertionId()) {
-		// check if all inserts are visible to all active and future transactions
-		// if so, the per-row insert ids are equivalent to a single constant insert id
-		bool can_compress = true;
-		{
-			auto segment = allocator.GetHandle(GetInsertedPointer());
-			auto inserted = segment.GetPtr<transaction_t>();
-			for (idx_t i = 0; i < row_count; i++) {
-				if (inserted[i] >= lowest_visibility_bound) {
-					// the insert is not yet visible to all transactions
-					can_compress = false;
-					break;
-				}
-			}
-		}
-		if (can_compress) {
-			allocator.Free(inserted_data);
-			inserted_data = IndexPointer();
-			constant_insert_id = 0;
-		} else {
-			// insert ids become visible to all transactions (or are reverted) eventually
-			pending = true;
-		}
+	if (!CompressInsertIds(lowest_visibility_bound, row_count)) {
+		// insert ids become visible to all transactions (or are reverted) eventually
+		pending = true;
 	}
 	recheck_compression = pending;
 	if (HasConstantDeleteId() && HasConstantInsertionId() && !IsUpdateMarker(ConstantDeleteId())) {
 		return VersionCompressionResult::FULLY_COMPRESSED;
 	}
 	return pending ? VersionCompressionResult::PENDING : VersionCompressionResult::SETTLED;
+}
+
+bool ChunkVectorInfo::CompressInsertIds(VisibilityBound lowest_visibility_bound, idx_t row_count) {
+	D_ASSERT(row_count <= STANDARD_VECTOR_SIZE);
+	if (HasConstantInsertionId()) {
+		return true;
+	}
+	// scan backwards so newer inserts at the tail fail fast
+	{
+		auto segment = allocator.GetHandle(GetInsertedPointer());
+		auto inserted = segment.GetPtr<transaction_t>();
+		for (idx_t i = row_count; i > 0; i--) {
+			if (inserted[i - 1] >= lowest_visibility_bound) {
+				// the insert is not yet visible to all transactions
+				return false;
+			}
+		}
+	}
+	allocator.Free(inserted_data);
+	inserted_data = IndexPointer();
+	constant_insert_id = 0;
+	return true;
 }
 
 void ChunkVectorInfo::Append(idx_t start, idx_t end, transaction_t commit_id) {
@@ -834,27 +836,15 @@ void ChunkVectorInfo::CommitAppend(transaction_t commit_id, idx_t start, idx_t e
 	}
 }
 
-bool ChunkVectorInfo::Cleanup(VisibilityBound lowest_visibility_bound) const {
-	if (!HasConstantDeleteId() || ConstantDeleteId() != NOT_DELETED_ID) {
-		// if any rows are deleted (or marked as updated) we can't clean-up
+bool ChunkVectorInfo::Cleanup(VisibilityBound lowest_visibility_bound) {
+	// only insert ids are immutable here; delete/update ids can be newer than lowest_visibility_bound
+	if (!CompressInsertIds(lowest_visibility_bound, STANDARD_VECTOR_SIZE)) {
 		return false;
 	}
-	// check if the insertion markers have to be used by all transactions going forward
-	if (!HasConstantInsertionId()) {
-		auto segment = allocator.GetHandle(GetInsertedPointer());
-		auto inserted = segment.GetPtr<transaction_t>();
-
-		// from 1: index 0 holds the first append, which carries the lowest insert id
-		for (idx_t idx = 1; idx < STANDARD_VECTOR_SIZE; idx++) {
-			if (inserted[idx] >= lowest_visibility_bound) {
-				// not yet visible to every current and future snapshot - cannot compress
-				return false;
-			}
-		}
-	} else if (ConstantInsertId() >= lowest_visibility_bound) {
+	if (ConstantInsertId() >= lowest_visibility_bound) {
 		return false;
 	}
-	return true;
+	return HasConstantDeleteId() && ConstantDeleteId() == NOT_DELETED_ID;
 }
 
 bool ChunkVectorInfo::HasDeletes(VisibilityBound visibility_bound, idx_t row_count) const {
