@@ -24,7 +24,8 @@ uint64_t Residual(idx_t index, uint8_t width) {
 }
 
 // Pack a fixed residual pattern independently of DuckDB's encoder and bitpacking primitives.
-vector<uint8_t> EncodeDeltas(idx_t count, idx_t miniblock_size, uint8_t width, int64_t first, int64_t delta) {
+vector<uint8_t> EncodeDeltasWithWidths(idx_t count, idx_t miniblock_size, const uint8_t miniblock_widths[4],
+                                       int64_t first, int64_t delta) {
 	vector<uint8_t> bytes;
 	WriteVarint(bytes, miniblock_size * 4);
 	WriteVarint(bytes, 4);
@@ -33,9 +34,10 @@ vector<uint8_t> EncodeDeltas(idx_t count, idx_t miniblock_size, uint8_t width, i
 	for (idx_t offset = 1; offset < count;) {
 		WriteZigzag(bytes, delta);
 		for (idx_t i = 0; i < 4; i++) {
-			bytes.push_back(offset + i * miniblock_size < count ? width : 0);
+			bytes.push_back(offset + i * miniblock_size < count ? miniblock_widths[i] : 0);
 		}
 		for (idx_t miniblock = 0; miniblock < 4 && offset < count; miniblock++) {
+			const auto width = miniblock_widths[miniblock];
 			const auto start = bytes.size();
 			bytes.resize(start + miniblock_size * width / 8, 0);
 			for (idx_t i = 0; i < miniblock_size; i++) {
@@ -51,13 +53,20 @@ vector<uint8_t> EncodeDeltas(idx_t count, idx_t miniblock_size, uint8_t width, i
 	return bytes;
 }
 
+vector<uint8_t> EncodeDeltas(idx_t count, idx_t miniblock_size, uint8_t width, int64_t first, int64_t delta) {
+	const uint8_t widths[4] = {width, width, width, width};
+	return EncodeDeltasWithWidths(count, miniblock_size, widths, first, delta);
+}
+
 template <class T>
-void CheckIntegerBatches(idx_t count, idx_t miniblock_size, uint8_t width, int64_t first, int64_t delta) {
-	auto bytes = EncodeDeltas(count, miniblock_size, width, first, delta);
+void CheckIntegerBatchesWithWidths(idx_t count, idx_t miniblock_size, const uint8_t miniblock_widths[4], int64_t first,
+                                   int64_t delta) {
+	auto bytes = EncodeDeltasWithWidths(count, miniblock_size, miniblock_widths, first, delta);
 	vector<T> expected;
 	auto value = static_cast<uint64_t>(first);
 	expected.push_back(static_cast<T>(value));
 	for (idx_t i = 1; i < count; i++) {
+		const auto width = miniblock_widths[((i - 1) / miniblock_size) % 4];
 		value += static_cast<uint64_t>(delta) + Residual(i - 1, width);
 		expected.push_back(static_cast<T>(value));
 	}
@@ -105,6 +114,12 @@ void CheckIntegerBatches(idx_t count, idx_t miniblock_size, uint8_t width, int64
 }
 
 template <class T>
+void CheckIntegerBatches(idx_t count, idx_t miniblock_size, uint8_t width, int64_t first, int64_t delta) {
+	const uint8_t widths[4] = {width, width, width, width};
+	CheckIntegerBatchesWithWidths<T>(count, miniblock_size, widths, first, delta);
+}
+
+template <class T>
 void CheckRoundedBatches(int64_t first) {
 	auto bytes = EncodeDeltas(37, 32, 0, first, 1);
 	DbpDecoder decoder(bytes.data(), bytes.size());
@@ -131,6 +146,21 @@ TEST_CASE("Parquet delta reconstruction preserves integer wraparound across batc
 				CheckIntegerBatches<uint64_t>(count, miniblock_size, width, -2, 1);
 				CheckIntegerBatches<int32_t>(count, miniblock_size, width, INT32_MIN + 1, -2);
 				CheckIntegerBatches<int64_t>(count, miniblock_size, width, INT64_MIN + 1, -2);
+			}
+		}
+	}
+}
+
+TEST_CASE("Parquet delta reconstruction handles mixed zero and non-zero miniblock widths", "[parquet][dbp_decoder]") {
+	const uint8_t patterns[][4] = {{0, 0, 0, 0}, {0, 4, 0, 17}, {4, 0, 32, 0}, {0, 63, 64, 0}};
+	for (idx_t miniblock_size : {32, 128}) {
+		for (const auto &widths : patterns) {
+			for (idx_t count : {1, 33, 129, 259, 600}) {
+				CAPTURE(miniblock_size, count);
+				CheckIntegerBatchesWithWidths<int32_t>(count, miniblock_size, widths, 42, 0);
+				CheckIntegerBatchesWithWidths<uint32_t>(count, miniblock_size, widths, UINT32_MAX - 5, 3);
+				CheckIntegerBatchesWithWidths<int64_t>(count, miniblock_size, widths, 42, 0);
+				CheckIntegerBatchesWithWidths<uint64_t>(count, miniblock_size, widths, -10, 7);
 			}
 		}
 	}

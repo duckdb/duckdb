@@ -9,6 +9,18 @@ SET threads=1;
 
 statement ok
 CREATE TABLE numbers AS SELECT i AS id, i % 8192 AS k,
+    42::BIGINT AS const_val,
+    (i * 3 - 5000)::INTEGER AS i32_non_null,
+    (i * 7)::UINTEGER AS u32_non_null,
+    (i * 11)::UBIGINT AS u64_non_null,
+    ((i % 200) - 100)::TINYINT AS i8_narrow,
+    ((i % 20000) - 10000)::SMALLINT AS i16_narrow,
+    (i % 200)::UTINYINT AS u8_narrow,
+    (i % 20000)::USMALLINT AS u16_narrow,
+    ((i % 90)::DOUBLE / 4)::DECIMAL(4,2) AS dec16_narrow,
+    (i::DOUBLE / 4)::DECIMAL(9,2) AS dec32_direct,
+    (i::DOUBLE / 4)::DECIMAL(18,2) AS dec64_direct,
+    [i::INTEGER, (i + 1)::INTEGER] AS i32_list,
     CASE WHEN i % 31 = 0 THEN NULL ELSE (hash(i) >> 1)::BIGINT * CASE WHEN i % 2 = 0 THEN 1 ELSE -1 END END AS n,
     CASE WHEN i % 13 = 0 THEN NULL ELSE ((i * 7919) % 10000000 - 5000000)::INTEGER END AS j,
     CASE WHEN i % 17 = 0 THEN NULL ELSE i::DOUBLE / 7 END AS d,
@@ -28,7 +40,11 @@ COPY numbers TO '{TEMP_DIR}/numbers_{version}_{page_size}.parquet'
 
 query I
 SELECT count(*) FROM parquet_metadata('{TEMP_DIR}/numbers_{version}_{page_size}.parquet')
-WHERE path_in_schema IN ('n', 'j') AND encodings !=
+WHERE path_in_schema IN (
+    'const_val', 'i32_non_null', 'u32_non_null', 'u64_non_null',
+    'i8_narrow', 'i16_narrow', 'u8_narrow', 'u16_narrow',
+    'dec16_narrow', 'dec32_direct', 'dec64_direct', 'n', 'j'
+) AND encodings !=
     CASE WHEN '{version}' = 'v2' THEN 'DELTA_BINARY_PACKED' ELSE 'PLAIN' END;
 ----
 0
