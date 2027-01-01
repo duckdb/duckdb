@@ -42,6 +42,10 @@ public:
 
 	//! Revert the commit
 	virtual void RevertCommit() = 0;
+	//! Whether any WAL entries were written by this commit state
+	virtual bool HasWALWrites() const {
+		return false;
+	}
 	//! Write the commit's WAL flush marker. With sync_now the WAL is synced up to it before returning;
 	//! otherwise the marker is only pushed to the OS and the WAL offset to sync up to is returned (0 if
 	//! nothing was written, or it was synced here)
