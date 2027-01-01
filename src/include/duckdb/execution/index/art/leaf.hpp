@@ -34,9 +34,9 @@ public:
 	Leaf &operator=(const Leaf &) = delete;
 
 private:
-	uint8_t count;            // Deprecated.
-	row_t row_ids[LEAF_SIZE]; // Deprecated.
-	NodePtr next_leaf_ptr;    // Deprecated.
+	uint8_t count;                       // Deprecated.
+	alignas(8) row_t row_ids[LEAF_SIZE]; // Deprecated.
+	NodePtr next_leaf_ptr;               // Deprecated.
 
 public:
 	//! Inline a row ID into a node pointer.
