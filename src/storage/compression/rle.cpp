@@ -99,6 +99,30 @@ public:
 			seen_count++;
 		}
 	}
+
+	//! Counts the runs of a vector without NULLs, returns false if the rows have to go through Update instead
+	bool TryAnalyzeValid(const T *data, idx_t count) {
+		if (all_null || last_seen_count == 0 || last_seen_count + count >= NumericLimits<rle_count_t>::Maximum()) {
+			return false;
+		}
+		uint32_t transitions = !RLEValueEqual(last_value, data[0]);
+		for (idx_t i = 1; i < count; i++) {
+			transitions += !RLEValueEqual(data[i - 1], data[i]);
+		}
+		if (transitions == 0) {
+			last_seen_count = UnsafeNumericCast<rle_count_t>(last_seen_count + count);
+			return true;
+		}
+		seen_count += transitions;
+
+		// the last run stays open for the next vector
+		last_value = data[count - 1];
+		last_seen_count = 1;
+		while (last_seen_count < count && RLEValueEqual(data[count - 1 - last_seen_count], last_value)) {
+			last_seen_count++;
+		}
+		return true;
+	}
 };
 
 template <class T>
@@ -122,6 +146,10 @@ bool RLEAnalyze(AnalyzeState &state, const Vector &input) {
 
 	auto data = UnifiedVectorFormat::GetData<T>(vdata);
 	const auto count = input.size();
+	if (count > 0 && input.GetVectorType() == VectorType::FLAT_VECTOR && vdata.validity.CannotHaveNull() &&
+	    rle_state.state.TryAnalyzeValid(data, count)) {
+		return true;
+	}
 	for (idx_t i = 0; i < count; i++) {
 		auto idx = vdata.sel->get_index(i);
 		rle_state.state.Update(data, vdata.validity, idx);
