@@ -462,11 +462,11 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatement(ClientC
                                                                          const QueryParameters &parameters) {
 	// check if any client context state could request a rebind
 	bool can_request_rebind = false;
-	for (auto &state : context->GetRegisteredState().States()) {
-		if (state->CanRequestRebind()) {
+	context->GetRegisteredState().ForEachState([&](ClientContextState &state) {
+		if (state.CanRequestRebind()) {
 			can_request_rebind = true;
 		}
-	}
+	});
 	if (can_request_rebind) {
 		bool rebind = false;
 		// if any registered state can request a rebind we do the binding on a copy first
@@ -476,25 +476,25 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatement(ClientC
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
 			// check if any registered client context state wants to try a rebind
-			for (auto &state : context->GetRegisteredState().States()) {
-				auto info = state->OnPlanningError(*this, *statement, error);
+			context->GetRegisteredState().ForEachState([&](ClientContextState &state) {
+				auto info = state.OnPlanningError(*this, *statement, error);
 				if (info == RebindQueryInfo::ATTEMPT_TO_REBIND) {
 					rebind = true;
 				}
-			}
+			});
 			if (!rebind) {
 				throw;
 			}
 		}
 		if (planned.prepared) {
 			D_ASSERT(!rebind);
-			for (auto &state : context->GetRegisteredState().States()) {
+			context->GetRegisteredState().ForEachState([&](ClientContextState &state) {
 				auto info =
-				    state->OnFinalizePrepare(*this, *planned.prepared, PreparedStatementMode::PREPARE_AND_EXECUTE);
+				    state.OnFinalizePrepare(*this, *planned.prepared, PreparedStatementMode::PREPARE_AND_EXECUTE);
 				if (info == RebindQueryInfo::ATTEMPT_TO_REBIND) {
 					rebind = true;
 				}
-			}
+			});
 		}
 		if (!rebind) {
 			return AcceptPlannedStatement(planned);
