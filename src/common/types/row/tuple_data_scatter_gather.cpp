@@ -30,19 +30,20 @@ constexpr idx_t TupleDataWithinListFixedSize<string_t>() {
 
 template <class T>
 static void TupleDataValueStore(const T &source, data_t *__restrict const &row_location, const idx_t &offset_in_row,
-                                data_ptr_t &) {
+                                data_ptr_t *const, const idx_t) {
 	Store<T>(source, row_location + offset_in_row);
 }
 
 template <>
 inline void TupleDataValueStore(const string_t &source, data_t *__restrict const &row_location,
-                                const idx_t &offset_in_row, data_ptr_t &heap_location) {
+                                const idx_t &offset_in_row, data_ptr_t *const heap_locations, const idx_t row_idx) {
 #ifdef DEBUG
 	source.VerifyCharacters();
 #endif
 	if (source.IsInlined()) {
 		Store<string_t>(source, row_location + offset_in_row);
 	} else {
+		auto &heap_location = heap_locations[row_idx];
 		// Copy non-inlined part
 		memcpy(heap_location, source.GetPointer(), source.GetSize());
 		// Copy first 8 bytes of string_t
@@ -112,7 +113,7 @@ void TupleDataCollection::ComputeHeapSizes(TupleDataChunkState &chunk_state, con
                                            const SelectionVector &append_sel, const idx_t append_count) {
 	ResetCombinedListData(chunk_state.vector_data);
 
-	auto writer = FlatVector::Writer<idx_t>(chunk_state.heap_sizes, append_count);
+	auto writer = FlatVector::Writer<idx_t>(chunk_state.EnsureHeapSizes(), append_count);
 	for (idx_t i = 0; i < append_count; i++) {
 		writer.WriteValue(0);
 	}
@@ -274,7 +275,7 @@ void TupleDataCollection::SortKeyComputeHeapSizes(TupleDataChunkState &chunk_sta
 		return;
 	}
 
-	const auto heap_sizes = FlatVector::GetDataMutable<idx_t>(chunk_state.heap_sizes);
+	const auto heap_sizes = FlatVector::GetDataMutable<idx_t>(chunk_state.EnsureHeapSizes());
 
 	const auto &source_vector_data = chunk_state.vector_data[0].unified;
 	const auto &source_sel = *source_vector_data.sel;
@@ -743,7 +744,10 @@ static void TupleDataTemplatedScatterInternal(const Vector &, const TupleDataVec
 
 	// Target
 	const auto target_locations = FlatVector::GetData<data_ptr_t>(row_locations);
-	const auto target_heap_locations = FlatVector::GetDataMutable<data_ptr_t>(heap_locations);
+	data_ptr_t *target_heap_locations = nullptr;
+	if constexpr (std::is_same<T, string_t>::value) {
+		target_heap_locations = FlatVector::GetDataMutable<data_ptr_t>(heap_locations);
+	}
 
 	// Precompute mask indexes
 	idx_t entry_idx;
@@ -761,10 +765,10 @@ static void TupleDataTemplatedScatterInternal(const Vector &, const TupleDataVec
 		const auto source_idx = HAS_SOURCE_SEL ? source_indices[append_idx] : append_idx;
 		const auto &target_location = target_locations[i];
 		if (ALL_VALID || validity.RowIsValidUnsafe(source_idx)) {
-			TupleDataValueStore<T>(data[source_idx], target_location, offset_in_row, target_heap_locations[i]);
+			TupleDataValueStore<T>(data[source_idx], target_location, offset_in_row, target_heap_locations, i);
 		} else {
 			D_ASSERT(layout.CanHaveNull());
-			TupleDataValueStore<T>(null_value, target_location, offset_in_row, target_heap_locations[i]);
+			TupleDataValueStore<T>(null_value, target_location, offset_in_row, target_heap_locations, i);
 			ValidityBytes(target_location, column_count).SetInvalidUnsafe(entry_idx, idx_in_entry);
 		}
 	}
@@ -845,18 +849,30 @@ void TupleDataSortKeyScatter(const Vector &, const TupleDataVectorFormat &source
 
 	// Target
 	const auto target_locations = FlatVector::GetDataMutable<SORT_KEY *>(row_locations);
-	const auto target_heap_locations = FlatVector::GetDataMutable<data_ptr_t>(heap_locations);
+	data_ptr_t *target_heap_locations = nullptr;
+	if constexpr (!SORT_KEY::CONSTANT_SIZE) {
+		target_heap_locations = FlatVector::GetDataMutable<data_ptr_t>(heap_locations);
+	}
+
+	auto construct_key = [&](const idx_t i, const idx_t source_idx) {
+		if constexpr (SORT_KEY::CONSTANT_SIZE) {
+			data_ptr_t dummy_heap = nullptr;
+			target_locations[i]->Construct(data[source_idx], dummy_heap);
+		} else {
+			target_locations[i]->Construct(data[source_idx], target_heap_locations[i]);
+		}
+	};
 
 	if (validity.CannotHaveNull()) {
 		// Fast path
 		if (!append_sel.IsSet() && !source_sel.IsSet()) {
 			for (idx_t i = 0; i < append_count; i++) {
-				target_locations[i]->Construct(data[i], target_heap_locations[i]);
+				construct_key(i, i);
 			}
 		} else {
 			for (idx_t i = 0; i < append_count; i++) {
 				const auto source_idx = source_sel.get_index(append_sel.get_index(i));
-				target_locations[i]->Construct(data[source_idx], target_heap_locations[i]);
+				construct_key(i, source_idx);
 			}
 		}
 	} else {
@@ -865,7 +881,7 @@ void TupleDataSortKeyScatter(const Vector &, const TupleDataVectorFormat &source
 			// validity.CannotHaveNull() may not be true when doing aggressive vector verification
 			// but the actual values should always all be valid
 			D_ASSERT(validity.RowIsValid(source_idx));
-			target_locations[i]->Construct(data[source_idx], target_heap_locations[i]);
+			construct_key(i, source_idx);
 		}
 	}
 }

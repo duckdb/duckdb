@@ -65,8 +65,7 @@ GroupedAggregateHashTable::GroupedAggregateHashTable(ClientContext &context, All
 }
 
 GroupedAggregateHashTable::AggregateHTAppendState::AggregateHTAppendState(ArenaAllocator &allocator)
-    : partitioned_append_state(make_uniq<PartitionedTupleDataAppendState>()),
-      unpartitioned_append_state(make_uniq<PartitionedTupleDataAppendState>()), new_groups(STANDARD_VECTOR_SIZE),
+    : partitioned_append_state(make_uniq<PartitionedTupleDataAppendState>()), new_groups(STANDARD_VECTOR_SIZE),
       row_state(make_uniq<RowOperationsState>(allocator)) {
 }
 
@@ -113,7 +112,7 @@ GroupedAggregateHashTable::GroupedAggregateHashTable(ClientContext &context_p, A
 
 	// Partitioned data and pointer table
 	InitializePartitionedData();
-	if (radix_bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD) {
+	if (UsesUnpartitionedData(radix_bits)) {
 		InitializeUnpartitionedData();
 	}
 	Resize(initial_capacity);
@@ -126,7 +125,6 @@ GroupedAggregateHashTable::GroupedAggregateHashTable(ClientContext &context_p, A
 	row_matcher.Initialize(true, *layout_ptr, predicates);
 
 	state.partitioned_append_state->compute_reverse_partition_sel = true;
-	state.unpartitioned_append_state->compute_reverse_partition_sel = true;
 }
 
 void GroupedAggregateHashTable::HashGroups(DataChunk &groups, AggregateHTProbeState &probe_state,
@@ -156,17 +154,28 @@ void GroupedAggregateHashTable::InitializePartitionedData() {
 	partitioned_data->ResetAppendState(*state.partitioned_append_state, TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
 }
 
+bool GroupedAggregateHashTable::UsesUnpartitionedData(idx_t bits) const {
+	return layout_ptr->AllConstant() && bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD;
+}
+
 void GroupedAggregateHashTable::InitializeUnpartitionedData() {
 	tuple_size_cache.count.SetInvalid();
-	D_ASSERT(radix_bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD);
+	D_ASSERT(UsesUnpartitionedData(radix_bits));
+	if (!state.unpartitioned_append_state) {
+		state.unpartitioned_append_state = make_uniq<PartitionedTupleDataAppendState>();
+		state.unpartitioned_append_state->compute_reverse_partition_sel = true;
+	}
 	if (!unpartitioned_data) {
-		unpartitioned_data = make_uniq<RadixPartitionedTupleData>(buffer_manager, layout_ptr, MemoryTag::HASH_TABLE,
-		                                                          0ULL, layout_ptr->ColumnCount() - 1, context);
+		auto new_unpartitioned_data = make_uniq<RadixPartitionedTupleData>(
+		    buffer_manager, layout_ptr, MemoryTag::HASH_TABLE, 0ULL, layout_ptr->ColumnCount() - 1, context);
+		new_unpartitioned_data->ResetAppendState(*state.unpartitioned_append_state,
+		                                         TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
+		unpartitioned_data = std::move(new_unpartitioned_data);
 	} else {
 		unpartitioned_data->Reset();
+		unpartitioned_data->ResetAppendState(*state.unpartitioned_append_state,
+		                                     TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
 	}
-	unpartitioned_data->ResetAppendState(*state.unpartitioned_append_state,
-	                                     TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
 }
 
 const PartitionedTupleData &GroupedAggregateHashTable::GetPartitionedData() const {
@@ -202,11 +211,12 @@ vector<AggregateDataPartition> GroupedAggregateHashTable::AcquireData(optional_i
 	partitioned_append->compute_reverse_partition_sel = true;
 	partitioned_replacement->InitializeAppendState(*partitioned_append, TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
 	unique_ptr<PartitionedTupleData> unpartitioned_replacement;
-	auto unpartitioned_append = make_uniq<PartitionedTupleDataAppendState>();
-	unpartitioned_append->compute_reverse_partition_sel = true;
-	if (replacement_bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD) {
+	unique_ptr<PartitionedTupleDataAppendState> unpartitioned_append;
+	if (UsesUnpartitionedData(replacement_bits)) {
 		unpartitioned_replacement = make_uniq<RadixPartitionedTupleData>(
 		    buffer_manager, layout_ptr, MemoryTag::HASH_TABLE, 0, layout_ptr->ColumnCount() - 1, context);
+		unpartitioned_append = make_uniq<PartitionedTupleDataAppendState>();
+		unpartitioned_append->compute_reverse_partition_sel = true;
 		unpartitioned_replacement->InitializeAppendState(*unpartitioned_append,
 		                                                 TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
 	}
@@ -265,7 +275,9 @@ void GroupedAggregateHashTable::Abandon() {
 	adaptivity.BeginCycle();
 
 	// Resetting the id ensures the dict state is reset properly when needed
-	state.dict_state.dictionary_id = string();
+	if (state.dict_state) {
+		state.dict_state->dictionary_id = string();
+	}
 }
 
 shared_ptr<ArenaAllocator> GroupedAggregateHashTable::GetAggregateAllocator() {
@@ -487,7 +499,7 @@ void GroupedAggregateHashTable::Resize(idx_t size) {
 
 	if (Count() != 0) {
 		ReinsertTuples(*partitioned_data);
-		if (radix_bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD) {
+		if (unpartitioned_data) {
 			ReinsertTuples(*unpartitioned_data);
 		}
 	}
@@ -602,6 +614,13 @@ GroupedAggregateHashTable::AggregateDictionaryState::AggregateDictionaryState()
     : hashes(LogicalType::HASH), new_dictionary_pointers(LogicalType::POINTER), unique_entries(STANDARD_VECTOR_SIZE) {
 }
 
+GroupedAggregateHashTable::AggregateDictionaryState &GroupedAggregateHashTable::EnsureDictState() {
+	if (!state.dict_state) {
+		state.dict_state = make_uniq<AggregateDictionaryState>();
+	}
+	return *state.dict_state;
+}
+
 optional_idx GroupedAggregateHashTable::TryAddDictionaryGroups(DataChunk &groups, DataChunk &payload,
                                                                const unsafe_vector<idx_t> &filter) {
 	static constexpr idx_t MAX_DICTIONARY_SIZE_THRESHOLD = 20000;
@@ -632,7 +651,7 @@ optional_idx GroupedAggregateHashTable::TryAddDictionaryGroups(DataChunk &groups
 	}
 	const auto &dictionary_vector = DictionaryVector::Child(dict_col);
 	const auto &offsets = DictionaryVector::SelVector(dict_col);
-	auto &dict_state = state.dict_state;
+	auto &dict_state = EnsureDictState();
 	if (dict_state.dictionary_id.empty() || dict_state.dictionary_id != dictionary_id) {
 		// new dictionary - initialize the index state
 		if (dict_size > dict_state.capacity) {
@@ -738,7 +757,7 @@ optional_idx GroupedAggregateHashTable::TryAddConstantGroups(DataChunk &groups, 
 #endif
 	// Capture row_count before Reference+SetChildCardinality, which share the buffer and would corrupt groups.size()
 	const idx_t row_count = groups.size();
-	auto &dict_state = state.dict_state;
+	auto &dict_state = EnsureDictState();
 	auto &unique_values = dict_state.unique_values;
 	if (unique_values.ColumnCount() == 0) {
 		unique_values.InitializeEmpty(groups.GetTypes());
@@ -842,7 +861,7 @@ bool GroupedAggregateHashTable::UpdateAggregatesClustered(DataChunk &payload, co
 		// But, we can use the "addresses as gids". ClusteredAggr only triggers on low gid counts (see above) and
 		// for speed the TryClustered method exploits that by ignoring high gid bits. When using "addresses as gids"
 		// we thus need to know that all high bits are the same (this is very typically the case).
-		if (!state.dict_state.address_high_bits_uniform) {
+		if (!state.dict_state || !state.dict_state->address_high_bits_uniform) {
 			return false;
 		}
 		auto addrs = FlatVector::GetData<uint64_t>(state.addresses);
@@ -850,7 +869,7 @@ bool GroupedAggregateHashTable::UpdateAggregatesClustered(DataChunk &payload, co
 			return false;
 		}
 		clustered.InitializeStates(
-		    [&](uint64_t gid) { return reinterpret_cast<data_ptr_t>(state.dict_state.address_high_bits | gid); });
+		    [&](uint64_t gid) { return reinterpret_cast<data_ptr_t>(state.dict_state->address_high_bits | gid); });
 	}
 
 	const bool skip_addresses = clustered_state.all_clustered;
@@ -1124,8 +1143,7 @@ idx_t GroupedAggregateHashTable::FindOrCreateGroupsInternal(DataChunk &groups, V
 			// Append everything that belongs to an empty group
 			optional_ptr<PartitionedTupleData> data;
 			optional_ptr<PartitionedTupleDataAppendState> append_state;
-			if (layout_ptr->AllConstant() && radix_bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD &&
-			    new_entry_count / RadixPartitioning::NumberOfPartitions(radix_bits) <= 4) {
+			if (unpartitioned_data && new_entry_count / RadixPartitioning::NumberOfPartitions(radix_bits) <= 4) {
 				TupleDataCollection::ToUnifiedFormat(state.unpartitioned_append_state->chunk_state, state.group_chunk);
 				data = unpartitioned_data.get();
 				append_state = state.unpartitioned_append_state.get();
@@ -1558,7 +1576,7 @@ void GroupedAggregateHashTable::ResetForNewIteration(idx_t radix_bits_p, idx_t c
 	const auto reuse_partitioned_data = partitioned_data && RadixPartitioning::RadixBitsOfPowerOfTwo(
 	                                                            partitioned_data->PartitionCount()) == radix_bits_p;
 	const auto reuse_unpartitioned_data =
-	    radix_bits_p >= UNPARTITIONED_RADIX_BITS_THRESHOLD && unpartitioned_data &&
+	    UsesUnpartitionedData(radix_bits_p) && unpartitioned_data &&
 	    RadixPartitioning::RadixBitsOfPowerOfTwo(unpartitioned_data->PartitionCount()) == 0;
 
 	radix_bits = radix_bits_p;
@@ -1572,7 +1590,7 @@ void GroupedAggregateHashTable::ResetForNewIteration(idx_t radix_bits_p, idx_t c
 		partitioned_data.reset();
 		InitializePartitionedData();
 	}
-	if (radix_bits >= UNPARTITIONED_RADIX_BITS_THRESHOLD) {
+	if (UsesUnpartitionedData(radix_bits)) {
 		if (reuse_unpartitioned_data) {
 			if (unpartitioned_data->Count() != 0) {
 				unpartitioned_data->Reset();
@@ -1583,13 +1601,17 @@ void GroupedAggregateHashTable::ResetForNewIteration(idx_t radix_bits_p, idx_t c
 			InitializeUnpartitionedData();
 		}
 	} else {
-		state.unpartitioned_append_state->partition_pin_states.clear();
+		if (state.unpartitioned_append_state) {
+			state.unpartitioned_append_state->partition_pin_states.clear();
+		}
 		unpartitioned_data.reset();
 	}
 
 	count = 0;
 	adaptivity.Reset();
-	state.dict_state.dictionary_id = string();
+	if (state.dict_state) {
+		state.dict_state->dictionary_id = string();
+	}
 
 	// Compute effective capacity based on the previous iteration's actual group count.
 	// This avoids clearing a large pointer table (O(max_capacity)) when prior iterations

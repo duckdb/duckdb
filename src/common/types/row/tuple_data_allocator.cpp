@@ -166,6 +166,7 @@ bool TupleDataAllocator::BuildFastPath(TupleDataSegment &segment, TupleDataPinSt
 			return false;
 		}
 
+		D_ASSERT(chunk_state.heap_sizes.GetBufferRef());
 		const auto heap_sizes = FlatVector::GetData<idx_t>(chunk_state.heap_sizes);
 		idx_t added_heap_size = 0;
 		for (idx_t i = 0; i < append_count; i++) {
@@ -183,7 +184,8 @@ bool TupleDataAllocator::BuildFastPath(TupleDataSegment &segment, TupleDataPinSt
 		}
 		D_ASSERT(part.heap_block_offset + part.total_heap_size == heap_block.size);
 		auto heap_ptr = base_heap_ptr + heap_block.size;
-		auto heap_locations = FlatVector::Writer<data_ptr_t>(chunk_state.heap_locations, append_count, append_offset);
+		auto heap_locations =
+		    FlatVector::Writer<data_ptr_t>(chunk_state.EnsureHeapLocations(), append_count, append_offset);
 		for (idx_t i = 0; i < append_count; i++) {
 			heap_locations.WriteValue(heap_ptr);
 			heap_ptr += heap_sizes[append_offset + i];
@@ -194,7 +196,7 @@ bool TupleDataAllocator::BuildFastPath(TupleDataSegment &segment, TupleDataPinSt
 		segment.data_size += added_heap_size;
 	}
 
-	auto row_locations = FlatVector::Writer<data_ptr_t>(chunk_state.row_locations, append_count, append_offset);
+	auto row_locations = FlatVector::Writer<data_ptr_t>(chunk_state.EnsureRowLocations(), append_count, append_offset);
 	for (idx_t i = 0; i < append_count; i++) {
 		row_locations.WriteValue(base_row_ptr + i * row_width);
 	}
@@ -299,6 +301,7 @@ TupleDataAllocator::BuildChunkPart(TupleDataSegment &segment, TupleDataPinState 
 	// Set count (might be reduced later when checking heap space)
 	result.count = NumericCast<uint32_t>(MinValue(row_block.RemainingCapacity(layout.GetRowWidth()), append_count));
 	if (!layout.AllConstant()) {
+		D_ASSERT(chunk_state.heap_sizes.GetBufferRef());
 		const auto heap_sizes = FlatVector::GetData<idx_t>(chunk_state.heap_sizes);
 
 		// Compute total heap size first
@@ -444,9 +447,22 @@ void TupleDataAllocator::InitializeChunkStateInternal(TupleDataPinState &pin_sta
                                                       bool init_heap_sizes,
                                                       unsafe_vector<reference<TupleDataChunkPart>> &parts,
                                                       optional_ptr<SortKeyPayloadState> sort_key_payload_state) {
-	const auto row_locations = FlatVector::GetDataMutable<data_ptr_t>(chunk_state.row_locations);
-	const auto heap_sizes = FlatVector::GetDataMutable<idx_t>(chunk_state.heap_sizes);
-	const auto heap_locations = FlatVector::GetDataMutable<data_ptr_t>(chunk_state.heap_locations);
+	const auto row_locations = FlatVector::GetDataMutable<data_ptr_t>(chunk_state.EnsureRowLocations());
+	idx_t *mutable_heap_sizes = nullptr;
+	const idx_t *heap_sizes = nullptr;
+	data_ptr_t *heap_locations = nullptr;
+	if (!layout.AllConstant()) {
+		if (init_heap_sizes) {
+			mutable_heap_sizes = FlatVector::GetDataMutable<idx_t>(chunk_state.EnsureHeapSizes());
+			heap_sizes = mutable_heap_sizes;
+		} else if (init_heap_pointers) {
+			D_ASSERT(chunk_state.heap_sizes.GetBufferRef());
+			heap_sizes = FlatVector::GetData<idx_t>(chunk_state.heap_sizes);
+		}
+		if (init_heap_pointers) {
+			heap_locations = FlatVector::GetDataMutable<data_ptr_t>(chunk_state.EnsureHeapLocations());
+		}
+	}
 
 	for (auto &part_ref : parts) {
 		auto &part = part_ref.get();
@@ -480,7 +496,7 @@ void TupleDataAllocator::InitializeChunkStateInternal(TupleDataPinState &pin_sta
 
 		if (part.total_heap_size == 0) {
 			if (init_heap_sizes) { // No heap, but we need the heap sizes
-				InitializeHeapSizes(row_locations, heap_sizes, offset, next, part, layout.GetHeapSizeOffset());
+				InitializeHeapSizes(row_locations, mutable_heap_sizes, offset, next, part, layout.GetHeapSizeOffset());
 			}
 			offset += next;
 			continue;
@@ -508,7 +524,7 @@ void TupleDataAllocator::InitializeChunkStateInternal(TupleDataPinState &pin_sta
 		}
 
 		if (init_heap_sizes) {
-			InitializeHeapSizes(row_locations, heap_sizes, offset, next, part, layout.GetHeapSizeOffset());
+			InitializeHeapSizes(row_locations, mutable_heap_sizes, offset, next, part, layout.GetHeapSizeOffset());
 		}
 
 		if (init_heap_pointers) {
@@ -697,7 +713,7 @@ void TupleDataAllocator::FindHeapPointers(TupleDataChunkState &chunk_state, Sele
                                           const idx_t base_col_offset) {
 	D_ASSERT(!layout.AllConstant());
 	const auto row_locations = FlatVector::GetData<data_ptr_t>(chunk_state.row_locations);
-	const auto heap_locations = FlatVector::GetDataMutable<data_ptr_t>(chunk_state.heap_locations);
+	const auto heap_locations = FlatVector::GetDataMutable<data_ptr_t>(chunk_state.EnsureHeapLocations());
 
 	const auto all_valid = layout.CannotHaveNull();
 	const auto column_count = layout.ColumnCount();

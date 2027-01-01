@@ -217,6 +217,7 @@ private:
 	void InitializePartitionedData();
 	//! Initializes the PartitionedTupleData that only has 1 partition
 	void InitializeUnpartitionedData();
+	bool UsesUnpartitionedData(idx_t bits) const;
 	//! Apply bitmask to get the entry in the HT
 	inline idx_t ApplyBitMask(hash_t hash) const;
 	//! Reinserts tuples (triggered by Resize)
@@ -291,11 +292,13 @@ private:
 
 		//! Newly created groups and dictionary lookup state.
 		SelectionVector new_groups;
-		AggregateDictionaryState dict_state;
+		unique_ptr<AggregateDictionaryState> dict_state;
 
 		//! Aggregate operations using the active arena.
 		unique_ptr<RowOperationsState> row_state;
 	};
+
+	AggregateDictionaryState &EnsureDictState();
 
 public:
 	//! The hash table load factor, when a resize is triggered

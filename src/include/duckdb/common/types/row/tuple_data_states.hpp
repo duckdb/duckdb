@@ -122,13 +122,14 @@ struct TupleDataChunkState {
 	vector<TupleDataVectorFormat> vector_data;
 	vector<column_t> column_ids;
 
-	Vector row_locations = Vector(LogicalType::POINTER);
-	Vector heap_locations = Vector(LogicalType::POINTER);
-	Vector heap_sizes = Vector(LogicalType::UBIGINT);
+	//! Lazily allocated on first write via Ensure*().
+	Vector row_locations = Vector(LogicalType::POINTER, nullptr);
+	Vector heap_locations = Vector(LogicalType::POINTER, nullptr);
+	Vector heap_sizes = Vector(LogicalType::UBIGINT, nullptr);
 
 	optional_ptr<mutex> chunk_lock;
 
-	SelectionVector utility = SelectionVector(STANDARD_VECTOR_SIZE);
+	SelectionVector utility;
 
 	vector<unique_ptr<Vector>> cached_cast_vectors;
 	vector<unique_ptr<VectorCache>> cached_cast_vector_cache;
@@ -136,6 +137,34 @@ struct TupleDataChunkState {
 	//! Re-usable arrays used while building buffer space
 	unsafe_vector<reference<TupleDataChunkPart>> chunk_parts;
 	unsafe_vector<pair<idx_t, idx_t>> chunk_part_indices;
+
+	Vector &EnsureRowLocations() {
+		if (!row_locations.GetBufferRef()) {
+			row_locations.Initialize();
+		}
+		return row_locations;
+	}
+
+	Vector &EnsureHeapLocations() {
+		if (!heap_locations.GetBufferRef()) {
+			heap_locations.Initialize();
+		}
+		return heap_locations;
+	}
+
+	Vector &EnsureHeapSizes() {
+		if (!heap_sizes.GetBufferRef()) {
+			heap_sizes.Initialize();
+		}
+		return heap_sizes;
+	}
+
+	SelectionVector &EnsureUtility() {
+		if (!utility.data()) {
+			utility.Initialize();
+		}
+		return utility;
+	}
 
 	void ResetForScan() {
 		column_ids.clear();

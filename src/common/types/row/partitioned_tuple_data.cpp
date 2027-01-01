@@ -109,15 +109,23 @@ bool PartitionedTupleData::UseFixedSizeMap() const {
 void PartitionedTupleData::AppendUnified(PartitionedTupleDataAppendState &state, DataChunk &input,
                                          const SelectionVector &append_sel, const idx_t append_count) {
 	const idx_t actual_append_count = append_count == DConstants::INVALID_INDEX ? input.size() : append_count;
+	if (actual_append_count == 0) {
+		return;
+	}
+	const auto max_partition_idx = MaxPartitionIndex();
+	const auto use_fixed_size_map = max_partition_idx < PartitionSelectionState::MAP_THRESHOLD;
 
 	// Compute partition indices and store them in state.partition_indices
-	ComputePartitionIndices(state, input, append_sel, actual_append_count);
+	if (max_partition_idx > 0) {
+		state.EnsurePartitionIndices();
+		ComputePartitionIndices(state, input, append_sel, actual_append_count);
+	}
 
 	// Build the selection vector for the partitions
-	state.Build(append_sel, actual_append_count, MaxPartitionIndex());
+	state.Build(append_sel, actual_append_count, max_partition_idx);
 
 	// Early out: check if everything belongs to a single partition
-	const auto partition_index = state.GetPartitionIndexIfSinglePartition(UseFixedSizeMap());
+	const auto partition_index = state.GetPartitionIndexIfSinglePartition(use_fixed_size_map);
 	if (partition_index.IsValid()) {
 		auto &partition = *partitions[partition_index.GetIndex()];
 		auto &partition_pin_state = state.partition_pin_states[partition_index.GetIndex()];
@@ -144,12 +152,18 @@ void PartitionedTupleData::AppendUnified(PartitionedTupleDataAppendState &state,
 
 void PartitionedTupleData::Append(PartitionedTupleDataAppendState &state, TupleDataChunkState &input,
                                   const idx_t append_count, const SelectionVector &append_sel) {
+	if (append_count == 0) {
+		return;
+	}
 	const auto max_partition_idx = MaxPartitionIndex();
 	const auto use_fixed_size_map = max_partition_idx < PartitionSelectionState::MAP_THRESHOLD;
 
 	// Compute partition indices and store them in state.partition_indices
-	ComputePartitionIndices(input.row_locations, append_count, state.partition_indices, state.utility_vector,
-	                        append_sel);
+	if (max_partition_idx > 0) {
+		state.EnsurePartitionIndices();
+		ComputePartitionIndices(input.row_locations, append_count, state.partition_indices, state.utility_vector,
+		                        append_sel);
+	}
 
 	// Build the selection vector for the partitions
 	state.Build(append_sel, append_count, max_partition_idx);
@@ -161,8 +175,8 @@ void PartitionedTupleData::Append(PartitionedTupleDataAppendState &state, TupleD
 		auto &partition_pin_state = state.partition_pin_states[partition_index.GetIndex()];
 
 		if (!layout.AllConstant()) {
-			VectorOperations::Copy(input.heap_sizes, state.chunk_state.heap_sizes, append_sel, input.heap_sizes.size(),
-			                       0, 0, append_count);
+			VectorOperations::Copy(input.heap_sizes, state.chunk_state.EnsureHeapSizes(), append_sel,
+			                       input.heap_sizes.size(), 0, 0, append_count);
 		}
 
 		const auto size_before = partition.data_size;
@@ -173,7 +187,7 @@ void PartitionedTupleData::Append(PartitionedTupleDataAppendState &state, TupleD
 	} else {
 		// Build the buffer space
 		if (!layout.AllConstant()) {
-			VectorOperations::Copy(input.heap_sizes, state.chunk_state.heap_sizes, state.partition_sel,
+			VectorOperations::Copy(input.heap_sizes, state.chunk_state.EnsureHeapSizes(), state.partition_sel,
 			                       input.heap_sizes.size(), 0, 0, append_count);
 		}
 		BuildBufferSpace(state);
