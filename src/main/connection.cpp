@@ -35,7 +35,7 @@ Connection Connection::CreateInternal(DatabaseInstance &database) {
 Connection Connection::CreateInternal(ClientContext &caller) {
 	auto con = CreateInternal(*caller.db);
 	auto &context = *con.context;
-	context.base_context = caller.base_context ? caller.base_context : caller.shared_from_this();
+	context.base_context = caller.shared_from_this();
 	context.internal_depth = caller.internal_depth + 1;
 	return con;
 }
@@ -43,7 +43,7 @@ Connection Connection::CreateInternal(ClientContext &caller) {
 Connection Connection::CreateInTransaction(ClientContext &context) {
 	Connection con(*context.db);
 	auto &new_context = *con.context;
-	new_context.base_context = context.base_context ? context.base_context : context.shared_from_this();
+	new_context.base_context = context.shared_from_this();
 	new_context.internal_depth = context.internal_depth + 1;
 	new_context.transaction.InheritTransaction(context);
 	// names resolve as they do for the context: through the same search path

@@ -686,6 +686,7 @@ unique_ptr<PreparedStatement> ClientContext::Prepare(unique_ptr<SQLStatement> st
 
 StatementSignature ClientContext::BindStatement(unique_ptr<SQLStatement> statement) {
 	auto lock = LockContext();
+	BeginStandaloneOperation();
 	StatementSignature signature;
 	ErrorData bind_error;
 	RunFunctionInTransactionInternal(
@@ -1218,13 +1219,21 @@ unique_ptr<QueryResult> ClientContext::SubmitInternal(ClientContextLock &lock, u
 }
 
 void ClientContext::Interrupt() {
-	ClientInterruptState expected = ClientInterruptState::NOT_INTERRUPTED;
-	interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED);
+	auto state = interrupt_state.load();
+	while (state == ClientInterruptState::NOT_INTERRUPTED || state == ClientInterruptState::INTERRUPTS_SUPPRESSED) {
+		auto interrupted = state == ClientInterruptState::INTERRUPTS_SUPPRESSED
+		                       ? ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED
+		                       : ClientInterruptState::INTERRUPTED;
+		if (interrupt_state.compare_exchange_weak(state, interrupted)) {
+			return;
+		}
+	}
 }
 
 bool ClientContext::IsInterrupted() const {
 	auto state = interrupt_state.load(std::memory_order_relaxed);
-	if (state == ClientInterruptState::INTERRUPTS_SUPPRESSED) {
+	if (state == ClientInterruptState::INTERRUPTS_SUPPRESSED ||
+	    state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED) {
 		return false;
 	}
 	// an internal connection is also interrupted when its base client is
@@ -1236,7 +1245,24 @@ void ClientContext::ClearInterrupt() {
 }
 
 void ClientContext::SuppressInterrupts() {
-	interrupt_state = ClientInterruptState::INTERRUPTS_SUPPRESSED;
+	auto previous = interrupt_state.exchange(ClientInterruptState::INTERRUPTS_SUPPRESSED);
+	if (previous == ClientInterruptState::INTERRUPTED ||
+	    previous == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED) {
+		Interrupt();
+	}
+}
+
+void ClientContext::RestoreInterrupts() {
+	auto state = interrupt_state.load();
+	while (state == ClientInterruptState::INTERRUPTS_SUPPRESSED ||
+	       state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED) {
+		auto restored = state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED
+		                    ? ClientInterruptState::INTERRUPTED
+		                    : ClientInterruptState::NOT_INTERRUPTED;
+		if (interrupt_state.compare_exchange_weak(state, restored)) {
+			break;
+		}
+	}
 }
 
 void ClientContext::FastInterruptCheck() const {
@@ -1267,19 +1293,22 @@ bool ClientContext::HasQueryDeadline() const {
 }
 
 bool ClientContext::QueryDeadlinePassed() const {
-	// Running out of time after an irreversible operation (e.g. a COMMIT) must not fail the query, just like an
-	// interrupt must not. This includes the deadline of the base client of an internal connection.
-	if (interrupt_state.load(std::memory_order_relaxed) == ClientInterruptState::INTERRUPTS_SUPPRESSED) {
-		return false;
-	}
-	if (query_deadline.IsValid()) {
-		auto now = NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
-		if (now >= query_deadline.GetIndex()) {
-			return true;
+	// An ancestor that is finalizing shields the entire chain, including earlier deadlines on its children.
+	optional_idx earliest;
+	for (auto current = this; current; current = current->base_context.get()) {
+		auto state = current->interrupt_state.load(std::memory_order_relaxed);
+		if (state == ClientInterruptState::INTERRUPTS_SUPPRESSED ||
+		    state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED) {
+			return false;
+		}
+		if (current->query_deadline.IsValid() &&
+		    (!earliest.IsValid() || current->query_deadline.GetIndex() < earliest.GetIndex())) {
+			earliest = current->query_deadline;
 		}
 	}
-	// an internal connection is also out of time when the query it runs on behalf of is
-	return base_context && base_context->QueryDeadlinePassed();
+	return earliest.IsValid() &&
+	       NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count()) >=
+	           earliest.GetIndex();
 }
 
 void ClientContext::CancelTransaction() {
@@ -1359,9 +1388,9 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 		if (transaction.IsAutoCommit()) {
 			throw TransactionException("cannot commit - no transaction is active");
 		}
-		transaction.Commit();
-		// The commit is irreversible, so ignore interrupts until the next query.
+		// Keep deferred cancellation suppressed until the committed statement has finished.
 		SuppressInterrupts();
+		transaction.Commit();
 		break;
 	case TransactionType::ROLLBACK: {
 		if (transaction.IsAutoCommit()) {
@@ -1407,6 +1436,12 @@ void ClientContext::RunTransactionStatement(const TransactionInfo &info) {
 	RunTransactionStatementInternal(info);
 }
 
+void ClientContext::BeginStandaloneOperation() {
+	if (!active_query) {
+		ClearInterrupt();
+	}
+}
+
 void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
                                                      bool requires_valid_transaction) {
 	if (requires_valid_transaction && transaction.HasActiveTransaction() &&
@@ -1419,7 +1454,7 @@ void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, co
 	if (require_new_transaction) {
 		D_ASSERT(!active_query);
 		transaction.BeginTransaction();
-		interrupt_state = ClientInterruptState::NOT_INTERRUPTED;
+		RestoreInterrupts();
 	}
 	try {
 		fun();
@@ -1447,6 +1482,7 @@ void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, co
 
 void ClientContext::RunFunctionInTransaction(const std::function<void(void)> &fun, bool requires_valid_transaction) {
 	auto lock = LockContext();
+	BeginStandaloneOperation();
 	RunFunctionInTransactionInternal(*lock, fun, requires_valid_transaction);
 }
 
@@ -1492,6 +1528,7 @@ void ClientContext::Append(TableDescription &description, ColumnDataCollection &
 
 unordered_set<string> ClientContext::GetTableNames(const string &query, const bool qualified) {
 	auto lock = LockContext();
+	BeginStandaloneOperation();
 
 	// Preprocess before binding so PRAGMA reparse / macro expansion happens up front — GetTableNames
 	// extracts names from the *underlying* query (e.g. `PRAGMA tpch(1)` -> the TPC-H SELECT, whose
@@ -1576,6 +1613,7 @@ ClientProperties ClientContext::GetClientProperties() {
 
 LogicalType ClientContext::ParseLogicalType(const string &type) {
 	auto lock = LockContext();
+	BeginStandaloneOperation();
 	LogicalType logical_type;
 	RunFunctionInTransactionInternal(*lock,
 	                                 [&]() { logical_type = TypeManager::Get(*db).ParseLogicalType(type, *this); });
