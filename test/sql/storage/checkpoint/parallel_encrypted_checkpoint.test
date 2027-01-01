@@ -1,0 +1,42 @@
+# name: test/sql/storage/checkpoint/parallel_encrypted_checkpoint.test
+# description: Test parallel encrypted checkpoint across whole-block and packed partial-block paths
+# group: [checkpoint]
+
+require skip_reload
+
+statement ok
+SET threads = 4
+
+statement ok
+SET force_mbedtls_unsafe = true
+
+statement ok
+SET enable_optimistic_write = false
+
+statement ok
+ATTACH '{TEST_DIR}/parallel_encrypted_checkpoint.db' AS enc (ENCRYPTION_KEY 'asdf', BLOCK_SIZE 16384, ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE TABLE enc.t AS
+	SELECT i, hash(i) AS h, (i % 7)::INTEGER AS small, md5(i::VARCHAR) AS s
+	FROM range(40960) t(i)
+
+statement ok
+CHECKPOINT enc
+
+statement ok
+DETACH enc
+
+statement ok
+ATTACH '{TEST_DIR}/parallel_encrypted_checkpoint.db' AS enc (ENCRYPTION_KEY 'asdf')
+
+query II
+SELECT count(*), bool_and(h = hash(i) AND small = i % 7 AND s = md5(i::VARCHAR)) FROM enc.t
+----
+40960	true
+
+statement ok
+DETACH enc
+
+statement ok
+SET force_mbedtls_unsafe = false
