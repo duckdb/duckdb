@@ -34,6 +34,8 @@ struct DialectOptions {
 	CSVOption<idx_t> skip_rows = 0;
 	idx_t rows_until_header = 0;
 	bool rows_end_with_delimiter = false;
+	//! If a comment line stands in front of or between the first rows
+	bool has_comments = false;
 };
 
 struct CSVReaderOptions {

@@ -304,8 +304,8 @@ SetColumnsRow CSVSniffer::CompareWithSetColumns(const CSVStateMachine &state_mac
 	                           row_start, 1);
 	auto &result = scanner.ParseChunk();
 	auto &row = result.ToChunk();
-	const auto &begin = result.line_positions_per_row[0].begin;
-	if (row.size() == 0 || !IsBefore({begin.buffer_idx, begin.buffer_pos}, row_end)) {
+	const auto &end = result.line_positions_per_row[0].end;
+	if (row.size() == 0 || IsBefore(row_end, {end.buffer_idx, end.buffer_pos})) {
 		// This is a later row, the line is empty or has an error
 		return SetColumnsRow::UNKNOWN;
 	}
@@ -324,7 +324,10 @@ SetColumnsRow CSVSniffer::CompareWithSetColumns(const CSVStateMachine &state_mac
 	if (holds_names) {
 		return SetColumnsRow::NAMES;
 	}
-	return converts && !only_text ? SetColumnsRow::VALUES : SetColumnsRow::UNKNOWN;
+	if (!converts) {
+		return SetColumnsRow::UNKNOWN;
+	}
+	return only_text ? SetColumnsRow::TEXT : SetColumnsRow::VALUES;
 }
 
 bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, const CSVIterator &start,
@@ -346,7 +349,7 @@ bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, co
 	const auto scan_start = BaseScanner::SkipCSVRows(buffer_manager, candidate.state_machine, skip_rows);
 	ColumnCountScanner scanner(buffer_manager, candidate.state_machine, detection_error_handler, 1, start);
 	bool found_row = false;
-	bool found_comment = false;
+	bool found_comment = IsBefore(start.pos, scan_start.pos);
 	bool takes_delimited_line = false;
 	bool rows_end_with_delimiter = false;
 	for (idx_t line = 0; !scanner.FinishedFile(); line++) {
@@ -368,8 +371,9 @@ bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, co
 			if (GuessedCommentTakesText(row, !found_row)) {
 				return true;
 			}
+			auto &machine = candidate.GetStateMachine();
 			if (skips_header && !found_row && found_comment &&
-			    CompareWithSetColumns(candidate.GetStateMachine(), skip_rows) == SetColumnsRow::VALUES) {
+			    CompareWithSetColumns(machine, machine.dialect_options.skip_rows.GetValue()) == SetColumnsRow::VALUES) {
 				// The scan would skip a row as the header, the comment line stands in its place
 				return true;
 			}
@@ -534,6 +538,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		}
 	}
 
+	sniffed_column_counts.state_machine.dialect_options.has_comments = comment_rows > 0;
 	if (sniffed_column_counts.state_machine.options.dialect_options.skip_rows.IsSetByUser()) {
 		sniffed_column_counts.state_machine.dialect_options.rows_until_header +=
 		    sniffed_column_counts.state_machine.options.dialect_options.skip_rows.GetValue();

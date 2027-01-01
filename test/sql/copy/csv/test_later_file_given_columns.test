@@ -49,6 +49,49 @@ y	2
 
 endloop
 
+# an empty line in the place of the header
+statement ok
+COPY (SELECT unnest(['a;b', '1;2'])) TO '{TEST_DIR}/later_first_number.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach rows '3;4','5;6' '"3";4','"5";6'
+
+foreach end csv csv.gz
+
+statement ok
+COPY (SELECT unnest(['', {rows}])) TO '{TEST_DIR}/later_empty_rows.{end}' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach type INTEGER VARCHAR
+
+foreach options maximum_sample_files=32 maximum_sample_files=1 comment='#'
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_number.csv', '{TEST_DIR}/later_empty_rows.{end}'], header = true, columns = {'a': '{type}', 'b': 'VARCHAR'}, {options}) ORDER BY a;
+----
+1	2
+3	4
+5	6
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+# below another first line than in the first file, only the given names are the header
+foreach line_and_row '','x;y' '','n/a;y' '#_note','x;y' '#_note','n/a;y'
+
+statement ok
+COPY (SELECT unnest([{line_and_row}, '3;4'])) TO '{TEST_DIR}/later_other_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first_number.csv', '{TEST_DIR}/later_other_names.csv'], header = true, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, maximum_sample_files = 1);
+----
+CSV Error on Line: 2
+
+endloop
+
 # with ignore_errors the dialect of the first file stays as long as it fits a row
 foreach later later_line_end later_delimiter
 
@@ -57,6 +100,55 @@ FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/{later}.csv'], header =
 ----
 x	1
 y	2
+
+endloop
+
+# in a file with a dialect of its own, the first row below an empty line is read
+statement ok
+COPY (SELECT unnest(['', '3,4', '5,6'])) TO '{TEST_DIR}/later_own_dialect.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options ignore_errors=true store_rejects=true
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_number.csv', '{TEST_DIR}/later_own_dialect.csv'], header = true, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, {options}) ORDER BY a;
+----
+1	2
+3	4
+5	6
+
+endloop
+
+# also when only the last line is a note, or with other line ends
+statement ok
+COPY (SELECT unnest(['', '#', '3;4;', '5;6;', '#'])) TO '{TEST_DIR}/later_last_note.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT '\x0D\x0A3;4\x0D\x0A5;6\x0D\x0A'::BLOB) TO '{TEST_DIR}/later_empty_line_end.csv' (FORMAT BLOB);
+
+foreach later,type later_last_note,INTEGER later_last_note,VARCHAR later_empty_line_end,INTEGER
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_number.csv', '{TEST_DIR}/{later}.csv'], header = true, columns = {'a': '{type}', 'b': 'VARCHAR'}, ignore_errors = true, maximum_sample_files = 1) ORDER BY a;
+----
+1	2
+3	4
+5	6
+
+endloop
+
+# text with other line ends or quotes, or below an empty line and next to a note
+statement ok
+COPY (SELECT unnest(['', 'x;y', '3;4', '#'])) TO '{TEST_DIR}/later_text_note.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['', 'x;y', '"3' || chr(10) || '";4'])) TO '{TEST_DIR}/later_text_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach later,options later_empty_line_end,maximum_sample_files=1 later_text_quotes,maximum_sample_files=1 later_text_note,comment='#'
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first_number.csv', '{TEST_DIR}/{later}.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, {options});
+----
+its first row of text can be the header or data
 
 endloop
 
@@ -113,6 +205,32 @@ y	2
 z	3
 
 endloop
+
+# another line in the place of the one that is skipped in the first file, the given names behind it
+statement ok
+COPY (SELECT unnest(['', 'a', 'x'])) TO '{TEST_DIR}/later_first_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Report', 'a', 'y'])) TO '{TEST_DIR}/later_title.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+FROM read_csv(['{TEST_DIR}/later_first_empty.csv', '{TEST_DIR}/later_title.csv'], header = true, columns = {'a': 'VARCHAR'}) ORDER BY a;
+----
+x
+y
+
+# also a title with the given number of values
+statement ok
+COPY (SELECT unnest(['', 'a;b', 'x;1'])) TO '{TEST_DIR}/later_first_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Report;May', 'a;b', 'y;2'])) TO '{TEST_DIR}/later_title.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_empty.csv', '{TEST_DIR}/later_title.csv'], columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}) ORDER BY a;
+----
+x	1
+y	2
 
 # the dates have the format of the first file
 statement ok

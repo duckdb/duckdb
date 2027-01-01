@@ -68,7 +68,8 @@ struct DialectCandidates {
 enum class SetColumnsRow : uint8_t {
 	NAMES,  //! The given names
 	VALUES, //! Values of the given types, which are not all text
-	UNKNOWN //! Neither, or this cannot be told
+	TEXT,   //! Values or other names, the given types are all text
+	UNKNOWN //! None of these, or this cannot be told
 };
 
 //! Struct used to know if we have a date or timestamp type already identified in this CSV File
@@ -150,6 +151,10 @@ private:
 	bool DialectFitsSetColumns();
 	//! If the given names stand behind the line that the scan would skip as the header of this file
 	bool names_behind_header = false;
+	//! If the rows of the sample behind the header have the given columns with this dialect
+	bool ReadsSetColumns(const DialectOptions &dialect) const;
+	//! If the scan would skip a row of this file as the header, which the dialect of the first file reads
+	bool SkipsRowAsHeader(const DialectOptions &first_file) const;
 	//! Takes the quotes of the first file, or double quotes, if they leave no fewer rows with the given columns
 	void SetQuotesOfLaterFile(const CSVStateMachineOptions &first_file);
 	//! If the comment that was guessed for the first file takes rows or text of this file
