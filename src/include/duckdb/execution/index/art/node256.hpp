@@ -53,6 +53,9 @@ public:
 
 	//! Insert a child at byte.
 	static void InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const NodePtr child_ptr);
+	//! Insert non-existing children in place.
+	static void InsertChildren(Node256 &n, const array_ptr<const uint8_t> bytes,
+	                           const array_ptr<const NodePtr> new_children);
 	//! Delete the child at byte.
 	static void DeleteChild(ART &art, NodePtr &node_ptr, const uint8_t byte);
 
@@ -97,25 +100,22 @@ public:
 		return nullptr;
 	}
 
-	//! Extracts the bytes and their respective children.
-	//! The return value is valid as long as the arena is valid.
-	//! The node must be freed after calling into this function.
-	NodeChildren ExtractChildren(ArenaAllocator &arena) const {
-		auto mem_bytes = arena.AllocateAligned(sizeof(uint8_t) * count);
-		array_ptr<uint8_t> bytes(mem_bytes, count);
-		auto mem_children = arena.AllocateAligned(sizeof(NodePtr) * count);
-		array_ptr<NodePtr> children_ptr(reinterpret_cast<NodePtr *>(mem_children), count);
-
-		uint16_t ptr_idx = 0;
-		for (idx_t i = 0; i < CAPACITY; i++) {
-			if (children[i].HasMetadata()) {
-				bytes[ptr_idx] = UnsafeNumericCast<uint8_t>(i);
-				children_ptr[ptr_idx] = children[i];
-				ptr_idx++;
+	//! Merges another Node256 into this node, invoking on_conflict(left_child, byte, right_child) on collisions.
+	template <class F>
+	void Merge(const Node256 &other, F &&on_conflict) {
+		D_ASSERT(this != &other);
+		for (uint16_t i = 0; i < CAPACITY; i++) {
+			if (!other.children[i].HasMetadata()) {
+				continue;
+			}
+			if (!children[i].HasMetadata()) {
+				children[i] = other.children[i];
+				count++;
+			} else {
+				on_conflict(children[i], UnsafeNumericCast<uint8_t>(i), other.children[i]);
 			}
 		}
-
-		return NodeChildren(bytes, children_ptr);
+		D_ASSERT(count <= CAPACITY);
 	}
 
 private:

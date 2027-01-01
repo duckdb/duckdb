@@ -155,6 +155,101 @@ void NodePtr::InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const
 	}
 }
 
+namespace {
+
+template <class NODE>
+bool TryInsertOrExtract(NodeHandle &node_handle, const array_ptr<const uint8_t> bytes,
+                        const array_ptr<const NodePtr> children, array<uint8_t, Node48::CAPACITY> &old_bytes,
+                        array<NodePtr, Node48::CAPACITY> &old_children, idx_t &old_count) {
+	auto &node = node_handle.Get<NODE>();
+	if (node.GetCount() + bytes.size() <= NODE::CAPACITY) {
+		NODE::InsertChildren(node, bytes, children);
+		return true;
+	}
+	old_count = node.ExtractChildren(array_ptr<uint8_t>(old_bytes.data(), old_bytes.size()),
+	                                 array_ptr<NodePtr>(old_children.data(), old_children.size()));
+	return false;
+}
+
+template <class NODE>
+NodeHandle GrowToAndInsert(ART &art, NodePtr &new_ptr, const GateStatus gate_status,
+                           const array_ptr<const uint8_t> old_bytes, const array_ptr<const NodePtr> old_children,
+                           const array_ptr<const uint8_t> new_bytes, const array_ptr<const NodePtr> new_children) {
+	NodeHandle handle = NODE::New(art, new_ptr);
+	new_ptr.SetGateStatus(gate_status);
+	auto &node = handle.Get<NODE>();
+	NODE::InsertChildren(node, old_bytes, old_children);
+	NODE::InsertChildren(node, new_bytes, new_children);
+	return handle;
+}
+
+} // namespace
+
+void NodePtr::InsertChildren(ART &art, NodePtr &node_ptr, NodeHandle &node_handle, const array_ptr<const uint8_t> bytes,
+                             const array_ptr<const NodePtr> children) {
+	D_ASSERT(node_ptr.HasMetadata());
+	D_ASSERT(node_handle.GetType() == node_ptr.GetType());
+	D_ASSERT(bytes.size() == children.size());
+	if (bytes.empty()) {
+		return;
+	}
+
+	const auto type = node_ptr.GetType();
+	if (type == NType::NODE_256) {
+		Node256::InsertChildren(node_handle.Get<Node256>(), bytes, children);
+		return;
+	}
+
+	// Insert in place if the current node has enough capacity; otherwise extract its children to grow.
+	array<uint8_t, Node48::CAPACITY> old_bytes;
+	array<NodePtr, Node48::CAPACITY> old_children;
+	idx_t old_count = 0;
+	bool inserted = false;
+	switch (type) {
+	case NType::NODE_4:
+		inserted = TryInsertOrExtract<Node4>(node_handle, bytes, children, old_bytes, old_children, old_count);
+		break;
+	case NType::NODE_16:
+		inserted = TryInsertOrExtract<Node16>(node_handle, bytes, children, old_bytes, old_children, old_count);
+		break;
+	case NType::NODE_48:
+		inserted = TryInsertOrExtract<Node48>(node_handle, bytes, children, old_bytes, old_children, old_count);
+		break;
+	default:
+		throw InternalException("Invalid node type for InsertChildren: %d.", type);
+	}
+	if (inserted) {
+		return;
+	}
+
+	const idx_t final_count = old_count + bytes.size();
+	D_ASSERT(final_count <= Node256::CAPACITY);
+	const auto target_type = GetInternalNodeType(final_count);
+	const auto old_bytes_ptr = array_ptr<const uint8_t>(old_bytes.data(), old_count);
+	const auto old_children_ptr = array_ptr<const NodePtr>(old_children.data(), old_count);
+
+	auto old_ptr = node_ptr;
+	NodePtr new_ptr;
+	switch (target_type) {
+	case NType::NODE_16:
+		node_handle = GrowToAndInsert<Node16>(art, new_ptr, old_ptr.GetGateStatus(), old_bytes_ptr, old_children_ptr,
+		                                      bytes, children);
+		break;
+	case NType::NODE_48:
+		node_handle = GrowToAndInsert<Node48>(art, new_ptr, old_ptr.GetGateStatus(), old_bytes_ptr, old_children_ptr,
+		                                      bytes, children);
+		break;
+	case NType::NODE_256:
+		node_handle = GrowToAndInsert<Node256>(art, new_ptr, old_ptr.GetGateStatus(), old_bytes_ptr, old_children_ptr,
+		                                       bytes, children);
+		break;
+	default:
+		throw InternalException("Invalid target node type for InsertChildren: %d.", target_type);
+	}
+	node_ptr = new_ptr;
+	FreeNode(art, old_ptr);
+}
+
 //===--------------------------------------------------------------------===//
 // Delete
 //===--------------------------------------------------------------------===//

@@ -75,7 +75,7 @@ private:
 
 	void MergeLeaves(NodePtr &left_ptr, NodeEntry &entry);
 
-	NodeChildren ExtractChildren(NodePtr &node_ptr);
+	idx_t ExtractChildren(const NodePtr node_ptr, array_ptr<uint8_t> bytes, array_ptr<NodePtr> children);
 	void MergeNodes(NodePtr &left_ptr, NodeEntry &entry);
 
 	//! Merges a node and a prefix.

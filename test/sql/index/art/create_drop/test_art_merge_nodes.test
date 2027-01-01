@@ -1,0 +1,165 @@
+# name: test/sql/index/art/create_drop/test_art_merge_nodes.test
+# description: Test ARTMerger::MergeNodes across all internal node types, growth transitions, gates, and collisions
+# group: [create_drop]
+
+statement ok
+SET threads=1;
+
+# 1. Node4 + Node4 -> Node4 (in-place merge across 2048-row chunks with a colliding boundary byte)
+statement ok
+CREATE TABLE merge_n4_stay AS
+SELECT ((r // 1500) * 65536 + (r % 1500))::BIGINT AS k
+FROM range(4500) t(r);
+
+statement ok
+CREATE UNIQUE INDEX idx_n4_stay ON merge_n4_stay(k);
+
+query II
+EXPLAIN ANALYZE SELECT k FROM merge_n4_stay
+WHERE k IN (0, 1 * 65536 + 547, 1 * 65536 + 548, 2 * 65536 + 1499, 1 * 65536 + 1500);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT count(*) FROM merge_n4_stay
+WHERE k IN (0, 1 * 65536 + 547, 1 * 65536 + 548, 2 * 65536 + 1499, 1 * 65536 + 1500);
+----
+4
+
+# 2. Node4 + Node4 -> Node16, then Node16 + Node4 -> Node16 (with colliding boundary bytes)
+statement ok
+CREATE TABLE merge_n4_to_n16 AS
+SELECT ((r // 900) * 65536 + (r % 900))::BIGINT AS k
+FROM range(5400) t(r);
+
+statement ok
+CREATE UNIQUE INDEX idx_n4_to_n16 ON merge_n4_to_n16(k);
+
+query I
+SELECT count(*) FROM merge_n4_to_n16
+WHERE k IN (0, 2 * 65536 + 247, 2 * 65536 + 248, 4 * 65536 + 495, 4 * 65536 + 496, 5 * 65536 + 899);
+----
+6
+
+# 3. Node16 + Node16 -> Node16, then Node16 + Node16 -> Node48 (with colliding boundary bytes)
+statement ok
+CREATE TABLE merge_n16_to_n48 AS
+SELECT ((r // 300) * 65536 + (r % 300))::BIGINT AS k
+FROM range(6300) t(r);
+
+statement ok
+CREATE UNIQUE INDEX idx_n16_to_n48 ON merge_n16_to_n48(k);
+
+query I
+SELECT count(*) FROM merge_n16_to_n48
+WHERE k IN (0, 6 * 65536 + 247, 6 * 65536 + 248, 13 * 65536 + 195, 13 * 65536 + 196, 20 * 65536 + 299);
+----
+6
+
+# 4. Node48 + Node48 -> Node48, Node48 + Node48 -> Node256, then Node256 + Node16
+statement ok
+CREATE TABLE merge_n48_to_n256 AS
+SELECT ((r // 100) * 65536 + (r % 100))::BIGINT AS k
+FROM range(7000) t(r);
+
+statement ok
+CREATE UNIQUE INDEX idx_n48_to_n256 ON merge_n48_to_n256(k);
+
+query I
+SELECT count(*) FROM merge_n48_to_n256
+WHERE k IN (
+	0,
+	20 * 65536 + 47,
+	20 * 65536 + 48,
+	40 * 65536 + 95,
+	40 * 65536 + 96,
+	61 * 65536 + 44,
+	69 * 65536 + 99
+);
+----
+7
+
+# 5. Node256 + Node256 (direct Node256::Merge path) and Node256 + Node48
+statement ok
+CREATE TABLE merge_n256 AS
+SELECT ((r // 25) * 65536 + (r % 25))::BIGINT AS k
+FROM range(5000) t(r);
+
+statement ok
+CREATE UNIQUE INDEX idx_n256 ON merge_n256(k);
+
+query I
+SELECT count(*) FROM merge_n256
+WHERE k IN (
+	0,
+	81 * 65536 + 22,
+	81 * 65536 + 23,
+	163 * 65536 + 20,
+	163 * 65536 + 21,
+	199 * 65536 + 24
+);
+----
+6
+
+# 6. Unique constraint violation straddling a 2048-row chunk boundary (detected inside ARTMerger)
+statement ok
+CREATE TABLE merge_unique_conflict AS
+SELECT ((r // 700) * 65536 + (r % 700))::BIGINT AS k FROM range(5000) t(r)
+UNION ALL
+SELECT (2 * 65536 + 647)::BIGINT;
+
+statement error
+CREATE UNIQUE INDEX idx_unique_conflict ON merge_unique_conflict(k);
+----
+<REGEX>:Constraint Error.*Data contains duplicates on indexed column.*
+
+# 7. Non-unique index: merge nested row-ID ART gate nodes across Node16 -> Node48 -> Node256
+statement ok
+SET index_scan_percentage=1.0;
+
+statement ok
+SET index_scan_max_count=20000;
+
+statement ok
+CREATE TABLE merge_gate AS
+SELECT CASE WHEN r = 14000 THEN 43 ELSE 42 END::INTEGER AS k FROM range(14001) t(r);
+
+statement ok
+CREATE INDEX idx_gate ON merge_gate(k);
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM merge_gate WHERE k = 42;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT count(*) FROM merge_gate WHERE k = 42;
+----
+14000
+
+# 8. Parallel CREATE INDEX merging thread-local ARTs with interleaved keys across Node4/16/48/256
+# verify_parallelism makes the sort emit 2048-row partitions so threads merge interleaved subtrees.
+statement ok
+SET threads=4;
+
+statement ok
+PRAGMA verify_parallelism;
+
+statement ok
+CREATE TABLE merge_parallel AS
+SELECT ((r % 200) * 65536 + ((r // 200) % 100) * 256 + (r // 20000))::BIGINT AS k
+FROM range(40000) t(r);
+
+statement ok
+CREATE UNIQUE INDEX idx_parallel ON merge_parallel(k);
+
+query II
+EXPLAIN ANALYZE SELECT k FROM merge_parallel WHERE k = 199 * 65536 + 99 * 256 + 1;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT count(*) FROM merge_parallel
+WHERE k IN (0, 199 * 65536 + 99 * 256 + 1, 100 * 65536 + 50 * 256 + 1);
+----
+3

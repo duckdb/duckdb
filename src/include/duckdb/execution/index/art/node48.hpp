@@ -62,6 +62,9 @@ public:
 
 	//! Insert a child at byte.
 	static void InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const NodePtr child_ptr);
+	//! Insert non-existing children in place when capacity is sufficient.
+	static void InsertChildren(Node48 &n, const array_ptr<const uint8_t> bytes,
+	                           const array_ptr<const NodePtr> new_children);
 	//! Delete the child at byte.
 	static void DeleteChild(ART &art, NodePtr &node_ptr, const uint8_t byte);
 
@@ -113,25 +116,23 @@ public:
 		return nullptr;
 	}
 
-	//! Extracts the bytes and their respective children.
-	//! The return value is valid as long as the arena is valid.
-	//! The node must be freed after calling into this function.
-	NodeChildren ExtractChildren(ArenaAllocator &arena) const {
-		auto mem_bytes = arena.AllocateAligned(sizeof(uint8_t) * count);
-		array_ptr<uint8_t> bytes(mem_bytes, count);
-		auto mem_children = arena.AllocateAligned(sizeof(NodePtr) * count);
-		array_ptr<NodePtr> children_ptr(reinterpret_cast<NodePtr *>(mem_children), count);
+	uint8_t GetCount() const {
+		return count;
+	}
 
+	//! Copies the bytes and their respective children in ascending byte order, and returns their count.
+	idx_t ExtractChildren(array_ptr<uint8_t> bytes, array_ptr<NodePtr> children_out) const {
+		D_ASSERT(bytes.size() >= count && children_out.size() >= count);
 		uint16_t ptr_idx = 0;
 		for (idx_t i = 0; i < Node256::CAPACITY; i++) {
 			if (child_index[i] != EMPTY_MARKER) {
 				bytes[ptr_idx] = UnsafeNumericCast<uint8_t>(i);
-				children_ptr[ptr_idx] = children[child_index[i]];
+				children_out[ptr_idx] = children[child_index[i]];
 				ptr_idx++;
 			}
 		}
-
-		return NodeChildren(bytes, children_ptr);
+		D_ASSERT(ptr_idx == count);
+		return ptr_idx;
 	}
 
 private:

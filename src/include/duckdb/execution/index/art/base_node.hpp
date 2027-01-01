@@ -93,21 +93,65 @@ public:
 		return nullptr;
 	}
 
-	//! Extracts the bytes and their respective children.
-	//! The return value is valid as long as the arena is valid.
-	//! The node must be freed after calling into this function.
-	NodeChildren ExtractChildren(ArenaAllocator &arena) const {
-		auto mem_bytes = arena.AllocateAligned(sizeof(uint8_t) * count);
-		array_ptr<uint8_t> bytes(mem_bytes, count);
-		auto mem_children = arena.AllocateAligned(sizeof(NodePtr) * count);
-		array_ptr<NodePtr> children_ptr(reinterpret_cast<NodePtr *>(mem_children), count);
+	uint8_t GetCount() const {
+		return count;
+	}
 
+	uint8_t GetKey(const uint8_t idx) const {
+		D_ASSERT(idx < count);
+		return key[idx];
+	}
+
+	//! Copies the bytes and their respective children in ascending byte order, and returns their count.
+	idx_t ExtractChildren(array_ptr<uint8_t> bytes, array_ptr<NodePtr> children_out) const {
+		D_ASSERT(bytes.size() >= count && children_out.size() >= count);
 		for (uint8_t i = 0; i < count; i++) {
 			bytes[i] = key[i];
-			children_ptr[i] = children[i];
+			children_out[i] = children[i];
 		}
+		return count;
+	}
 
-		return NodeChildren(bytes, children_ptr);
+	//! Inserts sorted, non-existing children in place when capacity is sufficient.
+	static void InsertChildren(BaseNode &n, const array_ptr<const uint8_t> bytes,
+	                           const array_ptr<const NodePtr> new_children) {
+		D_ASSERT(bytes.size() == new_children.size());
+		D_ASSERT(n.count + bytes.size() <= CAPACITY);
+#ifdef D_ASSERT_IS_ENABLED
+		for (idx_t i = 1; i < bytes.size(); i++) {
+			D_ASSERT(bytes[i - 1] < bytes[i]);
+		}
+		for (idx_t i = 0; i < new_children.size(); i++) {
+			D_ASSERT(new_children[i].HasMetadata());
+		}
+#endif
+
+		// Reverse two-pointer merge of sorted existing keys and sorted incoming bytes.
+		idx_t left_idx = n.count;
+		idx_t right_idx = bytes.size();
+		idx_t out_idx = left_idx + right_idx;
+		n.count = UnsafeNumericCast<uint8_t>(out_idx);
+
+		while (left_idx > 0 && right_idx > 0) {
+			D_ASSERT(n.key[left_idx - 1] != bytes[right_idx - 1]);
+			if (n.key[left_idx - 1] > bytes[right_idx - 1]) {
+				left_idx--;
+				out_idx--;
+				n.key[out_idx] = n.key[left_idx];
+				n.children[out_idx] = n.children[left_idx];
+			} else {
+				right_idx--;
+				out_idx--;
+				n.key[out_idx] = bytes[right_idx];
+				n.children[out_idx] = new_children[right_idx];
+			}
+		}
+		while (right_idx > 0) {
+			right_idx--;
+			out_idx--;
+			n.key[out_idx] = bytes[right_idx];
+			n.children[out_idx] = new_children[right_idx];
+		}
 	}
 
 public:
