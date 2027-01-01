@@ -119,12 +119,15 @@ struct TableAppendState {
 };
 
 struct ConstraintState {
-	explicit ConstraintState(TableCatalogEntry &table_p, const vector<unique_ptr<BoundConstraint>> &bound_constraints)
-	    : table(table_p), bound_constraints(bound_constraints) {
-	}
+	struct ExecutionState;
+
+	explicit ConstraintState(TableCatalogEntry &table_p, const vector<unique_ptr<BoundConstraint>> &bound_constraints);
+	~ConstraintState();
 
 	TableCatalogEntry &table;
 	const vector<unique_ptr<BoundConstraint>> &bound_constraints;
+	//! Cached executors and output buffers for CHECK and GENERATED column verification
+	unique_ptr<ExecutionState> execution_state;
 };
 
 struct LocalAppendState {
