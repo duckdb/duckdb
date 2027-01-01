@@ -196,17 +196,17 @@ string ShellProgressBar::GenerateProgressBar(ShellState &state, idx_t terminal_w
 	return result;
 }
 
-ShellProgressBarDisplay::ShellProgressBarDisplay() {
+ShellProgressBarDisplay::ShellProgressBarDisplay(ShellState &state) : state(state) {
 }
 
 void ShellProgressBarDisplay::Finish() {
 	PrintProgressInternal(100, GetElapsedDuration(), true);
-	Printer::Flush(OutputStream::STREAM_STDOUT);
+	fflush(state.out);
 }
 
 void ShellProgressBarDisplay::PrintProgressInternal(int32_t percentage, double estimated_remaining_seconds,
                                                     bool is_finished) {
-	auto terminal_width = Printer::TerminalWidth();
+	auto terminal_width = state.GetTerminalWidth();
 	string result;
 	if (previous_terminal_width.IsValid() && terminal_width < previous_terminal_width.GetIndex()) {
 		// terminal size got smaller - need to erase more lines
@@ -222,7 +222,6 @@ void ShellProgressBarDisplay::PrintProgressInternal(int32_t percentage, double e
 	result += "\r\x1b[0K";
 	previous_terminal_width = terminal_width;
 	if (!is_finished) {
-		auto &state = ShellState::Get();
 		try {
 			state.progress_bar->percentage = percentage;
 			state.progress_bar->estimated_remaining_seconds = estimated_remaining_seconds;
@@ -233,7 +232,8 @@ void ShellProgressBarDisplay::PrintProgressInternal(int32_t percentage, double e
 		}
 		state.progress_bar->connection.reset();
 	}
-	Printer::RawPrint(OutputStream::STREAM_STDOUT, result);
+	state.Print(PrintOutput::STDOUT, result);
+	fflush(state.out);
 }
 
 AgentProgressBarDisplay::AgentProgressBarDisplay() {

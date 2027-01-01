@@ -42,7 +42,7 @@ protected:
 	void AddLiteral(const string &str);
 	void AddComponent(const string &bracket_type, const string &value);
 	string EvaluateSQL(ShellState &state, const string &sql);
-	string HandleColor(const PromptComponent &component);
+	string HandleColor(ShellState &state, const PromptComponent &component);
 	virtual bool ParseSetting(const string &bracket_type, const string &value);
 	virtual string HandleSetting(ShellState &state, const PromptComponent &component);
 	virtual vector<string> GetSupportedSettings();

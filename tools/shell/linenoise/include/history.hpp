@@ -12,18 +12,34 @@
 
 namespace duckdb {
 
+class LinenoiseContext;
+
 class History {
 public:
-	static void Free();
-	static idx_t GetLength();
-	static const char *GetEntry(idx_t index);
-	static void Overwrite(idx_t index, const char *new_entry);
-	static void RemoveLastEntry();
-	static int Add(const char *line);
-	static int Add(const char *line, idx_t len);
-	static int SetMaxLength(idx_t len);
-	static int Save(const char *filename);
-	static int Load(const char *filename);
+	explicit History(LinenoiseContext &ctx);
+	~History();
+	History(const History &) = delete;
+	History &operator=(const History &) = delete;
+
+public:
+	//! Frees the entries
+	void Free();
+	idx_t GetLength();
+	const char *GetEntry(idx_t index);
+	void Overwrite(idx_t index, const char *new_entry);
+	void RemoveLastEntry();
+	int Add(const char *line);
+	int Add(const char *line, idx_t len);
+	int SetMaxLength(idx_t len);
+	int Save(const char *filename);
+	int Load(const char *filename);
+
+private:
+	LinenoiseContext &ctx;
+	idx_t history_max_len;
+	idx_t history_len = 0;
+	char **history = nullptr;
+	char *history_file = nullptr;
 };
 
 } // namespace duckdb

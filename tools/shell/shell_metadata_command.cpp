@@ -639,18 +639,18 @@ MetadataResult SetConnectCommand(ShellState &state, const vector<string> &args) 
 }
 
 MetadataResult ToggleHighlighting(ShellState &state, const vector<string> &args) {
-	ShellHighlight::SetHighlighting(state.StringToBool(args[1]));
+	state.SetHighlighting(state.StringToBool(args[1]));
 	return MetadataResult::SUCCESS;
 }
 
 #ifdef HAVE_LINENOISE
 MetadataResult ToggleErrorRendering(ShellState &state, const vector<string> &args) {
-	linenoiseSetErrorRendering(state.StringToBool(args[1]));
+	linenoiseSetErrorRendering(state.line_editor, state.StringToBool(args[1]));
 	return MetadataResult::SUCCESS;
 }
 
 MetadataResult ToggleCompletionRendering(ShellState &state, const vector<string> &args) {
-	linenoiseSetCompletionRendering(state.StringToBool(args[1]));
+	linenoiseSetCompletionRendering(state.line_editor, state.StringToBool(args[1]));
 	return MetadataResult::SUCCESS;
 }
 
@@ -658,7 +658,7 @@ MetadataResult ToggleMultiLine(ShellState &state, const vector<string> &args) {
 	if (args.size() != 1) {
 		return MetadataResult::PRINT_USAGE;
 	}
-	linenoiseSetMultiLine(true);
+	linenoiseSetMultiLine(state.line_editor, true);
 	return MetadataResult::SUCCESS;
 }
 
@@ -666,7 +666,7 @@ MetadataResult ToggleSingleLine(ShellState &state, const vector<string> &args) {
 	if (args.size() != 1) {
 		return MetadataResult::PRINT_USAGE;
 	}
-	linenoiseSetMultiLine(false);
+	linenoiseSetMultiLine(state.line_editor, false);
 	return MetadataResult::SUCCESS;
 }
 

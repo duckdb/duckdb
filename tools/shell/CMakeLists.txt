@@ -15,6 +15,7 @@ else()
   add_subdirectory(linenoise)
   set(SHELL_SOURCES
       shell_command_line_option.cpp
+      shell_embed.cpp
       shell_extension.cpp
       shell_grammar_extension.cpp
       shell.cpp
@@ -128,6 +129,28 @@ if(WIN32 AND NOT MINGW)
   # contention under multi-threaded allocation (see #24027). CMake merges
   # .manifest sources into the linker manifest via mt.exe.
   target_sources(shell PRIVATE rc/duckdb.manifest)
+endif()
+
+# Runs the shell inside a host process, on a pseudo-terminal (see
+# include/duckdb_shell.h)
+if(NOT WIN32 AND NOT EMSCRIPTEN)
+  add_executable(shell_embed_test EXCLUDE_FROM_ALL
+                 tests/embed/shell_embed_test.cpp)
+  target_include_directories(shell_embed_test PRIVATE include)
+  target_link_libraries(shell_embed_test duckdb_shell ${SHELL_DUCKDB_LIBRARY}
+                        ${DUCKDB_EXTRA_LINK_FLAGS})
+  link_threads(shell_embed_test "")
+  if(SHELL_DUCKDB_LIBRARY STREQUAL "duckdb_static")
+    link_extension_libraries(shell_embed_test "")
+  endif()
+  if(NOT AMALGAMATION_BUILD)
+    target_link_libraries(shell_embed_test duckdb_utf8proc)
+  endif()
+  if(NOT APPLE)
+    target_link_libraries(shell_embed_test util)
+  endif()
+  set_target_properties(shell_embed_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY
+                                                    ${PROJECT_BINARY_DIR})
 endif()
 
 set_target_properties(shell PROPERTIES OUTPUT_NAME duckdb)

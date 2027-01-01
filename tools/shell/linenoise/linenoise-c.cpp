@@ -1,4 +1,5 @@
 #include "linenoise.hpp"
+#include "linenoise_context.hpp"
 #include "linenoise.h"
 #include "history.hpp"
 #include "terminal.hpp"
@@ -14,6 +15,7 @@ using duckdb::Highlighting;
 using duckdb::History;
 using duckdb::idx_t;
 using duckdb::Linenoise;
+using duckdb::LinenoiseContext;
 using duckdb::Terminal;
 
 /* The high level function that is the main API of the linenoise library.
@@ -21,15 +23,50 @@ using duckdb::Terminal;
  * for a blacklist of stupid terminals, and later either calls the line
  * editing function or uses dummy fgets() so that you will be able to type
  * something even in the most desperate of the conditions. */
-char *linenoise(const char *prompt) {
+static LinenoiseContext &Convert(linenoiseContext ctx) {
+	return *reinterpret_cast<LinenoiseContext *>(ctx);
+}
+
+linenoiseContext linenoiseCreateContext(void *user_data) {
+	auto ctx = new LinenoiseContext();
+	ctx->user_data = user_data;
+	return reinterpret_cast<linenoiseContext>(ctx);
+}
+
+void linenoiseFreeContext(linenoiseContext ctx) {
+	delete reinterpret_cast<LinenoiseContext *>(ctx);
+}
+
+void linenoiseSetFileDescriptors(linenoiseContext ctx, int input_fd, int output_fd) {
+	Convert(ctx).terminal.SetFileDescriptors(input_fd, output_fd);
+}
+
+void linenoiseRestoreTerminalAtExit(linenoiseContext ctx) {
+	Convert(ctx).terminal.RestoreAtExit();
+}
+
+void linenoiseDisableRawMode(linenoiseContext ctx) {
+	Convert(ctx).terminal.DisableRawMode();
+}
+
+void linenoiseSetHighlighting(linenoiseContext ctx, int enabled) {
+	Convert(ctx).highlighting_enabled = enabled != 0;
+}
+
+int linenoiseIsHighlighting(linenoiseContext ctx) {
+	return Convert(ctx).highlighting_enabled;
+}
+
+char *linenoise(linenoiseContext context, const char *prompt) {
+	auto &ctx = Convert(context);
 	char buf[LINENOISE_MAX_LINE];
 	int count;
 
-	if (!Terminal::IsAtty()) {
+	if (!ctx.terminal.IsAtty()) {
 		/* Not a tty: read from file / pipe. In this mode we don't want any
 		 * limit to the line size, so we call a function to handle that. */
-		return Terminal::EditNoTTY();
-	} else if (Terminal::IsUnsupportedTerm()) {
+		return ctx.terminal.EditNoTTY();
+	} else if (ctx.terminal.IsUnsupportedTerm()) {
 		size_t len;
 
 		printf("%s", prompt);
@@ -44,7 +81,7 @@ char *linenoise(const char *prompt) {
 		}
 		return strdup(buf);
 	} else {
-		count = Terminal::EditRaw(buf, LINENOISE_MAX_LINE, prompt);
+		count = ctx.terminal.EditRaw(buf, LINENOISE_MAX_LINE, prompt);
 		if (count == -1) {
 			return NULL;
 		}
@@ -69,25 +106,33 @@ void linenoiseFree(void *ptr) {
  * histories, but will work well for a few hundred of entries.
  *
  * Using a circular buffer is smarter, but a bit more complex to handle. */
-int linenoiseHistoryAdd(const char *line) {
-	return History::Add(line);
+int linenoiseHistoryAdd(linenoiseContext ctx, const char *line) {
+	return Convert(ctx).history.Add(line);
 }
 
 /* Set the maximum length for the history. This function can be called even
  * if there is already some history, the function will make sure to retain
  * just the latest 'len' elements if the new history length value is smaller
  * than the amount of items already inside the history. */
-int linenoiseHistorySetMaxLen(int len) {
+size_t linenoiseHistoryLength(linenoiseContext ctx) {
+	return Convert(ctx).history.GetLength();
+}
+
+const char *linenoiseHistoryEntry(linenoiseContext ctx, size_t index) {
+	return Convert(ctx).history.GetEntry(index);
+}
+
+int linenoiseHistorySetMaxLen(linenoiseContext ctx, int len) {
 	if (len < 0) {
 		return 0;
 	}
-	return History::SetMaxLength(idx_t(len));
+	return Convert(ctx).history.SetMaxLength(idx_t(len));
 }
 
 /* Save the history in the specified file. On success 0 is returned
  * otherwise -1 is returned. */
-int linenoiseHistorySave(const char *filename) {
-	return History::Save(filename);
+int linenoiseHistorySave(linenoiseContext ctx, const char *filename) {
+	return Convert(ctx).history.Save(filename);
 }
 
 /* Load the history from the specified file. If the file does not exist
@@ -95,43 +140,39 @@ int linenoiseHistorySave(const char *filename) {
  *
  * If the file exists and the operation succeeded 0 is returned, otherwise
  * on error -1 is returned. */
-int linenoiseHistoryLoad(const char *filename) {
-	return History::Load(filename);
+int linenoiseHistoryLoad(linenoiseContext ctx, const char *filename) {
+	return Convert(ctx).history.Load(filename);
 }
 
 /* Register a callback function to be called for tab-completion. */
-void linenoiseSetCompletionCallback(linenoiseCompletionCallback *fn) {
-	Linenoise::SetCompletionCallback(fn);
+void linenoiseSetCompletionCallback(linenoiseContext ctx, linenoiseCompletionCallback *fn) {
+	Convert(ctx).completionCallback = fn;
 }
 
 /* Register a callback function to be called to format the input before returning it to the shell. */
-void linenoiseSetFormatCallback(linenoiseFormatCallback *fn) {
-	Linenoise::SetFormatCallback(fn);
+void linenoiseSetFormatCallback(linenoiseContext ctx, linenoiseFormatCallback *fn) {
+	Convert(ctx).formatCallback = fn;
 }
 
-void linenoiseSetMultiLine(int ml) {
-	Terminal::SetMultiLine(ml);
+void linenoiseSetMultiLine(linenoiseContext ctx, int ml) {
+	Convert(ctx).terminal.SetMultiLine(ml);
 }
 
-void linenoiseSetErrorRendering(int enabled) {
-	if (enabled) {
-		Linenoise::EnableErrorRendering();
-	} else {
-		Linenoise::DisableErrorRendering();
-	}
+void linenoiseSetErrorRendering(linenoiseContext ctx, int enabled) {
+	Convert(ctx).enableErrorRendering = enabled != 0;
 }
 
-void linenoiseSetCompletionRendering(int enabled) {
-	if (enabled) {
-		Linenoise::EnableCompletionRendering();
-	} else {
-		Linenoise::DisableCompletionRendering();
-	}
+void linenoiseSetCompletionRendering(linenoiseContext ctx, int enabled) {
+	Convert(ctx).enableCompletionRendering = enabled != 0;
 }
 
-void linenoiseSetPrompt(const char *continuation, const char *continuationSelected, const char *scrollUp,
-                        const char *scrollDown) {
-	Linenoise::SetPrompt(continuation, continuationSelected, scrollUp, scrollDown);
+void linenoiseSetPrompt(linenoiseContext context, const char *continuation, const char *continuationSelected,
+                        const char *scrollUp, const char *scrollDown) {
+	auto &ctx = Convert(context);
+	ctx.continuationPrompt = continuation;
+	ctx.continuationSelectedPrompt = continuationSelected;
+	ctx.scrollUpPrompt = scrollUp;
+	ctx.scrollDownPrompt = scrollDown;
 }
 
 /* This function is used by the callback function registered by the user
@@ -161,13 +202,23 @@ int linenoiseGetRenderPosition(const char *buf, size_t len, int max_width, int *
 	return Linenoise::GetRenderPosition(buf, len, max_width, n);
 }
 
-void linenoiseClearScreen(void) {
-	Terminal::ClearScreen();
+void linenoiseClearScreen(linenoiseContext ctx) {
+	Convert(ctx).terminal.ClearScreen();
 }
 
-int linenoiseGetTerminalColorMode(int allow_probe) {
+void linenoiseGetTerminalSize(linenoiseContext ctx, int *columns, int *rows) {
+	auto size = Convert(ctx).terminal.GetTerminalSize();
+	*columns = size.ws_col;
+	*rows = size.ws_row;
+}
+
+int linenoiseIsTerminal(linenoiseContext ctx) {
+	return Convert(ctx).terminal.IsAtty();
+}
+
+int linenoiseGetTerminalColorMode(linenoiseContext ctx, int allow_probe) {
 	duckdb::TerminalColor background_color;
-	if (!duckdb::Terminal::TryGetBackgroundColor(background_color, allow_probe != 0)) {
+	if (!Convert(ctx).terminal.TryGetBackgroundColor(background_color, allow_probe != 0)) {
 		return LINENOISE_UNKNOWN_MODE;
 	}
 	// calculate the brightness

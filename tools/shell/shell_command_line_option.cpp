@@ -311,7 +311,7 @@ MetadataResult RunManual(ShellState &state, const vector<string> &args) {
 MetadataResult FormatStdin(ShellState &state, const vector<string> &args) {
 	state.readStdin = false;
 
-	if (duckdb::Terminal::IsAtty()) {
+	if (linenoiseIsTerminal(state.line_editor)) {
 		state.PrintF(PrintOutput::STDERR,
 		             "%s: Error: -format requires SQL input on stdin (e.g. echo 'SELECT 1' | duckdb -format)\n",
 		             state.program_name);

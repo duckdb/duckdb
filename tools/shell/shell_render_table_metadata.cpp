@@ -430,8 +430,19 @@ void RenderLineDisplay(ShellHighlight &highlight, string text, idx_t total_rende
 	highlight.PrintText(middle_line, PrintOutput::STDOUT, element_type);
 }
 
+idx_t ShellState::GetTerminalWidth() const {
+#ifdef HAVE_LINENOISE
+	if (embedded) {
+		int columns = 0, rows = 0;
+		linenoiseGetTerminalSize(line_editor, &columns, &rows);
+		return columns > 0 ? idx_t(columns) : 80;
+	}
+#endif
+	return duckdb::Printer::TerminalWidth();
+}
+
 idx_t ShellState::GetMaxRenderWidth() const {
-	idx_t max_render_width = max_width == 0 ? duckdb::Printer::TerminalWidth() : max_width;
+	idx_t max_render_width = max_width == 0 ? GetTerminalWidth() : max_width;
 	if (max_render_width < 80) {
 		max_render_width = 80;
 	}

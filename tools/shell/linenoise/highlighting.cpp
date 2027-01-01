@@ -1,4 +1,5 @@
 #include "linenoise.hpp"
+#include "linenoise_context.hpp"
 #include "linenoise.h"
 #include "highlighting.hpp"
 
@@ -10,10 +11,6 @@
 #include "duckdb/parser/peg/tokenizer/highlight_tokenizer.hpp"
 
 namespace duckdb {
-
-bool Highlighting::IsEnabled() {
-	return duckdb_shell::ShellHighlight::IsEnabled();
-}
 
 static tokenType convertToken(TokenType token_type) {
 	switch (token_type) {
@@ -175,8 +172,8 @@ vector<highlightToken> Highlighting::Tokenize(char *buf, size_t len, bool is_dot
 	return tokens;
 }
 
-string Highlighting::HighlightText(char *buf, size_t len, size_t start_pos, size_t end_pos,
-                                   const vector<highlightToken> &tokens) {
+string Highlighting::HighlightText(duckdb_shell::ShellHighlight &highlight, char *buf, size_t len, size_t start_pos,
+                                   size_t end_pos, const vector<highlightToken> &tokens) {
 	duckdb::stringstream ss;
 	size_t prev_pos = 0;
 	for (size_t i = 0; i < tokens.size(); i++) {
@@ -233,7 +230,7 @@ string Highlighting::HighlightText(char *buf, size_t len, size_t start_pos, size
 			element_type = duckdb_shell::HighlightElementType::NONE;
 			break;
 		}
-		auto &element = duckdb_shell::ShellHighlight::GetHighlightElement(element_type);
+		auto &element = highlight.GetHighlightElement(element_type);
 		auto color = element.color;
 		auto intensity = element.intensity;
 		if (token.extra_highlighting == ExtraHighlightingType::UNDERLINE) {
