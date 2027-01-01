@@ -630,6 +630,14 @@ unique_ptr<BaseStatistics> ColumnData::GetStatistics() const {
 	return stats->statistics.ToUnique();
 }
 
+bool ColumnData::CanHaveNull() const {
+	if (!stats) {
+		throw InternalException("ColumnData::CanHaveNull called on a column without stats");
+	}
+	lock_guard<mutex> l(stats_lock);
+	return stats->statistics.CanHaveNull();
+}
+
 void ColumnData::MergeStatistics(const BaseStatistics &other) {
 	if (!stats) {
 		throw InternalException("ColumnData::MergeStatistics called on a column without stats");

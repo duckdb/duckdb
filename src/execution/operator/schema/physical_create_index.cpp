@@ -12,7 +12,6 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
-#include "duckdb/planner/constraints/bound_not_null_constraint.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -171,13 +170,6 @@ SinkFinalizeType PhysicalCreateIndex::Finalize(Pipeline &pipeline, Event &event,
 		index.initial_index_size = bound_index->GetInMemorySize();
 		index_oid = index.oid;
 	} else {
-		// PRIMARY KEY columns cannot be NULL.
-		if (info->constraint_type == IndexConstraintType::PRIMARY) {
-			for (const auto &column_id : storage_ids) {
-				BoundNotNullConstraint not_null {PhysicalIndex(column_id)};
-				local_storage.VerifyNewConstraint(context.GetContext(), storage, not_null);
-			}
-		}
 		auto &constraint_info = alter_table_info->Cast<AddConstraintInfo>();
 		check_mode = constraint_info.constraint->Cast<UniqueConstraint>().check_mode;
 		index_oid = DatabaseManager::Get(context).NextOid();

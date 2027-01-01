@@ -1703,6 +1703,14 @@ unique_ptr<BaseStatistics> RowGroup::GetStatistics(const StorageIndex &column_id
 	return column_stats->PushdownExtract(column_idx.GetChildIndex(0));
 }
 
+bool RowGroup::ColumnCanHaveNull(idx_t column_idx) const {
+	return GetColumn(column_idx).CanHaveNull();
+}
+
+bool RowGroup::HasUpdates(idx_t column_idx) const {
+	return ColumnIsLoaded(column_idx) && GetColumn(column_idx).HasAnyUpdates();
+}
+
 void RowGroup::MergeStatistics(idx_t column_idx, const BaseStatistics &other) {
 	auto &col_data = GetColumn(column_idx);
 	col_data.MergeStatistics(other);
@@ -2413,8 +2421,7 @@ bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, Tra
 	if (version_info->HasRevertedAppends()) {
 		return false;
 	}
-	auto primary_idx = column_idx.GetPrimaryIndex();
-	if (ColumnIsLoaded(primary_idx) && GetColumn(primary_idx).HasAnyUpdates()) {
+	if (HasUpdates(column_idx.GetPrimaryIndex())) {
 		return false;
 	}
 	return true;

@@ -213,14 +213,9 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint 
 		column_definitions.emplace_back(column_def.Copy());
 	}
 
-	if (constraint.type != ConstraintType::UNIQUE) {
+	if (constraint.type != ConstraintType::UNIQUE || constraint.Cast<BoundUniqueConstraint>().is_primary_key) {
+		// Verify new NOT NULL constraints (including primary key columns) under the append lock.
 		VerifyNewConstraint(context, local_storage, parent, constraint);
-	} else if (constraint.Cast<BoundUniqueConstraint>().is_primary_key) {
-		// the key columns become NOT NULL: verify them under the append lock, including rows committed concurrently
-		for (auto &key : constraint.Cast<BoundUniqueConstraint>().keys) {
-			BoundNotNullConstraint not_null(key);
-			VerifyNewConstraint(context, local_storage, parent, not_null);
-		}
 	}
 	local_storage.MoveStorage(context, parent, *this);
 	parent.version = DataTableVersion::ALTERED;
@@ -1038,7 +1033,8 @@ void DataTable::VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage>
 
 void DataTable::VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
                                     const BoundConstraint &constraint) {
-	if (constraint.type != ConstraintType::NOT_NULL) {
+	if (constraint.type != ConstraintType::NOT_NULL &&
+	    !(constraint.type == ConstraintType::UNIQUE && constraint.Cast<BoundUniqueConstraint>().is_primary_key)) {
 		throw NotImplementedException("FIXME: ALTER COLUMN with such constraint is not supported yet");
 	}
 

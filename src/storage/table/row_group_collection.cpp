@@ -16,6 +16,7 @@
 #include "duckdb/main/settings/storage.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/planner/constraints/bound_not_null_constraint.hpp"
+#include "duckdb/planner/constraints/bound_unique_constraint.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
@@ -2589,24 +2590,18 @@ void RowGroupCollection::VerifyNewConstraint(Context &context, DuckTransaction &
 		return;
 	}
 
-	// Scan the original table for NULL values.
-	auto &not_null_constraint = constraint.Cast<BoundNotNullConstraint>();
-	vector<LogicalType> scan_types;
-	auto physical_index = not_null_constraint.index.index;
-	D_ASSERT(physical_index < types.size());
+	vector<PhysicalIndex> keys;
+	if (constraint.type == ConstraintType::NOT_NULL) {
+		keys.push_back(constraint.Cast<BoundNotNullConstraint>().index);
+	} else {
+		D_ASSERT(constraint.type == ConstraintType::UNIQUE && constraint.Cast<BoundUniqueConstraint>().is_primary_key);
+		keys = constraint.Cast<BoundUniqueConstraint>().keys;
+	}
+	D_ASSERT(!keys.empty());
 
-	scan_types.push_back(types[physical_index]);
-	DataChunk scan_chunk;
-	scan_chunk.Initialize(GetAllocator(), scan_types);
-
-	vector<StorageIndex> column_ids;
-	column_ids.emplace_back(physical_index);
-
-	CreateIndexScanState state;
-	state.Initialize(column_ids, nullptr);
-	InitializeScan(context, state.table_state, column_ids, nullptr);
-
-	InitializeCreateIndexScan(state);
+	auto row_groups = GetRowGroups();
+	auto segment_lock = row_groups->Lock();
+	const idx_t max_row = row_groups->GetBaseRowId() + next_row_id.load();
 
 	// Rows inserted by any transaction are verified (ALL_ROWS), so only the deletes depend on the snapshot.
 	// Skip only the rows whose delete this transaction sees. A row that a concurrent transaction deleted after this
@@ -2615,18 +2610,62 @@ void RowGroupCollection::VerifyNewConstraint(Context &context, DuckTransaction &
 	ScanOptions scan_options {TransactionData(transaction)};
 	scan_options.insert_type = InsertedScanType::ALL_ROWS;
 	scan_options.update_type = UpdateScanType::DISALLOW_UPDATES;
-	while (true) {
-		scan_chunk.Reset();
-		state.table_state.Scan(scan_options, scan_chunk, state.segment_lock);
-		if (scan_chunk.size() == 0) {
+
+	DataChunk scan_chunk;
+	unique_ptr<TableScanState> state;
+	vector<StorageIndex> active_column_ids;
+	vector<StorageIndex> rg_column_ids;
+	rg_column_ids.reserve(keys.size());
+
+	for (auto &node : row_groups->SegmentNodes(segment_lock)) {
+		if (node.GetRowStart() >= max_row) {
 			break;
 		}
+		auto &row_group = node.GetNode();
+		if (row_group.count == 0) {
+			continue;
+		}
+		rg_column_ids.clear();
+		for (const auto &key : keys) {
+			D_ASSERT(key.index < types.size());
+			if (row_group.ColumnCanHaveNull(key.index) || row_group.HasUpdates(key.index)) {
+				rg_column_ids.emplace_back(key.index);
+			}
+		}
+		if (rg_column_ids.empty()) {
+			continue;
+		}
+		if (rg_column_ids != active_column_ids) {
+			active_column_ids = rg_column_ids;
+			vector<LogicalType> scan_types;
+			scan_types.reserve(active_column_ids.size());
+			for (const auto &col_id : active_column_ids) {
+				scan_types.push_back(types[col_id.GetPrimaryIndex()]);
+			}
+			scan_chunk.Destroy();
+			scan_chunk.Initialize(GetAllocator(), scan_types);
+			state = make_uniq<TableScanState>();
+			state->Initialize(active_column_ids, nullptr);
+			state->table_state.max_row = max_row;
+			state->table_state.Initialize(context, GetTypes());
+		}
 
-		// Verify the NOT NULL constraint.
-		if (VectorOperations::HasNull(scan_chunk.data[0])) {
-			auto name = parent.Columns()[physical_index].GetName();
-			throw ConstraintException("NOT NULL constraint failed: %s.%s", SQLIdentifier(info->GetTableName()),
-			                          SQLIdentifier(name));
+		if (!row_group.InitializeScan(state->table_state, node)) {
+			continue;
+		}
+		while (true) {
+			scan_chunk.Reset();
+			row_group.Scan(scan_options, state->table_state, scan_chunk);
+			if (scan_chunk.size() == 0) {
+				break;
+			}
+			for (idx_t col_idx = 0; col_idx < active_column_ids.size(); col_idx++) {
+				if (VectorOperations::HasNull(scan_chunk.data[col_idx])) {
+					auto name = parent.Columns()[active_column_ids[col_idx].GetPrimaryIndex()].GetName();
+					throw ConstraintException("NOT NULL constraint failed: %s.%s", SQLIdentifier(info->GetTableName()),
+					                          SQLIdentifier(name));
+				}
+			}
 		}
 	}
 }

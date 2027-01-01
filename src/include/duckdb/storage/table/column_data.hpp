@@ -246,6 +246,7 @@ public:
 	void MergeIntoStatistics(BaseStatistics &other);
 	unique_ptr<BaseStatistics> GetStatistics() const;
 	const BaseStatistics &GetStatisticsRef() const;
+	bool CanHaveNull() const;
 
 protected:
 	//! Append a transient segment
