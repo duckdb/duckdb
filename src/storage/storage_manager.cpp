@@ -1194,6 +1194,7 @@ public:
 
 	//! Revert the commit
 	void RevertCommit() override;
+	bool HasWALWrites() const override;
 	// Make the commit persistent
 	idx_t FlushCommit(transaction_t commit_id, bool sync_now) override;
 
@@ -1255,6 +1256,10 @@ void SingleFileStorageCommitState::RevertCommit() {
 		}
 	}
 	state = WALCommitState::TRUNCATED;
+}
+
+bool SingleFileStorageCommitState::HasWALWrites() const {
+	return state == WALCommitState::IN_PROGRESS && wal.GetTotalWritten() > initial_written;
 }
 
 idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sync_now) {

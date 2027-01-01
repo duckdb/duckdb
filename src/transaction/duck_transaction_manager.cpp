@@ -356,7 +356,8 @@ transaction_t DuckTransactionManager::GetCommitTimestamp() {
 
 bool DuckTransactionManager::HasUnsyncedCommits() {
 	for (auto &active_transaction : active_transactions) {
-		if (active_transaction->wal_sync_offset != 0) {
+		// transitions from 0 happen under transaction_lock; PENDING_WAL_FLUSH -> offset keeps it non-zero
+		if (active_transaction->wal_sync_offset.load(std::memory_order_relaxed) != 0) {
 			return true;
 		}
 	}
@@ -367,7 +368,8 @@ DuckTransactionManager::DurableSnapshot DuckTransactionManager::GetDurableSnapsh
 	DurableSnapshot durable;
 	optional_ptr<DuckTransaction> first_unsynced;
 	for (auto &active_transaction : active_transactions) {
-		if (active_transaction->wal_sync_offset == 0 || active_transaction->commit_id < durable_bound) {
+		if (active_transaction->wal_sync_offset.load(std::memory_order_relaxed) == 0 ||
+		    active_transaction->commit_id < durable_bound) {
 			// not committed, or durable already - its own thread has not removed it yet
 			continue;
 		}
@@ -480,6 +482,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 	}
 
+	CommitDropState drop_state(has_changes ? &db.GetStorageManager().GetBlockManager() : nullptr);
 	unique_lock<mutex> t_lock(transaction_lock);
 	if (!error.HasError() && checkpoint_decision.can_checkpoint) {
 		// now that we have the transaction lock, new transactions can't start
@@ -507,15 +510,24 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// obtain a commit id for the transaction
 	CommitInfo info;
 	info.commit_id = GetCommitTimestamp();
+	info.drop_state = &drop_state;
 
 	// commit the UndoBuffer of the transaction
+	bool defer_wal_flush = false;
 	if (!error.HasError()) {
 		if (HasOtherTransactions(transaction)) {
 			info.active_transactions = ActiveTransactionState::OTHER_TRANSACTIONS;
 		} else {
 			info.active_transactions = ActiveTransactionState::NO_OTHER_TRANSACTIONS;
 		}
-		error = transaction.Commit(db, info, std::move(commit_state));
+		// With other transactions active, flush the WAL marker and sync outside transaction_lock.
+		// Otherwise sync under transaction_lock so a sync failure can still revert the commit cleanly.
+		defer_wal_flush = info.active_transactions == ActiveTransactionState::OTHER_TRANSACTIONS && wal_written &&
+		                  commit_state && commit_state->HasWALWrites();
+		error = transaction.Commit(db, info, commit_state.get(), defer_wal_flush);
+		if (error.HasError() || !defer_wal_flush) {
+			commit_state.reset();
+		}
 	}
 
 	if (error.HasError()) {
@@ -541,16 +553,15 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	} else {
 		DUCKDB_LOG(context, TransactionLogType, db, "Commit", info.commit_id);
 		last_commit = info.commit_id;
-		if (wal_written && info.wal_sync_offset > 0) {
-			// published but not yet durable: the transaction stays active until the sync below. An offset
-			// of 0 means nothing reached the WAL, or the commit synced under the lock already
+		if (defer_wal_flush) {
+			// published but not yet flushed or durable: the transaction stays active until FlushCommit
+			// and SyncUpTo complete outside transaction_lock
 			commit_wal = db.GetStorageManager().GetWAL();
-			if (commit_wal) {
-				// the catalog version is recorded before this commit's own bump below
-				D_ASSERT(info.commit_id >= durable_bound);
-				transaction.wal_sync_offset = info.wal_sync_offset;
-				transaction.catalog_version_before_commit = last_committed_version;
-			}
+			D_ASSERT(commit_wal);
+			// the catalog version is recorded before this commit's own bump below
+			D_ASSERT(info.commit_id >= durable_bound);
+			transaction.wal_sync_offset.store(DuckTransaction::PENDING_WAL_FLUSH, std::memory_order_relaxed);
+			transaction.catalog_version_before_commit = last_committed_version;
 		}
 
 		// check if catalog changes were made
@@ -573,31 +584,45 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 
 	if (!commit_wal) {
 		// Remove the transaction from the list of active transactions and gather cleanup information.
-		// A commit that needs a WAL sync stays active until the sync below has completed.
+		// A commit that needs a WAL flush/sync stays active until it is durable below.
 		QueueCleanup(RemoveTransaction(transaction, store_transaction));
 	}
 
-	// We do not need to hold the transaction lock during cleanup of transactions,
-	// as they (1) have been removed, or (2) enter cleanup_info.
+	// We do not need to hold the transaction lock during WAL flush, sync, or cleanup of transactions,
+	// as they (1) have been removed, or (2) stay active with wal_sync_offset set until durable.
 	t_lock.unlock();
-	// if we have skipped the WAL write due to checkpoint, we keep the commit lock while checkpointing
-	// this prevents any concurrent transactions from happening during this time
-	if (!skip_wal_write_due_to_checkpoint && held_commit_lock.owns_lock()) {
-		held_commit_lock.unlock();
-	}
 
 	if (commit_wal) {
-		// make the commit durable before acknowledging it; one fsync can cover many commits
-		D_ASSERT(!error.HasError());
+		// write the WAL flush marker under commit_lock (without transaction_lock), then release
+		// commit_lock and sync; one fsync can cover many commits
+		D_ASSERT(!error.HasError() && commit_state && held_commit_lock.owns_lock() &&
+		         !skip_wal_write_due_to_checkpoint);
+		idx_t wal_sync_offset = 0;
 		bool synced = false;
 		try {
-			commit_wal->SyncUpTo(info.wal_sync_offset);
+			wal_sync_offset = commit_state->FlushCommit(info.commit_id, false);
+			drop_state.FinalizeCommit(*this);
+			D_ASSERT(wal_sync_offset > 0 && wal_sync_offset < DuckTransaction::PENDING_WAL_FLUSH);
+			transaction.wal_sync_offset.store(wal_sync_offset, std::memory_order_release);
+			held_commit_lock.unlock();
+			commit_state.reset();
+			commit_wal->SyncUpTo(wal_sync_offset);
 			synced = true;
 		} catch (std::exception &ex) {
-			// published and no longer revertable, but not durable: invalidate. The WAL keeps the
-			// bytes; whether a restart replays them is in doubt
+			// published and no longer revertable, but not durable: invalidate before releasing
+			// commit_lock so waiting committers and checkpoints see the invalidation
 			error = ErrorData(ex);
-			db.Invalidate("syncing the WAL after a commit failed", error.RawMessage());
+			bool failed_during_flush = held_commit_lock.owns_lock();
+			if (!ValidChecker::IsInvalidated(db) && !ValidChecker::IsInvalidated(db.GetDatabase())) {
+				auto cause = failed_during_flush ? "flushing the WAL after a commit failed"
+				                                 : "syncing the WAL after a commit failed";
+				db.Invalidate(cause, error.RawMessage());
+			}
+			// destroy commit_state under commit_lock so any WAL truncation is serialized
+			commit_state.reset();
+			if (held_commit_lock.owns_lock()) {
+				held_commit_lock.unlock();
+			}
 			// no checkpoint after a failed commit, as on the rollback path above
 			checkpoint_decision = CheckpointDecision(error.Message());
 			lock.Reset();
@@ -607,8 +632,8 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		if (synced) {
 			// advance the durable bound over every commit the sync covered
 			for (auto &active_transaction : active_transactions) {
-				if (active_transaction->wal_sync_offset != 0 &&
-				    active_transaction->wal_sync_offset <= info.wal_sync_offset &&
+				auto sync_offset = active_transaction->wal_sync_offset.load(std::memory_order_acquire);
+				if (sync_offset != 0 && sync_offset <= wal_sync_offset &&
 				    active_transaction->commit_id >= durable_bound) {
 					durable_bound = VisibilityBound::Through(active_transaction->commit_id);
 				}
@@ -620,6 +645,10 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		if (notify_others) {
 			durability_cv.notify_all();
 		}
+	} else if (!skip_wal_write_due_to_checkpoint && held_commit_lock.owns_lock()) {
+		// if we have skipped the WAL write due to checkpoint, we keep the commit lock while checkpointing
+		// this prevents any concurrent transactions from happening during this time
+		held_commit_lock.unlock();
 	}
 
 	CleanupTransactions();

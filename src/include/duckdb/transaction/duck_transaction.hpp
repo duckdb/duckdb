@@ -31,8 +31,6 @@ struct CommitInfo {
 	transaction_t commit_id;
 	ActiveTransactionState active_transactions = ActiveTransactionState::UNSET;
 	optional_ptr<CommitDropState> drop_state;
-	//! WAL offset covering the commit's flush marker (0 if no WAL was written)
-	idx_t wal_sync_offset = 0;
 	//! Whether the commit left deleted rows in deleted_rows_in_use for cleanup
 	bool has_index_deletes = false;
 };
@@ -41,6 +39,9 @@ class DuckTransaction : public Transaction {
 	friend class DuckTransactionManager;
 
 public:
+	//! Sentinel stored in wal_sync_offset while FlushMarker runs outside transaction_lock
+	static constexpr idx_t PENDING_WAL_FLUSH = DConstants::INVALID_INDEX;
+
 	//! Constructs a transaction without a snapshot; DuckTransactionManager::StartTransaction initializes it under lock.
 	DuckTransaction(DuckTransactionManager &manager, Context &context);
 	~DuckTransaction() override;
@@ -51,9 +52,9 @@ public:
 	SnapshotView view;
 	//! The commit id of this transaction, if it has successfully been committed
 	transaction_t commit_id;
-	//! WAL offset covering the commit's flush marker, set when the commit is published; the commit
-	//! is durable once the WAL is synced up to it (0 while uncommitted or when nothing was written)
-	idx_t wal_sync_offset = 0;
+	//! WAL offset covering the commit's flush marker (0 if uncommitted or no WAL write; PENDING_WAL_FLUSH while
+	//! FlushMarker runs under commit_lock). The commit is durable once the WAL is synced up to it
+	atomic<idx_t> wal_sync_offset {0};
 	//! The committed catalog version just before this commit published
 	idx_t catalog_version_before_commit = 0;
 
@@ -84,10 +85,11 @@ public:
 	//! Writes the undo buffer to the WAL, with the commit state of AppendLocalStorage
 	ErrorData WriteToWAL(ClientContext &context, AttachedDatabase &db,
 	                     unique_ptr<StorageCommitState> &commit_state) noexcept;
-	//! Commit the current transaction with the given commit identifier. Returns an error message if the transaction
-	//! commit failed, or an empty string if the commit was successful
-	ErrorData Commit(AttachedDatabase &db, CommitInfo &commit_info,
-	                 unique_ptr<StorageCommitState> commit_state) noexcept;
+	//! Commit the current transaction with the given commit identifier. When defer_wal_flush is true,
+	//! commit_state->FlushCommit and commit_info.drop_state->FinalizeCommit are left to the caller
+	//! to run outside transaction_lock under commit_lock.
+	ErrorData Commit(AttachedDatabase &db, CommitInfo &commit_info, optional_ptr<StorageCommitState> commit_state,
+	                 bool defer_wal_flush) noexcept;
 	//! Returns whether or not a commit of this transaction should trigger an automatic checkpoint
 	bool AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties);
 

@@ -287,37 +287,32 @@ ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &
 }
 
 ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
-                                  unique_ptr<StorageCommitState> commit_state) noexcept {
+                                  optional_ptr<StorageCommitState> commit_state, bool defer_wal_flush) noexcept {
 	this->commit_id = commit_info.commit_id;
 	D_ASSERT(!storage->ChangesMade());
 	if (!ChangesMade()) {
 		// no need to flush anything if we made no changes
+		D_ASSERT(!defer_wal_flush);
 		return ErrorData();
 	}
 	D_ASSERT(db.IsSystem() || db.IsTemporary() || !IsReadOnly());
+	D_ASSERT(commit_info.drop_state);
 
 	UndoBuffer::IteratorState iterator_state;
-	optional_ptr<BlockManager> block_manager;
-	if (db.HasStorageManager()) {
-		block_manager = db.GetStorageManager().GetBlockManager();
-	}
-	CommitDropState drop_state(block_manager);
-	commit_info.drop_state = &drop_state;
-
 	ErrorData error_data;
 	try {
 		undo_buffer.Commit(iterator_state, commit_info);
 		if (!db.IsSystem() && !db.IsTemporary() && Settings::Get<DebugForceCommitFailureSetting>(db.GetDatabase())) {
 			throw InvalidInputException("Forced commit failure (debug_force_commit_failure)");
 		}
-		if (commit_state) {
-			// flush any WAL writes and commit optimistically written blocks. With no other transaction there
-			// is nothing to share the sync with, so sync now under the transaction lock; otherwise only write
-			// the marker and sync once the locks are released
-			bool sync_now = commit_info.active_transactions == ActiveTransactionState::NO_OTHER_TRANSACTIONS;
-			commit_info.wal_sync_offset = commit_state->FlushCommit(commit_info.commit_id, sync_now);
+		if (!defer_wal_flush) {
+			if (commit_state) {
+				auto wal_sync_offset = commit_state->FlushCommit(commit_info.commit_id, true);
+				D_ASSERT(wal_sync_offset == 0);
+				(void)wal_sync_offset;
+			}
+			commit_info.drop_state->FinalizeCommit(manager.Cast<DuckTransactionManager>());
 		}
-		drop_state.FinalizeCommit(manager.Cast<DuckTransactionManager>());
 		return ErrorData();
 	} catch (std::exception &ex) {
 		// Record the error and run RevertCommit() outside this try-catch: RevertCommit() iterates the
