@@ -312,3 +312,9 @@ sql	<REGEX>:.*"system"\.main\.has_error.*
 
 statement ok
 PRAGMA enable_optimizer;
+
+# multi-chunk has_error probe reuse across error and error-free chunks
+query II
+SELECT count(*) FILTER (WHERE has_error(10000 // (i % 5000))), count(*) FILTER (WHERE NOT has_error(10000 // (i % 5000))) FROM range(10000) t(i);
+----
+2	9998
