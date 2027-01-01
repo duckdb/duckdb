@@ -101,6 +101,14 @@
         "struct": "CastFun"
     },
     {
+        "name": "__internal_avg_divide",
+        "parameters": "sum,count",
+        "description": "Divides the exact HUGEINT or DECIMAL sum of an AVG by its count, rounding the quotient to DOUBLE once",
+        "example": "__internal_avg_divide(9007199254740993::HUGEINT, 3)",
+        "type": "scalar_function_set",
+        "struct": "AvgDivideFun"
+    },
+    {
         "name": "decimal_division",
         "variants": [
             {
