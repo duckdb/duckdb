@@ -3,7 +3,7 @@
 # group: [create_drop]
 
 statement ok
-ATTACH ':memory:' AS disjoint_rg_db (ROW_GROUP_SIZE 4096);
+ATTACH '{TEST_DIR}/disjoint_rg.db' AS disjoint_rg_db (ROW_GROUP_SIZE 4096);
 
 statement ok
 USE disjoint_rg_db;
