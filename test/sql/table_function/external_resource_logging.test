@@ -200,3 +200,25 @@ SELECT operation, outcome, resource_name IS NULL
 FROM duckdb_logs_parsed('ExternalResource') WHERE resource_type IS NULL;
 ----
 destroy	ok	true
+
+# A failed destroy due to an ambiguous deleter reference is still recorded in the ExternalResource log.
+statement ok
+CREATE SCHEMA clash;
+
+statement ok
+ATTACH ':memory:' AS clash;
+
+statement ok
+CREATE MACRO clash.main.d(h) AS TABLE SELECT true AS success;
+
+statement error
+CALL destroy_external_resource('clash.d', MAP {});
+----
+<REGEX>:.*Ambiguous reference to catalog or schema "clash".*
+
+query TTT
+SELECT operation, outcome, resource_name IS NULL
+FROM duckdb_logs_parsed('ExternalResource') WHERE resource_type IS NULL ORDER BY outcome;
+----
+destroy	error	true
+destroy	ok	true

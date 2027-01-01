@@ -90,3 +90,26 @@ query I
 SELECT count(*) FROM duckdb_external_resources();
 ----
 0
+
+# A deleter whose extension cannot be loaded fails the create before anything is provisioned. Registering the type in
+# the same statement keeps it when a test configuration restarts the database between statements.
+statement ok
+CREATE SEQUENCE provisioned;
+
+statement ok
+CREATE MACRO mock_create(p) AS TABLE SELECT MAP {'id': nextval('provisioned')::VARCHAR} AS handle;
+
+statement ok
+CREATE MACRO mock_status(h) AS TABLE SELECT 'ready' AS state, MAP {'ip': '10.0.0.1'} AS result;
+
+statement error
+CALL register_external_resource_type('aws_deleter@local', kind := 'compute', create_function := 'mock_create',
+    status_function := 'mock_status', destroy_function := '__aws__s3__bucket__destroy');
+SELECT * FROM create_external_resource('aws_deleter@local');
+----
+<REGEX>:.*Extension Autoloading Error.*automatically install the required extension 'aws.*
+
+query I
+SELECT nextval('provisioned');
+----
+1

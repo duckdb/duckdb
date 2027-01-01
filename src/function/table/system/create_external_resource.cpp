@@ -458,20 +458,21 @@ static void DestroyExternalResourceFunction(ClientContext &context, TableFunctio
 	auto callback_con = CreateExternalResourceCallbackConnection(DatabaseInstance::GetDatabase(context), &context);
 	auto &con = *callback_con;
 	auto deleter = QualifiedName::Parse(bind_data.deleter_function);
-	CatalogEntryRetriever retriever(context);
-	if (Binder::ResolveCatalog(retriever, deleter, false).Path().front().empty()) {
-		// Resolve a deleter without an attached catalog prefix (e.g. `d`, `s.d`, or nested `s1.s2.d`) against
-		// the caller's search path (SET search_path / USE), not this fresh internal connection's default path.
-		// Keep the default path for fully qualified deleters so unqualified references in their bodies match
-		// DESTROY EXTERNAL RESOURCE / DETACH.
-		auto &set_paths = ClientData::Get(context).catalog_search_path->GetSetPaths();
-		if (!set_paths.empty()) {
-			ClientData::Get(*con.context).catalog_search_path = make_uniq<CatalogSearchPath>(*con.context, set_paths);
-		}
-	}
 	auto sql = "SELECT * FROM " + deleter.ToString() + "(" + bind_data.deleter_payload.ToSQLString() + ")";
 	// resource_type/name are unknown at this callsite (the deleter binding does not carry them).
 	try {
+		CatalogEntryRetriever retriever(context);
+		if (Binder::ResolveCatalog(retriever, deleter, false).Path().front().empty()) {
+			// Resolve a deleter without an attached catalog prefix (e.g. `d`, `s.d`, or nested `s1.s2.d`) against
+			// the caller's search path (SET search_path / USE), not this fresh internal connection's default path.
+			// Keep the default path for fully qualified deleters so unqualified references in their bodies match
+			// DESTROY EXTERNAL RESOURCE / DETACH.
+			auto &set_paths = ClientData::Get(context).catalog_search_path->GetSetPaths();
+			if (!set_paths.empty()) {
+				ClientData::Get(*con.context).catalog_search_path =
+				    make_uniq<CatalogSearchPath>(*con.context, set_paths);
+			}
+		}
 		auto result = con.Query(sql);
 		if (result->HasError()) {
 			throw IOException("destroy_external_resource: deleter function \"%s\" failed: %s",
