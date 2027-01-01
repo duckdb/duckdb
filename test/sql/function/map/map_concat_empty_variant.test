@@ -1,0 +1,22 @@
+# name: test/sql/function/map/map_concat_empty_variant.test
+# description: Ensure map_concat with an empty map preserves VARIANT map entries and lookups
+# group: [map]
+
+query IIII
+WITH t AS (
+    SELECT 1::INTEGER::VARIANT AS x,
+           1::BIGINT::VARIANT AS y
+), q AS (
+    SELECT x, y, map([x, y], [42, 99]) AS m
+    FROM t
+), p AS (
+    SELECT *, map_concat(m, map()) AS c
+    FROM q
+)
+SELECT cardinality(m) = cardinality(c),
+       m[x] = c[x],
+       m[y] = c[y],
+       c[x] = 42 AND c[y] = 99
+FROM p;
+----
+true	true	true	true
