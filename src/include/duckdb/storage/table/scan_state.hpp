@@ -380,6 +380,9 @@ struct TableScanAssignment {
 
 	RowGroupScanAssignment row_group;
 	TableScanSource source = TableScanSource::PERSISTENT;
+	//! The transaction-local storage of a TRANSACTION_LOCAL assignment, so the scan state that starts the
+	//! assignment can hold the storage's flush lock
+	shared_ptr<LocalTableStorage> local_storage;
 };
 
 class CollectionScanState {

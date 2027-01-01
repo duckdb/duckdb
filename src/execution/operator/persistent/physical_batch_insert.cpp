@@ -518,8 +518,7 @@ SinkCombineResultType PhysicalBatchInsert::Combine(ExecutionContext &context, Op
 	}
 	if (lstate.optimistic_writer) {
 		annotated_lock_guard<annotated_mutex> l(gstate.lock);
-		auto &optimistic_writer = gstate.table.GetStorage().GetOptimisticWriter(context.client);
-		optimistic_writer.Merge(context.client.GetContext(), *lstate.optimistic_writer);
+		gstate.table.GetStorage().MergeOptimisticWriter(context.client, *lstate.optimistic_writer);
 	}
 
 	// unblock any blocked tasks
@@ -588,9 +587,8 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 			data_table.ResetOptimisticCollection(context, collection_index);
 		}
 
-		auto &optimistic_writer = data_table.GetOptimisticWriter(context);
-		optimistic_writer.Merge(context.GetContext(), *writer);
-		optimistic_writer.FinalFlush(context.GetContext());
+		data_table.MergeOptimisticWriter(context, *writer);
+		data_table.FlushOptimisticWriter(context);
 		memory_manager.FinalCheck();
 		return SinkFinalizeType::READY;
 	}

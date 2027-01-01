@@ -54,6 +54,9 @@ public:
 	//! Coalescing blocks requires unassigned persistent block IDs.
 	void Merge(Context &context, PartialBlockManager &other);
 
+	//! Absorb other's pending blocks without coalescing or flushing any of them; same requirements as Merge.
+	void MergeUnflushed(PartialBlockManager &other);
+
 	//! Flush and finalize all pending blocks, leaving the map empty on success; in-memory mode skips disk IO.
 	void FlushPartialBlocks(Context &context);
 

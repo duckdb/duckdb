@@ -15,6 +15,7 @@
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/row_group_segment_tree.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/storage/block_allocator.hpp"
@@ -595,6 +596,9 @@ idx_t RowGroupScanAssignment::RowCount() const {
 
 TableScanAssignment::TableScanAssignment(const CollectionScanState &scan_state, TableScanSource source_p)
     : row_group(scan_state.GetAssignment()), source(source_p) {
+	if (source == TableScanSource::TRANSACTION_LOCAL) {
+		local_storage = scan_state.local_storage;
+	}
 }
 
 bool CollectionScanState::SetAssignment(const RowGroupScanAssignment &assignment) {
@@ -684,6 +688,12 @@ bool TableScanState::StartAssignment(const TableScanAssignment &assignment, bool
 	auto &inactive = local ? table_state : local_state;
 	inactive.ReleasePins();
 	auto &active = local ? local_state : table_state;
+	if (local && !active.local_row_groups_lock) {
+		// hold the flush lock before opening segments, so a flush does not replace their blocks mid-scan
+		D_ASSERT(assignment.local_storage);
+		active.local_storage = assignment.local_storage;
+		active.local_row_groups_lock = active.local_storage->LockShared();
+	}
 	if (!active.SetAssignment(assignment.row_group)) {
 		return false;
 	}

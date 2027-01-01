@@ -1,0 +1,53 @@
+# name: test/sql/storage/parallel/insert_scan_same_table_flush.test
+# description: Flushing partial blocks of an insert must not race with a scan of the same table's local storage
+# group: [parallel]
+
+# In the transaction that filled t, one CTE scans t while another inserts into it. The insert's merge
+# must not flush a partially filled block while the scan has segments open in it.
+
+require vector_size 512
+
+statement ok
+ATTACH '{TEST_DIR}/insert_scan_same_table_flush.db' AS d (ROW_GROUP_SIZE 51200);
+
+statement ok
+USE d;
+
+statement ok
+SET threads=8;
+
+statement ok
+CREATE OR REPLACE MACRO wide(n) AS TABLE
+	SELECT i, hash(i) AS a, hash(i + 1) AS b, hash(i + 2) AS c, hash(i + 3) AS d, hash(i + 4) AS e, hash(i + 5) AS f,
+	       hash(i + 6) AS g, hash(i + 7) AS h, hash(i + 8) AS j, hash(i + 9) AS k, hash(i + 10) AS l, hash(i + 11) AS m,
+	       hash(i + 12) AS n, hash(i + 13) AS o, hash(i + 14) AS p, hash(i + 15) AS q, hash(i + 16) AS r
+	FROM range(n) t(i);
+
+statement ok
+CREATE OR REPLACE TABLE u AS FROM wide(51200);
+
+loop i 0 3
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE TABLE t AS FROM wide(258048);
+
+statement ok
+WITH old AS MATERIALIZED (
+	SELECT sum(COLUMNS(*)) FROM t WHERE length(md5(md5(md5(md5(i::VARCHAR))))) = 32
+), ins AS (
+	INSERT INTO t FROM u
+)
+FROM old;
+
+query I
+SELECT count(*) FROM t;
+----
+309248
+
+statement ok
+ROLLBACK;
+
+endloop

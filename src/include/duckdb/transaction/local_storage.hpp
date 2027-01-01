@@ -145,6 +145,13 @@ public:
 	bool HasOptimisticCollections();
 	//! Returns the optimistic writer.
 	OptimisticDataWriter &GetOptimisticWriter();
+	//! Merges the partially written blocks of a statement's writer into the optimistic writer. Flushing a block
+	//! replaces the block of segments that scans of the primary collection can have open, so blocks are only
+	//! flushed while no scan holds the flush lock; otherwise they are kept and flushed at the latest on commit.
+	void MergeOptimisticWriter(Context &context, OptimisticDataWriter &writer);
+	//! Flushes the partially written blocks of the optimistic writer, unless a scan holds the flush lock;
+	//! the remaining blocks are flushed at the latest on commit.
+	void FlushOptimisticWriter(Context &context);
 
 	RowGroupCollection &GetCollection();
 	OptimisticWriteCollection &GetPrimaryCollection();
@@ -242,6 +249,10 @@ public:
 	void ResetOptimisticCollection(Context &context, DataTable &table, const PhysicalIndex collection_index);
 	//! Returns the optimistic writer.
 	OptimisticDataWriter &GetOptimisticWriter(Context &context, DataTable &table);
+	//! Merges a statement writer's partially written blocks into the optimistic writer of the table.
+	void MergeOptimisticWriter(Context &context, DataTable &table, OptimisticDataWriter &writer);
+	//! Flushes the partially written blocks of the optimistic writer of the table, if no scan uses it.
+	void FlushOptimisticWriter(Context &context, DataTable &table);
 
 	//! Delete a set of rows from the local storage
 	idx_t Delete(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids, idx_t count);
