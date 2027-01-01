@@ -154,8 +154,9 @@ void BlockMemory::Unload(BlockLock &l, Context &context) {
 }
 
 BlockHandle::BlockHandle(BlockManager &block_manager, block_id_t block_id_p, MemoryTag tag_p)
-    : block_manager(block_manager), block_alloc_size(block_manager.GetBlockAllocSize()),
-      block_header_size(block_manager.GetBlockHeaderSize()), block_id(block_id_p),
+    : block_manager(block_manager), block_manager_lifetime(block_manager.GetLifetime()),
+      block_alloc_size(block_manager.GetBlockAllocSize()), block_header_size(block_manager.GetBlockHeaderSize()),
+      block_id(block_id_p),
       memory_p(make_shared_ptr<BlockMemory>(block_manager.GetBufferManager(), block_id_p, tag_p, block_alloc_size)),
       memory(*memory_p) {
 }
@@ -163,8 +164,9 @@ BlockHandle::BlockHandle(BlockManager &block_manager, block_id_t block_id_p, Mem
 BlockHandle::BlockHandle(BlockManager &block_manager, block_id_t block_id_p, MemoryTag tag_p,
                          unique_ptr<FileBuffer> buffer_p, DestroyBufferUpon destroy_buffer_upon_p, idx_t size_p,
                          BufferPoolReservation &&reservation)
-    : block_manager(block_manager), block_alloc_size(block_manager.GetBlockAllocSize()),
-      block_header_size(block_manager.GetBlockHeaderSize()), block_id(block_id_p),
+    : block_manager(block_manager), block_manager_lifetime(block_manager.GetLifetime()),
+      block_alloc_size(block_manager.GetBlockAllocSize()), block_header_size(block_manager.GetBlockHeaderSize()),
+      block_id(block_id_p),
       memory_p(make_shared_ptr<BlockMemory>(block_manager.GetBufferManager(), block_id_p, tag_p, std::move(buffer_p),
                                             destroy_buffer_upon_p, size_p, std::move(reservation))),
       memory(*memory_p) {
@@ -176,6 +178,12 @@ BlockHandle::~BlockHandle() { // NOLINT: allow internal exceptions
 		return;
 	}
 	try {
+		// holding the lock across the call keeps the block manager alive until it returns
+		lock_guard<mutex> guard(block_manager_lifetime->lock);
+		if (!block_manager_lifetime->alive) {
+			// the block manager was destroyed, e.g. by detaching the database
+			return;
+		}
 		block_manager.UnregisterPersistentBlock(*this);
 	} catch (...) { // NOLINT
 		            // FIXME: log silent exceptions.

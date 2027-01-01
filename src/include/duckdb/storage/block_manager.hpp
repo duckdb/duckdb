@@ -28,6 +28,17 @@ class MetadataManager;
 
 enum class ConvertToPersistentMode { DESTRUCTIVE, THREAD_SAFE };
 
+//! Lifetime state shared between a block manager and its block handles. A handle's destructor
+//! holds the lock while calling back into the manager, and the manager's destructors take the
+//! lock to clear alive: a manager can neither be destroyed during such a callback nor receive
+//! one afterwards.
+struct BlockManagerLifetime {
+	//! The lock guarding alive, held across destructor callbacks into the manager.
+	mutex lock;
+	//! Whether the block manager still accepts callbacks. Guarded by the lock.
+	bool alive = true;
+};
+
 //! BlockManager is an abstract representation to manage blocks. When writing or reading blocks, the
 //! BlockManager creates and accesses them. The concrete types implement specific block storage strategies.
 class BlockManager {
@@ -35,7 +46,7 @@ public:
 	BlockManager() = delete;
 	BlockManager(BufferManager &buffer_manager, const optional_idx block_alloc_size_p,
 	             const optional_idx block_header_size_p);
-	virtual ~BlockManager() = default;
+	virtual ~BlockManager();
 
 	//! The buffer manager
 	BufferManager &buffer_manager;
@@ -128,6 +139,10 @@ public:
 	                                            optional<MemoryTag> tag = nullopt);
 
 	void UnregisterPersistentBlock(BlockHandle &block);
+	//! Returns the lifetime state shared between this block manager and its block handles.
+	const shared_ptr<BlockManagerLifetime> &GetLifetime() const {
+		return lifetime;
+	}
 	//! Unregister the block id if no live handle is registered for it. Used when destroying a
 	//! handle: a newer handle may have been registered for the same block id in the meantime
 	//! and must not be unregistered by a stale handle.
@@ -199,11 +214,13 @@ public:
 	}
 
 protected:
-	//! A flag to be flipped in the destructor of the subclass, which is called first.
-	//! Relevant for some Windows edge cases.
-	bool in_destruction = false;
+	//! Stops destructor callbacks from block handles. The base destructor calls this; a subclass
+	//! destructor whose members are used by UnregisterExpiredBlock must call it first.
+	void EndLifetime();
 
 private:
+	//! The lifetime state shared with the block handles, ended by the destructors.
+	shared_ptr<BlockManagerLifetime> lifetime;
 	//! The lock for the set of blocks
 	mutex blocks_lock;
 	//! A mapping of block id -> BlockHandle

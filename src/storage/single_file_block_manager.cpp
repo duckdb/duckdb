@@ -418,8 +418,8 @@ SingleFileBlockManager::SingleFileBlockManager(AttachedDatabase &db_p, const str
 }
 
 SingleFileBlockManager::~SingleFileBlockManager() {
-	// flip the flag to not unregister blocks on the block manager that is being destructed
-	this->in_destruction = true;
+	// stop handle callbacks before the members UnregisterExpiredBlock uses are destroyed
+	EndLifetime();
 }
 
 void SingleFileBlockManager::AddStorageVersionTag() {
