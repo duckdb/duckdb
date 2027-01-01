@@ -170,36 +170,37 @@ void StandardColumnData::RevertAppend(row_t new_count) {
 }
 
 void StandardColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                                Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
-	if (UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, nullptr,
-	                   row_group_start)) {
-		validity->UpdateWithBase(transaction, table_entry, column_index, update_vector, row_ids, update_count, *this,
-		                         row_group_start);
+                                Vector &update_vector, idx_t update_offset, row_t *row_ids, idx_t update_count,
+                                idx_t row_group_start) {
+	if (UpdateInternal(transaction, table_entry, column_index, update_vector, update_offset, row_ids, update_count,
+	                   nullptr, row_group_start)) {
+		validity->UpdateWithBase(transaction, table_entry, column_index, update_vector, update_offset, row_ids,
+		                         update_count, *this, row_group_start);
 		return;
 	}
 	Vector base_vector(type, update_count);
 	FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 	validity->FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 
-	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
-	               row_group_start);
-	validity->UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
-	                         row_group_start);
+	UpdateInternal(transaction, table_entry, column_index, update_vector, update_offset, row_ids, update_count,
+	               &base_vector, row_group_start);
+	validity->UpdateInternal(transaction, table_entry, column_index, update_vector, update_offset, row_ids,
+	                         update_count, &base_vector, row_group_start);
 }
 
 void StandardColumnData::UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry,
-                                      const vector<column_t> &column_path, Vector &update_vector, row_t *row_ids,
-                                      idx_t update_count, idx_t depth, idx_t row_group_start) {
+                                      const vector<column_t> &column_path, Vector &update_vector, idx_t update_offset,
+                                      row_t *row_ids, idx_t update_count, idx_t depth, idx_t row_group_start) {
 	if (depth >= column_path.size()) {
 		// update this column
-		ColumnData::Update(transaction, table_entry, column_path[0], update_vector, row_ids, update_count,
-		                   row_group_start);
+		ColumnData::Update(transaction, table_entry, column_path[0], update_vector, update_offset, row_ids,
+		                   update_count, row_group_start);
 	} else {
 		// update the child column (i.e. the validity column)
-		validity->UpdateColumn(transaction, table_entry, column_path, update_vector, row_ids, update_count, depth + 1,
-		                       row_group_start);
-		validity->UpdateWithBase(transaction, table_entry, column_path[0], update_vector, row_ids, update_count, *this,
-		                         row_group_start);
+		validity->UpdateColumn(transaction, table_entry, column_path, update_vector, update_offset, row_ids,
+		                       update_count, depth + 1, row_group_start);
+		validity->UpdateWithBase(transaction, table_entry, column_path[0], update_vector, update_offset, row_ids,
+		                         update_count, *this, row_group_start);
 	}
 }
 

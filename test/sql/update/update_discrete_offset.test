@@ -1,0 +1,335 @@
+# name: test/sql/update/update_discrete_offset.test
+# description: Test discrete multi-vector and cross-row-group updates with non-zero offsets and WAL replay
+# group: [update]
+
+load {TEST_DIR}/update_discrete_offset.db
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+CREATE TABLE t AS
+SELECT
+	i AS id,
+	i AS v,
+	'init_' || i::VARCHAR AS s,
+	{'a': i, 'b': 'st_' || i::VARCHAR} AS st
+FROM range(300000) tbl(i);
+
+statement ok
+CHECKPOINT;
+
+# Sparse update touching 1 row per 2048-row vector across 3 row groups (147 runs in a single chunk):
+# exercises RowGroup::Update with offset > 0 across numeric, inlined string, heap string, NULL, and STRUCT columns.
+statement ok
+UPDATE t
+SET
+	v = CASE WHEN (id // 2048) % 3 = 0 THEN NULL ELSE 1000000 + id END,
+	s = CASE
+		WHEN (id // 2048) % 3 = 1 THEN NULL
+		WHEN (id // 2048) % 3 = 2 THEN repeat('L', 32) || id::VARCHAR
+		ELSE 'S' || (id // 2048)::VARCHAR
+	END,
+	st = CASE
+		WHEN (id // 2048) % 2 = 0 THEN NULL
+		ELSE {'a': -id, 'b': repeat('B', 24) || id::VARCHAR}
+	END
+WHERE id % 2048 = 17;
+
+query III
+SELECT count(*) FILTER (v IS NULL), count(*) FILTER (v = 1000000 + id), max(v) FROM t;
+----
+49	98	1299025
+
+query III
+SELECT
+	count(*) FILTER (s IS NULL),
+	count(*) FILTER (s = repeat('L', 32) || id::VARCHAR),
+	count(*) FILTER (s = 'S' || (id // 2048)::VARCHAR)
+FROM t;
+----
+49	49	49
+
+query III
+SELECT
+	count(*) FILTER (st IS NULL),
+	count(*) FILTER (st.a = -id AND st.b = repeat('B', 24) || id::VARCHAR),
+	min(st.a)
+FROM t;
+----
+74	73	-296977
+
+query I
+SELECT count(*) FROM t WHERE id % 2048 <> 17 AND (v <> id OR s <> 'init_' || id::VARCHAR OR st.a <> id);
+----
+0
+
+# Verify row-group and collection statistics bounds cover the updated values and NULLs.
+query IIII
+SELECT
+	(SELECT count(*) FROM t WHERE v = 1299025),
+	(SELECT count(*) FROM t WHERE v IS NULL),
+	(SELECT count(*) FROM t WHERE s IS NULL),
+	(SELECT count(*) FROM t WHERE st.a = -296977);
+----
+1	49	49	1
+
+# Cross-row-group UPDATE ... FROM with unsorted input (staged/sorted across 3 row groups) hitting already-updated vectors.
+statement ok
+CREATE TABLE delta AS
+SELECT id FROM (
+	SELECT k * 3 + 0 AS ord, 100 + k * 2048 AS id FROM range(20) r(k)
+	UNION ALL
+	SELECT k * 3 + 1 AS ord, 250000 + k * 2048 AS id FROM range(20) r(k)
+	UNION ALL
+	SELECT k * 3 + 2 AS ord, 130000 + k * 2048 AS id FROM range(20) r(k)
+) sub
+ORDER BY ord;
+
+statement ok
+UPDATE t
+SET
+	v = 2000000 + delta.id,
+	s = 'ping_' || repeat('P', 20) || delta.id::VARCHAR,
+	st = {'a': -2000000 - delta.id, 'b': 'p_' || delta.id::VARCHAR}
+FROM delta
+WHERE t.id = delta.id;
+
+query IIIII
+SELECT
+	count(*) FILTER (v IS NULL),
+	count(*) FILTER (v = 1000000 + id),
+	count(*) FILTER (v = 2000000 + id),
+	max(v),
+	min(st.a)
+FROM t;
+----
+49	98	60	2288912	-2288912
+
+query I
+SELECT count(*) FROM t WHERE s = 'ping_' || repeat('P', 20) || id::VARCHAR;
+----
+60
+
+query II
+SELECT
+	(SELECT count(*) FROM t WHERE v = 2288912),
+	(SELECT count(*) FROM t WHERE st.a = -2288912);
+----
+1	1
+
+# Multi-row runs (count = 3) with offset > 0 mixing NULL, no-op effective updates, inlined strings,
+# heap strings, and STRUCTs within the same 2048-row vector run (exercises sel_idx > 0 with update_offset > 0).
+statement ok
+UPDATE t
+SET
+	v = CASE id % 2048
+		WHEN 50 THEN NULL
+		WHEN 51 THEN id
+		ELSE 3000000 + id
+	END,
+	s = CASE id % 2048
+		WHEN 50 THEN NULL
+		WHEN 51 THEN 'in_' || (id // 2048)::VARCHAR
+		ELSE repeat('M', 24) || id::VARCHAR
+	END,
+	st = CASE id % 2048
+		WHEN 50 THEN NULL
+		WHEN 51 THEN {'a': id, 'b': 'st_' || id::VARCHAR}
+		ELSE {'a': -3000000 - id, 'b': repeat('C', 20) || id::VARCHAR}
+	END
+WHERE id % 2048 IN (50, 51, 52);
+
+query IIIIII
+SELECT
+	count(*) FILTER (v IS NULL),
+	count(*) FILTER (v = 1000000 + id),
+	count(*) FILTER (v = 2000000 + id),
+	count(*) FILTER (v = 3000000 + id),
+	max(v),
+	min(st.a)
+FROM t;
+----
+196	98	60	147	3299060	-3299060
+
+query IIIII
+SELECT
+	count(*) FILTER (s IS NULL),
+	count(*) FILTER (s = repeat('L', 32) || id::VARCHAR),
+	count(*) FILTER (s = 'ping_' || repeat('P', 20) || id::VARCHAR),
+	count(*) FILTER (s = 'in_' || (id // 2048)::VARCHAR),
+	count(*) FILTER (s = repeat('M', 24) || id::VARCHAR)
+FROM t;
+----
+196	49	60	147	147
+
+query III
+SELECT
+	count(*) FILTER (st IS NULL),
+	count(*) FILTER (id % 2048 = 51 AND v = id AND st.a = id AND st.b = 'st_' || id::VARCHAR),
+	count(*) FILTER (st.a = -3000000 - id AND st.b = repeat('C', 20) || id::VARCHAR)
+FROM t;
+----
+221	147	147
+
+# Restart to replay WAL updates through RowGroupCollection::UpdateColumn / RowGroup::UpdateColumn.
+restart
+
+query IIIIII
+SELECT
+	count(*) FILTER (v IS NULL),
+	count(*) FILTER (v = 1000000 + id),
+	count(*) FILTER (v = 2000000 + id),
+	count(*) FILTER (v = 3000000 + id),
+	max(v),
+	min(st.a)
+FROM t;
+----
+196	98	60	147	3299060	-3299060
+
+query IIIII
+SELECT
+	count(*) FILTER (s IS NULL),
+	count(*) FILTER (s = repeat('L', 32) || id::VARCHAR),
+	count(*) FILTER (s = 'ping_' || repeat('P', 20) || id::VARCHAR),
+	count(*) FILTER (s = 'in_' || (id // 2048)::VARCHAR),
+	count(*) FILTER (s = repeat('M', 24) || id::VARCHAR)
+FROM t;
+----
+196	49	60	147	147
+
+query IIII
+SELECT
+	(SELECT count(*) FROM t WHERE v = 3299060),
+	(SELECT count(*) FROM t WHERE v IS NULL),
+	(SELECT count(*) FROM t WHERE s IS NULL),
+	(SELECT count(*) FROM t WHERE st.a = -3299060);
+----
+1	196	196	1
+
+# Unsorted cross-row-group ping-pong (RG0 -> RG2 -> RG1 -> ...) via ON CONFLICT DO UPDATE
+# (bypasses PhysicalUpdate row-id sorting and exercises DeduplicateRowGroups on repeated row groups).
+statement ok
+CREATE TABLE pk_t (id BIGINT PRIMARY KEY, v BIGINT, s VARCHAR, st STRUCT(a BIGINT, b VARCHAR));
+
+statement ok
+INSERT INTO pk_t
+SELECT i, i, 'pk_' || i::VARCHAR, {'a': i, 'b': 'pks_' || i::VARCHAR}
+FROM range(300000) tbl(i);
+
+statement ok
+INSERT INTO pk_t
+SELECT
+	id,
+	CASE WHEN ord % 3 = 0 THEN NULL ELSE 5000000 + id END,
+	'oc_' || repeat('X', 20) || id::VARCHAR,
+	{'a': -5000000 - id, 'b': 'oc_' || id::VARCHAR}
+FROM (
+	SELECT k * 3 + 0 AS ord, 100 + k * 2048 AS id FROM range(20) r(k)
+	UNION ALL
+	SELECT k * 3 + 1 AS ord, 250000 + k * 2048 AS id FROM range(20) r(k)
+	UNION ALL
+	SELECT k * 3 + 2 AS ord, 130000 + k * 2048 AS id FROM range(20) r(k)
+) sub
+ORDER BY ord
+ON CONFLICT (id) DO UPDATE SET v = excluded.v, s = excluded.s, st = excluded.st;
+
+query IIIII
+SELECT
+	count(*) FILTER (v IS NULL),
+	count(*) FILTER (v = 5000000 + id),
+	count(*) FILTER (s = 'oc_' || repeat('X', 20) || id::VARCHAR),
+	max(v),
+	min(st.a)
+FROM pk_t;
+----
+20	40	60	5288912	-5288912
+
+query III
+SELECT
+	(SELECT count(*) FROM pk_t WHERE v = 5288912),
+	(SELECT count(*) FROM pk_t WHERE v IS NULL),
+	(SELECT count(*) FROM pk_t WHERE st.a = -5288912);
+----
+1	20	1
+
+# Transaction-local (LocalStorage) discrete multi-vector update with row_ids >= MAX_ROW_ID.
+statement ok
+BEGIN;
+
+statement ok
+CREATE TABLE local_t (id BIGINT, v BIGINT, s VARCHAR, st STRUCT(a BIGINT, b VARCHAR));
+
+statement ok
+INSERT INTO local_t
+SELECT i, i, 'l_' || i::VARCHAR, {'a': i, 'b': 'ls_' || i::VARCHAR}
+FROM range(10000) tbl(i);
+
+statement ok
+UPDATE local_t
+SET
+	v = CASE WHEN id // 2048 = 2 THEN NULL ELSE 100000 + id END,
+	s = repeat('Z', 24) || id::VARCHAR,
+	st = {'a': -id, 'b': 'lu_' || id::VARCHAR}
+WHERE id % 2048 = 33;
+
+query IIIII
+SELECT
+	count(*) FILTER (v IS NULL),
+	count(*) FILTER (v = 100000 + id),
+	count(*) FILTER (s = repeat('Z', 24) || id::VARCHAR),
+	max(v),
+	min(st.a)
+FROM local_t;
+----
+1	4	5	108225	-8225
+
+statement ok
+COMMIT;
+
+query IIIII
+SELECT
+	count(*) FILTER (v IS NULL),
+	count(*) FILTER (v = 100000 + id),
+	count(*) FILTER (s = repeat('Z', 24) || id::VARCHAR),
+	max(v),
+	min(st.a)
+FROM local_t;
+----
+1	4	5	108225	-8225
+
+# Conflict on a later vector inside the same row group rolls back earlier vectors' WriteRows markers cleanly.
+statement ok con1
+BEGIN;
+
+statement ok con1
+UPDATE t SET v = -100 WHERE id = 2048;
+
+statement ok con2
+BEGIN;
+
+statement error con2
+UPDATE t SET v = -200 WHERE id IN (0, 2048, 4096);
+----
+<REGEX>:.*Conflict.*
+
+statement ok con2
+ROLLBACK;
+
+statement ok con1
+COMMIT;
+
+query II
+SELECT id, v FROM t WHERE id IN (0, 2048, 4096) ORDER BY id;
+----
+0	0
+2048	-100
+4096	4096
+
+statement ok
+UPDATE t SET v = -300 WHERE id = 0;
+
+query I
+SELECT v FROM t WHERE id = 0;
+----
+-300

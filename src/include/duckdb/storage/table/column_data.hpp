@@ -203,10 +203,11 @@ public:
 	                      idx_t result_offset);
 
 	virtual void Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-	                    Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start);
+	                    Vector &update_vector, idx_t update_offset, row_t *row_ids, idx_t update_count,
+	                    idx_t row_group_start);
 	virtual void UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry,
-	                          const vector<column_t> &column_path, Vector &update_vector, row_t *row_ids,
-	                          idx_t update_count, idx_t depth, idx_t row_group_start);
+	                          const vector<column_t> &column_path, Vector &update_vector, idx_t update_offset,
+	                          row_t *row_ids, idx_t update_count, idx_t depth, idx_t row_group_start);
 	virtual unique_ptr<BaseStatistics> GetUpdateStatistics();
 
 	virtual void VisitBlockIds(BlockIdVisitor &visitor) const;
@@ -243,7 +244,7 @@ public:
 	                                           optional_ptr<ColumnData> parent = nullptr);
 
 	void MergeStatistics(const BaseStatistics &other);
-	void MergeIntoStatistics(BaseStatistics &other);
+	void MergeIntoStatistics(BaseStatistics &other, StatsMergeType merge_type = StatsMergeType::MERGE_STATS);
 	unique_ptr<BaseStatistics> GetStatistics() const;
 	const BaseStatistics &GetStatisticsRef() const;
 
@@ -272,7 +273,7 @@ protected:
 	void FetchUpdateRow(TransactionData transaction, row_t row_id, Vector &result, idx_t result_idx);
 	//! Returns false without modifying state if base_vector is null and the target vector has no update node yet.
 	bool UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-	                    Vector &update_vector, row_t *row_ids, idx_t update_count,
+	                    Vector &update_vector, idx_t update_offset, row_t *row_ids, idx_t update_count,
 	                    optional_ptr<const Vector> base_vector, idx_t row_group_start);
 	idx_t GetVectorCount(idx_t vector_index) const;
 

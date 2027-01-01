@@ -1151,8 +1151,8 @@ static void VerifyUpdateIds(row_t *ids, idx_t count, const SelectionVector &sel,
 #endif
 }
 
-static void MergeValidityLoop(UpdateInfo &info, UnifiedVectorFormat &update, row_t *ids, idx_t count,
-                              const SelectionVector &sel, idx_t vector_offset) {
+static void MergeValidityLoop(UpdateInfo &info, UnifiedVectorFormat &update, idx_t update_offset, row_t *ids,
+                              idx_t count, const SelectionVector &sel, idx_t vector_offset) {
 	VerifyUpdateIds(ids, count, sel, vector_offset);
 	auto &update_validity = update.validity;
 	MergeIntoUpdateInfo<bool>(
@@ -1160,11 +1160,11 @@ static void MergeValidityLoop(UpdateInfo &info, UnifiedVectorFormat &update, row
 	    [&](idx_t i) {
 		    return UnsafeNumericCast<sel_t>(UnsafeNumericCast<idx_t>(ids[sel.get_index(i)]) - vector_offset);
 	    },
-	    [&](idx_t i) { return update_validity.RowIsValid(update.sel->get_index(sel.get_index(i))); });
+	    [&](idx_t i) { return update_validity.RowIsValid(update.sel->get_index(update_offset + sel.get_index(i))); });
 }
 
 template <class T>
-static void MergeUpdateLoop(UpdateInfo &info, UnifiedVectorFormat &update, row_t *ids, idx_t count,
+static void MergeUpdateLoop(UpdateInfo &info, UnifiedVectorFormat &update, idx_t update_offset, row_t *ids, idx_t count,
                             const SelectionVector &sel, idx_t vector_offset) {
 	VerifyUpdateIds(ids, count, sel, vector_offset);
 	auto update_data = UnifiedVectorFormat::GetData<T>(update);
@@ -1173,7 +1173,7 @@ static void MergeUpdateLoop(UpdateInfo &info, UnifiedVectorFormat &update, row_t
 	    [&](idx_t i) {
 		    return UnsafeNumericCast<sel_t>(UnsafeNumericCast<idx_t>(ids[sel.get_index(i)]) - vector_offset);
 	    },
-	    [&](idx_t i) { return update_data[update.sel->get_index(sel.get_index(i))]; });
+	    [&](idx_t i) { return update_data[update.sel->get_index(update_offset + sel.get_index(i))]; });
 }
 
 static UpdateSegment::merge_update_function_t GetMergeUpdateFunction(PhysicalType type) {
@@ -1391,20 +1391,26 @@ unique_ptr<BaseStatistics> UpdateSegment::GetStatistics() {
 }
 
 idx_t UpdateValidityStatistics(UpdateSegment *segment, SegmentStatistics &stats, UnifiedVectorFormat &update,
-                               idx_t count, SelectionVector &sel) {
+                               idx_t update_offset, idx_t count, SelectionVector &sel) {
 	auto &mask = update.validity;
 	auto &validity = stats.statistics;
-	if (mask.CanHaveNull() && !validity.CanHaveNull()) {
+	if (mask.CannotHaveNull()) {
+		validity.SetHasNoNullFast();
+	} else {
 		for (idx_t i = 0; i < count; i++) {
-			auto idx = update.sel->get_index(i);
-			if (!mask.RowIsValid(idx)) {
+			auto idx = update.sel->get_index(update_offset + i);
+			if (mask.RowIsValid(idx)) {
+				validity.SetHasNoNullFast();
+				if (validity.CanHaveNull()) {
+					break;
+				}
+			} else {
 				validity.SetHasNullFast();
-				break;
+				if (validity.CanHaveNoNull()) {
+					break;
+				}
 			}
 		}
-	}
-	if (!validity.CanHaveNoNull() && !mask.CheckAllInvalid(count)) {
-		validity.SetHasNoNullFast();
 	}
 	sel.Initialize(nullptr);
 	return count;
@@ -1412,14 +1418,14 @@ idx_t UpdateValidityStatistics(UpdateSegment *segment, SegmentStatistics &stats,
 
 template <class T>
 idx_t TemplatedUpdateNumericStatistics(UpdateSegment *segment, SegmentStatistics &stats, UnifiedVectorFormat &update,
-                                       idx_t count, SelectionVector &sel) {
+                                       idx_t update_offset, idx_t count, SelectionVector &sel) {
 	auto update_data = update.GetData<T>(update);
 	auto &mask = update.validity;
 
 	if (mask.CannotHaveNull()) {
 		stats.statistics.SetHasNoNullFast();
 		for (idx_t i = 0; i < count; i++) {
-			auto idx = update.sel->get_index(i);
+			auto idx = update.sel->get_index(update_offset + i);
 			stats.statistics.UpdateNumericStats<T>(update_data[idx]);
 		}
 		sel.Initialize(nullptr);
@@ -1428,7 +1434,7 @@ idx_t TemplatedUpdateNumericStatistics(UpdateSegment *segment, SegmentStatistics
 		idx_t not_null_count = 0;
 		sel.Initialize(STANDARD_VECTOR_SIZE);
 		for (idx_t i = 0; i < count; i++) {
-			auto idx = update.sel->get_index(i);
+			auto idx = update.sel->get_index(update_offset + i);
 			if (mask.RowIsValid(idx)) {
 				stats.statistics.SetHasNoNullFast();
 				sel.set_index(not_null_count++, i);
@@ -1441,8 +1447,8 @@ idx_t TemplatedUpdateNumericStatistics(UpdateSegment *segment, SegmentStatistics
 	}
 }
 
-idx_t UpdateStringStatistics(UpdateSegment *segment, SegmentStatistics &stats, UnifiedVectorFormat &update, idx_t count,
-                             SelectionVector &sel) {
+idx_t UpdateStringStatistics(UpdateSegment *segment, SegmentStatistics &stats, UnifiedVectorFormat &update,
+                             idx_t update_offset, idx_t count, SelectionVector &sel) {
 	auto update_data = update.GetData<string_t>(update);
 	auto &mask = update.validity;
 
@@ -1451,7 +1457,7 @@ idx_t UpdateStringStatistics(UpdateSegment *segment, SegmentStatistics &stats, U
 	if (mask.CannotHaveNull()) {
 		stats.statistics.SetHasNoNullFast();
 		for (idx_t i = 0; i < count; i++) {
-			auto idx = update.sel->get_index(i);
+			auto idx = update.sel->get_index(update_offset + i);
 			auto &str = update_data[idx];
 			stats_writer.Update(str);
 		}
@@ -1460,7 +1466,7 @@ idx_t UpdateStringStatistics(UpdateSegment *segment, SegmentStatistics &stats, U
 	} else {
 		sel.Initialize(STANDARD_VECTOR_SIZE);
 		for (idx_t i = 0; i < count; i++) {
-			auto idx = update.sel->get_index(i);
+			auto idx = update.sel->get_index(update_offset + i);
 			if (mask.RowIsValid(idx)) {
 				stats.statistics.SetHasNoNullFast();
 				sel.set_index(not_null_count++, i);
@@ -1519,8 +1525,8 @@ UpdateSegment::statistics_update_function_t GetStatisticsUpdateFunction(Physical
 //===--------------------------------------------------------------------===//
 // Get Effective Updates
 //===--------------------------------------------------------------------===//
-// base_data is dense and aligned with the update vector: index i is update row i
-idx_t GetEffectiveUpdatesValidity(UnifiedVectorFormat &update, idx_t count, SelectionVector &sel,
+// base_data is dense and aligned with the update slice: index i is update row update_offset + i
+idx_t GetEffectiveUpdatesValidity(UnifiedVectorFormat &update, idx_t update_offset, idx_t count, SelectionVector &sel,
                                   const Vector &base_data) {
 	auto &original_validity = FlatVector::Validity(base_data);
 
@@ -1530,7 +1536,7 @@ idx_t GetEffectiveUpdatesValidity(UnifiedVectorFormat &update, idx_t count, Sele
 	idx_t effective_count = 0;
 	for (idx_t i = 0; i < count; i++) {
 		auto sel_idx = sel.get_index(i);
-		auto update_idx = update.sel->get_index(sel_idx);
+		auto update_idx = update.sel->get_index(update_offset + sel_idx);
 		if (original_validity.RowIsValid(sel_idx) == update.validity.RowIsValid(update_idx)) {
 			continue;
 		}
@@ -1541,7 +1547,7 @@ idx_t GetEffectiveUpdatesValidity(UnifiedVectorFormat &update, idx_t count, Sele
 }
 
 template <class T>
-idx_t TemplatedGetEffectiveUpdates(UnifiedVectorFormat &update, idx_t count, SelectionVector &sel,
+idx_t TemplatedGetEffectiveUpdates(UnifiedVectorFormat &update, idx_t update_offset, idx_t count, SelectionVector &sel,
                                    const Vector &base_data) {
 	auto data = UnifiedVectorFormat::GetData<T>(update);
 
@@ -1554,7 +1560,7 @@ idx_t TemplatedGetEffectiveUpdates(UnifiedVectorFormat &update, idx_t count, Sel
 	idx_t effective_count = 0;
 	for (idx_t i = 0; i < count; i++) {
 		auto sel_idx = sel.get_index(i);
-		auto update_idx = update.sel->get_index(sel_idx);
+		auto update_idx = update.sel->get_index(update_offset + sel_idx);
 		// NULL values in the updates should have been filtered out before
 		D_ASSERT(update.validity.RowIsValid(update_idx));
 		if (original_validity.RowIsValid(sel_idx) && data[update_idx] == original_data[sel_idx]) {
@@ -1705,12 +1711,13 @@ void UpdateSegment::ReallocateRootInfoIfNeeded(UpdateInfo &current_info, idx_t u
 }
 
 bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                           Vector &update_p, row_t *ids, idx_t count, optional_ptr<const Vector> base_data,
-                           idx_t row_group_start) {
+                           Vector &update_p, idx_t update_offset, row_t *ids, idx_t count,
+                           optional_ptr<const Vector> base_data, idx_t row_group_start) {
 	// obtain an exclusive lock
 	auto write_lock = lock.GetExclusiveLock();
 
 	D_ASSERT(count > 0);
+	D_ASSERT(update_offset + count <= update_p.size());
 	if (ids[0] < UnsafeNumericCast<row_t>(row_group_start)) {
 		throw InternalException("UpdateSegment::Update - row id out of range");
 	}
@@ -1728,7 +1735,7 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	// publishes them after the next update of the column, which must not see the values of a failed update
 	SelectionVector sel;
 	SegmentStatistics update_stats(column_data.type);
-	count = statistics_update_function(this, update_stats, update_format, count, sel);
+	count = statistics_update_function(this, update_stats, update_format, update_offset, count, sel);
 	if (count == 0) {
 		MergeStatistics(update_stats);
 		return true;
@@ -1754,7 +1761,7 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 		// we could do it otherwise - but that would require merging updates in order to find the current values
 		D_ASSERT(base_data);
 		D_ASSERT(base_data->GetVectorType() == VectorType::FLAT_VECTOR);
-		count = get_effective_updates(update_format, count, sel, *base_data);
+		count = get_effective_updates(update_format, update_offset, count, sel, *base_data);
 		if (count == 0) {
 			MergeStatistics(update_stats);
 			return true;
@@ -1787,7 +1794,7 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	if (statistics_update_function == UpdateStringStatistics) {
 		auto update_data = UnifiedVectorFormat::GetData<string_t>(update_format);
 		for (idx_t i = 0; i < count; i++) {
-			auto &str = update_data[update_format.sel->get_index(sel.get_index(i))];
+			auto &str = update_data[update_format.sel->get_index(update_offset + sel.get_index(i))];
 			if (!str.IsInlined()) {
 				new_size += str.GetSize();
 			}
@@ -1812,10 +1819,11 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 		auto heap_data = FlatVector::GetDataMutable<string_t>(*heap_strings);
 		for (idx_t i = 0; i < count; i++) {
 			auto idx = sel.get_index(i);
-			heap_data[idx] = string_heap.AddString(update_data[update_format.sel->get_index(idx)]);
+			heap_data[idx] = string_heap.AddString(update_data[update_format.sel->get_index(update_offset + idx)]);
 		}
 		FlatVector::SetSize(*heap_strings, input_count);
 		heap_strings->ToUnifiedFormat(update_format);
+		update_offset = 0;
 	}
 	if (transaction.transaction) {
 		// search for the update info that belongs to this transaction
@@ -1900,7 +1908,7 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 		}
 	}
 	// write the new values into the root
-	merge_update_function(root_info, update_format, ids, count, sel, vector_offset);
+	merge_update_function(root_info, update_format, update_offset, ids, count, sel, vector_offset);
 	root_info.Verify();
 	MergeStatistics(update_stats);
 	return true;

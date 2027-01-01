@@ -290,18 +290,20 @@ void StructColumnData::RevertAppend(row_t new_count) {
 }
 
 void StructColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                              Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
-	validity->Update(transaction, table_entry, column_index, update_vector, row_ids, update_count, row_group_start);
+                              Vector &update_vector, idx_t update_offset, row_t *row_ids, idx_t update_count,
+                              idx_t row_group_start) {
+	validity->Update(transaction, table_entry, column_index, update_vector, update_offset, row_ids, update_count,
+	                 row_group_start);
 	auto &child_entries = StructVector::GetEntries(update_vector);
 	for (idx_t i = 0; i < child_entries.size(); i++) {
-		sub_columns[i]->Update(transaction, table_entry, column_index, child_entries[i], row_ids, update_count,
-		                       row_group_start);
+		sub_columns[i]->Update(transaction, table_entry, column_index, child_entries[i], update_offset, row_ids,
+		                       update_count, row_group_start);
 	}
 }
 
 void StructColumnData::UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry,
-                                    const vector<column_t> &column_path, Vector &update_vector, row_t *row_ids,
-                                    idx_t update_count, idx_t depth, idx_t row_group_start) {
+                                    const vector<column_t> &column_path, Vector &update_vector, idx_t update_offset,
+                                    row_t *row_ids, idx_t update_count, idx_t depth, idx_t row_group_start) {
 	// we can never DIRECTLY update a struct column
 	if (depth >= column_path.size()) {
 		throw InternalException("Attempting to directly update a struct column - this should not be possible");
@@ -309,14 +311,14 @@ void StructColumnData::UpdateColumn(TransactionData transaction, DuckTableEntry 
 	auto update_column = column_path[depth];
 	if (update_column == 0) {
 		// update the validity column
-		validity->UpdateColumn(transaction, table_entry, column_path, update_vector, row_ids, update_count, depth + 1,
-		                       row_group_start);
+		validity->UpdateColumn(transaction, table_entry, column_path, update_vector, update_offset, row_ids,
+		                       update_count, depth + 1, row_group_start);
 	} else {
 		if (update_column > sub_columns.size()) {
 			throw InternalException("Update column_path out of range");
 		}
-		sub_columns[update_column - 1]->UpdateColumn(transaction, table_entry, column_path, update_vector, row_ids,
-		                                             update_count, depth + 1, row_group_start);
+		sub_columns[update_column - 1]->UpdateColumn(transaction, table_entry, column_path, update_vector,
+		                                             update_offset, row_ids, update_count, depth + 1, row_group_start);
 	}
 }
 
