@@ -3,6 +3,8 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/bit.hpp"
+#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 
 namespace duckdb {
 template <class OP>
@@ -325,9 +327,33 @@ bool RightShiftInRange(T shift) {
 struct BitwiseShiftRightOperator {
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA input, TB shift) {
+		if (shift < 0) {
+			throw OutOfRangeException("Cannot right-shift by negative number %s", NumericHelper::ToString(shift));
+		}
 		return RightShiftInRange(shift) ? input >> shift : 0;
 	}
 };
+
+struct BitwiseShiftRightUncheckedOperator {
+	template <class TA, class TB, class TR>
+	static inline TR Operation(TA input, TB shift) {
+		return RightShiftInRange(shift) ? input >> shift : 0;
+	}
+};
+
+unique_ptr<BaseStatistics> RightShiftPropagateStats(ClientContext &context, FunctionStatisticsInput &input) {
+	auto &shift_stats = input.child_stats[1];
+	auto &return_type = input.expr.GetReturnType();
+	if (!NumericStats::HasMin(shift_stats) || NumericStats::Min(shift_stats) < Value::Numeric(return_type, 0)) {
+		return nullptr;
+	}
+	// The shift count is provably nonnegative: swap in the kernel without the
+	// negative-shift check so the vectorized loop can be inlined again.
+	input.expr.FunctionMutable().SetFunctionCallback(
+	    GetScalarIntegerBinaryFunction<BitwiseShiftRightUncheckedOperator>(return_type));
+	input.expr.FunctionMutable().SetErrorMode(FunctionErrors::CANNOT_ERROR);
+	return nullptr;
+}
 
 void BitwiseShiftRightOperation(DataChunk &args, ExpressionState &state, Vector &result) {
 	BinaryExecutor::Execute<string_t, int32_t, string_t>(
@@ -336,8 +362,11 @@ void BitwiseShiftRightOperation(DataChunk &args, ExpressionState &state, Vector 
 		    if (shift == 0) {
 			    return input;
 		    }
+		    if (shift < 0) {
+			    throw OutOfRangeException("Cannot right-shift by negative number %s", NumericHelper::ToString(shift));
+		    }
 		    string_t target = StringVector::EmptyString(result, input.GetSize());
-		    if (shift < 0 || shift >= max_shift) {
+		    if (shift >= max_shift) {
 			    Bit::SetEmptyBitString(target, input);
 			    return target;
 		    }
@@ -353,6 +382,7 @@ ScalarFunctionSet RightShiftFun::GetFunctions() {
 	for (auto &type : LogicalType::Integral()) {
 		ScalarFunction fun({}, type, GetScalarIntegerBinaryFunction<BitwiseShiftRightOperator>(type));
 		fun.GetSignature().AddParameter("input", type).AddParameter("shift", type);
+		fun.SetStatisticsCallback(RightShiftPropagateStats);
 		functions.AddFunction(fun);
 	}
 	ScalarFunction bit_fun({}, LogicalType::BIT, BitwiseShiftRightOperation);
