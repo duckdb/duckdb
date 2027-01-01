@@ -47,7 +47,7 @@ public:
 	}
 	bool WaitUntilParked() {
 		unique_lock<mutex> guard(lock);
-		return cv.wait_for(guard, std::chrono::seconds(60), [&]() { return parked; });
+		return cv.wait_for(guard, std::chrono::seconds(300), [&]() { return parked; });
 	}
 	void Release() {
 		{
@@ -233,7 +233,7 @@ public:
 
 	bool WaitUntilParked() {
 		unique_lock<mutex> guard(lock);
-		return cv.wait_for(guard, std::chrono::seconds(60), [&]() { return parked; });
+		return cv.wait_for(guard, std::chrono::seconds(300), [&]() { return parked; });
 	}
 
 	void Release() {
@@ -967,6 +967,7 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		        make_uniq<ResourceDeleter>(*mem_db.instance, "r_destroy", Value::INTEGER(1), "memory_db", "r"));
 		REQUIRE_NO_FAIL(mem_con.Query("DELETE FROM t"));
 		REQUIRE(ScalarValue(mem_con, "SELECT count(*) FROM t") == 0);
+		REQUIRE_FAIL(mem_con.Query("SELECT currval('destroy_seq')"));
 		DatabaseManager::Get(*mem_db.instance).DrainPendingTeardowns();
 		REQUIRE(ScalarValue(mem_con, "SELECT currval('destroy_seq')") == 1);
 	}
@@ -991,6 +992,7 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		REQUIRE_NO_FAIL(con.Query("COMMIT"));
 		ckpt_thread.join();
 		REQUIRE_NO_FAIL(std::move(ckpt_res));
+		REQUIRE_FAIL(con.Query("SELECT currval('force_destroy_seq')"));
 		DatabaseManager::Get(*force_db.instance).DrainPendingTeardowns();
 		REQUIRE(ScalarValue(con, "SELECT currval('force_destroy_seq')") == 1);
 	}

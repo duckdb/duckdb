@@ -833,11 +833,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				}
 			}
 		}
-		lock.Reset();
-		if (held_commit_lock.owns_lock()) {
-			held_commit_lock.unlock();
-		}
-		preopened_checkpoint_connection.reset();
 	}
 
 	return error;
@@ -860,11 +855,9 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &context, Transac
 
 	CleanupTransactions();
 
-	// Run external-resource teardowns the rollback queued (see RollbackState), except when rolling back the
-	// checkpoint's own internal connection while its WAL-skipping commit still holds checkpoint/commit locks.
-	if (GetPreopenedCheckpointContext() != &context) {
-		DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
-	}
+	// Run external-resource teardowns the rollback queued (see RollbackState): they execute SQL, so
+	// they can only run here, after rollback finishes and the transaction is removed.
+	DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
 
 	if (error.HasError()) {
 		throw FatalException("Failed to rollback transaction. Cannot continue operation.\nError: %s", error.Message());
