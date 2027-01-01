@@ -431,13 +431,10 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 bool CSVSniffer::SniffLaterFile(const DialectOptions &first_file) {
 	options.needs_own_dialect = true;
 	AdaptNewLine();
-	auto &date_format = options.dialect_options.date_format;
-	vector<LogicalTypeId> found_formats;
-	for (auto &format : date_format) {
+	for (auto &format : options.dialect_options.date_format) {
 		if (!format.second.IsSetByUser() && !format.second.GetValue().Empty()) {
 			// The dates of all files have the format that was found for the first one
 			format.second.Set(format.second.GetValue());
-			found_formats.push_back(format.first);
 		}
 	}
 	const auto line_ends = options.dialect_options.state_machine_options.new_line;
@@ -451,6 +448,7 @@ bool CSVSniffer::SniffLaterFile(const DialectOptions &first_file) {
 		}
 		found_dialect = false;
 	}
+	options.dialect_options.date_format = first_file.date_format;
 	auto &header = options.dialect_options.header;
 	const idx_t header_line = options.dialect_options.skip_rows.GetValue();
 	if (found_dialect && !header.IsSetByUser() && header.GetValue() != first_file.header.GetValue() &&
@@ -475,9 +473,6 @@ bool CSVSniffer::SniffLaterFile(const DialectOptions &first_file) {
 			buffer_manager->ResetBufferManager();
 		}
 		buffer_manager->sniffing = false;
-	}
-	for (auto &type : found_formats) {
-		date_format[type] = CSVOption<StrpTimeFormat>(date_format[type].GetValue());
 	}
 	return found_dialect;
 }

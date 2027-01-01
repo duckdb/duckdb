@@ -232,6 +232,18 @@ FROM read_csv(['{TEST_DIR}/later_first_empty.csv', '{TEST_DIR}/later_title.csv']
 x	1
 y	2
 
+# a text that looks like a timestamp does not tell the format of the other columns
+statement ok
+COPY (SELECT unnest(['', 'a;b'])) TO '{TEST_DIR}/later_first_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['a;b', '8/06/16 13:38:3;2024-01-15 10:11:12'])) TO '{TEST_DIR}/later_timestamps.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_names.csv', '{TEST_DIR}/later_timestamps.csv'], columns = {'a': 'VARCHAR', 'b': 'TIMESTAMP'});
+----
+8/06/16 13:38:3	2024-01-15 10:11:12
+
 # behind a file without a header, only the given names are the header of a file with another dialect
 statement ok
 COPY (SELECT unnest(['1;pen', '2;ink'])) TO '{TEST_DIR}/later_first_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
