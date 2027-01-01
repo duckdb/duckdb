@@ -348,6 +348,10 @@ private:
 
 	ColumnData &GetColumn(storage_t c) const;
 	void LoadColumn(storage_t c) const;
+	//! Deserializes an unloaded column without publishing it and without validating its row count
+	shared_ptr<ColumnData> DeserializeColumn(storage_t c) const;
+	//! Merges a column's statistics into "other", keeping an unloaded column unloaded
+	void MergeColumnIntoStatistics(idx_t column_idx, BaseStatistics &other) const;
 	ColumnData &GetColumn(const StorageIndex &c) const;
 	vector<shared_ptr<ColumnData>> &GetColumns();
 	void LoadRowIdColumnData() const;

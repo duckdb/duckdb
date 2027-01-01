@@ -12,3 +12,21 @@ statement error
 SELECT * FROM t;
 ----
 Data Corruption Error: Corrupted database - loaded column with index 0, count 200 did not match count of row group 201
+
+# a retried scan must keep reporting the corruption, not read past the column's actual count
+statement error
+SELECT * FROM t;
+----
+Data Corruption Error: Corrupted database - loaded column with index 0, count 200 did not match count of row group 201
+
+# storage info only needs the column's metadata, so it must work on the corrupted table
+query I
+SELECT count(*) > 0 FROM pragma_storage_info('t');
+----
+true
+
+# inspecting the storage info must not publish the corrupted column: a scan after it still reports the corruption
+statement error
+SELECT * FROM t;
+----
+Data Corruption Error: Corrupted database - loaded column with index 0, count 200 did not match count of row group 201

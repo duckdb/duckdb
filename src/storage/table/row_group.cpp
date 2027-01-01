@@ -210,6 +210,18 @@ void RowGroup::LoadColumn(storage_t c) const {
 		return;
 	}
 	// load the column
+	auto loaded_column = DeserializeColumn(c);
+	if (loaded_column->count != this->count) {
+		// a loaded column is not checked again, so the row count is checked first
+		throw DataCorruptionException("Corrupted database - loaded column with index %llu, count %llu did "
+		                              "not match count of row group %llu",
+		                              c, loaded_column->count.load(), this->count.load());
+	}
+	this->columns[c] = std::move(loaded_column);
+	is_loaded[c] = true;
+}
+
+shared_ptr<ColumnData> RowGroup::DeserializeColumn(storage_t c) const {
 	if (column_pointers.size() != columns.size()) {
 		throw InternalException("Lazy loading a column but the pointer was not set");
 	}
@@ -217,13 +229,7 @@ void RowGroup::LoadColumn(storage_t c) const {
 	auto &types = GetCollection().GetTypes();
 	auto &block_pointer = column_pointers[c];
 	MetadataReader column_data_reader(metadata_manager, block_pointer);
-	this->columns[c] = ColumnData::Deserialize(GetBlockManager(), GetTableInfo(), c, column_data_reader, types[c]);
-	is_loaded[c] = true;
-	if (this->columns[c]->count != this->count) {
-		throw DataCorruptionException("Corrupted database - loaded column with index %llu, count %llu did "
-		                              "not match count of row group %llu",
-		                              c, this->columns[c]->count.load(), this->count.load());
-	}
+	return ColumnData::Deserialize(GetBlockManager(), GetTableInfo(), c, column_data_reader, types[c]);
 }
 
 void RowGroup::UnloadColumn(storage_t c) {
@@ -614,9 +620,13 @@ unique_ptr<RowGroup> RowGroup::RemoveColumn(RowGroupCollection &new_collection, 
 	D_ASSERT(removed_column < columns.size());
 
 	if (!new_collection.SupportsPerColumnWrites()) {
-		// ensure all columns are loaded, as checkpointing will need to load them anyway, and it's better to fail-fast
-		// in case these don't fit in memory here
-		GetColumns();
+		// checkpointing will load every remaining column anyway, so fail fast here if they do not fit in memory
+		// the removed column stays unloaded: dropping it needs only its block ids
+		for (idx_t i = 0; i < columns.size(); i++) {
+			if (i != removed_column) {
+				GetColumn(i);
+			}
+		}
 	}
 	unique_lock<mutex> lock(row_group_lock);
 	auto row_group = CreateNewRowGroupCopy(new_collection, columns.size() - 1);
@@ -664,8 +674,17 @@ struct BlockIdDropper : public BlockIdVisitor {
 };
 
 void RowGroup::CommitDropColumn(const idx_t column_index, CommitDropState &drop_state) {
-	auto &column = GetColumn(column_index);
 	BlockIdDropper dropper(drop_state);
+	if (!ColumnIsLoaded(column_index)) {
+		lock_guard<mutex> l(row_group_lock);
+		if (!columns[column_index]) {
+			// dropping needs only the block ids, so the row count is not checked
+			auto unloaded_column = DeserializeColumn(column_index);
+			unloaded_column->VisitBlockIds(dropper);
+			return;
+		}
+	}
+	auto &column = GetColumn(column_index);
 	column.VisitBlockIds(dropper);
 }
 
@@ -1713,6 +1732,18 @@ void RowGroup::MergeIntoStatistics(idx_t column_idx, BaseStatistics &other) {
 	col_data.MergeIntoStatistics(other);
 }
 
+void RowGroup::MergeColumnIntoStatistics(idx_t column_idx, BaseStatistics &other) const {
+	if (!ColumnIsLoaded(column_idx)) {
+		lock_guard<mutex> l(row_group_lock);
+		if (!columns[column_idx]) {
+			// merging statistics needs only the column's metadata, so the row count is not checked
+			DeserializeColumn(column_idx)->MergeIntoStatistics(other);
+			return;
+		}
+	}
+	GetColumn(column_idx).MergeIntoStatistics(other);
+}
+
 void RowGroup::MergeIntoStatistics(TableStatistics &other) {
 	auto stats_lock = other.GetLock();
 	for (idx_t i = 0; i < columns.size(); i++) {
@@ -2102,7 +2133,7 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 				writer.SetHasUnloadedColumn(column_idx);
 				continue;
 			}
-			GetColumn(column_idx).MergeIntoStatistics(global_stats.GetStats(*lock, column_idx).Statistics());
+			MergeColumnIntoStatistics(column_idx, global_stats.GetStats(*lock, column_idx).Statistics());
 		}
 		return row_group_pointer;
 	}
@@ -2120,7 +2151,7 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 					writer.SetHasUnloadedColumn(column_idx);
 					continue;
 				}
-				GetColumn(column_idx).MergeIntoStatistics(global_stats.GetStats(*lock, column_idx).Statistics());
+				MergeColumnIntoStatistics(column_idx, global_stats.GetStats(*lock, column_idx).Statistics());
 			} else {
 				global_stats.GetStats(*lock, column_idx).Statistics().Merge(write_data.statistics[column_idx]);
 			}
@@ -2426,9 +2457,18 @@ bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, Tra
 void RowGroup::GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
                                     const ColumnSegmentInfoScanOptions &options) {
 	for (idx_t col_idx = 0; col_idx < GetColumnCount(); col_idx++) {
-		if (options.loaded_segments_only && !ColumnIsLoaded(col_idx)) {
-			// column is not loaded - skip it
-			continue;
+		if (!ColumnIsLoaded(col_idx)) {
+			if (options.loaded_segments_only) {
+				// column is not loaded - skip it
+				continue;
+			}
+			lock_guard<mutex> l(row_group_lock);
+			if (!columns[col_idx]) {
+				// segment info needs only the column's metadata, so the row count is not checked
+				auto unloaded_column = DeserializeColumn(col_idx);
+				unloaded_column->GetColumnSegmentInfo(context, row_group_index, {col_idx}, result, options);
+				continue;
+			}
 		}
 		auto &col_data = GetColumn(col_idx);
 		col_data.GetColumnSegmentInfo(context, row_group_index, {col_idx}, result, options);
