@@ -27,12 +27,18 @@ module: vcatalog
 # act on a schema or an entry receive that as well, so none of them has to ask an info handle for it.
 #
 # The catalog of an attached database is resolved through find and list callbacks, which hand DuckDB entries the
-# implementation builds and owns, such as `[[vcatalog_schema]]`. An entry is put together in a builder, such as
+# implementation builds, such as `[[vcatalog_schema]]`. An entry is put together in a builder, such as
 # `[[vcatalog_schema_builder]]`, and no longer changes once it is built. The implementation decides how long it keeps
-# an entry and whether it shares it between transactions and connections, within two rules:
-#   - An entry handed to DuckDB must stay alive until every transaction it was handed out in has ended: binding and
-#     execution use it long after the callback returned. Destroying it from the destructor of the transaction state,
-#     or of the catalog state, is always late enough.
+# an entry and whether it shares it between transactions and connections:
+#   - An entry is shared between the implementation, which holds it through its handle, and DuckDB, which keeps every
+#     entry it is handed until each transaction it was handed out in has ended: binding and execution use it long
+#     after the callback returned. The implementation may destroy its handle at any time, e.g. from a drop callback:
+#     the entry, and with it its state, is destroyed once neither holds it any more. The destructor of the state may
+#     therefore run on any thread, as a transaction ends; DuckDB releases the entries it holds before it destroys the
+#     catalog state. A table or view keeps the schema it was built in alive, as does a builder created for the schema.
+#     The state of a table or view is therefore destroyed before the state of its schema. Keep the handles of tables
+#     and views out of the state of their schema, e.g. in the catalog state: the schema's state is destroyed only with
+#     the schema, which those tables and views keep alive, so neither would ever be destroyed.
 #   - DuckDB recognizes an entry by its handle. Hand out the same handle for the same entry, at least within a
 #     transaction: two handles are two entries to DuckDB, e.g. two scans of one table are then not recognized as
 #     scanning the same table.
@@ -117,17 +123,17 @@ handles:
     description: |
       An owned opaque handle to a schema of a database attached with a vcatalog. Built with
       `[[vcatalog_schema_builder_build]]`, handed to DuckDB by the schema find and list callbacks, and destroyed with
-      `[[vcatalog_schema_destroy]]` within the rules of the module notes. It carries a name and the implementation's own
-      state, and is immutable.
+      `[[vcatalog_schema_destroy]]` at any time: DuckDB keeps the schema alive while it uses it, see the module notes.
+      It carries a name and the implementation's own state, and is immutable.
 
   vcatalog_entry:
     description: |
       An owned opaque handle to a table or a view of a schema of a database attached with a vcatalog, told apart by its
       kind, see `[[vcatalog_entry_get_kind]]`. Tables and views share a namespace, so they share a handle. Built with
       `[[vcatalog_table_builder_build]]` or `[[vcatalog_view_builder_build]]`, handed to DuckDB by the table find and
-      list callbacks, and destroyed with `[[vcatalog_entry_destroy]]` within the rules of the module notes. It carries a
-      name and the implementation's own state, and is immutable. Entry kinds added later, e.g. macros or sequences, are
-      handed out through the same handle.
+      list callbacks, and destroyed with `[[vcatalog_entry_destroy]]` at any time: DuckDB keeps the entry alive while it
+      uses it, see the module notes. It carries a name and the implementation's own state, and is immutable. Entry kinds
+      added later, e.g. macros or sequences, are handed out through the same handle.
 
       A table also carries its columns and the scan its rows are read with. A view carries a query, which DuckDB runs in
       place of a statement's reference to the view: it binds the query every time, resolving unqualified names in the
@@ -909,10 +915,11 @@ functions:
 
       The callback drops the schema it receives in the backing store. What becomes of the tables and views of the schema
       is up to the vcatalog; `[[vcatalog_entry_drop_is_cascade]]` tells whether the statement asked for them to be
-      dropped along. The handle of the schema stays owned by the implementation, which must keep it alive as the module
-      notes describe: the transaction dropping it may still be using it. Without a schema drop callback, dropping a
-      schema fails as not supported. The callback is never invoked for a schema named `main`, which is internal and
-      cannot be dropped or replaced, see `[[vcatalog_schema_builder_create]]`.
+      dropped along. The handle of the schema stays owned by the implementation, which may destroy it right away: DuckDB
+      keeps the schema alive while the transaction dropping it, or any other, still uses it, see the module notes.
+      Without a schema drop callback, dropping a schema fails as not supported. The callback is never invoked for a
+      schema named `main`, which is internal and cannot be dropped or replaced, see
+      `[[vcatalog_schema_builder_create]]`.
     parameters:
       vcatalog:
         type: vcatalog
@@ -960,8 +967,9 @@ functions:
       type, and for `CREATE OR REPLACE TABLE` of an existing table, before its create callback.
 
       The callback drops the table it receives in the backing store. The handle of the table stays owned by the
-      implementation, which must keep it alive as the module notes describe: the transaction dropping it may still be
-      using it. Without a table drop callback, dropping a table fails as not supported.
+      implementation, which may destroy it right away: DuckDB keeps the table alive while the transaction dropping it,
+      or any other, still uses it, see the module notes. Without a table drop callback, dropping a table fails as not
+      supported.
     parameters:
       vcatalog:
         type: vcatalog
@@ -1009,8 +1017,9 @@ functions:
       type, and for `CREATE OR REPLACE VIEW` of an existing view, before its create callback.
 
       The callback drops the view it receives in the backing store. The handle of the view stays owned by the
-      implementation, which must keep it alive as the module notes describe: the transaction dropping it may still be
-      using it. Without a view drop callback, dropping a view fails as not supported.
+      implementation, which may destroy it right away: DuckDB keeps the view alive while the transaction dropping it, or
+      any other, still uses it, see the module notes. Without a view drop callback, dropping a view fails as not
+      supported.
     parameters:
       vcatalog:
         type: vcatalog
@@ -1420,8 +1429,8 @@ functions:
       `[[vcatalog_schema_get_state]]`.
 
       DuckDB never reads the state itself. The schema takes it over when built. The opaque handle bundles the pointer
-      with an optional destructor, invoked once the schema is destroyed, or once the builder is destroyed without having
-      been built. Calling this again replaces the previous state, destroying it.
+      with an optional destructor, invoked once the schema is destroyed, see `[[vcatalog_schema_destroy]]`, or once the
+      builder is destroyed without having been built. Calling this again replaces the previous state, destroying it.
     parameters:
       builder:
         type: vcatalog_schema_builder
@@ -1445,7 +1454,7 @@ functions:
 
       The schema receives the name and the state of the builder. Building it does not make it visible: DuckDB only sees
       the schemas the find and list callbacks hand it. The caller owns the returned handle and must destroy it with
-      `[[vcatalog_schema_destroy]]`, within the rules of the module notes.
+      `[[vcatalog_schema_destroy]]`, which it may do at any time, see the module notes.
 
       Building consumes the builder: the handle is destroyed and set to null on return, also on failure. Build a builder
       per schema.
@@ -1475,11 +1484,17 @@ functions:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-11-05"]
     description: |
-      Destroys the schema, and its state.
+      Destroys the caller's handle of the schema.
 
-      Destroy a schema only once every transaction it was handed out in has ended, and after every entry built in it and
-      every builder created for it. Null-safe: passing a null pointer or null handle is a no-op. The handle is set to
-      null on return to prevent double-destruction.
+      The schema, and with it its state, is destroyed once nothing uses it any more: at once, unless a transaction it
+      was handed out in is still running, or an entry built in it or a builder created for it is still alive, see the
+      module notes. So a schema may be destroyed at any time, e.g. from the schema drop callback. Null-safe: passing a
+      null pointer or null handle is a no-op. The handle is set to null on return to prevent double-destruction, and
+      must not be used afterwards.
+
+      The destructor of the state may therefore run later, on any thread, as the last transaction using the schema ends,
+      and always after the states of the tables and views built in it. Do not keep the handles of those tables and views
+      in the state of the schema: they keep the schema alive, so neither would ever be destroyed.
     parameters:
       schema:
         type: vcatalog_schema
@@ -1592,9 +1607,9 @@ functions:
     description: |
       Reports the schema the name refers to.
 
-      The schema must have been built in the database the request is for. It stays owned by the caller, which must keep
-      it alive as the module notes describe. Calling this again replaces the previous schema. If the callback reports
-      none, no schema is found.
+      The schema must have been built in the database the request is for. It stays owned by the caller; DuckDB keeps it
+      alive until the transaction ends, see the module notes. Calling this again replaces the previous schema. If the
+      callback reports none, no schema is found.
     parameters:
       info:
         type: vcatalog_schema_find_info
@@ -1618,9 +1633,9 @@ functions:
     description: |
       Adds a schema to the listing.
 
-      The schema must have been built in the database the listing runs on. It stays owned by the caller, which must keep
-      it alive as the module notes describe. DuckDB visits the schemas in the order they were added, once the callback
-      has returned; a schema added twice is visited once.
+      The schema must have been built in the database the listing runs on. It stays owned by the caller; DuckDB keeps it
+      alive until the transaction ends, see the module notes. DuckDB visits the schemas in the order they were added,
+      once the callback has returned; a schema added twice is visited once.
     parameters:
       info:
         type: vcatalog_schema_list_info
@@ -1647,7 +1662,7 @@ functions:
       The builder starts out with the given name, no columns and no state. Configure it with
       `[[vcatalog_table_builder_add_column]]` and the setter functions, then build the table with
       `[[vcatalog_table_builder_build]]`. The caller owns the returned handle and must destroy it with
-      `[[vcatalog_table_builder_destroy]]` unless it is built, and before the schema.
+      `[[vcatalog_table_builder_destroy]]` unless it is built. The builder keeps the schema alive.
     role: constructor
     belongs_to: vcatalog_table_builder
     parameters:
@@ -1753,8 +1768,8 @@ functions:
       `[[vcatalog_entry_get_state]]`.
 
       DuckDB never reads the state itself. The entry takes it over when built. The opaque handle bundles the pointer
-      with an optional destructor, invoked once the entry is destroyed, or once the builder is destroyed without having
-      been built. Calling this again replaces the previous state, destroying it.
+      with an optional destructor, invoked once the entry is destroyed, see `[[vcatalog_entry_destroy]]`, or once the
+      builder is destroyed without having been built. Calling this again replaces the previous state, destroying it.
     parameters:
       builder:
         type: vcatalog_table_builder
@@ -1935,7 +1950,7 @@ functions:
       The entry receives the name, the columns, the scan and the state of the builder. A table needs at least one
       column: building one without fails. Building an entry does not make it visible: DuckDB only sees the entries the
       find and list callbacks hand it. The caller owns the returned handle and must destroy it with
-      `[[vcatalog_entry_destroy]]`, within the rules of the module notes, and before the schema.
+      `[[vcatalog_entry_destroy]]`, which it may do at any time, see the module notes.
 
       Building consumes the builder: the handle is destroyed and set to null on return, also on failure. Build a builder
       per table.
@@ -1965,10 +1980,15 @@ functions:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-11-10"]
     description: |
-      Destroys the entry, and its state.
+      Destroys the caller's handle of the entry.
 
-      Destroy an entry only once every transaction it was handed out in has ended. Null-safe: passing a null pointer or
-      null handle is a no-op. The handle is set to null on return to prevent double-destruction.
+      The entry, and with it its state, is destroyed once nothing uses it any more: at once, unless a transaction it was
+      handed out in is still running, see the module notes. So an entry may be destroyed at any time, e.g. from the drop
+      callback of its kind. Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on
+      return to prevent double-destruction, and must not be used afterwards.
+
+      The destructor of the state may therefore run later, on any thread, as the last transaction using the entry ends,
+      and always before the state of its schema.
     parameters:
       table:
         type: vcatalog_entry
@@ -2035,7 +2055,7 @@ functions:
         type: vcatalog_schema
         indirection: 1
         kind: OUT
-        description: Receives the borrowed schema handle.
+        description: Receives the borrowed schema handle, valid for as long as the entry is.
       err:
         type: error_info
         indirection: 1
@@ -2202,9 +2222,9 @@ functions:
     description: |
       Reports the table or view the name refers to.
 
-      The entry must have been built in the schema it is searched for in. It stays owned by the caller, which must keep
-      it alive as the module notes describe. Calling this again replaces what was reported before. If the callback
-      reports none, nothing is found.
+      The entry must have been built in the schema it is searched for in. It stays owned by the caller; DuckDB keeps it
+      alive until the transaction ends, see the module notes. Calling this again replaces what was reported before. If
+      the callback reports none, nothing is found.
     parameters:
       info:
         type: vcatalog_table_find_info
@@ -2228,9 +2248,9 @@ functions:
     description: |
       Adds a table or view to the listing.
 
-      The entry must have been built in the schema the listing runs in. It stays owned by the caller, which must keep it
-      alive as the module notes describe. DuckDB visits the entries in the order they were added, once the callback has
-      returned; an entry added twice is visited once. A table added to a listing of views, see
+      The entry must have been built in the schema the listing runs in. It stays owned by the caller; DuckDB keeps it
+      alive until the transaction ends, see the module notes. DuckDB visits the entries in the order they were added,
+      once the callback has returned; an entry added twice is visited once. A table added to a listing of views, see
       `[[vcatalog_table_list_get_kind]]`, is skipped.
     parameters:
       info:
@@ -2280,8 +2300,8 @@ functions:
 
       The builder starts out with the given name, no query, no column aliases and no state. Set its query with
       `[[vcatalog_view_builder_set_query]]`, then build the view with `[[vcatalog_view_builder_build]]`. The caller owns
-      the returned handle and must destroy it with `[[vcatalog_view_builder_destroy]]` unless it is built, and before
-      the schema.
+      the returned handle and must destroy it with `[[vcatalog_view_builder_destroy]]` unless it is built. The builder
+      keeps the schema alive.
     role: constructor
     belongs_to: vcatalog_view_builder
     parameters:
@@ -2321,7 +2341,7 @@ functions:
       or schema the statement qualifies the name with is ignored: the view is one of the given schema. The statement is
       parsed with DuckDB's built-in grammar, without the syntax extensions add; fails with `ERROR_INPUT_INVALID` when it
       does not parse, or is not a single `CREATE VIEW` statement. The caller owns the returned handle and must destroy
-      it with `[[vcatalog_view_builder_destroy]]`, also after building, and before the schema.
+      it with `[[vcatalog_view_builder_destroy]]`, also after building. The builder keeps the schema alive.
     role: constructor
     belongs_to: vcatalog_view_builder
     parameters:
@@ -2433,8 +2453,8 @@ functions:
       `[[vcatalog_entry_get_state]]`.
 
       DuckDB never reads the state itself. The entry takes it over when built. The opaque handle bundles the pointer
-      with an optional destructor, invoked once the entry is destroyed, or once the builder is destroyed without having
-      been built. Calling this again replaces the previous state, destroying it.
+      with an optional destructor, invoked once the entry is destroyed, see `[[vcatalog_entry_destroy]]`, or once the
+      builder is destroyed without having been built. Calling this again replaces the previous state, destroying it.
     parameters:
       builder:
         type: vcatalog_view_builder
@@ -2485,7 +2505,7 @@ functions:
       The entry receives the name, the column aliases, the query and the state of the builder. A view needs a query:
       building one without fails. Building an entry does not make it visible: DuckDB only sees the entries the find and
       list callbacks hand it. The caller owns the returned handle and must destroy it with `[[vcatalog_entry_destroy]]`,
-      within the rules of the module notes, and before the schema.
+      which it may do at any time, see the module notes.
 
       Building consumes the builder: the handle is destroyed and set to null on return, also on failure. Build a builder
       per view.
@@ -2710,8 +2730,9 @@ functions:
     description: |
       Reports the schema the callback created.
 
-      The schema must have been built in the database it is created in. It stays owned by the caller, which must keep it
-      alive as the module notes describe. A callback that reports neither a schema nor an error fails the statement.
+      The schema must have been built in the database it is created in. It stays owned by the caller; DuckDB keeps it
+      alive until the transaction ends, see the module notes. A callback that reports neither a schema nor an error
+      fails the statement.
     parameters:
       info:
         type: vcatalog_schema_create_info
@@ -2929,8 +2950,8 @@ functions:
       Reports the table the callback created.
 
       The entry must be of the table kind, and have been built in the schema it is created in. It stays owned by the
-      caller, which must keep it alive as the module notes describe. A callback that reports neither a table nor an
-      error fails the statement.
+      caller; DuckDB keeps it alive until the transaction ends, see the module notes. A callback that reports neither a
+      table nor an error fails the statement.
     parameters:
       info:
         type: vcatalog_table_create_info
@@ -3035,8 +3056,8 @@ functions:
       Reports the view the callback created.
 
       The entry must be of the view kind, and have been built in the schema it is created in. It stays owned by the
-      caller, which must keep it alive as the module notes describe. A callback that reports neither a view nor an error
-      fails the statement.
+      caller; DuckDB keeps it alive until the transaction ends, see the module notes. A callback that reports neither a
+      view nor an error fails the statement.
     parameters:
       info:
         type: vcatalog_view_create_info
