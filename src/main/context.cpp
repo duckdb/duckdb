@@ -207,8 +207,8 @@ public:
 	void AddToEvictionQueue(shared_ptr<BlockHandle> &handle) override {
 		return Inner().AddToEvictionQueue(handle);
 	}
-	void WriteTemporaryBuffer(Context &context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer) override {
-		return Inner().WriteTemporaryBuffer(context, tag, block_id, buffer);
+	void WriteTemporaryBuffer(Context &context, BlockMemory &memory) override {
+		return Inner().WriteTemporaryBuffer(context, memory);
 	}
 	unique_ptr<FileBuffer> ReadTemporaryBuffer(Context &context, MemoryTag tag, BlockHandle &block,
 	                                           unique_ptr<FileBuffer> buffer) override {

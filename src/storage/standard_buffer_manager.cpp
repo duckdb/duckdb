@@ -553,14 +553,19 @@ bool StandardBufferManager::EncryptTemporaryFiles() {
 	return Settings::Get<TempFileEncryptionSetting>(db);
 }
 
-void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag, block_id_t block_id,
-                                                 FileBuffer &buffer) {
+void StandardBufferManager::WriteTemporaryBuffer(Context &context, BlockMemory &memory) {
 	// WriteTemporaryBuffer assumes that we never write a buffer below DEFAULT_BLOCK_ALLOC_SIZE.
 	RequireTemporaryDirectory();
+	D_ASSERT(memory.GetTemporaryFileLocation() == TemporaryFileLocation::NONE);
+
+	auto tag = memory.GetMemoryTag();
+	auto block_id = memory.BlockId();
+	auto &buffer = *memory.GetBuffer();
 
 	// Append to a few grouped files.
 	if (buffer.AllocSize() == GetBlockAllocSize()) {
 		idx_t eviction_size = temporary_directory.handle->GetTempFile().WriteTemporaryBuffer(context, block_id, buffer);
+		memory.SetTemporaryFileLocation(TemporaryFileLocation::SHARED_POOL);
 		evicted_data_per_tag[uint8_t(tag)] += eviction_size;
 		auto profiler = context.TryGetQueryProfiler();
 		if (profiler) {
@@ -611,6 +616,7 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 		fs.RemoveFile(path);
 		throw;
 	}
+	memory.SetTemporaryFileLocation(TemporaryFileLocation::STANDALONE_FILE);
 	evicted_data_per_tag[uint8_t(tag)] += buffer.AllocSize();
 	auto profiler = context.TryGetQueryProfiler();
 	if (profiler) {
@@ -621,22 +627,29 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(Context &context, MemoryTag tag, BlockHandle &block,
                                                                   unique_ptr<FileBuffer> reusable_buffer) {
 	D_ASSERT(!temporary_directory.path.empty());
+	auto &memory = block.GetMemory();
 	auto id = block.BlockId();
+	auto location = memory.GetTemporaryFileLocation();
+	if (location == TemporaryFileLocation::NONE) {
+		throw InternalException("ReadTemporaryBuffer called for a block with no temporary file");
+	}
 	if (!temporary_directory.handle) {
 		throw InternalException("ReadTemporaryBuffer called but temporary directory has not been instantiated yet");
 	}
-	if (temporary_directory.handle->GetTempFile().HasTemporaryBuffer(id)) {
+	if (location == TemporaryFileLocation::SHARED_POOL) {
 		// This is a block that was offloaded to a regular .tmp file, the file contains blocks of a fixed size
 
 		idx_t eviction_size = 0;
 		auto buffer = temporary_directory.handle->GetTempFile().ReadTemporaryBuffer(
 		    context, id, std::move(reusable_buffer), &eviction_size);
+		memory.SetTemporaryFileLocation(TemporaryFileLocation::NONE);
 
 		// Decrement evicted size.
 		evicted_data_per_tag[uint8_t(tag)] -= eviction_size;
 
 		return buffer;
 	}
+	D_ASSERT(location == TemporaryFileLocation::STANDALONE_FILE);
 
 	// This block contains data of variable size so we need to open it and read it to get its size.
 	idx_t block_size;
@@ -690,45 +703,38 @@ unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(Context &conte
 	// Delete the file and return the buffer.
 	// DeleteTemporaryFile already decrements evicted_data_per_tag for the .block path; do not
 	// decrement again here or the counter underflows on every read-back.
-	DeleteTemporaryFile(block.GetMemory());
+	DeleteTemporaryFile(memory);
 
 	return buffer;
 }
 
 void StandardBufferManager::DeleteTemporaryFile(BlockMemory &memory) {
-	// Without spill storage, there are no temporary buffers to delete.
-	if (!memory.IsUnloaded() || GetUsedSwap() == 0) {
+	auto location = memory.GetTemporaryFileLocation();
+	if (location == TemporaryFileLocation::NONE) {
 		return;
 	}
-	auto id = memory.BlockId();
-	if (temporary_directory.path.empty()) {
-		// no temporary directory specified: nothing to delete
-		return;
-	}
-	{
-		lock_guard<mutex> guard(temporary_directory.lock);
-		if (!temporary_directory.handle) {
-			// temporary directory was not initialized yet: nothing to delete
-			return;
-		}
-	}
+	D_ASSERT(memory.IsUnloaded());
+	D_ASSERT(temporary_directory.handle);
 
-	// check if we should delete the file from the shared pool of files, or from the general file system
-	if (temporary_directory.handle->GetTempFile().HasTemporaryBuffer(id)) {
+	auto id = memory.BlockId();
+	if (location == TemporaryFileLocation::SHARED_POOL) {
 		idx_t eviction_size = temporary_directory.handle->GetTempFile().DeleteTemporaryBuffer(id);
+		memory.SetTemporaryFileLocation(TemporaryFileLocation::NONE);
 		evicted_data_per_tag[uint8_t(memory.GetMemoryTag())] -= eviction_size;
 		return;
 	}
+	D_ASSERT(location == TemporaryFileLocation::STANDALONE_FILE);
 
-	// The file is not in the shared pool of files.
+	// The file is a standalone .block file on the file system.
 	auto &fs = FileSystem::GetFileSystem(db);
 	auto path = GetTemporaryPath(id);
 	auto metadata = fs.GetStatsIfExists(path);
 	if (metadata) {
-		evicted_data_per_tag[uint8_t(memory.GetMemoryTag())] -= memory.GetMemoryUsage();
 		fs.RemoveFile(path);
+		evicted_data_per_tag[uint8_t(memory.GetMemoryTag())] -= memory.GetMemoryUsage();
 		temporary_directory.handle->GetTempFile().DecreaseSizeOnDisk(NumericCast<idx_t>(metadata->file_size));
 	}
+	memory.SetTemporaryFileLocation(TemporaryFileLocation::NONE);
 }
 
 bool StandardBufferManager::HasTemporaryDirectory() const {

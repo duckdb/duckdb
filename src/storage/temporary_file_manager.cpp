@@ -622,11 +622,6 @@ TemporaryFileManager::CompressBuffer(TemporaryFileCompressionAdaptivity &compres
 	return {RoundUpSizeToTemporaryBufferSize(compressed_size), level};
 }
 
-bool TemporaryFileManager::HasTemporaryBuffer(block_id_t block_id) {
-	lock_guard<mutex> lock(manager_lock);
-	return used_blocks.find(block_id) != used_blocks.end();
-}
-
 idx_t TemporaryFileManager::GetTotalUsedSpaceInBytes() const {
 	return size_on_disk.load(std::memory_order_relaxed);
 }
@@ -840,8 +835,11 @@ optional_ptr<TemporaryFileHandle> TemporaryFileManager::GetFileHandle(TemporaryF
 }
 
 TemporaryFileIndex TemporaryFileManager::GetTempBlockIndex(TemporaryFileManagerLock &, block_id_t id) {
-	D_ASSERT(used_blocks.find(id) != used_blocks.end());
-	return used_blocks[id];
+	auto entry = used_blocks.find(id);
+	if (entry == used_blocks.end()) {
+		throw IOException("Temporary block %lld not found in temporary file manager", id);
+	}
+	return entry->second;
 }
 
 void TemporaryFileManager::EraseFileHandle(TemporaryFileManagerLock &, const TemporaryFileIdentifier &identifier) {
