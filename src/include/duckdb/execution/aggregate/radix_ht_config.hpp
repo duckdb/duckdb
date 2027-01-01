@@ -83,6 +83,8 @@ public:
 
 	//! Minimum amount of data to combine and scan per thread in the Source phase
 	static constexpr idx_t MINIMUM_SOURCE_BYTES_PER_THREAD = 262144;
+	//! Minimum source bytes per thread when one non-spilling worker fills the first table
+	static constexpr idx_t MINIMUM_COMPACT_SOURCE_BYTES_PER_THREAD = MINIMUM_SOURCE_BYTES_PER_THREAD / 4;
 	//! Allow for sketch error and uneven group counts across partitions.
 	static constexpr double FINALIZE_DISTINCT_HEADROOM = 2;
 

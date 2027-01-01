@@ -24,8 +24,8 @@ idx_t RadixPartitionedHashTable::MaxThreads(GlobalSinkState &sink_p) const {
 	// may therefore need more source workers than its compact materialized size suggests.
 	const auto compact = !sink.external && sink.sink_worker_count < sink.number_of_threads &&
 	                     sink.FillsFirstTable(sink.count_before_combining);
-	const auto bytes_per_thread =
-	    compact ? RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD / 4 : RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD;
+	const auto bytes_per_thread = compact ? RadixHTConfig::MINIMUM_COMPACT_SOURCE_BYTES_PER_THREAD
+	                                      : RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD;
 	const auto threads_for_size = MaxValue<idx_t>(data_size / bytes_per_thread, 1);
 	const auto max_threads =
 	    MinValue<idx_t>(MinValue<idx_t>(TaskScheduler::GetScheduler(sink.context).NumberOfThreads(), threads_for_size),

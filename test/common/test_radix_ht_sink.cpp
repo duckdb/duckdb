@@ -393,7 +393,9 @@ TEST_CASE("Sequential sinks split ordered groups once they fill their first tabl
 	    // These do not fill it, although they have more than 512 KiB.
 	    Input {true, 0, 18432, 1},
 	    // Keys with one row are partitioned. The ordered ones behind them have more than one thread's share of 64 KiB.
-	    Input {false, 16384, 4096, 2 * THREADS});
+	    Input {false, 16384, 4096, 2 * THREADS},
+	    // With a smaller part of them in key order, everything stays where it is.
+	    Input {false, 18432, 2048, THREADS + 1});
 	CAPTURE(input.count, input.partitioned_groups, input.ordered_groups, input.collections);
 	RadixSinkFixture fixture("512MB", input.count, LogicalType::BIGINT, THREADS, "count(*)");
 	auto &global = fixture.Global();

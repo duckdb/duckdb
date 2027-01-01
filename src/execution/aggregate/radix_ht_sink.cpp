@@ -517,7 +517,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 		const auto unpartitioned_size = unpartitioned.empty() ? 0 : unpartitioned[0].front()->Rows().SizeInBytes();
 		if (gstate.sink_worker_count < gstate.number_of_threads && gstate.FillsFirstTable(contribution.NativeCount()) &&
 		    (contribution.MaximumRadixBits() < bits ||
-		     unpartitioned_size >= RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD / 4)) {
+		     unpartitioned_size >= RadixHTConfig::MINIMUM_COMPACT_SOURCE_BYTES_PER_THREAD)) {
 			gstate.Repartition(bits);
 		}
 		// Scan the collections directly when every group is unique.
