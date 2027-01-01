@@ -130,7 +130,7 @@ CREATE TABLE pk_dup (i BIGINT PRIMARY KEY, s VARCHAR);
 statement error
 INSERT INTO pk_dup SELECT i % 10000, s FROM src WHERE i % 5 < 2;
 ----
-<REGEX>:Constraint Error:.*Duplicate key.*
+<REGEX>:Constraint Error:.*[Dd]uplicate key.*
 
 query I
 SELECT count(*) FROM pk_dup;
