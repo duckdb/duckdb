@@ -122,6 +122,7 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/common/types/variant_comparison.hpp"
+#include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/common/types/vector_buffer.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/union_vector.hpp"
@@ -6744,6 +6745,26 @@ struct EnumStringInfo<ShowType> {
 
 template const char *EnumUtil::ToChars<ShowType>(ShowType value);
 template ShowType EnumUtil::FromString<ShowType>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<ShreddedLayerKind> {
+	static constexpr const char *NAME = "ShreddedLayerKind";
+	static constexpr uint32_t COUNT = 4;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ShreddedLayerKind::VALUE), "VALUE" },
+		{ static_cast<uint32_t>(ShreddedLayerKind::TYPED), "TYPED" },
+		{ static_cast<uint32_t>(ShreddedLayerKind::TYPED_WITH_UNTYPED), "TYPED_WITH_UNTYPED" },
+		{ static_cast<uint32_t>(ShreddedLayerKind::OBJECT_WITH_UNTYPED), "OBJECT_WITH_UNTYPED" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<ShreddedLayerKind>(ShreddedLayerKind value);
+template ShreddedLayerKind EnumUtil::FromString<ShreddedLayerKind>(const char *value);
 
 namespace {
 template <>
