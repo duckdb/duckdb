@@ -30,7 +30,7 @@ public:
 	DUCKDB_API void Finish();
 
 private:
-	enum class State : uint8_t { HEADER, EXTRA_LENGTH, EXTRA_DATA, FILE_NAME, DEFLATE, FOOTER };
+	enum class State : uint8_t { HEADER, EXTRA_LENGTH, EXTRA_DATA, FILE_NAME, COMMENT, HEADER_CRC, DEFLATE, FOOTER };
 
 	//! Consume member header (or footer) bytes, returns true once the deflate data of a member starts
 	bool ConsumeHeader(const_data_ptr_t &in, const_data_ptr_t in_end);
@@ -56,9 +56,13 @@ struct GZipStream {
 	static constexpr uint8_t GZIP_HEADER_MINSIZE = 10;
 	static constexpr uint8_t GZIP_FOOTER_SIZE = 8;
 	static constexpr uint8_t GZIP_COMPRESSION_DEFLATE = 0x08;
-	static constexpr uint8_t GZIP_FLAG_EXTRA = 0x4;
-	static constexpr uint8_t GZIP_FLAG_NAME = 0x8;
-	static constexpr unsigned char GZIP_FLAG_UNSUPPORTED = 0x1 | 0x2 | 0x10 | 0x20;
+	static constexpr uint8_t GZIP_FLAG_TEXT = 0x01;
+	static constexpr uint8_t GZIP_FLAG_HCRC = 0x02;
+	static constexpr uint8_t GZIP_FLAG_EXTRA = 0x04;
+	static constexpr uint8_t GZIP_FLAG_NAME = 0x08;
+	static constexpr uint8_t GZIP_FLAG_COMMENT = 0x10;
+	//! RFC 1952 reserved flag bits (bits 5..7 must be zero)
+	static constexpr unsigned char GZIP_FLAG_UNSUPPORTED = 0xE0;
 	static constexpr idx_t GZIP_HEADER_MAXSIZE = 1u << 15;
 
 	//! Upper bound on the compressed size (including header and footer) of input_size bytes

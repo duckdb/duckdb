@@ -69,6 +69,11 @@ bool GZipStreamDecoder::ConsumeHeader(const_data_ptr_t &in, const_data_ptr_t in_
 				xlen_bytes = 0;
 			} else if (header[3] & GZipStream::GZIP_FLAG_NAME) {
 				state = State::FILE_NAME;
+			} else if (header[3] & GZipStream::GZIP_FLAG_COMMENT) {
+				state = State::COMMENT;
+			} else if (header[3] & GZipStream::GZIP_FLAG_HCRC) {
+				state = State::HEADER_CRC;
+				state_bytes_remaining = 2;
 			} else {
 				state = State::DEFLATE;
 				return true;
@@ -102,13 +107,19 @@ bool GZipStreamDecoder::ConsumeHeader(const_data_ptr_t &in, const_data_ptr_t in_
 			}
 			if (header[3] & GZipStream::GZIP_FLAG_NAME) {
 				state = State::FILE_NAME;
+			} else if (header[3] & GZipStream::GZIP_FLAG_COMMENT) {
+				state = State::COMMENT;
+			} else if (header[3] & GZipStream::GZIP_FLAG_HCRC) {
+				state = State::HEADER_CRC;
+				state_bytes_remaining = 2;
 			} else {
 				state = State::DEFLATE;
 				return true;
 			}
 			break;
 		}
-		case State::FILE_NAME:
+		case State::FILE_NAME: {
+			bool finished = false;
 			while (in < in_end) {
 				auto c = *in++;
 				header_size++;
@@ -117,11 +128,65 @@ bool GZipStreamDecoder::ConsumeHeader(const_data_ptr_t &in, const_data_ptr_t in_
 					                              idx_t(GZipStream::GZIP_HEADER_MAXSIZE));
 				}
 				if (c == '\0') {
-					state = State::DEFLATE;
-					return true;
+					finished = true;
+					break;
 				}
 			}
-			return false;
+			if (!finished) {
+				return false;
+			}
+			if (header[3] & GZipStream::GZIP_FLAG_COMMENT) {
+				state = State::COMMENT;
+			} else if (header[3] & GZipStream::GZIP_FLAG_HCRC) {
+				state = State::HEADER_CRC;
+				state_bytes_remaining = 2;
+			} else {
+				state = State::DEFLATE;
+				return true;
+			}
+			break;
+		}
+		case State::COMMENT: {
+			bool finished = false;
+			while (in < in_end) {
+				auto c = *in++;
+				header_size++;
+				if (header_size >= GZipStream::GZIP_HEADER_MAXSIZE) {
+					throw DataCorruptionException("Comment resulting in GZIP header larger than defined maximum (%d)",
+					                              idx_t(GZipStream::GZIP_HEADER_MAXSIZE));
+				}
+				if (c == '\0') {
+					finished = true;
+					break;
+				}
+			}
+			if (!finished) {
+				return false;
+			}
+			if (header[3] & GZipStream::GZIP_FLAG_HCRC) {
+				state = State::HEADER_CRC;
+				state_bytes_remaining = 2;
+			} else {
+				state = State::DEFLATE;
+				return true;
+			}
+			break;
+		}
+		case State::HEADER_CRC: {
+			auto consume_count = MinValue<idx_t>(available, state_bytes_remaining);
+			in += consume_count;
+			state_bytes_remaining -= consume_count;
+			header_size += consume_count;
+			if (header_size >= GZipStream::GZIP_HEADER_MAXSIZE) {
+				throw DataCorruptionException("Header CRC resulting in GZIP header larger than defined maximum (%d)",
+				                              idx_t(GZipStream::GZIP_HEADER_MAXSIZE));
+			}
+			if (state_bytes_remaining > 0) {
+				return false;
+			}
+			state = State::DEFLATE;
+			return true;
+		}
 		case State::DEFLATE:
 			return true;
 		}
