@@ -61,7 +61,7 @@ public:
 		D_ASSERT(lock);
 		return type;
 	}
-	void Reset();
+	inline void Reset();
 
 private:
 	StorageLockKey(StorageLock &lock_p, StorageLockType type_p) noexcept : lock(&lock_p), type(type_p) {
@@ -84,14 +84,34 @@ public:
 	void lock() DUCKDB_ACQUIRE();
 	bool try_lock() DUCKDB_TRY_ACQUIRE(true);
 	void unlock() DUCKDB_RELEASE();
-	void lock_shared() DUCKDB_ACQUIRE_SHARED();
-	bool try_lock_shared() DUCKDB_TRY_ACQUIRE_SHARED(true);
-	void unlock_shared() DUCKDB_RELEASE_SHARED();
+	void lock_shared() DUCKDB_ACQUIRE_SHARED() {
+		if (!TryLockSharedFast()) {
+			LockSharedSlow();
+		}
+	}
+	bool try_lock_shared() DUCKDB_TRY_ACQUIRE_SHARED(true) {
+		return TryLockSharedFast();
+	}
+	void unlock_shared() DUCKDB_RELEASE_SHARED() {
+		auto current = state.load(std::memory_order_relaxed);
+		// fast path unless we are the last reader draining for a writer (decrement under state_lock before notifying)
+		while (current != (READER_UNIT | WRITER_BIT)) {
+			D_ASSERT((current & READER_MASK) != 0);
+			if (state.compare_exchange_weak(current, current - READER_UNIT, std::memory_order_release,
+			                                std::memory_order_relaxed)) {
+				return;
+			}
+		}
+		UnlockSharedSlow();
+	}
 
 	//! Get an exclusive lock
 	StorageLockKey GetExclusiveLock();
 	//! Get a shared lock
-	StorageLockKey GetSharedLock();
+	StorageLockKey GetSharedLock() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+		lock_shared();
+		return StorageLockKey(*this, StorageLockType::SHARED);
+	}
 	//! Try to get an exclusive lock - if we cannot get it immediately we return an empty key
 	StorageLockKey TryGetExclusiveLock();
 	//! This is a special method that only exists for checkpointing
@@ -105,7 +125,16 @@ private:
 	static constexpr uint64_t READER_UNIT = 1ULL << 1;
 	static constexpr uint64_t READER_MASK = ~WRITER_BIT;
 
-	bool TryLockSharedFast();
+	bool TryLockSharedFast() {
+		auto current = state.load(std::memory_order_relaxed);
+		while ((current & WRITER_BIT) == 0) {
+			if (state.compare_exchange_weak(current, current + READER_UNIT, std::memory_order_acquire,
+			                                std::memory_order_relaxed)) {
+				return true;
+			}
+		}
+		return false;
+	}
 	void LockSharedSlow();
 	void UnlockSharedSlow();
 
@@ -120,5 +149,19 @@ private:
 	//! Incremented when a writer releases
 	idx_t writers_done DUCKDB_GUARDED_BY(state_lock) = 0;
 };
+
+inline void StorageLockKey::Reset() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+	if (!lock) {
+		return;
+	}
+	auto released_lock = lock;
+	lock = nullptr;
+	if (type == StorageLockType::EXCLUSIVE) {
+		released_lock->unlock();
+	} else {
+		D_ASSERT(type == StorageLockType::SHARED);
+		released_lock->unlock_shared();
+	}
+}
 
 } // namespace duckdb

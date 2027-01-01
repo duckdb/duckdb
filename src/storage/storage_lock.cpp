@@ -8,20 +8,6 @@ namespace duckdb {
 // A registering writer drains the readers ahead of it (no new readers are admitted past it), but a reader only
 // waits for writers registered before it - so neither side can starve the other.
 
-void StorageLockKey::Reset() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
-	if (!lock) {
-		return;
-	}
-	auto released_lock = lock;
-	lock = nullptr;
-	if (type == StorageLockType::EXCLUSIVE) {
-		released_lock->unlock();
-	} else {
-		D_ASSERT(type == StorageLockType::SHARED);
-		released_lock->unlock_shared();
-	}
-}
-
 StorageLock::~StorageLock() {
 #ifdef DEBUG
 	annotated_lock_guard<annotated_mutex> guard(state_lock);
@@ -79,23 +65,6 @@ void StorageLock::unlock() {
 	}
 }
 
-bool StorageLock::TryLockSharedFast() {
-	auto current = state.load(std::memory_order_relaxed);
-	while ((current & WRITER_BIT) == 0) {
-		if (state.compare_exchange_weak(current, current + READER_UNIT, std::memory_order_acquire,
-		                                std::memory_order_relaxed)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-void StorageLock::lock_shared() {
-	if (!TryLockSharedFast()) {
-		LockSharedSlow();
-	}
-}
-
 void StorageLock::LockSharedSlow() {
 	annotated_unique_lock<annotated_mutex> guard(state_lock);
 	// wait for the writers registered before us (they drain and run first), but not for later ones
@@ -108,23 +77,6 @@ void StorageLock::LockSharedSlow() {
 		waiters--;
 	}
 	state.fetch_add(READER_UNIT, std::memory_order_acquire);
-}
-
-bool StorageLock::try_lock_shared() {
-	return TryLockSharedFast();
-}
-
-void StorageLock::unlock_shared() {
-	auto current = state.load(std::memory_order_relaxed);
-	// fast path unless we are the last reader draining for a writer (decrement under state_lock before notifying)
-	while (current != (READER_UNIT | WRITER_BIT)) {
-		D_ASSERT((current & READER_MASK) != 0);
-		if (state.compare_exchange_weak(current, current - READER_UNIT, std::memory_order_release,
-		                                std::memory_order_relaxed)) {
-			return;
-		}
-	}
-	UnlockSharedSlow();
 }
 
 void StorageLock::UnlockSharedSlow() {
@@ -151,11 +103,6 @@ StorageLockKey StorageLock::TryGetExclusiveLock() DUCKDB_NO_THREAD_SAFETY_ANALYS
 		return StorageLockKey();
 	}
 	return StorageLockKey(*this, StorageLockType::EXCLUSIVE);
-}
-
-StorageLockKey StorageLock::GetSharedLock() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
-	lock_shared();
-	return StorageLockKey(*this, StorageLockType::SHARED);
 }
 
 StorageLockKey StorageLock::TryUpgradeCheckpointLock(StorageLockKey &lock) {
