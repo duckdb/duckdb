@@ -154,15 +154,15 @@ private:
 	//! inherited
 	bool StartReadsWith(CSVStateMachineOptions machine_options, bool inherited) const;
 	//! Replaces the line break of the options, which comes from another file, when it does not fit this file
-	bool AdaptNewLine() const;
+	bool AdaptNewLine(DialectOptions &dialect) const;
 	//! Sets the result options
 	void SetResultOptions() const;
 	//! If the first rows of this file have the given columns with the dialect of the first file
 	bool DialectFitsSetColumns();
 	//! If the given names stand behind the line that the scan would skip as the header of this file
 	bool names_behind_header = false;
-	//! If the scan takes the rows of the sample with this dialect
-	bool ScanTakesRows(const DialectOptions &dialect) const;
+	//! If the scan takes the rows of the sample with this dialect, has_rows if there are rows behind the header
+	bool ScanTakesRows(const DialectOptions &dialect, const bool has_rows = true) const;
 	//! If the given columns told comments from rows in the first or in another sampled file
 	bool TellsComments(const DialectOptions &first_file) const;
 	//! The error for a first row that can be the header or data
@@ -171,6 +171,18 @@ private:
 	bool ReadsSetColumns(const DialectOptions &dialect) const;
 	//! If the scan would skip a row of this file as the header, which the dialect of the first file reads
 	bool SkipsRowAsHeader(const DialectOptions &first_file) const;
+	//! If the lines that were found in front of the first file, or its header, take a row of this one
+	bool FoundLinesTakeRow(const DialectOptions &first_file) const;
+	//! If quotes that are not those of the first file hold delimiters or line breaks of this one
+	bool QuotesChangeRows(const DialectOptions &first_file) const;
+	//! Takes this dialect of the first file with the line break of this one if the scan reads the rows with it
+	bool TakesRowsWith(const DialectOptions &dialect);
+	//! If the scan takes rows with more values than the one given column, another dialect would only find whole lines
+	bool ScanTakesMoreValues();
+	//! The same for the first file with quotes, which are set then
+	bool TakesMoreValuesWithQuotes(const CSVStateMachine &quoted_machine, const idx_t found_lines);
+	//! If only the header of this file has quotes, so that its rows are the same without them
+	bool OnlyHeaderHasQuotes(const shared_ptr<CSVStateMachine> &quoted_machine) const;
 	//! Takes the quotes of the first file, or double quotes, if they leave no fewer rows with the given columns
 	void SetQuotesOfLaterFile(const CSVStateMachineOptions &first_file);
 	//! If the comment that was guessed for the first file takes rows or text of this file

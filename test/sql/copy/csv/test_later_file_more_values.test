@@ -1,0 +1,381 @@
+# name: test/sql/copy/csv/test_later_file_more_values.test
+# description: A later file whose rows have more values than the given columns keeps the delimiter of the first file
+# group: [csv]
+
+# NULL values behind the only column
+statement ok
+COPY (SELECT unnest(['id', '1', '2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['id,,', '3,,', '4,,'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach type INTEGER VARCHAR
+
+foreach option parallel=true ignore_errors=true store_rejects=true
+
+query I
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'id': '{type}'}, {option}) ORDER BY id;
+----
+1
+2
+3
+4
+
+endloop
+
+endloop
+
+# with truncate any values
+foreach names ['id'] []
+
+foreach more ,, ,red,7
+
+statement ok
+COPY (SELECT unnest({names} || ['1', '2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest({names} || ['3', '4']) || '{more}') TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach option column_count_mismatch='truncate' column_count_mismatch='pad_and_truncate' column_count_mismatch='truncate',ignore_errors=true column_count_mismatch='truncate',store_rejects=true
+
+query I
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'id': 'INTEGER'}, {option}) ORDER BY id;
+----
+1
+2
+3
+4
+
+endloop
+
+endloop
+
+endloop
+
+# the scan takes NULL values behind the last column with every option
+statement ok
+COPY (SELECT unnest(['name,id', 'pen,1', 'ink,2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['name,id', 'cup,3', 'jar,4']) || ',,') TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach option quote='"' ignore_errors=true store_rejects=true null_padding=true column_count_mismatch='error' column_count_mismatch='pad' column_count_mismatch='truncate' column_count_mismatch='pad_and_truncate'
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}, maximum_sample_files = 1, {option}) ORDER BY id;
+----
+pen	1
+ink	2
+cup	3
+jar	4
+
+endloop
+
+# with truncate these are any values, with nullstr the ones it names
+statement ok
+COPY (SELECT unnest(['name', 'pen', 'ink'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['name,color', 'cup,NA', 'jar,NA'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach option nullstr='NA' nullstr=['-','NA'] column_count_mismatch='truncate' column_count_mismatch='pad_and_truncate'
+
+query I
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR'}, {option}) ORDER BY name;
+----
+cup
+ink
+jar
+pen
+
+endloop
+
+# the later file is the first one with quotes, a lone quote is none
+statement ok
+COPY (SELECT unnest(['name,id', 'pen,1', 'ink,2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach option ignore_errors=false ignore_errors=true column_count_mismatch='truncate' column_count_mismatch='pad_and_truncate'
+
+statement ok
+COPY (SELECT unnest(['name,id', '"cup, red",3', 'jar,4']) || ',,') TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}, maximum_sample_files = 1, {option}) ORDER BY id;
+----
+pen	1
+ink	2
+cup, red	3
+jar	4
+
+statement ok
+COPY (SELECT unnest(['name,id', '",3', 'jar,4']) || ',,') TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}, maximum_sample_files = 1, {option}) ORDER BY id;
+----
+pen	1
+ink	2
+"	3
+jar	4
+
+endloop
+
+# quotes in the header alone do not change how the rows are read
+statement ok
+COPY (SELECT unnest(['1 day,2023', '1,2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['"1 day","2023"', '3,4'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'a': 'INTEGER', 'b': 'INTEGER'}) ORDER BY a;
+----
+1	2
+3	4
+
+# unless they hold a line break, then the first line alone is no header
+statement ok
+COPY (SELECT unnest(['name,id', 'pen,1'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['"cup' || chr(10) || 'red",2', 'jar,3'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT replace(name, chr(10), ' '), id FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}) ORDER BY id;
+----
+pen	1
+cup red	2
+jar	3
+
+# a line in front of the header, which has more names
+statement ok
+COPY (SELECT unnest(['', 'id', '1'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Stock in May', 'id,color', '2,,', '3,,'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'id': 'INTEGER'}, maximum_sample_files = 1) ORDER BY id;
+----
+1
+2
+3
+
+# the line that the first file lets the scan skip is a row here
+statement ok
+COPY (SELECT unnest(['2,7', '3,7', '"4",7'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'id': 'INTEGER'}, maximum_sample_files = 1, column_count_mismatch = 'truncate');
+----
+<REGEX>:.*more_later.csv.*
+
+# an empty line in front of both files
+statement ok
+COPY (SELECT unnest(['', 'id', '3,,', '4,,'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'id': 'INTEGER'}, maximum_sample_files = 1) ORDER BY id;
+----
+1
+3
+4
+
+# in front of the first file alone it takes no row of the other one
+statement ok
+COPY (SELECT unnest(['', 'name,id', 'pen,1', 'ink,2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['name,id', 'cup,3,7,7', '"jar",4,7,7'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}, maximum_sample_files = 1, column_count_mismatch = 'truncate', store_rejects = true) ORDER BY id;
+----
+pen	1
+ink	2
+cup	3
+jar	4
+
+statement ok
+COPY (SELECT unnest(['name,id', 'cup,3,,', 'jar,4,,'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}, maximum_sample_files = 1, ignore_errors = true) ORDER BY id;
+----
+pen	1
+ink	2
+cup	3
+jar	4
+
+# the later file has its own line ends
+statement ok
+COPY (SELECT replace('Report/id/1/2/', '/', chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/more_first.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT replace('/nr/"3"/"4"/', '/', chr(13))::BLOB) TO '{TEST_DIR}/more_later.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'id': 'INTEGER'}, skip = 1) ORDER BY id;
+----
+1
+2
+3
+4
+
+statement ok
+COPY (SELECT unnest(['id', '1', '2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT replace('id,,/3,,/4,,/', '/', chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/more_later.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'id': 'INTEGER'}) ORDER BY id;
+----
+1
+2
+3
+4
+
+# or more than one, here ^ is a carriage return and ~ one with a line feed
+statement ok
+COPY (SELECT replace(replace('id^"3"^"4"~"5"~', '^', chr(13)), '~', chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/more_later.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'id': 'INTEGER'}, maximum_sample_files = 1) ORDER BY id;
+----
+1
+2
+3
+4
+5
+
+# behind a line to skip that has another one its rows are not lost
+statement ok
+COPY (SELECT replace('Report/id/1/2/', '/', chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/more_first.csv' (FORMAT BLOB);
+
+foreach later ^id~3,,~4,,~ ^id~3~"4"~
+
+statement ok
+COPY (SELECT replace(replace('{later}', '^', chr(13)), '~', chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/more_later.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'id': 'INTEGER'}, skip = 1, maximum_sample_files = 1);
+----
+<REGEX>:.*state machine reached an invalid state.*
+
+endloop
+
+# text behind an empty line, which stands for the header with the line ends of the first file only
+statement ok
+COPY (SELECT unnest(['', 'thing', 'cup,', 'map,'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT replace('name/pen/ink/', '/', chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/more_first.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR'});
+----
+<REGEX>:.*more_later.csv.*
+
+# quotes that hold a line break or the delimiter, which those of the first file do not
+statement ok
+COPY (SELECT unnest(['pen', 'ink'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['"cup' || chr(10) || 'red",', 'jar,'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+SELECT replace(name, chr(10), ' ') FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR'}, header = false) ORDER BY name;
+----
+cup red
+ink
+jar
+pen
+
+statement ok
+COPY (SELECT unnest([$$'cup;red';'7;5'$$, $$'jar;red';'8;5'$$])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach first 'pen;blue' '"pen";"blue"'
+
+statement ok
+COPY (SELECT {first}) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach option ignore_errors=true column_count_mismatch='truncate'
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'color': 'VARCHAR'}, header = false, {option}) ORDER BY name;
+----
+cup;red	7;5
+jar;red	8;5
+pen	blue
+
+endloop
+
+endloop
+
+# a note that only fits with padding does not show that the quotes stand in the header alone
+statement ok
+COPY (SELECT unnest(['name;id', 'pen;1'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['"name";"id"', '# note'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}, header = true, null_padding = true);
+----
+pen	1
+
+# a number in the place of the header is the header, as the first file has one
+statement ok
+COPY (SELECT unnest(['id', '1', '2'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['2023,,', '3,,', '4,,'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'id': 'INTEGER'}) ORDER BY id;
+----
+1
+2
+3
+4
+
+# the given names behind an empty line that the first file does not have are no row
+statement ok
+COPY (SELECT unnest(['name', 'pen'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['', 'name,,', 'cup,,'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR'});
+----
+<REGEX>:.*starts with other lines than the first file.*
+
+# with ignored errors a line found in front of the first file alone takes no row of the other one
+statement ok
+COPY (SELECT unnest(['', 'name,color', 'pen,blue'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['x,y', 'cup,red,7,7', 'jar,red,7,7'])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'name': 'VARCHAR', 'color': 'VARCHAR'}, header = true, column_count_mismatch = 'truncate', ignore_errors = true) ORDER BY name;
+----
+cup	red
+jar	red
+pen	blue
+
+# and a dialect that lets the scan read no row of the other file does not stay
+statement ok
+COPY (SELECT unnest(['', '1,pen'])) TO '{TEST_DIR}/more_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Report, March', $$'3','cup',,$$, $$'4','jar',,$$])) TO '{TEST_DIR}/more_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, ignore_errors = true) ORDER BY id;
+----
+1	pen
+3	cup
+4	jar
