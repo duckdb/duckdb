@@ -47,6 +47,12 @@
       "paths": [
         "test/sql/error/error_location_prefix_operator.test"
       ]
+    },
+    {
+      "reason": "A named window is printed at every use, which makes its aggregates separate calls",
+      "paths": [
+        "test/sql/aggregate/aggregates/test_volatile_aggregates_named_window.test"
+      ]
     }
   ]
 }

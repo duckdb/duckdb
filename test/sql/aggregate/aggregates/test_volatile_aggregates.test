@@ -1,0 +1,495 @@
+# name: test/sql/aggregate/aggregates/test_volatile_aggregates.test
+# description: Identical volatile aggregates must not be deduplicated during binding
+# group: [aggregates]
+
+# repeated volatile aggregate in SELECT must evaluate independently
+statement ok
+CREATE SEQUENCE s_select
+
+query II
+SELECT a + b, a <> b FROM (
+	SELECT sum(nextval('s_select')) AS a, sum(nextval('s_select')) AS b FROM range(3)
+)
+----
+21	true
+
+query I
+SELECT currval('s_select')
+----
+6
+
+# repeated volatile aggregate with GROUP BY
+statement ok
+CREATE SEQUENCE s_group
+
+query I
+SELECT sum(a + b) FROM (
+	SELECT i % 2 AS g, sum(nextval('s_group')) AS a, sum(nextval('s_group')) AS b
+	FROM range(4) t(i)
+	GROUP BY g
+)
+----
+36
+
+query I
+SELECT currval('s_group')
+----
+8
+
+# repeated aggregate with volatile FILTER predicate
+statement ok
+CREATE SEQUENCE s_filter
+
+query I
+SELECT count(*) FILTER (WHERE nextval('s_filter') <= 5) + count(*) FILTER (WHERE nextval('s_filter') <= 5)
+FROM range(5)
+----
+5
+
+query I
+SELECT currval('s_filter')
+----
+10
+
+# repeated aggregate with volatile ORDER BY expression
+statement ok
+CREATE SEQUENCE s_order
+
+query II
+SELECT len(list(i ORDER BY nextval('s_order'))), len(list(i ORDER BY nextval('s_order')))
+FROM range(3) t(i)
+----
+3	3
+
+query I
+SELECT currval('s_order')
+----
+6
+
+# repeated aggregate over uuid() produces distinct values per group
+query I
+SELECT count(*) FROM (
+	SELECT g, any_value(uuid()) AS a, any_value(uuid()) AS b
+	FROM (VALUES (1), (1), (2), (2)) t(g)
+	GROUP BY g
+) WHERE a = b
+----
+0
+
+# referencing a volatile aggregate by alias in ORDER BY still evaluates it once
+statement ok
+CREATE SEQUENCE s_alias
+
+query I
+SELECT sum(nextval('s_alias')) AS a FROM range(3) ORDER BY a
+----
+6
+
+query I
+SELECT currval('s_alias')
+----
+3
+
+# referencing a volatile aggregate by alias in HAVING still evaluates it once
+statement ok
+CREATE SEQUENCE s_having_alias
+
+query I
+SELECT sum(nextval('s_having_alias')) AS k FROM range(3) HAVING k = k
+----
+6
+
+query I
+SELECT currval('s_having_alias')
+----
+3
+
+# repeated volatile aggregate in HAVING evaluates independently from SELECT
+statement ok
+CREATE SEQUENCE s_having
+
+query I
+SELECT sum(nextval('s_having')) > 0 FROM range(3) HAVING sum(nextval('s_having')) > 0
+----
+true
+
+query I
+SELECT currval('s_having')
+----
+6
+
+# Nested aliases must restore the enclosing entry's aggregate position.
+statement ok
+CREATE SEQUENCE s_nested
+
+query III
+SELECT sum(nextval('s_nested')) AS a, a + 1 AS b, b + a FROM range(3)
+----
+6	7	13
+
+query I
+SELECT currval('s_nested')
+----
+3
+
+# Two independent occurrences in one entry must both be replayed by its alias.
+statement ok
+CREATE SEQUENCE s_pair
+
+query II
+SELECT sum(nextval('s_pair')) + sum(nextval('s_pair')) AS a, a + 1 FROM range(3)
+----
+21	22
+
+query I
+SELECT currval('s_pair')
+----
+6
+
+# QUALIFY binds before the SELECT list.
+statement ok
+CREATE SEQUENCE s_qualify
+
+query II
+SELECT sum(nextval('s_qualify')) AS a, row_number() OVER () FROM range(3) QUALIFY a = 6
+----
+6	1
+
+query I
+SELECT currval('s_qualify')
+----
+3
+
+# An expanded struct changes output positions, but not the identity of the alias.
+statement ok
+CREATE TABLE expanded(g STRUCT(a INT, b INT), x INT)
+
+statement ok
+INSERT INTO expanded VALUES ({'a': 1, 'b': 2}, 1), ({'a': 1, 'b': 2}, 2), ({'a': 3, 'b': 4}, 10)
+
+query IIII
+SELECT unnest(g), count(*) AS n, sum(x) AS total FROM expanded GROUP BY g HAVING total > 5
+----
+3	4	1	10
+
+# Volatile calls outside the aggregate remain subject to the normal alias checks.
+statement ok
+CREATE SEQUENCE s_outer
+
+statement error
+SELECT count(*) + nextval('s_outer') AS k FROM range(3) HAVING k = 4
+----
+side effects
+
+# The inner query owns the alias, but the outer query owns its aggregate.
+statement ok
+CREATE SEQUENCE s_correlated_having
+
+query I
+SELECT (SELECT sum(t.i + nextval('s_correlated_having')) AS a HAVING a = a) FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_correlated_having')
+----
+1
+
+statement ok
+CREATE SEQUENCE s_correlated_order
+
+query I
+SELECT (SELECT sum(t.i + nextval('s_correlated_order')) AS a ORDER BY a + 0) FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_correlated_order')
+----
+1
+
+# QUALIFY resolves k to the outer column. SELECT resolves it to the preceding alias.
+statement ok
+CREATE SEQUENCE s_qualify_outer
+
+query III
+SELECT x.* FROM (VALUES (100)) t(k),
+LATERAL (SELECT 1 AS k, max(k + nextval('s_qualify_outer')) AS a, count(*) OVER () AS c
+         FROM range(3) QUALIFY a > 0) x
+----
+1	7	1
+
+# ORDER BY should reuse the SELECT aggregate, not evaluate a third copy.
+statement ok
+CREATE SEQUENCE s_qualify_order
+
+query III
+SELECT x.* FROM (VALUES (100)) t(k),
+LATERAL (SELECT 1 AS k, max(k + nextval('s_qualify_order')) AS a, count(*) OVER () AS c
+         FROM range(3) QUALIFY a > 0 ORDER BY a + 0) x
+----
+1	7	1
+
+query I
+SELECT currval('s_qualify_order')
+----
+6
+
+# A later SELECT alias must point at the new resolution after QUALIFY.
+statement ok
+CREATE SEQUENCE s_qualify_alias
+
+query IIII
+SELECT x.* FROM (VALUES (100)) t(k),
+LATERAL (SELECT 1 AS k, max(k + nextval('s_qualify_alias')) AS a, a + 0 AS b, count(*) OVER () AS c
+         FROM range(3) QUALIFY a > 0) x
+----
+1	7	7	1
+
+query I
+SELECT currval('s_qualify_alias')
+----
+6
+
+statement ok
+CREATE SEQUENCE s_middle_alias
+
+query I
+SELECT (SELECT (SELECT sum(t.i + nextval('s_middle_alias'))) AS a HAVING a = a) AS r
+FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_middle_alias')
+----
+1
+
+statement ok
+CREATE SEQUENCE s_collated_all
+
+query T
+SELECT (SELECT (x || (SELECT CAST(max(t.i + nextval('s_collated_all')) AS VARCHAR))) COLLATE nocase AS a
+        FROM (VALUES ('')) v(x) GROUP BY ALL) AS r
+FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_collated_all')
+----
+1
+
+statement ok
+CREATE SEQUENCE s_collated_position
+
+query T
+SELECT (SELECT (x || (SELECT CAST(max(t.i + nextval('s_collated_position')) AS VARCHAR))) COLLATE nocase AS a
+        FROM (VALUES ('')) v(x) GROUP BY 1) AS r
+FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_collated_position')
+----
+1
+
+statement ok
+CREATE SEQUENCE s_having_qualify
+
+query III
+SELECT x.* FROM (VALUES (100)) t(k),
+LATERAL (SELECT 1 AS k, max(k + nextval('s_having_qualify')) AS a, count(*) OVER () AS c
+         FROM range(3) HAVING a = 103 QUALIFY a = 103) x
+----
+1	7	1
+
+query I
+SELECT currval('s_having_qualify')
+----
+6
+
+# nullif is a macro that uses its argument twice, both copies are the same call
+statement ok
+CREATE SEQUENCE s_nullif
+
+query I
+SELECT 10 // nullif(count(*) FILTER (WHERE nextval('s_nullif') <= 3), 0) FROM range(3)
+----
+3
+
+query I
+SELECT currval('s_nullif')
+----
+3
+
+# WHERE and GROUP BY refer to the same select entry
+statement ok
+CREATE SEQUENCE s_where_group_alias
+
+query I
+SELECT (SELECT max(t.i + nextval('s_where_group_alias')) AS a FROM range(1) r(x) WHERE a = 1 GROUP BY a) FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_where_group_alias')
+----
+1
+
+statement ok
+CREATE SEQUENCE s_where_group_position
+
+query I
+SELECT (SELECT max(t.i + nextval('s_where_group_position')) AS a FROM range(1) r(x) WHERE a = 1 GROUP BY 1) FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_where_group_position')
+----
+1
+
+# separate calls of a macro are independent, and so are the aggregates in its body
+statement ok
+CREATE SEQUENCE s_macro
+
+statement ok
+CREATE MACRO volatile_sum() AS sum(nextval('s_macro'))
+
+query II
+SELECT a + b, a <> b FROM (SELECT volatile_sum() AS a, volatile_sum() AS b FROM range(3))
+----
+21	true
+
+query I
+SELECT currval('s_macro')
+----
+6
+
+statement ok
+CREATE SEQUENCE s_nested_macro
+
+statement ok
+CREATE MACRO inner_sum() AS sum(nextval('s_nested_macro'))
+
+statement ok
+CREATE MACRO outer_sum() AS inner_sum() + inner_sum()
+
+query III
+SELECT a + b, a <> b, c = a + 1 FROM (SELECT outer_sum() AS a, outer_sum() AS b, a + 1 AS c FROM range(3))
+----
+78	true	true
+
+query I
+SELECT currval('s_nested_macro')
+----
+12
+
+# nested macros whose calls are written at the same positions
+statement ok
+CREATE SEQUENCE s_macro_position
+
+statement ok
+CREATE MACRO draw1() AS sum(nextval('s_macro_position'))
+
+statement ok
+CREATE MACRO draw2() AS draw1() + draw1()
+
+statement ok
+CREATE MACRO draw4() AS draw2() + draw2()
+
+query I
+SELECT draw4() FROM range(3)
+----
+78
+
+query I
+SELECT currval('s_macro_position')
+----
+12
+
+# the aggregate in a subquery of a macro can belong to the calling query
+statement ok
+CREATE SEQUENCE s_macro_subquery
+
+statement ok
+CREATE MACRO subquery_sum(x) AS (SELECT sum(x + nextval('s_macro_subquery')))
+
+statement ok
+CREATE MACRO table_sum(x) AS TABLE SELECT sum(x + nextval('s_macro_subquery')) AS v
+
+query II
+SELECT a + b, a <> b FROM (SELECT subquery_sum(t.i) AS a, subquery_sum(t.i) AS b FROM range(1) t(i))
+----
+3	true
+
+query II
+SELECT a + b, a <> b FROM (
+	SELECT (SELECT v FROM table_sum(t.i)) AS a, (SELECT v FROM table_sum(t.i)) AS b FROM range(1) t(i)
+)
+----
+7	true
+
+# other places that bind an alias again
+statement ok
+CREATE SEQUENCE s_alias_window
+
+query II
+SELECT sum(nextval('s_alias_window')) AS a, sum(a) OVER () FROM range(3)
+----
+6	6
+
+query I
+SELECT currval('s_alias_window')
+----
+3
+
+statement ok
+CREATE SEQUENCE s_distinct_on
+
+query I
+SELECT DISTINCT ON (a + 1) sum(nextval('s_distinct_on')) AS a FROM range(3)
+----
+6
+
+query I
+SELECT currval('s_distinct_on')
+----
+3
+
+statement ok
+CREATE SEQUENCE s_having_subquery
+
+query I
+SELECT sum(nextval('s_having_subquery')) + (SELECT 0) AS k FROM range(3) HAVING k = 6
+----
+6
+
+query I
+SELECT sum(nextval('s_having_subquery')) + grouping(i) AS k FROM range(1) t(i) GROUP BY i HAVING k = 4
+----
+4
+
+query I
+SELECT currval('s_having_subquery')
+----
+4
+
+# the lambda of list_reduce is bound twice, without the optimizer an unused aggregate would still run
+statement ok
+CREATE SEQUENCE s_reduce
+
+statement ok
+PRAGMA disable_optimizer
+
+query I
+SELECT list_reduce([0], lambda acc, elem: sum(nextval('s_reduce')), 0)
+----
+1
+
+query I
+SELECT currval('s_reduce')
+----
+1

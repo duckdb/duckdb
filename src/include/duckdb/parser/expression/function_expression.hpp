@@ -154,6 +154,13 @@ public:
 	void SetCatalogOwned() {
 		catalog_owned = true;
 	}
+	//! Identifies the macro call this call was expanded from, 0 if it is written in the query itself
+	hash_t GetMacroCall() const {
+		return macro_call;
+	}
+	void SetMacroCall(hash_t macro_call_p) {
+		macro_call = macro_call_p;
+	}
 
 	string ToString() const override;
 
@@ -202,6 +209,8 @@ private:
 	bool is_legacy_function_call = false;
 	//! Set by the binder for a call it inlines from the catalog, it is not serialized
 	bool catalog_owned = false;
+	//! Set by the binder when it expands a macro. Not serialized, and ignored when comparing expressions.
+	hash_t macro_call = 0;
 
 private:
 	FunctionExpression();

@@ -478,6 +478,10 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 		if (!func_catalog.ParentCatalog().IsSystemCatalog()) {
 			GetStatementProperties().RegisterDBRead(func_catalog.ParentCatalog(), context);
 		}
+		if (!fexpr.GetQueryLocation().IsValid()) {
+			// only the table reference has a location, macro expansion uses it to identify the call
+			fexpr.SetQueryLocation(ref.query_location);
+		}
 		auto query_node = BindTableMacro(fexpr, macro_func, 0);
 		D_ASSERT(query_node);
 
