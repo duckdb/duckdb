@@ -203,7 +203,7 @@ SELECT CASE WHEN i = 3000 THEN 0 ELSE i END, i
 FROM range(5000) tbl(i)
 RETURNING id;
 ----
-Duplicate key
+<REGEX>:.*[Dd]uplicate key.*
 
 statement ok
 ROLLBACK;
