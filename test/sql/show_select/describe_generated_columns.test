@@ -1,0 +1,154 @@
+# name: test/sql/show_select/describe_generated_columns.test
+# description: DESCRIBE does not inherit base-column constraints or defaults onto generated columns
+# group: [show_select]
+
+# Issue #30787: generated column referencing a PRIMARY KEY column
+statement ok
+CREATE TABLE t (price INTEGER PRIMARY KEY, g AS (price));
+
+query TTTTTT
+DESCRIBE t;
+----
+price	INTEGER	NO	PRI	NULL	NULL
+g	INTEGER	YES	NULL	NULL	NULL
+
+query TTTTTT
+DESCRIBE SELECT * FROM t;
+----
+price	INTEGER	NO	PRI	NULL	NULL
+g	INTEGER	YES	NULL	NULL	NULL
+
+# Generated column with explicit type, chained generated column, expression generated column,
+# and base columns with PRIMARY KEY, UNIQUE, NOT NULL, and DEFAULT
+statement ok
+CREATE TABLE rich (
+	g_before AS (pk_col),
+	pk_col INTEGER PRIMARY KEY DEFAULT 10,
+	uni_col INTEGER UNIQUE,
+	nn_col INTEGER NOT NULL DEFAULT 5,
+	g_pk AS (pk_col),
+	g_pk_typed INTEGER GENERATED ALWAYS AS (pk_col),
+	g_chained AS (g_pk),
+	g_uni AS (uni_col),
+	g_nn AS (nn_col),
+	g_expr AS (pk_col + 1)
+);
+
+query TTTTTT
+DESCRIBE rich;
+----
+g_before	INTEGER	YES	NULL	NULL	NULL
+pk_col	INTEGER	NO	PRI	10	NULL
+uni_col	INTEGER	YES	UNI	NULL	NULL
+nn_col	INTEGER	NO	NULL	5	NULL
+g_pk	INTEGER	YES	NULL	NULL	NULL
+g_pk_typed	INTEGER	YES	NULL	NULL	NULL
+g_chained	INTEGER	YES	NULL	NULL	NULL
+g_uni	INTEGER	YES	NULL	NULL	NULL
+g_nn	INTEGER	YES	NULL	NULL	NULL
+g_expr	INTEGER	YES	NULL	NULL	NULL
+
+# Plain alias of the PK column still inherits constraints/default, while generated columns do not
+query TTTTTT
+DESCRIBE SELECT pk_col AS pk_alias, g_pk, g_pk AS g_alias, g_pk_typed, g_chained FROM rich;
+----
+pk_alias	INTEGER	NO	PRI	10	NULL
+g_pk	INTEGER	YES	NULL	NULL	NULL
+g_alias	INTEGER	YES	NULL	NULL	NULL
+g_pk_typed	INTEGER	YES	NULL	NULL	NULL
+g_chained	INTEGER	YES	NULL	NULL	NULL
+
+# Lateral alias of a generated column does not inherit base-column constraints
+query TTTTTT
+DESCRIBE SELECT g_pk AS a, a AS b, pk_col AS c, c AS d FROM rich;
+----
+a	INTEGER	YES	NULL	NULL	NULL
+b	INTEGER	YES	NULL	NULL	NULL
+c	INTEGER	NO	PRI	10	NULL
+d	INTEGER	NO	PRI	10	NULL
+
+# Views, subqueries, positional refs, macros, DISTINCT, and GROUP BY over generated columns
+statement ok
+CREATE VIEW v_t AS SELECT * FROM t;
+
+query TTTTTT
+DESCRIBE v_t;
+----
+price	INTEGER	NO	PRI	NULL	NULL
+g	INTEGER	YES	NULL	NULL	NULL
+
+query TTTTTT
+DESCRIBE SELECT price, g FROM (SELECT * FROM t);
+----
+price	INTEGER	NO	PRI	NULL	NULL
+g	INTEGER	YES	NULL	NULL	NULL
+
+query TTTTTT
+DESCRIBE SELECT price, g FROM t WHERE price > 0 ORDER BY price LIMIT 5;
+----
+price	INTEGER	NO	PRI	NULL	NULL
+g	INTEGER	YES	NULL	NULL	NULL
+
+query TTTTTT
+DESCRIBE SELECT #2 FROM t;
+----
+g	INTEGER	YES	NULL	NULL	NULL
+
+statement ok
+CREATE MACRO ident(x) AS x;
+
+query TTTTTT
+DESCRIBE SELECT ident(g) AS q, ident(price) AS p FROM t;
+----
+q	INTEGER	YES	NULL	NULL	NULL
+p	INTEGER	NO	PRI	NULL	NULL
+
+query TTTTTT
+DESCRIBE SELECT DISTINCT g FROM t;
+----
+g	INTEGER	YES	NULL	NULL	NULL
+
+query TTTTTT
+DESCRIBE SELECT g AS q FROM t GROUP BY q;
+----
+q	INTEGER	YES	NULL	NULL	NULL
+
+query TTTTTT
+DESCRIBE SELECT price, g FROM t GROUP BY price;
+----
+price	INTEGER	NO	PRI	NULL	NULL
+g	INTEGER	YES	NULL	NULL	NULL
+
+# Aggregate state export verification rewrites first(...) through export/combine/finalize, hiding column constraints
+statement ok
+SET VARIABLE saved_aggregate_state_export = current_setting('debug_verify_aggregate_state_export');
+
+statement ok
+SET debug_verify_aggregate_state_export = false;
+
+query TTTTTT
+DESCRIBE SELECT first(g) AS fg, first(price) AS fp FROM t GROUP BY price;
+----
+fg	INTEGER	YES	NULL	NULL	NULL
+fp	INTEGER	NO	PRI	NULL	NULL
+
+query TTTTTT
+DESCRIBE SELECT first(price) AS fp, first(g) AS fg FROM t GROUP BY price;
+----
+fp	INTEGER	NO	PRI	NULL	NULL
+fg	INTEGER	YES	NULL	NULL	NULL
+
+statement ok
+SET debug_verify_aggregate_state_export = getvariable('saved_aggregate_state_export');
+
+# Composite primary key with generated columns
+statement ok
+CREATE TABLE comp_pk (a INTEGER, b INTEGER, ga AS (a), gb AS (b), PRIMARY KEY (a, b));
+
+query TTTTTT
+DESCRIBE comp_pk;
+----
+a	INTEGER	NO	PRI	NULL	NULL
+b	INTEGER	NO	PRI	NULL	NULL
+ga	INTEGER	YES	NULL	NULL	NULL
+gb	INTEGER	YES	NULL	NULL	NULL

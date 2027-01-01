@@ -355,6 +355,14 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 		aggregate = ExportAggregateFunction::Bind(std::move(aggregate));
 	}
 
+	// Clear generated-column marker from a single argument before aggregate deduplication so shared aggregates
+	// (e.g. first(g) and first(price)) keep the flag on each individual aggregate reference instead.
+	bool is_generated_arg = false;
+	if (aggregate->GetChildren().size() == 1 && aggregate->GetChildren()[0]->IsGeneratedColumn()) {
+		is_generated_arg = true;
+		aggregate->GetChildrenMutable()[0]->SetGeneratedColumn(false);
+	}
+
 	// check for all the aggregates if this aggregate already exists
 	ProjectionIndex aggr_index;
 	auto entry = node.aggregate_map.find(*aggregate);
@@ -373,6 +381,9 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	auto colref = make_uniq<BoundColumnRefExpression>(
 	    !aggr.HasAlias() ? Identifier(bound_aggr.ToString()) : aggr.GetAlias(), bound_aggr.GetReturnType(),
 	    ColumnBinding(node.aggregate_index, aggr_index), depth);
+	if (is_generated_arg) {
+		colref->SetGeneratedColumn(true);
+	}
 	// move the aggregate expression into the set of bound aggregates
 	return BindResult(std::move(colref));
 }

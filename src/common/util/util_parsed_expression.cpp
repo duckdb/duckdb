@@ -379,6 +379,7 @@ void ParsedExpression::CopyBase(const ParsedExpression &other) {
 	alias = other.alias;
 	query_location = other.query_location;
 	query_location.length = other.query_location.length;
+	is_generated_column = other.is_generated_column;
 }
 
 bool BetweenExpression::Equals(const ParsedExpression &other) const {

@@ -61,7 +61,7 @@ BaseTableColumnInfo FindBaseTableColumn(LogicalOperator &op, ColumnBinding bindi
 			break;
 		}
 		auto &expr = projection.GetExpression(binding);
-		if (expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
+		if (expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF && !expr.IsGeneratedColumn()) {
 			// if the projection at this index only has a column reference we can directly trace it to the base table
 			auto &bound_colref = expr.Cast<BoundColumnRefExpression>();
 			return FindBaseTableColumn(*projection.children[0], bound_colref.Binding());
@@ -89,7 +89,10 @@ BaseTableColumnInfo FindBaseTableColumn(LogicalOperator &op, ColumnBinding bindi
 				source = *aggr.GetChildren()[0];
 			}
 		}
-		if (source && source->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
+		if (!source || source->IsGeneratedColumn()) {
+			break;
+		}
+		if (source->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
 			return FindBaseTableColumn(*aggregate.children[0], source->Cast<BoundColumnRefExpression>().Binding());
 		}
 		break;

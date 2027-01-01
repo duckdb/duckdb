@@ -44,7 +44,11 @@ BindResult BaseSelectBinder::BindExpression(const ParsedExpression &expr, idx_t 
 	// check if the expression binds to one of the groups
 	auto group_index = root_expression && root_group.IsValid() ? root_group : TryBindGroup(expr);
 	if (group_index.IsValid()) {
-		return BindGroup(expr, depth, group_index);
+		auto result = BindGroup(expr, depth, group_index);
+		if (expr.IsGeneratedColumn() && !result.HasError() && result.expression) {
+			result.expression->SetGeneratedColumn(true);
+		}
+		return result;
 	}
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF:

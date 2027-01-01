@@ -20,12 +20,18 @@ BindResult ExpressionBinder::BindExpression(const CastExpression &expr, idx_t de
 	if (expr.IsTryCast()) {
 		if (ExpressionBinder::GetExpressionReturnType(*child) == target_type) {
 			// no cast required: type matches
+			if (expr.IsGeneratedColumn()) {
+				child->SetGeneratedColumn(true);
+			}
 			return BindResult(std::move(child));
 		}
 		child = BoundCastExpression::AddCastToType(context, std::move(child), target_type, true);
 	} else {
 		// otherwise add a cast to the target type
 		child = BoundCastExpression::AddCastToType(context, std::move(child), target_type);
+	}
+	if (expr.IsGeneratedColumn()) {
+		child->SetGeneratedColumn(true);
 	}
 	return BindResult(std::move(child));
 }

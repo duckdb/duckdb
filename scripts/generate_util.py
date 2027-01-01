@@ -364,6 +364,7 @@ def generate_base_copy(base_entry):
         if member_should_be_copied(member):
             field = get_member_field_name(member)
             lines.append(f'\t{field} = other.{field};')
+    lines.append('\tis_generated_column = other.is_generated_column;')
     lines.append('}')
     return lines
 
