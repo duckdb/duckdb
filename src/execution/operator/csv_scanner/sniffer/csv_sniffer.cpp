@@ -79,13 +79,104 @@ void CSVSniffer::SetResultOptions() const {
 	options.dialect_options.has_comments = best_candidate->GetStateMachine().dialect_options.has_comments;
 }
 
+bool CSVSniffer::StartReadsWith(CSVStateMachineOptions machine_options, const bool inherited) const {
+	// Text behind a closing quote says nothing about the line break
+	machine_options.allow_unescaped_quotes = true;
+	const CSVStateMachine state_machine(options, machine_options, state_machine_cache);
+	CSVStates states;
+	states.Initialize();
+	const bool toggle_quotes = machine_options.ToggleQuotes();
+	const bool pair = machine_options.new_line == NewLineIdentifier::CARRY_ON;
+	const char line_break = machine_options.new_line == NewLineIdentifier::SINGLE_R ? '\r' : '\n';
+	char previous = '\0';
+	bool decides = false;
+	bool found = false;
+	bool found_other = false;
+	bool certain = false;
+	const idx_t max_line_size = MaxValue(options.maximum_line_size.GetValue(), CSVReaderOptions::max_line_size_default);
+	const idx_t look_size = 2 * max_line_size;
+	idx_t line_size = 0;
+	idx_t seen = 0;
+	for (idx_t buffer_idx = 0;; buffer_idx++) {
+		const auto buffer = buffer_manager->GetBuffer(buffer_idx);
+		if (!buffer) {
+			break;
+		}
+		idx_t pos = 0;
+		if (buffer_idx == 0) {
+			StringUtil::SkipBOM(buffer->Ptr(), buffer->actual_size, pos);
+		}
+		for (; pos < buffer->actual_size; pos++, seen++) {
+			// A line break can have a second character
+			if (seen > look_size || (seen == look_size && !StringUtil::CharacterIsNewline(previous))) {
+				// With the wrong line break an open quote goes on over the lines
+				return line_size <= max_line_size && (found || inherited);
+			}
+			const char c = buffer->Ptr()[pos];
+			state_machine.Transition(states, c);
+			if (states.IsInvalid()) {
+				return false;
+			}
+			line_size = states.IsCurrentNewRow() ? 0 : line_size + 1;
+			if (certain) {
+				// The character behind the line break is valid as well
+				return true;
+			}
+			if (states.IsState(CSVState::RECORD_SEPARATOR)) {
+				const bool fits = c == line_break && (previous == '\r') == pair;
+				found |= fits;
+				found_other |= !fits;
+				certain = decides && fits;
+			} else if (!StringUtil::CharacterIsNewline(c)) {
+				if (inherited && pair && decides && previous == '\r') {
+					// In front of a quote the lone carriage return of another file is no invalid state
+					return false;
+				}
+				// A comment ends with any line break, and an open quote can hold the one of another file
+				decides = !states.IsComment() && !states.EndsInsideQuotes(toggle_quotes);
+			}
+			previous = c;
+		}
+	}
+	// The row of a quote that is still open at the end of the file ends with another line break
+	return found || (inherited && !found_other && !states.EndsInsideQuotes(toggle_quotes));
+}
+
+bool CSVSniffer::AdaptNewLine() const {
+	auto &machine_options = options.dialect_options.state_machine_options;
+	const auto inherited = machine_options.new_line.GetValue();
+	if (machine_options.new_line.IsSetByUser() || machine_options.new_line_terminators.IsSetByUser()) {
+		return false;
+	}
+	auto quoted_options = machine_options;
+	auto plain_options = machine_options;
+	if (!machine_options.quote.IsSetByUser()) {
+		if (machine_options.quote == '\0') {
+			// A first file without quotes does not tell that this file has none
+			quoted_options.quote.Set('\"', false);
+			quoted_options.escape.Set('\"', false);
+		}
+		// A quote that does not end is none
+		plain_options.quote.Set('\0', false);
+		plain_options.escape.Set('\0', false);
+	}
+	for (auto look_options : {quoted_options, plain_options}) {
+		for (const auto new_line :
+		     {inherited, NewLineIdentifier::CARRY_ON, NewLineIdentifier::SINGLE_N, NewLineIdentifier::SINGLE_R}) {
+			look_options.new_line.Set(new_line, false);
+			if (StartReadsWith(look_options, new_line == inherited)) {
+				machine_options.new_line.Set(new_line, false);
+				return new_line != inherited;
+			}
+		}
+	}
+	return false;
+}
+
 bool CSVSniffer::DialectFitsSetColumns() {
 	const bool ignore_errors = options.ignore_errors.GetValue();
 	const bool null_padding = options.null_padding.GetValue();
 	auto machine_options = options.dialect_options.state_machine_options;
-	if (machine_options.new_line == NewLineIdentifier::NOT_SET) {
-		machine_options.new_line.Set(DetectNewLineDelimiter(*buffer_manager), false);
-	}
 	// A first file without quotes does not tell that this file has none
 	const bool quote_unknown = !ignore_errors && !machine_options.quote.IsSetByUser() && machine_options.quote == '\0';
 	if (quote_unknown) {
@@ -99,11 +190,9 @@ bool CSVSniffer::DialectFitsSetColumns() {
 	ColumnCountScanner count_scanner(buffer_manager, state_machine, detection_error_handler,
 	                                 CSVReaderOptions::sniff_size, start);
 	auto &rows = count_scanner.ParseChunk();
-	if (rows.error) {
+	if (rows.error || rows.result_position == 0) {
 		// Other line ends than those of the first file leave no row to read
-		return ignore_errors &&
-		       (machine_options.new_line.IsSetByUser() || machine_options.new_line_terminators.IsSetByUser() ||
-		        machine_options.new_line == DetectNewLineDelimiter(*buffer_manager));
+		return !AdaptNewLine() && (!rows.error || (ignore_errors && !count_scanner.states.IsInvalid()));
 	}
 	if (quote_unknown && count_scanner.ever_quoted) {
 		return false;
@@ -159,7 +248,7 @@ bool CSVSniffer::DialectFitsSetColumns() {
 		}
 		found_row = true;
 	}
-	return !found_row || (!ignore_errors && !null_padding);
+	return found_row ? !ignore_errors && !null_padding : !AdaptNewLine();
 }
 
 void CSVSniffer::SetQuotesOfLaterFile(const CSVStateMachineOptions &first_file) {
@@ -206,9 +295,6 @@ bool CSVSniffer::FirstCommentTakesRows() {
 	if (options.ignore_errors.GetValue() || machine_options.comment.IsSetByUser() || comment == '\0' ||
 	    (buffer->is_last_buffer && !memchr(buffer->Ptr(), comment, buffer->actual_size))) {
 		return false;
-	}
-	if (!machine_options.new_line.IsSetByUser()) {
-		machine_options.new_line.Set(DetectNewLineDelimiter(*buffer_manager), false);
 	}
 	auto comment_machine = make_shared_ptr<CSVStateMachine>(options, machine_options, state_machine_cache);
 	comment_machine->dialect_options.skip_rows = options.dialect_options.skip_rows;
@@ -342,8 +428,9 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	return {detected_types, names, sniffed_column_counts.result_position > 1};
 }
 
-bool CSVSniffer::SniffLaterFile() {
+bool CSVSniffer::SniffLaterFile(const DialectOptions &first_file) {
 	options.needs_own_dialect = true;
+	AdaptNewLine();
 	auto &date_format = options.dialect_options.date_format;
 	vector<LogicalTypeId> found_formats;
 	for (auto &format : date_format) {
@@ -353,8 +440,7 @@ bool CSVSniffer::SniffLaterFile() {
 			found_formats.push_back(format.first);
 		}
 	}
-	const auto line_ends = DetectNewLineDelimiter(*buffer_manager);
-	const auto first_file = options.dialect_options;
+	const auto line_ends = options.dialect_options.state_machine_options.new_line;
 	bool found_dialect = true;
 	try {
 		SniffCSV();
@@ -373,10 +459,7 @@ bool CSVSniffer::SniffLaterFile() {
 		// The dialect of the first file stays, the scan reports the rows that do not have the given columns
 		found_dialect = false;
 		options.dialect_options = first_file;
-		auto &new_line = options.dialect_options.state_machine_options.new_line;
-		if (!new_line.IsSetByUser()) {
-			new_line.Set(line_ends, false);
-		}
+		options.dialect_options.state_machine_options.new_line = line_ends;
 		if (buffer_manager->file_handle->compression_type != FileCompressionType::UNCOMPRESSED) {
 			buffer_manager->ResetBufferManager();
 		}
@@ -390,12 +473,12 @@ bool CSVSniffer::SniffLaterFile() {
 
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 	if (set_columns.IsSet()) {
-		const auto first_file = options.dialect_options.state_machine_options;
-		const bool own_dialect = !DialectFitsSetColumns() && SniffLaterFile();
+		const auto first_file = options.dialect_options;
+		const bool own_dialect = !DialectFitsSetColumns() && SniffLaterFile(first_file);
 		if (!own_dialect && FirstCommentTakesRows()) {
 			options.dialect_options.state_machine_options.comment.Set('\0', false);
 		}
-		SetQuotesOfLaterFile(first_file);
+		SetQuotesOfLaterFile(first_file.state_machine_options);
 		return SnifferResult(*set_columns.types, *set_columns.names);
 	}
 	auto min_sniff_res = MinimalSniff();

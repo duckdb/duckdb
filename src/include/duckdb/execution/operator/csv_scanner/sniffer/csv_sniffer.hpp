@@ -145,6 +145,11 @@ private:
 	shared_ptr<CSVErrorHandler> detection_error_handler;
 	//! Number of lines sniffed in this sniffer
 	idx_t lines_sniffed;
+	//! Whether the first lines of the file end with the line break of these options, or can end with it when it is
+	//! inherited
+	bool StartReadsWith(CSVStateMachineOptions machine_options, bool inherited) const;
+	//! Replaces the line break of the options, which comes from another file, when it does not fit this file
+	bool AdaptNewLine() const;
 	//! Sets the result options
 	void SetResultOptions() const;
 	//! If the first rows of this file have the given columns with the dialect of the first file
@@ -160,7 +165,7 @@ private:
 	//! If the comment that was guessed for the first file takes rows or text of this file
 	bool FirstCommentTakesRows();
 	//! Runs the full sniffer for a file that the dialect of the first file does not fit, returns if a dialect fits
-	bool SniffLaterFile();
+	bool SniffLaterFile(const DialectOptions &first_file);
 
 	//! ------------------------------------------------------//
 	//! ----------------- Dialect Detection ----------------- //

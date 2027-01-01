@@ -301,6 +301,52 @@ CSV Error on Line: 3
 
 endloop
 
+# the line ends of the rows count, not those of a comment, an empty line or a quoted name, or that the first buffer has none
+foreach name,line_end,other lf,chr(10),chr(13)||chr(10) crlf,chr(13)||chr(10),chr(10) cr,chr(13),chr(10)
+
+statement ok
+COPY (SELECT replace('a;b|x;1|', '|', {line_end})::BLOB) TO '{TEST_DIR}/later_ends_first_{name}.csv' (FORMAT BLOB);
+
+foreach file,front long,a_long_name;b| note,#note~a;b| empty,~a;b| name,"a~";b|
+
+statement ok
+COPY (SELECT replace(replace('{front}y;2|z;3|', '|', {line_end}), '~', {other})::BLOB) TO '{TEST_DIR}/later_ends_{file}_{name}.csv' (FORMAT BLOB);
+
+endloop
+
+endloop
+
+foreach first lf crlf cr
+
+foreach later lf crlf cr
+
+foreach file,options long,buffer_size=8 note,comment='#' empty,delim=';' name,delim=';'
+
+query II
+FROM read_csv(['{TEST_DIR}/later_ends_first_{first}.csv', '{TEST_DIR}/later_ends_{file}_{later}.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = 1, {options}) ORDER BY a;
+----
+x	1
+y	2
+z	3
+
+endloop
+
+endloop
+
+endloop
+
+# a line to skip that cannot be read does not take the rows below it
+statement ok
+COPY (SELECT 'title\x0Aa;b\x0Ax;1\x0A'::BLOB) TO '{TEST_DIR}/later_first_title.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT 'title\x0D\x0Aa;b\x0Ay;2\x0A'::BLOB) TO '{TEST_DIR}/later_title.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first_title.csv', '{TEST_DIR}/later_title.csv'], header = true, skip = 1, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = 1);
+----
+The CSV Parser state machine reached an invalid state
+
 # ignored errors do not hide a row that starts with the comment character
 statement ok
 COPY (SELECT 'pen;1\x0D\x0Aink;2\x0D\x0A'::BLOB) TO '{TEST_DIR}/later_first_crlf.csv' (FORMAT BLOB);

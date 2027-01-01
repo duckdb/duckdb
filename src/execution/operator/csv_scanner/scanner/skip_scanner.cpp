@@ -49,7 +49,7 @@ bool SkipResult::AddRow(SkipResult &result, const idx_t buffer_pos) {
 }
 
 void SkipResult::InvalidState(SkipResult &result) {
-	// nop
+	result.error = true;
 }
 
 bool SkipResult::EmptyLine(SkipResult &result, const idx_t buffer_pos) {

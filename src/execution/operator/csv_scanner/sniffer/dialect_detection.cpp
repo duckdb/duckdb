@@ -149,7 +149,7 @@ void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountSc
                                                  const DialectCandidates &dialect_candidates) {
 	// Generate state machines for all option combinations
 	NewLineIdentifier new_line_id;
-	if (options.dialect_options.state_machine_options.new_line.IsSetByUser()) {
+	if (options.dialect_options.state_machine_options.new_line.IsSetByUser() || options.needs_own_dialect) {
 		new_line_id = options.dialect_options.state_machine_options.new_line.GetValue();
 	} else {
 		new_line_id = DetectNewLineDelimiter(*buffer_manager);

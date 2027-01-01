@@ -98,7 +98,12 @@ void CSVFileScan::SetStart() {
 		return;
 	}
 	SkipScanner skip_scanner(buffer_manager, state_machine, error_handler, rows_to_skip);
-	skip_scanner.ParseChunk();
+	if (skip_scanner.ParseChunk().error && options.needs_own_dialect) {
+		// The scan would skip the rows of this file as well
+		string row;
+		error_handler->Error(
+		    CSVError::InvalidState(options, 0, LinesPerBoundary(), row, 0, optional_idx(), options.file_path), true);
+	}
 	skipped_rows = skip_scanner.GetLinesRead() - rows_to_skip;
 	start_iterator = skip_scanner.GetIterator();
 }

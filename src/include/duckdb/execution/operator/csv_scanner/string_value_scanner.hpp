@@ -358,10 +358,7 @@ public:
 	}
 	//! Whether a read of the file that ends in end_states ends inside an open quote
 	inline bool EndsInsideQuotes(const CSVStates &end_states) const {
-		// an escape that is the last byte of the file was read inside quotes as well
-		return end_states.IsQuotedCurrent() || end_states.IsState(CSVState::ESCAPE) ||
-		       end_states.IsState(CSVState::ESCAPE_NO_FIELD) ||
-		       (embedded_quote_fields && end_states.IsState(CSVState::FIELD_QUOTE));
+		return end_states.EndsInsideQuotes(embedded_quote_fields);
 	}
 	//! Reads the field a record end inside an open quote left in progress as NULL
 	void AddUnterminatedQuoteNull();

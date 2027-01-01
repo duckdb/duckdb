@@ -24,6 +24,8 @@ public:
 
 	idx_t row_count = 0;
 	idx_t rows_to_skip;
+	//! If a line to skip cannot be read with the dialect
+	bool error = false;
 
 	//! Adds a Value to the result
 	static inline void AddValue(SkipResult &result, const idx_t buffer_pos);
