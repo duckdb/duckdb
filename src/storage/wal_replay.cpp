@@ -36,6 +36,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
+#include "duckdb/storage/partial_block_manager.hpp"
 #include "duckdb/storage/single_file_block_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/column_data.hpp"
@@ -93,6 +94,22 @@ public:
 		ConstraintCheckMode check_mode;
 	};
 	vector<ReplayIndexInfo> replay_index_infos;
+	unique_ptr<PartialBlockManager> index_partial_block_manager;
+
+	PartialBlockManager &GetIndexPartialBlockManager() {
+		if (!index_partial_block_manager) {
+			auto &block_manager = db.GetStorageManager().GetBlockManager();
+			index_partial_block_manager =
+			    make_uniq<PartialBlockManager>(block_manager, PartialBlockType::FULL_CHECKPOINT);
+		}
+		return *index_partial_block_manager;
+	}
+
+	void FlushIndexPartialBlocks() {
+		if (index_partial_block_manager) {
+			index_partial_block_manager->FlushPartialBlocks(context);
+		}
+	}
 };
 
 class WriteAheadLogDeserializer {
@@ -744,6 +761,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 				MetaTransaction::Get(*con.context).ModifyDatabase(*con.context, database, DatabaseModificationType());
 			}
 		}
+		state.FlushIndexPartialBlocks();
 	} catch (std::exception &ex) { // LCOV_EXCL_START
 		// exception thrown in WAL replay: rollback
 		con.Query("ROLLBACK");
@@ -947,6 +965,9 @@ void WriteAheadLogDeserializer::ReplayCreateTable() {
 	if (DeserializeOnly()) {
 		return;
 	}
+	if (info->on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
+		state.FlushIndexPartialBlocks();
+	}
 	// bind the constraints to the table again
 	// the qualified name is [catalog, schema_path..., name] - navigate the (possibly nested) schema path
 	auto &path = info->GetQualifiedName().Path();
@@ -967,6 +988,7 @@ void WriteAheadLogDeserializer::ReplayDropTable() {
 	if (DeserializeOnly()) {
 		return;
 	}
+	state.FlushIndexPartialBlocks();
 
 	// Remove any replay indexes of this table.
 	auto &table_entry = catalog.GetEntry<TableCatalogEntry>(context, info.GetQualifiedName());
@@ -1066,22 +1088,29 @@ void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info) {
 	auto &single_file_sm = db.GetStorageManager().Cast<SingleFileStorageManager>();
 	auto &block_manager = single_file_sm.block_manager;
 	auto &buffer_manager = block_manager->buffer_manager;
+	const auto block_size = block_manager->GetBlockSize();
 
 	deserializer.ReadList(103, "index_storage", [&](Deserializer::List &list, idx_t i) {
 		auto &data_info = info.allocator_infos[i];
 
-		// Read the data into buffer handles and convert them to blocks on disk.
+		// Read the data into buffer handles and pack them into blocks on disk.
 		for (idx_t j = 0; j < data_info.allocation_sizes.size(); j++) {
-			if (data_info.allocation_sizes[j] > block_manager->GetBlockSize()) {
+			const auto allocation_size = data_info.allocation_sizes[j];
+			if (allocation_size == 0) {
+				throw DataCorruptionException("Corrupt WAL: index allocation size cannot be zero");
+			}
+			if (allocation_size > block_size) {
 				throw DataCorruptionException("Corrupt WAL: index allocation size (%llu) exceeds the block size (%llu)",
-				                              data_info.allocation_sizes[j], block_manager->GetBlockSize());
+				                              allocation_size, block_size);
 			}
 			// Read the data into a buffer handle.
 			auto buffer_handle = buffer_manager.Allocate(MemoryTag::ART_INDEX, block_manager.get(), false);
-			auto block_handle = buffer_handle.GetBlockHandle();
 			auto data_ptr = buffer_handle.GetDataMutable();
 
-			list.ReadElement<bool>(data_ptr, data_info.allocation_sizes[j]);
+			list.ReadElement<bool>(data_ptr, allocation_size);
+			if (deserialize_only) {
+				continue;
+			}
 
 			// For read-only mode, retain the transient block handle and release the pin held by the buffer handle. The
 			// buffer can then be evicted to temporary storage until the index is bound.
@@ -1089,17 +1118,16 @@ void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info) {
 				if (!data_info.transient_block_handles) {
 					data_info.transient_block_handles = make_shared_ptr<vector<shared_ptr<BlockHandle>>>();
 				}
-				data_info.transient_block_handles->push_back(std::move(block_handle));
+				data_info.transient_block_handles->push_back(buffer_handle.GetBlockHandle());
 				continue;
 			}
 
-			// Convert the buffer handle to a persistent block and store the block id.
-			if (!deserialize_only) {
-				auto block_id = block_manager->GetFreeBlockIdForCheckpoint();
-				block_manager->ConvertToPersistent(context, block_id, std::move(block_handle),
-				                                   std::move(buffer_handle));
-				data_info.block_pointers[j].block_id = block_id;
-			}
+			// Pack the buffer into a partial block; flushing zeroes any remaining tail bytes before persisting.
+			auto &partial_block_manager = state.GetIndexPartialBlockManager();
+			auto block_pointer = partial_block_manager.Write(context, nullptr, std::move(buffer_handle),
+			                                                 NumericCast<uint32_t>(allocation_size));
+			D_ASSERT(block_pointer.has_value());
+			data_info.block_pointers[j] = *block_pointer;
 		}
 	});
 }
@@ -1134,6 +1162,9 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 	}
 	alter_info.bind_mode = AlterBindMode::SKIP_BINDING;
 	if (!alter_info.IsAddUniqueConstraint()) {
+		if (!DeserializeOnly()) {
+			state.FlushIndexPartialBlocks();
+		}
 		return ReplayWithoutIndex(context, catalog, alter_info, DeserializeOnly());
 	}
 
@@ -1142,6 +1173,8 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 	if (DeserializeOnly()) {
 		return;
 	}
+	// Flush pending index blocks before constructing the bound constraint index.
+	state.FlushIndexPartialBlocks();
 
 	auto &table_info = alter_info.Cast<AlterTableInfo>();
 	auto &constraint_info = table_info.Cast<AddConstraintInfo>();
@@ -1219,6 +1252,7 @@ void WriteAheadLogDeserializer::ReplayDropSchema() {
 	if (DeserializeOnly()) {
 		return;
 	}
+	state.FlushIndexPartialBlocks();
 
 	catalog.DropEntry(context, info);
 }
@@ -1389,6 +1423,9 @@ void WriteAheadLogDeserializer::ReplayCreateIndex() {
 	auto index_info = deserializer.ReadProperty<IndexStorageInfo>(102, "index_storage_info");
 	auto &info = CheckedCreateInfo<CreateIndexInfo>(create_info, CatalogType::INDEX_ENTRY);
 
+	if (!DeserializeOnly() && info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
+		state.FlushIndexPartialBlocks();
+	}
 	ReplayIndexData(index_info);
 	if (DeserializeOnly()) {
 		return;
@@ -1426,6 +1463,7 @@ void WriteAheadLogDeserializer::ReplayDropIndex() {
 	if (DeserializeOnly()) {
 		return;
 	}
+	state.FlushIndexPartialBlocks();
 
 	// Remove the replay index, if any. Match on the index entry's oid.
 	auto &index_entry = catalog.GetEntry<IndexCatalogEntry>(context, info.GetQualifiedName());

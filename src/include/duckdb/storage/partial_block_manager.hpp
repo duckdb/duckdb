@@ -59,7 +59,7 @@ public:
 
 	//! Consume a valid source pin and pack its first byte_size bytes; 0 < byte_size <= block size.
 	//! Returns a fixed destination only in FULL_CHECKPOINT mode, otherwise nullopt; may flush before returning.
-	//! Keeps the packable alive until flush or discard.
+	//! Keeps a non-null packable alive until flush or discard; packable may be null only in FULL_CHECKPOINT mode.
 	//! Its destructor can run under the manager lock and must not re-enter the manager.
 	//! The caller must permit adoption and modification of the source's backing storage.
 	optional<BlockPointer> Write(Context &context, shared_ptr<BlockPackable> packable, BufferHandle &&source,
@@ -104,7 +104,7 @@ private:
 
 	//! Largest allocation eligible for reuse; retained blocks have at least block_size - this much free space.
 	uint32_t max_partial_block_size;
-	//! Flush threshold for the number of packables; merging can cross this threshold.
+	//! Flush threshold for the number of allocations; merging can cross this threshold.
 	uint32_t max_use_count;
 };
 
