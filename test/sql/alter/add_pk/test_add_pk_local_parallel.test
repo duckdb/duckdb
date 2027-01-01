@@ -25,12 +25,6 @@ FROM range(16384) r(i);
 statement ok
 ALTER TABLE db.sorted_pk ADD PRIMARY KEY (a, b);
 
-# Duplicate key from the uncommitted rows must be rejected
-statement error
-INSERT INTO db.sorted_pk VALUES (123, 45, 'dup');
-----
-<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
-
 # Deleting a local row removes its key from the local append index (verifying row IDs)
 statement ok
 DELETE FROM db.sorted_pk WHERE a = 123 AND b = 45;
@@ -54,6 +48,29 @@ INSERT INTO db.sorted_pk VALUES (123, 45, 'dup_after_commit');
 ----
 <REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
+# Uncommitted duplicate key after ADD PRIMARY KEY is rejected in the same transaction
+statement ok
+CREATE TABLE db.sorted_pk_dup_err (a INTEGER, b INTEGER, payload VARCHAR);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.sorted_pk_dup_err
+SELECT (i // 100)::INTEGER, (i % 100)::INTEGER, 'row_' || i::VARCHAR
+FROM range(16384) r(i);
+
+statement ok
+ALTER TABLE db.sorted_pk_dup_err ADD PRIMARY KEY (a, b);
+
+statement error
+INSERT INTO db.sorted_pk_dup_err VALUES (123, 45, 'dup');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement ok
+ROLLBACK;
+
 # 2. Unsorted / shuffled keys across multiple row groups
 statement ok
 CREATE TABLE db.unsorted_u (k BIGINT, v BIGINT);
@@ -69,11 +86,6 @@ FROM range(16384) r(i);
 statement ok
 CREATE UNIQUE INDEX idx_unsorted_u ON db.unsorted_u (k);
 
-statement error
-INSERT INTO db.unsorted_u VALUES (10000, -1);
-----
-<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
-
 statement ok
 DELETE FROM db.unsorted_u WHERE k = 10000;
 
@@ -82,6 +94,11 @@ INSERT INTO db.unsorted_u VALUES (10000, -2);
 
 statement ok
 COMMIT;
+
+statement error
+INSERT INTO db.unsorted_u VALUES (10000, -1);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 query IIII
 SELECT count(*), count(DISTINCT k), min(k), max(k) FROM db.unsorted_u;
@@ -109,14 +126,14 @@ CREATE UNIQUE INDEX idx_varchar_nulls ON db.varchar_nulls (s);
 statement ok
 INSERT INTO db.varchar_nulls VALUES (-1, NULL);
 
+statement ok
+COMMIT;
+
 # Non-NULL duplicate is rejected (i = 1 -> (7919 % 20480) = 7919)
 statement error
 INSERT INTO db.varchar_nulls VALUES (-2, 'key_7919');
 ----
 <REGEX>:.*Constraint Error.*[Dd]uplicate key.*
-
-statement ok
-COMMIT;
 
 query III
 SELECT count(*), count(s) = count(DISTINCT s), count(*) - count(s) > 4096 FROM db.varchar_nulls;
@@ -139,16 +156,16 @@ FROM range(16384) r(i);
 statement ok
 CREATE UNIQUE INDEX idx_expr_lower ON db.expr_t ((lower(s)));
 
-statement error
-INSERT INTO db.expr_t VALUES (-1, 'key_100');
-----
-<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
-
 statement ok
 INSERT INTO db.expr_t VALUES (-2, 'key_99999');
 
 statement ok
 COMMIT;
+
+statement error
+INSERT INTO db.expr_t VALUES (-1, 'key_100');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 query I
 SELECT count(*) FROM db.expr_t;
@@ -170,17 +187,17 @@ FROM range(16384) r(i);
 statement ok
 CREATE UNIQUE INDEX idx_expr_mixed ON db.expr_mixed_t (id, (lower(s)));
 
-# Same (id, lower(s)) is rejected, different lower(s) with same id is accepted
-statement error
-INSERT INTO db.expr_mixed_t VALUES (100, 'even');
-----
-<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
-
+# Different lower(s) with same id is accepted; same (id, lower(s)) is rejected
 statement ok
 INSERT INTO db.expr_mixed_t VALUES (100, 'odd');
 
 statement ok
 COMMIT;
+
+statement error
+INSERT INTO db.expr_mixed_t VALUES (100, 'even');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 query I
 SELECT count(*) FROM db.expr_mixed_t;
@@ -213,7 +230,16 @@ ALTER TABLE db.del_upd_t ADD PRIMARY KEY (id);
 statement ok
 INSERT INTO db.del_upd_t VALUES (5000, -1), (10, -2), (7, -3);
 
-# Updated key and surviving key are enforced
+statement ok
+DELETE FROM db.del_upd_t WHERE id = 1;
+
+statement ok
+INSERT INTO db.del_upd_t VALUES (1, -6);
+
+statement ok
+COMMIT;
+
+# Updated key and reinserted key are enforced
 statement error
 INSERT INTO db.del_upd_t VALUES (100007, -4);
 ----
@@ -223,15 +249,6 @@ statement error
 INSERT INTO db.del_upd_t VALUES (1, -5);
 ----
 <REGEX>:.*Constraint Error.*[Dd]uplicate key.*
-
-statement ok
-DELETE FROM db.del_upd_t WHERE id = 1;
-
-statement ok
-INSERT INTO db.del_upd_t VALUES (1, -6);
-
-statement ok
-COMMIT;
 
 query IIII
 SELECT count(*) = count(DISTINCT id),
@@ -341,16 +358,16 @@ INSERT INTO db.comm_dup_t SELECT i::INTEGER, 'local' FROM range(16384) r(i);
 statement ok
 ALTER TABLE db.comm_dup_t ADD PRIMARY KEY (id);
 
-statement error
-INSERT INTO db.comm_dup_t VALUES (100, 'dup');
-----
-<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
-
 statement ok
 DELETE FROM db.comm_dup_t WHERE id = 42 AND src = 'local';
 
 statement ok
 COMMIT;
+
+statement error
+INSERT INTO db.comm_dup_t VALUES (100, 'dup');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 query II
 SELECT count(*), count(*) FILTER (WHERE id = 42 AND src = 'committed') FROM db.comm_dup_t;
@@ -397,13 +414,13 @@ INSERT INTO db.single_t SELECT i::INTEGER FROM range(16384) r(i);
 statement ok
 ALTER TABLE db.single_t ADD PRIMARY KEY (id);
 
+statement ok
+COMMIT;
+
 statement error
 INSERT INTO db.single_t VALUES (10000);
 ----
 <REGEX>:.*Constraint Error.*[Dd]uplicate key.*
-
-statement ok
-COMMIT;
 
 query III
 SELECT count(*), min(id), max(id) FROM db.single_t;
