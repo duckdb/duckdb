@@ -108,29 +108,31 @@ void PrefixHandle::Append(ART &art, PrefixHandle prefix, NodePtr other_ptr) {
 	absorb(prefix, child_ptr);
 }
 
-void PrefixHandle::Concat(ART &art, NodePtr &parent_ptr, NodePtrHandle node4_ptr_handle, const NodePtr child_ptr,
-                          const uint8_t byte, const GateStatus node4_status, const GateStatus status) {
-	D_ASSERT(!parent_ptr.IsAnyLeaf());
+void PrefixHandle::Concat(ART &art, NodePtrHandle &parent_handle, NodePtrHandle node4_ptr_handle,
+                          const NodePtr child_ptr, const uint8_t byte, const GateStatus node4_status,
+                          const GateStatus status) {
+	D_ASSERT(!parent_handle.GetConst().IsAnyLeaf());
 	D_ASSERT(child_ptr.HasMetadata());
 
 	const auto node4_was_gate = node4_status == GateStatus::GATE_SET;
 	if (node4_was_gate) {
-		D_ASSERT(parent_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
+		D_ASSERT(parent_handle.GetConst().GetGateStatus() == GateStatus::GATE_NOT_SET);
 		D_ASSERT(child_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
 	}
 
 	// Inside gates, inlined row IDs are not prefixed, so the byte is dropped.
 	if (child_ptr.GetType() == NType::LEAF_INLINED && (node4_was_gate || status == GateStatus::GATE_SET)) {
-		if (!node4_was_gate && parent_ptr.GetType() == PREFIX) {
+		if (!node4_was_gate && parent_handle.GetConst().GetType() == PREFIX) {
 			// (PREFIX (gate) -> Node4 -> INLINED_LEAF) ==> (INLINED_LEAF)
 			// (INNER_NODE -> PREFIX -> Node4 -> INLINED_LEAF) ==> (INNER_NODE -> INLINED_LEAF)
 			// The freed chain stores the Node4's NodePtr, so release its pin first.
 			node4_ptr_handle.Release();
+			auto &parent_ptr = parent_handle.Get();
 			while (parent_ptr.GetType() == PREFIX) {
 				NodePtr next_ptr;
 				{
 					// Release the handle before freeing its node, which may destroy the buffer.
-					PrefixHandle prefix(NodeHandle(art, parent_ptr));
+					ConstPrefixHandle prefix(art, parent_ptr);
 					next_ptr = prefix.Child(art);
 				}
 				NodePtr::FreeNode(art, parent_ptr);
@@ -148,7 +150,7 @@ void PrefixHandle::Concat(ART &art, NodePtr &parent_ptr, NodePtrHandle node4_ptr
 	// X is a child that Append attaches without merging: an inlined leaf, an inner node, a leaf node, or a gate.
 	// PREFIX[c] is a child prefix chain, whose boundary Append compacts up to the first gate.
 	// Bytes that do not fit into a prefix remain in the subsequent prefix chain.
-	if (!node4_was_gate && parent_ptr.GetType() == PREFIX) {
+	if (!node4_was_gate && parent_handle.GetConst().GetType() == PREFIX) {
 		// (PREFIX[a] -> Node4 -> X) ==> (PREFIX[a, byte] -> X)
 		// (PREFIX[a] -> Node4 -> PREFIX[c] -> X) ==> (PREFIX[a, byte, c] -> X)
 		// (PREFIX[full] -> Node4 -> X) ==> (PREFIX[full] -> PREFIX[byte] -> X)

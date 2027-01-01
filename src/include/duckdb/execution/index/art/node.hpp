@@ -113,6 +113,8 @@ struct ToStringOptions {
 //! The NodePtr is the pointer class of the ART index.
 //! It inherits from the IndexPointer, and adds ART-specific functionality.
 class NodePtr : public IndexPointer {
+	friend class NodePtrHandle;
+
 public:
 	//! A gate sets the leftmost bit of the metadata, binary: 1000-0000.
 	static constexpr uint8_t AND_GATE = 0x80;
@@ -133,12 +135,15 @@ public:
 
 	//! Insert the child at byte.
 	static void InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const NodePtr child_ptr = NodePtr());
+	//! Insert the child at byte, marking the containing buffer of node_ptr_handle modified only if the node grows.
+	static void InsertChild(ART &art, NodePtrHandle &node_ptr_handle, const uint8_t byte,
+	                        const NodePtr child_ptr = NodePtr());
 	//! Delete the child at byte of the node that node_ptr_handle's NodePtr points to.
 	//! Takes over node_ptr_handle's pin and releases it before freeing the node that stores its NodePtr.
-	//! The caller must keep the storage containing parent_ptr valid for the duration of the call,
-	//! and must hold no other pins on nodes below parent_ptr, which this call may free.
-	//! At the root, parent_ptr is node_ptr_handle's NodePtr itself.
-	static void DeleteChild(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent_ptr, const uint8_t byte,
+	//! The caller must keep parent_handle valid for the duration of the call,
+	//! and must hold no other pins on nodes below parent_handle, which this call may free.
+	//! At the root, parent_handle refers to the same root NodePtr as node_ptr_handle.
+	static void DeleteChild(ART &art, NodePtrHandle node_ptr_handle, NodePtrHandle &parent_handle, const uint8_t byte,
 	                        const GateStatus status, const ARTKey &row_id);
 
 	//! Get the child node at byte, if it exists.
@@ -230,6 +235,8 @@ public:
 	}
 
 private:
+	//! Get the child at byte from a pinned node handle without marking the buffer modified.
+	static unsafe_optional_ptr<NodePtr> GetChildSlot(NodeHandle &handle, const uint8_t byte, const bool unsafe = false);
 	//! True, if the ART does not record the storage version it was created in.
 	static bool HasNoStorageVersion(const ART &art);
 	//! Prints only the children of an internal node (used for tree-style printing).
