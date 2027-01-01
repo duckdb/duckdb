@@ -116,8 +116,12 @@ public:
 	bool HasParent() const {
 		return parent;
 	}
-	void SetParent(optional_ptr<ColumnData> parent) {
-		this->parent = parent;
+	void SetParent(optional_ptr<ColumnData> parent_p) {
+		if (parent_p) {
+			parent.set(*parent_p);
+		} else {
+			parent.reset();
+		}
 	}
 	const ColumnData &Parent() const {
 		D_ASSERT(HasParent());
@@ -193,6 +197,9 @@ public:
 	//! Fetches a batch of row offsets for leaf columns.
 	void FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetchState &state, const idx_t *offsets,
 	                             const SelectionVector &sel, idx_t count, Vector &result, idx_t result_offset);
+	//! Applies transaction-visible updates for a batch of row offsets
+	void FetchUpdateRows(TransactionData transaction, const idx_t *offsets, const SelectionVector &sel, idx_t count,
+	                     Vector &result, idx_t result_offset);
 	//! Fetches the base data of a batch of row offsets, without updates
 	void FetchBaseRows(Context &context, const idx_t *offsets, const SelectionVector &sel, idx_t count, Vector &result,
 	                   idx_t result_offset);
@@ -310,7 +317,7 @@ private:
 	//! Whether or not this column data belongs to a main table or if it is transaction local
 	atomic<ColumnDataType> data_type;
 	//! The parent column (if any)
-	optional_ptr<ColumnData> parent;
+	atomic_ptr<ColumnData> parent;
 	//!	The compression function used by the ColumnData
 	//! This is empty if the segments have mixed compression or the ColumnData is empty
 	atomic_ptr<const CompressionFunction> compression;

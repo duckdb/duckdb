@@ -64,7 +64,7 @@ ColumnData::ColumnData(BlockManager &block_manager, DataTableInfo &info, idx_t c
     : count(0), block_manager(block_manager), info(info), column_index(column_index), type(std::move(type_p)),
       allocation_size(0),
       data_type(data_type_p == ColumnDataType::CHECKPOINT_TARGET ? ColumnDataType::MAIN_TABLE : data_type_p),
-      parent(parent_p) {
+      parent(parent_p.get()) {
 	if (!parent) {
 		stats = make_uniq<SegmentStatistics>(type);
 	}
@@ -829,6 +829,17 @@ static void VerifyStringsCopied(ColumnSegment &segment, Vector &result, idx_t re
 }
 #endif
 
+void ColumnData::FetchUpdateRows(TransactionData transaction, const idx_t *offsets, const SelectionVector &sel,
+                                 idx_t fetch_count, Vector &result, idx_t result_offset) {
+	if (fetch_count == 0 || !updates_may_exist.load(std::memory_order_acquire)) {
+		return;
+	}
+	const lock_guard<mutex> update_guard(update_lock);
+	if (updates) {
+		updates->FetchRows(transaction, offsets, sel, fetch_count, result, result_offset);
+	}
+}
+
 void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetchState &state, const idx_t *offsets,
                                          const SelectionVector &sel, idx_t fetch_count, Vector &result,
                                          idx_t result_offset) {
@@ -836,13 +847,7 @@ void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetc
 		return;
 	}
 	FetchBaseRows(state.context, offsets, sel, fetch_count, result, result_offset);
-	if (!updates_may_exist.load(std::memory_order_acquire)) {
-		return;
-	}
-	const lock_guard<mutex> update_guard(update_lock);
-	if (updates) {
-		updates->FetchRows(transaction, offsets, sel, fetch_count, result, result_offset);
-	}
+	FetchUpdateRows(transaction, offsets, sel, fetch_count, result, result_offset);
 }
 
 void ColumnData::FetchScannedRows(ColumnScanState &state, const SelectionVector &sel, idx_t count, Vector &result,

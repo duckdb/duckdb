@@ -226,8 +226,17 @@ void StandardColumnData::FetchRows(TransactionData transaction, ColumnFetchState
 	}
 	// Bulk fetch the data and the validity in two passes.
 	FetchRowsAtSegmentLevel(transaction, state, offsets, sel, fetch_count, result, result_offset);
-	validity->FetchRowsAtSegmentLevel(transaction, *state.child_states[0], offsets, sel, fetch_count, result,
-	                                  result_offset);
+	bool can_have_null = true;
+	if (!HasParent() && stats) {
+		lock_guard<mutex> guard(stats_lock);
+		can_have_null = stats->statistics.CanHaveNull();
+	}
+	if (can_have_null) {
+		validity->FetchRowsAtSegmentLevel(transaction, *state.child_states[0], offsets, sel, fetch_count, result,
+		                                  result_offset);
+	} else {
+		validity->FetchUpdateRows(transaction, offsets, sel, fetch_count, result, result_offset);
+	}
 }
 
 void StandardColumnData::VisitBlockIds(BlockIdVisitor &visitor) const {
