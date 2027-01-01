@@ -25,7 +25,7 @@ struct PartialBlock {
 public:
 	//! How much space is left in the current block for further packing.
 	idx_t AvailableSpace() const;
-	//! How many packables are residing in the current block.
+	//! How many allocations are residing in the current block.
 	idx_t UseCount() const;
 	//! Consume the source pin, adopting its buffer when eligible or copying otherwise.
 	BlockPointer Store(shared_ptr<BlockPackable> packable, BufferHandle &&source, uint32_t byte_size);
@@ -54,6 +54,8 @@ private:
 	block_id_t block_id;
 	//! Next allocation offset, and also the current allocation size.
 	uint32_t offset = 0;
+	//! Total number of allocations stored in this block (including those without a packable callback).
+	uint32_t use_count = 0;
 };
 
 PartialBlock::PartialBlock(BlockManager &block_manager, block_id_t block_id)
@@ -65,7 +67,7 @@ idx_t PartialBlock::AvailableSpace() const {
 }
 
 idx_t PartialBlock::UseCount() const {
-	return packables.size();
+	return use_count;
 }
 
 bool PartialBlock::CanReuseBuffer(const BufferHandle &source) {
@@ -143,13 +145,15 @@ BlockPointer PartialBlock::Store(shared_ptr<BlockPackable> packable, const Buffe
 	}
 
 	memcpy(dst.GetDataMutable() + offset, source.Ptr(), byte_size);
-	packable->UsePackedCopy(block_handle, offset);
+	if (packable) {
+		packable->UsePackedCopy(block_handle, offset);
+	}
 	return FinishStore(std::move(packable), std::move(dst), byte_size);
 }
 
 BlockPointer PartialBlock::FinishStore(shared_ptr<BlockPackable> packable, BufferHandle destination,
                                        uint32_t byte_size) {
-	D_ASSERT(packable);
+	D_ASSERT(packable || block_id != INVALID_BLOCK);
 	D_ASSERT(destination.IsValid());
 	D_ASSERT(destination.GetBlockHandle() == block_handle);
 	D_ASSERT(destination.GetFileBuffer().Size() == block_manager.GetBlockSize());
@@ -165,7 +169,10 @@ BlockPointer PartialBlock::FinishStore(shared_ptr<BlockPackable> packable, Buffe
 		memset(destination.GetDataMutable() + unaligned_size, 0, aligned_size - unaligned_size);
 	}
 
-	packables.emplace_back(std::move(packable), offset);
+	if (packable) {
+		packables.emplace_back(std::move(packable), offset);
+	}
+	use_count++;
 	offset = NumericCast<uint32_t>(aligned_size);
 
 	if (block_id != INVALID_BLOCK && UseCount() > 1) {
@@ -232,6 +239,7 @@ void PartialBlock::Merge(PartialBlock &other) {
 	}
 
 	offset += other.offset;
+	use_count += other.use_count;
 
 	other.Clear();
 }
@@ -239,6 +247,7 @@ void PartialBlock::Merge(PartialBlock &other) {
 void PartialBlock::Clear() {
 	block_handle.reset();
 	packables.clear();
+	use_count = 0;
 }
 
 //===--------------------------------------------------------------------===//
@@ -384,6 +393,7 @@ void PartialBlockManager::RetainOrFlush(Context &context, unique_ptr<PartialBloc
 
 optional<BlockPointer> PartialBlockManager::Write(Context &context, shared_ptr<BlockPackable> packable,
                                                   BufferHandle &&source, uint32_t byte_size) {
+	D_ASSERT(packable || partial_block_type == PartialBlockType::FULL_CHECKPOINT);
 	BufferHandle owned_source(std::move(source));
 	unique_lock<mutex> lock(partial_block_lock);
 
@@ -406,6 +416,7 @@ optional<BlockPointer> PartialBlockManager::Write(Context &context, shared_ptr<B
 
 optional<BlockPointer> PartialBlockManager::WriteCopy(Context &context, shared_ptr<BlockPackable> packable,
                                                       const BufferHandle &source, uint32_t byte_size) {
+	D_ASSERT(packable || partial_block_type == PartialBlockType::FULL_CHECKPOINT);
 	unique_lock<mutex> lock(partial_block_lock);
 
 	auto block = AcquirePartialBlock(byte_size);
