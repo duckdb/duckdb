@@ -340,3 +340,403 @@ SELECT nextval('prov_count');
 # when provisioning must be guaranteed.
 statement ok
 SELECT * FROM create_external_resource('pc@local') LIMIT 0;
+
+# destroy_external_resource resolves unqualified deleter names against the caller's search_path / USE
+# rather than the fresh internal connection's default schema (issue #30708).
+statement ok
+CREATE SCHEMA sp_destroy;
+
+statement ok
+CREATE SEQUENCE sp_destroy.calls;
+
+statement ok
+CREATE SEQUENCE main.destroy_calls;
+
+statement ok
+CREATE MACRO sp_destroy.d(h) AS TABLE SELECT nextval('sp_destroy.calls') AS n;
+
+statement ok
+CREATE MACRO main.d(h) AS TABLE SELECT nextval('main.destroy_calls') AS n;
+
+statement ok
+SET search_path = 'sp_destroy';
+
+statement ok
+CALL destroy_external_resource('d', MAP {});
+
+query II
+SELECT nextval('sp_destroy.calls'), nextval('main.destroy_calls');
+----
+2	1
+
+# Explicitly qualified names still bypass search_path.
+statement ok
+CALL destroy_external_resource('main.d', MAP {});
+
+query II
+SELECT nextval('sp_destroy.calls'), nextval('main.destroy_calls');
+----
+3	3
+
+# Multi-entry search_path resolves in order.
+statement ok
+CREATE SCHEMA sp_destroy_empty;
+
+statement ok
+SET search_path = 'sp_destroy_empty,sp_destroy';
+
+statement ok
+CALL destroy_external_resource('d', MAP {});
+
+query II
+SELECT nextval('sp_destroy.calls'), nextval('main.destroy_calls');
+----
+5	4
+
+# USE (single-schema SET schema) is respected too.
+statement ok
+RESET search_path;
+
+statement ok
+USE sp_destroy;
+
+statement ok
+CALL destroy_external_resource('d', MAP {});
+
+query II
+SELECT nextval('sp_destroy.calls'), nextval('main.destroy_calls');
+----
+7	5
+
+# Schema names requiring quoting in search_path work without round-trip parsing issues.
+statement ok
+CREATE SCHEMA "sp.quoted";
+
+statement ok
+CREATE SEQUENCE "sp.quoted".calls;
+
+statement ok
+CREATE MACRO "sp.quoted".d(h) AS TABLE SELECT nextval('"sp.quoted".calls') AS n;
+
+statement ok
+SET search_path = '"sp.quoted"';
+
+statement ok
+CALL destroy_external_resource('d', MAP {});
+
+query I
+SELECT nextval('"sp.quoted".calls');
+----
+2
+
+# Attached catalog + schema via USE is also respected.
+statement ok
+ATTACH ':memory:' AS ext_destroy_db;
+
+statement ok
+CREATE SCHEMA ext_destroy_db.s;
+
+statement ok
+CREATE SEQUENCE ext_destroy_db.s.calls;
+
+statement ok
+CREATE MACRO ext_destroy_db.s.d(h) AS TABLE SELECT nextval('ext_destroy_db.s.calls') AS n;
+
+statement ok
+USE ext_destroy_db.s;
+
+statement ok
+CALL destroy_external_resource('d', MAP {});
+
+query I
+SELECT nextval('ext_destroy_db.s.calls');
+----
+2
+
+# Schema-qualified deleter also resolves against the caller's attached catalog.
+statement ok
+USE ext_destroy_db;
+
+statement ok
+CALL destroy_external_resource('s.d', MAP {});
+
+query I
+SELECT nextval('ext_destroy_db.s.calls');
+----
+4
+
+# Nested schema path without an explicit catalog also resolves against the caller's search_path.
+statement ok
+CREATE SCHEMA ext_destroy_db.s1;
+
+statement ok
+CREATE SCHEMA ext_destroy_db.s1.s2;
+
+statement ok
+CREATE SEQUENCE ext_destroy_db.s1.s2.nested_calls;
+
+statement ok
+CREATE MACRO ext_destroy_db.s1.s2.nd(h) AS TABLE SELECT nextval('ext_destroy_db.s1.s2.nested_calls') AS n;
+
+statement ok
+CALL destroy_external_resource('s1.s2.nd', MAP {});
+
+query I
+SELECT nextval('ext_destroy_db.s1.s2.nested_calls');
+----
+2
+
+statement ok
+RESET search_path;
+
+statement ok
+DETACH ext_destroy_db;
+
+# Default-path resource types return a fully qualified deleter_function, and fully qualified deleters keep the
+# internal connection's default search_path so unqualified references inside the deleter body still resolve
+# after USE on an attached database and are not shadowed by a same-named macro on the caller's path.
+statement ok
+CREATE SEQUENCE def_destroy_calls;
+
+statement ok
+CREATE MACRO def_c(p) AS TABLE SELECT MAP {'id': 'r1'} AS handle;
+
+statement ok
+CREATE MACRO def_s(h) AS TABLE SELECT 'ready' AS state, MAP {'ip': '10.0.0.1'} AS result;
+
+statement ok
+CREATE MACRO def_d(h) AS TABLE SELECT nextval('def_destroy_calls') AS n;
+
+statement ok
+CALL register_external_resource_type('def_path@local', kind := 'compute', create_function := 'def_c',
+    status_function := 'def_s', destroy_function := 'def_d');
+
+statement ok
+SET VARIABLE def_dfn = (SELECT deleter_function FROM create_external_resource('def_path@local'));
+
+query T
+SELECT getvariable('def_dfn') LIKE '%.main.def_d';
+----
+true
+
+statement ok
+ATTACH ':memory:' AS ext_remote;
+
+statement ok
+USE ext_remote;
+
+statement ok
+CALL destroy_external_resource(getvariable('def_dfn'), MAP {'id': 'r1'});
+
+# A same-named macro in the caller's search_path must not shadow the returned deleter.
+statement ok
+CREATE SEQUENCE ext_remote.shadow_calls;
+
+statement ok
+CREATE MACRO ext_remote.def_d(h) AS TABLE SELECT nextval('ext_remote.shadow_calls') AS n;
+
+statement ok
+CALL destroy_external_resource(getvariable('def_dfn'), MAP {'id': 'r1'});
+
+query I
+SELECT nextval('ext_remote.shadow_calls');
+----
+1
+
+statement ok
+RESET search_path;
+
+query I
+SELECT nextval('def_destroy_calls');
+----
+3
+
+statement ok
+DETACH ext_remote;
+
+# Returned deleter_function preserves full nested schema paths and qualifies database.function names.
+statement ok
+ATTACH ':memory:' AS nested_db;
+
+statement ok
+CREATE SCHEMA nested_db.nested_outer;
+
+statement ok
+CREATE SCHEMA nested_db.nested_outer.nested_inner;
+
+statement ok
+CREATE SEQUENCE nested_db.nested_outer.nested_inner.calls;
+
+statement ok
+CREATE MACRO nested_db.nested_outer.nested_inner.d(h) AS TABLE SELECT nextval('nested_db.nested_outer.nested_inner.calls') AS n;
+
+statement ok
+CALL register_external_resource_type('nested_schema@local', kind := 'compute', create_function := 'def_c',
+    status_function := 'def_s', destroy_function := 'nested_db.nested_outer.nested_inner.d');
+
+statement ok
+SET VARIABLE nested_dfn = (SELECT deleter_function FROM create_external_resource('nested_schema@local'));
+
+query T
+SELECT getvariable('nested_dfn');
+----
+nested_db.nested_outer.nested_inner.d
+
+statement ok
+CALL destroy_external_resource(getvariable('nested_dfn'), MAP {'id': 'r1'});
+
+query I
+SELECT nextval('nested_db.nested_outer.nested_inner.calls');
+----
+2
+
+statement ok
+USE nested_db;
+
+statement ok
+CALL register_external_resource('test', 'nested_res', MAP {}, deleter_function := 'nested_outer.nested_inner.d');
+
+statement ok
+RESET search_path;
+
+statement ok
+DESTROY EXTERNAL RESOURCE nested_res;
+
+query I
+SELECT nextval('nested_db.nested_outer.nested_inner.calls');
+----
+4
+
+statement ok
+DETACH nested_db;
+
+# Nested schema path without a database follows search_path to locate the outermost schema's database.
+statement ok
+ATTACH ':memory:' AS other_nested_db;
+
+statement ok
+ATTACH ':memory:' AS target_nested_db;
+
+statement ok
+CREATE SCHEMA other_nested_db.s1;
+
+statement ok
+CREATE SCHEMA other_nested_db.s1.s2;
+
+statement ok
+CREATE SCHEMA target_nested_db.s1;
+
+statement ok
+CREATE SCHEMA target_nested_db.s1.s2;
+
+statement ok
+CREATE SEQUENCE other_nested_db.s1.s2.calls;
+
+statement ok
+CREATE SEQUENCE target_nested_db.s1.s2.calls;
+
+statement ok
+CREATE MACRO other_nested_db.s1.s2.d(h) AS TABLE SELECT nextval('other_nested_db.s1.s2.calls') AS n;
+
+statement ok
+CREATE MACRO target_nested_db.s1.s2.d(h) AS TABLE SELECT nextval('target_nested_db.s1.s2.calls') AS n;
+
+statement ok
+SET search_path = 'other_nested_db.main,target_nested_db.s1';
+
+statement ok
+CALL register_external_resource('test', 'sp_nested_res', MAP {}, deleter_function := 's1.s2.d');
+
+statement ok
+RESET search_path;
+
+statement ok
+DESTROY EXTERNAL RESOURCE sp_nested_res;
+
+query I
+SELECT nextval('target_nested_db.s1.s2.calls');
+----
+2
+
+query I
+SELECT nextval('other_nested_db.s1.s2.calls');
+----
+1
+
+statement ok
+DETACH other_nested_db;
+
+statement ok
+DETACH target_nested_db;
+
+statement ok
+ATTACH ':memory:' AS infra_db;
+
+statement ok
+CREATE SCHEMA infra_db.app;
+
+statement ok
+CREATE SEQUENCE infra_db.calls;
+
+statement ok
+CREATE MACRO infra_db.d(h) AS TABLE SELECT nextval('infra_db.calls') AS n;
+
+statement ok
+CALL register_external_resource_type('db_qualified@local', kind := 'compute', create_function := 'def_c',
+    status_function := 'def_s', destroy_function := 'infra_db.d');
+
+statement ok
+SET VARIABLE infra_dfn = (SELECT deleter_function FROM create_external_resource('db_qualified@local'));
+
+query T
+SELECT getvariable('infra_dfn');
+----
+infra_db.main.d
+
+statement ok
+USE infra_db.app;
+
+statement ok
+CALL destroy_external_resource(getvariable('infra_dfn'), MAP {'id': 'r1'});
+
+statement ok
+RESET search_path;
+
+query I
+SELECT nextval('infra_db.calls');
+----
+2
+
+statement ok
+DETACH infra_db;
+
+# A database.function deleter (e.g. `<default_db>.d`) is catalog-qualified and keeps the internal
+# connection's default search_path rather than inheriting the caller's USE database.
+statement ok
+SET VARIABLE base_db = current_catalog();
+
+statement ok
+CREATE SEQUENCE db_qual_destroy_calls;
+
+statement ok
+CREATE MACRO db_qual_d(h) AS TABLE SELECT nextval('db_qual_destroy_calls') AS n;
+
+statement ok
+ATTACH ':memory:' AS remote_use_db;
+
+statement ok
+USE remote_use_db;
+
+statement ok
+CALL destroy_external_resource(getvariable('base_db') || '.db_qual_d', MAP {});
+
+statement ok
+RESET search_path;
+
+query I
+SELECT nextval('db_qual_destroy_calls');
+----
+2
+
+statement ok
+DETACH remote_use_db;

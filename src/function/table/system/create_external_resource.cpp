@@ -2,11 +2,14 @@
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
@@ -14,6 +17,7 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
 #include <chrono>
@@ -197,6 +201,19 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 		}
 	}
 
+	// Qualify the destroy function up front so the deleter binding stays resolvable from any other
+	// connection or search path later (e.g. after USE / SET search_path, or when DETACH fires it),
+	// and so a failing lookup does not leave a newly provisioned resource behind.
+	string deleter_function = type->destroy_function;
+	if (!deleter_function.empty()) {
+		con.BeginTransaction();
+		auto qualified = QualifyTableCallback(*con.context, deleter_function);
+		con.Commit();
+		if (!qualified.empty()) {
+			deleter_function = qualified;
+		}
+	}
+
 	// Provision (call `create`) or adopt (use the caller-supplied handle). A `create` returns a single
 	// 'handle' column (a MAP; opaque to us, passed back to status/destroy).
 	const bool adopting = !bind_data.adopt_handle.IsNull();
@@ -366,19 +383,6 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 		}
 	}
 
-	// If the callbacks live in a non-default search path, hand back the destroy function fully qualified so the
-	// deleter binding stays resolvable from any other connection later (e.g. when DETACH fires it). Callbacks on
-	// the default path are left as-is so the returned name is stable across catalogs/configs.
-	string deleter_function = type->destroy_function;
-	if (!deleter_function.empty() && !type->search_path.empty()) {
-		con.BeginTransaction();
-		auto qualified = QualifyTableCallback(*con.context, deleter_function);
-		con.Commit();
-		if (!qualified.empty()) {
-			deleter_function = qualified;
-		}
-	}
-
 	// Emit: handle, uri, attached_db_type, result, deleter_function, deleter_payload.
 	output.data[0].Append(handle);
 	output.data[1].Append(has_uri ? Value(uri) : Value(LogicalType::VARCHAR));
@@ -453,10 +457,22 @@ static void DestroyExternalResourceFunction(ClientContext &context, TableFunctio
 	// CALL <deleter_function>(<deleter_payload>) on a separate internal connection.
 	auto callback_con = CreateExternalResourceCallbackConnection(DatabaseInstance::GetDatabase(context), &context);
 	auto &con = *callback_con;
-	auto sql = "SELECT * FROM " + QualifiedName::Parse(bind_data.deleter_function).ToString() + "(" +
-	           bind_data.deleter_payload.ToSQLString() + ")";
+	auto deleter = QualifiedName::Parse(bind_data.deleter_function);
+	auto sql = "SELECT * FROM " + deleter.ToString() + "(" + bind_data.deleter_payload.ToSQLString() + ")";
 	// resource_type/name are unknown at this callsite (the deleter binding does not carry them).
 	try {
+		CatalogEntryRetriever retriever(context);
+		if (Binder::ResolveCatalog(retriever, deleter, false).Path().front().empty()) {
+			// Resolve a deleter without an attached catalog prefix (e.g. `d`, `s.d`, or nested `s1.s2.d`) against
+			// the caller's search path (SET search_path / USE), not this fresh internal connection's default path.
+			// Keep the default path for fully qualified deleters so unqualified references in their bodies match
+			// DESTROY EXTERNAL RESOURCE / DETACH.
+			auto &set_paths = ClientData::Get(context).catalog_search_path->GetSetPaths();
+			if (!set_paths.empty()) {
+				ClientData::Get(*con.context).catalog_search_path =
+				    make_uniq<CatalogSearchPath>(*con.context, set_paths);
+			}
+		}
 		auto result = con.Query(sql);
 		if (result->HasError()) {
 			throw IOException("destroy_external_resource: deleter function \"%s\" failed: %s",

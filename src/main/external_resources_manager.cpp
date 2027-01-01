@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/error_data.hpp"
@@ -12,6 +13,7 @@
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/planner/binder.hpp"
 
 namespace duckdb {
 
@@ -74,17 +76,31 @@ void ResourceDeleter::TryDelete() {
 	}
 }
 
-string QualifyTableCallback(ClientContext &context, const string &name) {
-	EntryLookupInfo table_fn(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName::Parse(name));
+static optional_ptr<CatalogEntry> LookupTableCallback(ClientContext &context, const QualifiedName &name) {
+	EntryLookupInfo table_fn(CatalogType::TABLE_FUNCTION_ENTRY, name);
 	auto entry = Catalog::GetEntry(context, table_fn, OnEntryNotFound::RETURN_NULL);
 	if (!entry) {
-		EntryLookupInfo table_macro(CatalogType::TABLE_MACRO_ENTRY, QualifiedName::Parse(name));
+		EntryLookupInfo table_macro(CatalogType::TABLE_MACRO_ENTRY, name);
 		entry = Catalog::GetEntry(context, table_macro, OnEntryNotFound::RETURN_NULL);
+	}
+	return entry;
+}
+
+string QualifyTableCallback(ClientContext &context, const string &name) {
+	auto callback = QualifiedName::Parse(name);
+	auto entry = LookupTableCallback(context, callback);
+	if (!entry && callback.Catalog().empty() && !callback.Schema().empty()) {
+		// `x.name` also names a function of database x.
+		entry = LookupTableCallback(context, QualifiedName(callback.Schema(), Identifier(), callback.Name()));
+	} else if (!entry && !callback.Catalog().empty()) {
+		// `s1.s2.name` without a database: let the binder find the database of the outermost schema.
+		CatalogEntryRetriever retriever(context);
+		entry = LookupTableCallback(context, Binder::BindTableName(retriever, callback));
 	}
 	if (!entry) {
 		return string();
 	}
-	return QualifiedName(entry->ParentCatalog().GetName(), entry->ParentSchema().name, entry->name).ToString();
+	return entry->ParentSchema().GetQualifiedName(entry->name).ToString();
 }
 
 ExternalResourcesManager &ExternalResourcesManager::Get(DatabaseInstance &db) {
