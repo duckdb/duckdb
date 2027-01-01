@@ -1,76 +1,174 @@
+diff --git a/src/functions/ducklake_add_data_files.cpp b/src/functions/ducklake_add_data_files.cpp
+index 3e558248e..4db710ab7 100644
+--- a/src/functions/ducklake_add_data_files.cpp
++++ b/src/functions/ducklake_add_data_files.cpp
+@@ -678,6 +678,13 @@ static void CollapseRepeatedGroup(unique_ptr<ParquetColumn> &element) {
+ 	}
+ }
+ 
++//! Inside a LIST, the reader keeps a repeated group that is the element itself, also when it has a single column
++static bool IsListElement(const ParquetColumn &list, const ParquetColumn &element) {
++	return element.child_columns.size() == 1 &&
++	       (element.child_columns[0]->repeated || element.parquet_name == "array" ||
++	        element.parquet_name == list.parquet_name + "_tuple");
++}
++
+ //! A repeated column without a LIST annotation is the only element of its own list
+ void DuckLakeFileProcessor::WrapRepeatedColumn(ParquetFileMetadata &file_metadata, ParquetColumn &column) {
+ 	auto element = make_uniq<ParquetColumn>();
+@@ -747,7 +754,7 @@ unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapColumn(ParquetFileMet
+ 		case LogicalTypeId::LIST: {
+ 			// the element is the repeated child, or its only column, as the reader reads them
+ 			auto &element = column.child_columns[0];
+-			if (!wrapped) {
++			if (!wrapped && !IsListElement(column, *element)) {
+ 				CollapseRepeatedGroup(element);
+ 			}
+ 			element->duckdb_type = ListType::GetChildType(column.duckdb_type);
 diff --git a/src/storage/ducklake_multi_file_reader.cpp b/src/storage/ducklake_multi_file_reader.cpp
-index cb215012f..0bfcc09d2 100644
+index cb215012f..263a6e02a 100644
 --- a/src/storage/ducklake_multi_file_reader.cpp
 +++ b/src/storage/ducklake_multi_file_reader.cpp
-@@ -606,7 +606,22 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
+@@ -75,16 +75,17 @@ static void AddSnapshotFilter(BaseFileReader &reader, const ColumnIndex &col_idx
+ }
+ 
+ // recursively normalize LIST child names from legacy formats blame legacy Avro/Parquet formats
+-static void NormalizeListChildNames(vector<MultiFileColumnDefinition> &columns, bool parent_is_list = false) {
++//! Writers name the children of a LIST or MAP differently, their position identifies them
++static void NormalizeListChildNames(vector<MultiFileColumnDefinition> &columns) {
+ 	for (auto &col : columns) {
+-		// basically array, element becomes list
+-		if (parent_is_list && (col.name.GetIdentifierName() == "array" || col.name.GetIdentifierName() == "element")) {
+-			col.name = "list";
+-		}
+-		if (!col.children.empty()) {
+-			bool is_list = col.type.id() == LogicalTypeId::LIST;
+-			NormalizeListChildNames(col.children, is_list);
++		if (col.type.id() == LogicalTypeId::LIST && col.children.size() == 1) {
++			col.children[0].name = "list";
++		} else if (col.type.id() == LogicalTypeId::MAP && col.children.size() == 1 &&
++		           col.children[0].children.size() == 2) {
++			col.children[0].children[0].name = "key";
++			col.children[0].children[1].name = "value";
+ 		}
++		NormalizeListChildNames(col.children);
+ 	}
+ }
+ 
+@@ -606,10 +607,29 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
  }
  // LCOV_EXCL_STOP
  
 +//! Finds the column of the file that a name mapping refers to, the reader would fill its values with NULL otherwise
-+static const MultiFileColumnDefinition &FindMappedColumn(MultiFileReaderData &reader_data,
-+                                                         const vector<MultiFileColumnDefinition> &file_columns,
-+                                                         const string &source_name) {
++static optional_ptr<const MultiFileColumnDefinition>
++FindMappedColumn(MultiFileReaderData &reader_data, const vector<MultiFileColumnDefinition> &file_columns,
++                 const string &source_name, bool is_scanned) {
 +	for (auto &file_column : file_columns) {
 +		if (StringUtil::CIEquals(file_column.name.GetIdentifierName(), source_name)) {
-+			return file_column;
++			return &file_column;
 +		}
 +	}
-+	throw InvalidInputException("Column \"%s\" of the name mapping was not found in file \"%s\" - the file was added "
-+	                            "with a different reading of its nested columns",
-+	                            source_name, reader_data.reader->file.path);
++	if (is_scanned) {
++		throw InvalidInputException("Column \"%s\" of the name mapping was not found in file \"%s\" - the file was "
++		                            "added with a different reading of its nested columns",
++		                            source_name, reader_data.reader->file.path);
++	}
++	return nullptr;
 +}
 +
  static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileReaderData &reader_data,
 +                                                    const vector<MultiFileColumnDefinition> &file_columns,
                                                      const vector<MultiFileColumnDefinition> &global_map,
                                                      const vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps,
-                                                     bool parent_is_list = false) {
-@@ -659,11 +674,15 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
+-                                                    bool parent_is_list = false) {
++                                                    optional_ptr<const unordered_set<idx_t>> scanned_columns,
++                                                    LogicalTypeId parent_type = LogicalTypeId::INVALID) {
+ 	// create a map of field id -> column map index for the mapping at this level
+ 	unordered_map<idx_t, idx_t> field_id_map;
+ 	for (idx_t column_map_idx = 0; column_map_idx < column_maps.size(); column_map_idx++) {
+@@ -621,7 +641,8 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
+ 	// make a copy of the global column map
+ 	auto result = global_map;
+ 	// now perform the actual remapping for the file
+-	for (auto &result_col : result) {
++	for (idx_t col_idx = 0; col_idx < result.size(); col_idx++) {
++		auto &result_col = result[col_idx];
+ 		auto field_id = result_col.identifier.GetValue<idx_t>();
+ 		// look up the field id
+ 		auto entry = field_id_map.find(field_id);
+@@ -654,16 +675,29 @@ static vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, Mult
+ 		}
+ 
+ 		auto source_name = column_map->source_name;
+-		// normalize array element to list, due to old parquet formats
+-		if (parent_is_list && (source_name == "array" || source_name == "element")) {
++		// the names NormalizeListChildNames gave to the children of a LIST or MAP
++		if (parent_type == LogicalTypeId::LIST) {
  			source_name = "list";
++		} else if (parent_type == LogicalTypeId::MAP) {
++			source_name = col_idx == 0 ? "key" : "value";
  		}
  		result_col.identifier = Value(source_name);
-+		auto &file_column = FindMappedColumn(reader_data, file_columns, source_name);
++		// only the top level is restricted to the scanned columns, their children are all checked
++		bool is_scanned = !scanned_columns || scanned_columns->count(col_idx) > 0;
++		auto file_column = FindMappedColumn(reader_data, file_columns, source_name, is_scanned);
  		// recursively process any child nodes
  		if (!column_map->child_entries.empty()) {
- 			bool is_list = result_col.type.id() == LogicalTypeId::LIST;
--			result_col.children =
+-			bool is_list = result_col.type.id() == LogicalTypeId::LIST;
++			vector<MultiFileColumnDefinition> no_columns;
++			const vector<MultiFileColumnDefinition> *file_children = &no_columns;
++			if (file_column) {
++				// the key and value of a MAP are the children of its repeated group
++				bool is_map = file_column->type.id() == LogicalTypeId::MAP && file_column->children.size() == 1;
++				file_children = is_map ? &file_column->children[0].children : &file_column->children;
++			}
++			unordered_set<idx_t> none_scanned;
+ 			result_col.children =
 -			    MapColumns(context, reader_data, result_col.children, column_map->child_entries, is_list);
-+			// the key and value of a MAP are the children of its repeated group
-+			bool is_map = file_column.type.id() == LogicalTypeId::MAP && file_column.children.size() == 1;
-+			auto &file_children = is_map ? file_column.children[0].children : file_column.children;
-+			result_col.children = MapColumns(context, reader_data, file_children, result_col.children,
-+			                                 column_map->child_entries, is_list);
++			    MapColumns(context, reader_data, *file_children, result_col.children, column_map->child_entries,
++				           is_scanned ? nullptr : &none_scanned, result_col.type.id());
  		}
  	}
  	return result;
-@@ -701,7 +720,8 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
+@@ -695,13 +729,19 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
+ 
+ 	const auto &column_ids_to_use = project_file_row_number ? extended_column_ids : global_column_ids;
+ 
++	unordered_set<idx_t> scanned_columns;
++	for (auto &column_id : column_ids_to_use) {
++		scanned_columns.insert(column_id.GetPrimaryIndex());
++	}
++
+ 	auto &extended_info = reader_data.reader->file.extended_info;
+ 	idx_t mapping_id;
+ 	if (extended_info && extended_info->TryGetOption("mapping_id", mapping_id)) {
  		auto transaction = read_info.GetTransaction();
  		auto mapping = transaction->GetMappingById(MappingIndex(mapping_id));
  		// use the mapping to generate a new set of global columns for this file
 -		auto mapped_columns = MapColumns(context, reader_data, global_columns, mapping->column_maps);
-+		auto mapped_columns =
-+		    MapColumns(context, reader_data, reader_data.reader->columns, global_columns, mapping->column_maps);
++		auto mapped_columns = MapColumns(context, reader_data, reader_data.reader->columns, global_columns,
++		                                 mapping->column_maps, &scanned_columns);
  		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
  		                                      multi_file_list, bind_data, virtual_columns,
  		                                      MultiFileColumnMappingMode::BY_NAME);
-@@ -717,7 +737,8 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
+@@ -717,7 +757,8 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
  			target_field_ids.emplace_back(global_columns[i].identifier.GetValue<idx_t>());
  		}
  		auto positional_map = DuckLakeNameMap::CreatePositionalMapping(source_names, target_field_ids);
 -		auto mapped_columns = MapColumns(context, reader_data, global_columns, positional_map);
-+		auto mapped_columns =
-+		    MapColumns(context, reader_data, reader_data.reader->columns, global_columns, positional_map);
++		auto mapped_columns = MapColumns(context, reader_data, reader_data.reader->columns, global_columns,
++		                                 positional_map, &scanned_columns);
  		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
  		                                      multi_file_list, bind_data, virtual_columns,
  		                                      MultiFileColumnMappingMode::BY_NAME);
 diff --git a/test/sql/add_files/add_files_unmatched_name_map.test b/test/sql/add_files/add_files_unmatched_name_map.test
 new file mode 100644
-index 000000000..349c17805
+index 000000000..457b6d05f
 --- /dev/null
 +++ b/test/sql/add_files/add_files_unmatched_name_map.test
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,97 @@
 +# name: test/sql/add_files/add_files_unmatched_name_map.test
-+# description: A name mapping that does not match the nested columns of its file is an error, not NULL
++# description: Nested columns of added files are mapped as the reader reads them, a mismatch is an error and not NULL
 +# group: [add_files]
 +
 +require ducklake
@@ -93,14 +191,76 @@ index 000000000..349c17805
 +statement ok
 +ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/add_files_unmatched_name_map')
 +
-+# the reader keeps the repeated group named array, which the mapping of this file skips
++# the reader keeps the repeated group named array, so a table without its struct level refuses the file
 +statement ok
-+CREATE TABLE dl.t (l STRUCT(a INTEGER)[])
-+
-+statement ok
-+CALL ducklake_add_data_files('dl', 't', getvariable('parquet_testing') || '/list_map_compat/list_array_of_struct.parquet')
++CREATE TABLE dl.old_type (l STRUCT(a INTEGER)[])
 +
 +statement error
-+FROM dl.t
++CALL ducklake_add_data_files('dl', 'old_type', getvariable('parquet_testing') || '/list_map_compat/list_array_of_struct.parquet')
 +----
-+Column "a" of the name mapping was not found in file
++not found
++
++statement ok
++CREATE TABLE dl.new_type (l STRUCT(x STRUCT(a INTEGER))[])
++
++statement ok
++CALL ducklake_add_data_files('dl', 'new_type', getvariable('parquet_testing') || '/list_map_compat/list_array_of_struct.parquet')
++
++query I
++FROM dl.new_type
++----
++[{'x': {'a': 1}}]
++NULL
++[]
++
++# a name that is not in the file is an error, but only for queries that read the column
++statement ok
++CREATE TABLE dl.renamed (i INTEGER, l STRUCT(x STRUCT(a INTEGER))[])
++
++statement ok
++CALL ducklake_add_data_files('dl', 'renamed', getvariable('parquet_testing') || '/list_map_compat/list_array_of_struct.parquet', allow_missing => true)
++
++statement ok
++UPDATE __ducklake_metadata_dl.ducklake_name_mapping SET source_name = 'gone' WHERE source_name = 'a'
++
++query I
++SELECT i FROM dl.renamed
++----
++NULL
++NULL
++NULL
++
++statement error
++SELECT l FROM dl.renamed
++----
++Column "gone" of the name mapping was not found in file
++
++# the element of a list is found by position, DuckDB 1.4 and 1.5 stored "list" for any repeated group
++statement ok
++CREATE TABLE dl.list_bag (a INTEGER[])
++
++statement ok
++CALL ducklake_add_data_files('dl', 'list_bag', 'data/parquet/list_bag.parquet')
++
++statement ok
++UPDATE __ducklake_metadata_dl.ducklake_name_mapping SET source_name = 'list' WHERE source_name = 'bag'
++
++query I
++SELECT a FROM dl.list_bag ORDER BY a
++----
++[1, 2]
++[3]
++
++# the key and value of a MAP are found by position, this file names them value and key
++statement ok
++CREATE TABLE dl.swapped (m MAP(INTEGER, STRUCT(a INTEGER)))
++
++statement ok
++CALL ducklake_add_data_files('dl', 'swapped', getvariable('parquet_testing') || '/list_map_compat/map_swapped_nested.parquet')
++
++query I
++FROM dl.swapped
++----
++{1={'a': 10}}
++NULL
++{}
