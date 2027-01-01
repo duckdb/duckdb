@@ -115,6 +115,15 @@ public:
 	static void DefaultFree(PrivateAllocatorData *private_data, data_ptr_t pointer, idx_t size);
 	static data_ptr_t DefaultReallocate(PrivateAllocatorData *private_data, data_ptr_t pointer, idx_t old_size,
 	                                    idx_t size);
+	//! Only for the default backend. Release with the same size and alignment.
+	data_ptr_t AllocateAlignedData(idx_t size, idx_t alignment);
+	void FreeAlignedData(data_ptr_t pointer, idx_t size, idx_t alignment);
+
+	bool UsesDefaultAllocator() const {
+		return allocate_function == DefaultAllocate && free_function == DefaultFree &&
+		       reallocate_function == DefaultReallocate;
+	}
+
 	static Allocator &Get(ClientContext &context);
 	static Allocator &Get(DatabaseInstance &db);
 	static Allocator &Get(AttachedDatabase &db);
@@ -136,6 +145,13 @@ public:
 	static void SetBackgroundThreads(bool enable);
 
 private:
+	template <class ALLOCATE>
+	data_ptr_t AllocateDataInternal(idx_t size, ALLOCATE allocate);
+	template <class FREE>
+	void FreeDataInternal(data_ptr_t pointer, idx_t size, FREE release);
+	static data_ptr_t DefaultAllocateAligned(idx_t size, idx_t alignment);
+	static void DefaultFreeAligned(data_ptr_t pointer, idx_t alignment);
+
 	//! Returns free memory in the system heap (glibc) to the OS via malloc_trim, rate-limited to once
 	//! per 100ms. No-op on non-glibc platforms. Shared by the flush paths of both allocator backends.
 	static void MallocTrim(idx_t pad);

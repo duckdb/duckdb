@@ -93,10 +93,10 @@ public:
 	void SetEnabled(bool enabled);
 	bool IsEnabled() const;
 
-	//! Allocation functions (same API as Allocator)
-	data_ptr_t AllocateData(idx_t size) const;
-	void FreeData(data_ptr_t pointer, idx_t size) const;
-	data_ptr_t ReallocateData(data_ptr_t pointer, idx_t old_size, idx_t new_size) const;
+	//! File buffers require sector alignment. Use the same alignment when resizing or freeing.
+	data_ptr_t AllocateData(idx_t size, bool sector_aligned = false) const;
+	void FreeData(data_ptr_t pointer, idx_t size, bool sector_aligned = false) const;
+	data_ptr_t ReallocateData(data_ptr_t pointer, idx_t old_size, idx_t new_size, bool sector_aligned = false) const;
 
 	//! Free backing retained in global queues, thread-local caches, and ongoing reclamation.
 	idx_t GetCachedMemory() const;
@@ -139,8 +139,7 @@ private:
 
 	//! Allocate ordinary backing and advise huge pages where supported.
 	data_ptr_t AllocateHugeData(idx_t size) const;
-	data_ptr_t AllocateFallbackData(idx_t size) const;
-	void FreeFallbackData(data_ptr_t pointer, idx_t size) const;
+	void FreeFallbackData(data_ptr_t pointer, idx_t size, bool sector_aligned) const;
 
 	enum class FlushState : uint8_t { IDLE, SCHEDULED, RESCHEDULE_REQUESTED };
 	using ReclaimMode = BlockAllocatorPool::ReclaimMode;

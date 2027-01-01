@@ -37,6 +37,7 @@ void FileBuffer::Init() {
 
 FileBuffer::FileBuffer(FileBuffer &source, FileBufferType type_p, idx_t block_header_size)
     : allocator(source.allocator), type(type_p) {
+	D_ASSERT((type == FileBufferType::TINY_BUFFER) == (source.type == FileBufferType::TINY_BUFFER));
 	// take over the structures of the source buffer
 	buffer = source.internal_buffer + block_header_size;
 	size = source.internal_size - block_header_size;
@@ -51,7 +52,7 @@ FileBuffer::~FileBuffer() {
 	if (!internal_buffer || !owns_internal_buffer) {
 		return;
 	}
-	allocator.FreeData(internal_buffer, internal_size);
+	allocator.FreeData(internal_buffer, internal_size, type != FileBufferType::TINY_BUFFER);
 }
 
 void FileBuffer::ReallocBuffer(idx_t new_size) {
@@ -60,10 +61,11 @@ void FileBuffer::ReallocBuffer(idx_t new_size) {
 		    "Cannot resize a FileBuffer that does not own its internal buffer (it points into a memory-mapped region)");
 	}
 	data_ptr_t new_buffer;
+	const bool sector_aligned = type != FileBufferType::TINY_BUFFER;
 	if (internal_buffer) {
-		new_buffer = allocator.ReallocateData(internal_buffer, internal_size, new_size);
+		new_buffer = allocator.ReallocateData(internal_buffer, internal_size, new_size, sector_aligned);
 	} else {
-		new_buffer = allocator.AllocateData(new_size);
+		new_buffer = allocator.AllocateData(new_size, sector_aligned);
 	}
 
 	// FIXME: should we throw one of our exceptions here?
@@ -133,7 +135,7 @@ void FileBuffer::Read(Context &context, MemoryMappedFile &handle, uint64_t locat
 	auto src = handle.GetDataMutable(location, internal_size);
 	const idx_t header_size = internal_size - size;
 	if (internal_buffer && owns_internal_buffer) {
-		allocator.FreeData(internal_buffer, internal_size);
+		allocator.FreeData(internal_buffer, internal_size, type != FileBufferType::TINY_BUFFER);
 	}
 	internal_buffer = src;
 	buffer = internal_buffer + header_size;

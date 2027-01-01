@@ -17,8 +17,26 @@ ATTACH '{TEST_DIR}/unaligned_row_group.db' AS unaligned_row_group (ROW_GROUP_SIZ
 ----
 row group size must be divisible by the vector size
 
+# Use a non-default block size to exercise allocations outside the fixed-size block pool.
+statement ok
+ATTACH '{TEST_DIR}/direct_io.db' AS direct_io (IO_MODE 'DIRECT_IO', BLOCK_SIZE 131072)
+
+statement ok
+CREATE TABLE direct_io.t AS SELECT i FROM range(10000) t(i)
+
+statement ok
+CHECKPOINT direct_io
+
+statement ok
+DETACH direct_io
+
 statement ok
 ATTACH '{TEST_DIR}/direct_io.db' AS direct_io (IO_MODE 'DIRECT_IO')
+
+query I
+SELECT sum(i) FROM direct_io.t
+----
+49995000
 
 statement ok
 DETACH direct_io
