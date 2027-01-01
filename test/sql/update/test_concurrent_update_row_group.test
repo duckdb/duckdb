@@ -1,0 +1,146 @@
+# name: test/sql/update/test_concurrent_update_row_group.test
+# description: Concurrent updates to the same row group across transactions and within a transaction
+# group: [update]
+
+# 1. Concurrent transactions updating disjoint rows in the same row group
+statement ok
+CREATE TABLE t (id INTEGER, a BIGINT, b VARCHAR, st STRUCT(x INTEGER, y VARCHAR));
+
+statement ok
+INSERT INTO t SELECT i, 0, 'init', {'x': 0, 'y': 'init'} FROM range(2048) tbl(i);
+
+concurrentloop threadid 0 8
+
+loop iter 1 11
+
+statement ok
+UPDATE t
+SET a = {threadid} * 100 + {iter},
+    b = CASE WHEN {iter} % 2 = 0 THEN NULL ELSE 't' || {threadid} || '_' || {iter} END,
+    st = {'x': {threadid} * 100 + {iter}, 'y': 's' || {threadid} || '_' || {iter}}
+WHERE id % 8 = {threadid};
+
+endloop
+
+endloop
+
+query IIII
+SELECT count(*),
+       count(*) FILTER (a <> (id % 8) * 100 + 10),
+       count(b),
+       count(*) FILTER (st.x <> (id % 8) * 100 + 10 OR st.y <> 's' || (id % 8) || '_10')
+FROM t;
+----
+2048	0	0	0
+
+# Verify updated row-group statistics cover all concurrent updates
+query I
+SELECT count(*) FROM t WHERE a = 710;
+----
+256
+
+# 2. Single-transaction multi-threaded UPDATE ... FROM with duplicate matches (committed and local rows)
+statement ok
+SET threads=4;
+
+statement ok
+CREATE TABLE dup_src AS
+SELECT i AS id,
+       CASE WHEN j = 0 THEN 1 END AS a,
+       CASE WHEN j = 1 THEN 1 END AS b,
+       {'a': CASE WHEN j = 0 THEN 1 END, 'b': CASE WHEN j = 1 THEN 1 END} AS st
+FROM range(8192) tbl(i), range(2) u(j)
+ORDER BY hash(i, j);
+
+statement ok
+CREATE TABLE dup_committed AS
+SELECT i AS id, 0 AS a, NULL::INTEGER AS b, {'a': 0, 'b': NULL::INTEGER} AS st
+FROM range(8192) tbl(i);
+
+statement ok
+UPDATE dup_committed SET a = dup_src.a, b = dup_src.b FROM dup_src WHERE dup_committed.id = dup_src.id;
+
+statement ok
+UPDATE dup_committed SET st = dup_src.st FROM dup_src WHERE dup_committed.id = dup_src.id;
+
+query III
+SELECT count(*),
+       count(*) FILTER ((a IS NULL) = (b IS NULL)),
+       count(*) FILTER ((st.a IS NULL) = (st.b IS NULL))
+FROM dup_committed;
+----
+8192	0	0
+
+statement ok
+CREATE TABLE dup_local (id INTEGER, a INTEGER, b INTEGER, st STRUCT(a INTEGER, b INTEGER));
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO dup_local
+SELECT i AS id, 0 AS a, NULL::INTEGER AS b, {'a': 0, 'b': NULL::INTEGER} AS st
+FROM range(8192) tbl(i);
+
+statement ok
+UPDATE dup_local SET a = dup_src.a, b = dup_src.b FROM dup_src WHERE dup_local.id = dup_src.id;
+
+statement ok
+UPDATE dup_local SET st = dup_src.st FROM dup_src WHERE dup_local.id = dup_src.id;
+
+query III
+SELECT count(*),
+       count(*) FILTER ((a IS NULL) = (b IS NULL)),
+       count(*) FILTER ((st.a IS NULL) = (st.b IS NULL))
+FROM dup_local;
+----
+8192	0	0
+
+statement ok
+COMMIT;
+
+# 3. Shared transaction (JOIN TRANSACTION) concurrent multi-column updates to the same rows
+statement ok
+CREATE TABLE shared_t AS
+SELECT i AS id, 0 AS a, 0 AS b, {'a': 0, 'b': 0} AS st
+FROM range(2048) tbl(i);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+SET VARIABLE txid = share_transaction();
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 4
+
+statement ok
+JOIN TRANSACTION '{txid}';
+
+loop iter 1 11
+
+statement ok
+UPDATE shared_t
+SET a = {threadid} * 100 + {iter},
+    b = {threadid} * 100 + {iter},
+    st = {'a': {threadid} * 100 + {iter}, 'b': {threadid} * 100 + {iter}}
+WHERE id < 512;
+
+endloop
+
+statement ok
+COMMIT;
+
+endloop
+
+statement ok
+COMMIT;
+
+query III
+SELECT count(*),
+       count(*) FILTER (a <> b OR a <> st.a OR st.a <> st.b),
+       count(*) FILTER (a = 0)
+FROM shared_t WHERE id < 512;
+----
+512	0	0

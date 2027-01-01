@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/common/mutex.hpp"
+#include "duckdb/common/once_flag.hpp"
 #include "duckdb/common/prefetched_file_data.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/storage/table_io_manager.hpp"
@@ -100,6 +102,8 @@ public:
 	void WALFinishCheckpoint(unique_lock<mutex> &commit_lock);
 	//! Acquires commit_lock
 	unique_lock<mutex> GetCommitLock();
+	//! Acquires a striped update lock for the given key
+	unique_lock<mutex> GetUpdateLock(hash_t key);
 
 	//! Returns the database file path
 	string GetDBPath() const {
@@ -252,6 +256,16 @@ protected:
 	StorageOptions storage_options;
 	//! Header prefetched during file-type detection, consumed by LoadDatabase. Empty unless a DuckDB file via ATTACH.
 	PrefetchedFileData prefetched_file;
+
+private:
+	static constexpr idx_t UPDATE_LOCK_COUNT = 512;
+	static_assert((UPDATE_LOCK_COUNT & (UPDATE_LOCK_COUNT - 1)) == 0, "UPDATE_LOCK_COUNT must be a power of two");
+	struct alignas(128) UpdateLock {
+		mutex lock;
+	};
+	//! Lazily allocated striped locks held while an update writes its columns
+	OnceFlag update_locks_init;
+	unique_ptr<UpdateLock[]> update_locks;
 
 public:
 	template <class TARGET>
