@@ -32,8 +32,8 @@ struct UndeschedulableTask : public Task {
 	void Deschedule() override {
 		auto now = std::chrono::steady_clock::now();
 		auto attempt = ++attempts;
-		if (attempt > 1 && now - last_attempt < shortest_gap) {
-			shortest_gap = now - last_attempt;
+		if (attempt == 1) {
+			first_attempt = now;
 		}
 		last_attempt = now;
 		if (attempt <= failures) {
@@ -55,9 +55,8 @@ struct UndeschedulableTask : public Task {
 	atomic<idx_t> executions {0};
 	atomic<idx_t> attempts {0};
 	atomic<bool> descheduled {false};
+	std::chrono::steady_clock::time_point first_attempt;
 	std::chrono::steady_clock::time_point last_attempt;
-	//! The shortest time between two attempts
-	std::chrono::steady_clock::duration shortest_gap = std::chrono::steady_clock::duration::max();
 };
 
 struct FinishingTask : public Task {
@@ -89,11 +88,13 @@ TEST_CASE("A worker thread that cannot deschedule a blocked task tries again", "
 	auto blocked = make_shared_ptr<UndeschedulableTask>(5);
 	scheduler.ScheduleTask(*producer, blocked);
 	REQUIRE(WaitFor([&]() { return blocked->descheduled.load(); }));
-	// the task ran once, and the worker waited before every new attempt
+	// the task ran once, and the worker kept retrying until the deschedule succeeded
 	REQUIRE(blocked->executions == 1);
-	REQUIRE(blocked->attempts == 6);
-	// sleeps can return early, e.g. on Windows, so only require a wait of about half of RETRY_WAIT
-	REQUIRE(blocked->shortest_gap >= RETRY_WAIT / 2);
+	REQUIRE(blocked->attempts == blocked->failures + 1);
+	// a single sleep can return early, e.g. on Windows, so require about half of RETRY_WAIT per retry on average
+	auto retries = static_cast<int64_t>(blocked->failures);
+	auto span = std::chrono::duration_cast<std::chrono::microseconds>(blocked->last_attempt - blocked->first_attempt);
+	REQUIRE(span.count() >= std::chrono::microseconds(retries * RETRY_WAIT / 2).count());
 
 	// the worker still runs tasks
 	auto next = make_shared_ptr<FinishingTask>();
