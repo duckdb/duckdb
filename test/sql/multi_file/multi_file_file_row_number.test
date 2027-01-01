@@ -56,6 +56,36 @@ ORDER BY v
 2	1	0
 3	1	1
 
+# A Hive key and the generated row number cannot share a name, even with different casing.
+statement ok
+COPY (SELECT i AS v, i % 2 AS File_Row_Number FROM range(4) t(i))
+TO '{TEMP_DIR}/frn_partition' (FORMAT parquet, PARTITION_BY File_Row_Number)
+
+statement error
+SELECT * FROM read_parquet('{TEMP_DIR}/frn_partition/*/*.parquet', file_row_number=true, hive_partitioning=true)
+----
+Binder Error: Option file_row_number adds column "file_row_number", but a hive partition column with this name also exists. Try disabling hive partitioning: hive_partitioning=false
+
+statement error
+SELECT * FROM read_parquet('{TEMP_DIR}/frn_partition/*/*.parquet', file_row_number=true)
+----
+Binder Error: Option file_row_number adds column "file_row_number", but a hive partition column with this name also exists. Try disabling hive partitioning: hive_partitioning=false
+
+# The same filter selects different rows depending on which column is enabled.
+query I rowsort
+SELECT v FROM read_parquet('{TEMP_DIR}/frn_partition/*/*.parquet', hive_partitioning=true)
+WHERE file_row_number = 1
+----
+1
+3
+
+query I rowsort
+SELECT v FROM read_parquet('{TEMP_DIR}/frn_partition/*/*.parquet', file_row_number=true, hive_partitioning=false)
+WHERE file_row_number = 1
+----
+2
+3
+
 # the column cannot clash with a column of the file
 statement ok
 COPY (SELECT 1 AS file_row_number) TO '{TEMP_DIR}/frn_clash.parquet'
