@@ -568,8 +568,8 @@ bool CSVSniffer::SkipsRowAsHeader(const DialectOptions &first_file) const {
 	}
 	if (!single_column || !ReadsSetColumns(first_file)) {
 		// The dialect of the first file would read other names as a row, or it does not fit
-		const string set_comment =
-		    comment.IsSetByUser() ? "" : "\n* Set comment (e.g., comment='#') to read it as the header";
+		const bool finds_comment = later_file.has_comments && comment == '\0';
+		const string set_comment = finds_comment ? "\n* Set comment (e.g., comment='#') to read it as the header" : "";
 		throw InvalidInputException(
 		    "Error when sniffing file \"%s\".\nIt starts with other lines than the first file, and its first row of "
 		    "text can be the header or data.\nPossible fixes:%s\n* Read the file on its own",

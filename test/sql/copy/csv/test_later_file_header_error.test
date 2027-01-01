@@ -8,16 +8,11 @@ COPY (SELECT unnest(['# exported', 'name,place', 'pen,Rome'])) TO '{TEST_DIR}/he
 statement ok
 COPY (SELECT unnest(['', 'item,city', 'ink,Bonn'])) TO '{TEST_DIR}/header_error_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
-statement error
-FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_later.csv'], columns = {'name': 'VARCHAR', 'place': 'VARCHAR'});
-----
-<REGEX>:.*Possible fixes:\s+\* Set comment .*\* Read the file on its own.*
-
-# a comment that the user gave is no fix
-foreach option parallel=true maximum_sample_files=1
+# a comment that the sniffer found or the user gave is no fix
+foreach option parallel=true maximum_sample_files=1 comment='#' comment='#',maximum_sample_files=1
 
 statement error
-FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_later.csv'], columns = {'name': 'VARCHAR', 'place': 'VARCHAR'}, comment = '#', {option});
+FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_later.csv'], columns = {'name': 'VARCHAR', 'place': 'VARCHAR'}, {option});
 ----
 <REGEX>:.*Possible fixes:\s+\* Read the file on its own.*
 
@@ -27,6 +22,24 @@ query II
 FROM read_csv('{TEST_DIR}/header_error_later.csv', columns = {'name': 'VARCHAR', 'place': 'VARCHAR'}, comment = '#');
 ----
 ink	Bonn
+
+# a comment line in the later file alone is read with the comment that the error advises
+statement ok
+COPY (SELECT unnest(['name,place', 'pen,Rome'])) TO '{TEST_DIR}/header_error_plain.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# exported', 'item,city', 'ink,Bonn'])) TO '{TEST_DIR}/header_error_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/header_error_plain.csv', '{TEST_DIR}/header_error_later.csv'], columns = {'name': 'VARCHAR', 'place': 'VARCHAR'});
+----
+<REGEX>:.*Possible fixes:\s+\* Set comment .*\* Read the file on its own.*
+
+query II
+FROM read_csv(['{TEST_DIR}/header_error_plain.csv', '{TEST_DIR}/header_error_later.csv'], columns = {'name': 'VARCHAR', 'place': 'VARCHAR'}, comment = '#') ORDER BY name;
+----
+ink	Bonn
+pen	Rome
 
 # the scan would skip the line above the given names as the header, and read the names as a row
 foreach line # Stock_in_May
