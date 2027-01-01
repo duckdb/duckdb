@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/error_data.hpp"
@@ -11,8 +12,8 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/planner/binder.hpp"
 
 namespace duckdb {
 
@@ -91,17 +92,10 @@ string QualifyTableCallback(ClientContext &context, const string &name) {
 	if (!entry && callback.Catalog().empty() && !callback.Schema().empty()) {
 		// `x.name` also names a function of database x.
 		entry = LookupTableCallback(context, QualifiedName(callback.Schema(), Identifier(), callback.Name()));
-	} else if (!entry && !callback.Catalog().empty() &&
-	           !DatabaseManager::Get(context).GetDatabase(context, callback.Catalog())) {
-		// `s1.s2.name` without an attached catalog prefix is a nested schema path in the default catalog.
-		auto default_db = DatabaseManager::TryGetDefaultDatabase(context);
-		if (!IsInvalidCatalog(default_db)) {
-			vector<Identifier> full_path;
-			full_path.reserve(callback.Path().size() + 1);
-			full_path.push_back(std::move(default_db));
-			full_path.insert(full_path.end(), callback.Path().begin(), callback.Path().end());
-			entry = LookupTableCallback(context, QualifiedName::FromPath(std::move(full_path)));
-		}
+	} else if (!entry && !callback.Catalog().empty()) {
+		// `s1.s2.name` without a database: let the binder find the database of the outermost schema.
+		CatalogEntryRetriever retriever(context);
+		entry = LookupTableCallback(context, Binder::BindTableName(retriever, callback));
 	}
 	if (!entry) {
 		return string();

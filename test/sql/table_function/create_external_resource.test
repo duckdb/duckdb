@@ -591,7 +591,83 @@ SELECT nextval('nested_db.nested_outer.nested_inner.calls');
 2
 
 statement ok
+USE nested_db;
+
+statement ok
+CALL register_external_resource('test', 'nested_res', MAP {}, deleter_function := 'nested_outer.nested_inner.d');
+
+statement ok
+RESET search_path;
+
+statement ok
+DESTROY EXTERNAL RESOURCE nested_res;
+
+query I
+SELECT nextval('nested_db.nested_outer.nested_inner.calls');
+----
+4
+
+statement ok
 DETACH nested_db;
+
+# Nested schema path without a database follows search_path to locate the outermost schema's database.
+statement ok
+ATTACH ':memory:' AS other_nested_db;
+
+statement ok
+ATTACH ':memory:' AS target_nested_db;
+
+statement ok
+CREATE SCHEMA other_nested_db.s1;
+
+statement ok
+CREATE SCHEMA other_nested_db.s1.s2;
+
+statement ok
+CREATE SCHEMA target_nested_db.s1;
+
+statement ok
+CREATE SCHEMA target_nested_db.s1.s2;
+
+statement ok
+CREATE SEQUENCE other_nested_db.s1.s2.calls;
+
+statement ok
+CREATE SEQUENCE target_nested_db.s1.s2.calls;
+
+statement ok
+CREATE MACRO other_nested_db.s1.s2.d(h) AS TABLE SELECT nextval('other_nested_db.s1.s2.calls') AS n;
+
+statement ok
+CREATE MACRO target_nested_db.s1.s2.d(h) AS TABLE SELECT nextval('target_nested_db.s1.s2.calls') AS n;
+
+statement ok
+SET search_path = 'other_nested_db.main,target_nested_db.s1';
+
+statement ok
+CALL register_external_resource('test', 'sp_nested_res', MAP {}, deleter_function := 's1.s2.d');
+
+statement ok
+RESET search_path;
+
+statement ok
+DESTROY EXTERNAL RESOURCE sp_nested_res;
+
+query I
+SELECT nextval('target_nested_db.s1.s2.calls');
+----
+2
+
+query I
+SELECT nextval('other_nested_db.s1.s2.calls');
+----
+1
+
+statement ok
+DETACH other_nested_db;
+
+statement ok
+DETACH target_nested_db;
 
 statement ok
 ATTACH ':memory:' AS infra_db;
@@ -633,3 +709,34 @@ SELECT nextval('infra_db.calls');
 
 statement ok
 DETACH infra_db;
+
+# A database.function deleter (e.g. `<default_db>.d`) is catalog-qualified and keeps the internal
+# connection's default search_path rather than inheriting the caller's USE database.
+statement ok
+SET VARIABLE base_db = current_catalog();
+
+statement ok
+CREATE SEQUENCE db_qual_destroy_calls;
+
+statement ok
+CREATE MACRO db_qual_d(h) AS TABLE SELECT nextval('db_qual_destroy_calls') AS n;
+
+statement ok
+ATTACH ':memory:' AS remote_use_db;
+
+statement ok
+USE remote_use_db;
+
+statement ok
+CALL destroy_external_resource(getvariable('base_db') || '.db_qual_d', MAP {});
+
+statement ok
+RESET search_path;
+
+query I
+SELECT nextval('db_qual_destroy_calls');
+----
+2
+
+statement ok
+DETACH remote_use_db;
