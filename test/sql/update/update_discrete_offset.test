@@ -24,14 +24,14 @@ CHECKPOINT;
 statement ok
 UPDATE t
 SET
-	v = CASE WHEN (id / 2048) % 3 = 0 THEN NULL ELSE 1000000 + id END,
+	v = CASE WHEN (id // 2048) % 3 = 0 THEN NULL ELSE 1000000 + id END,
 	s = CASE
-		WHEN (id / 2048) % 3 = 1 THEN NULL
-		WHEN (id / 2048) % 3 = 2 THEN repeat('L', 32) || id::VARCHAR
-		ELSE 'S' || (id / 2048)::VARCHAR
+		WHEN (id // 2048) % 3 = 1 THEN NULL
+		WHEN (id // 2048) % 3 = 2 THEN repeat('L', 32) || id::VARCHAR
+		ELSE 'S' || (id // 2048)::VARCHAR
 	END,
 	st = CASE
-		WHEN (id / 2048) % 2 = 0 THEN NULL
+		WHEN (id // 2048) % 2 = 0 THEN NULL
 		ELSE {'a': -id, 'b': repeat('B', 24) || id::VARCHAR}
 	END
 WHERE id % 2048 = 17;
@@ -45,7 +45,7 @@ query III
 SELECT
 	count(*) FILTER (s IS NULL),
 	count(*) FILTER (s = repeat('L', 32) || id::VARCHAR),
-	count(*) FILTER (s = 'S' || (id / 2048)::VARCHAR)
+	count(*) FILTER (s = 'S' || (id // 2048)::VARCHAR)
 FROM t;
 ----
 49	49	49
@@ -130,7 +130,7 @@ SET
 	END,
 	s = CASE id % 2048
 		WHEN 50 THEN NULL
-		WHEN 51 THEN 'in_' || (id / 2048)::VARCHAR
+		WHEN 51 THEN 'in_' || (id // 2048)::VARCHAR
 		ELSE repeat('M', 24) || id::VARCHAR
 	END,
 	st = CASE id % 2048
@@ -157,7 +157,7 @@ SELECT
 	count(*) FILTER (s IS NULL),
 	count(*) FILTER (s = repeat('L', 32) || id::VARCHAR),
 	count(*) FILTER (s = 'ping_' || repeat('P', 20) || id::VARCHAR),
-	count(*) FILTER (s = 'in_' || (id / 2048)::VARCHAR),
+	count(*) FILTER (s = 'in_' || (id // 2048)::VARCHAR),
 	count(*) FILTER (s = repeat('M', 24) || id::VARCHAR)
 FROM t;
 ----
@@ -192,7 +192,7 @@ SELECT
 	count(*) FILTER (s IS NULL),
 	count(*) FILTER (s = repeat('L', 32) || id::VARCHAR),
 	count(*) FILTER (s = 'ping_' || repeat('P', 20) || id::VARCHAR),
-	count(*) FILTER (s = 'in_' || (id / 2048)::VARCHAR),
+	count(*) FILTER (s = 'in_' || (id // 2048)::VARCHAR),
 	count(*) FILTER (s = repeat('M', 24) || id::VARCHAR)
 FROM t;
 ----
@@ -268,7 +268,7 @@ FROM range(10000) tbl(i);
 statement ok
 UPDATE local_t
 SET
-	v = CASE WHEN id / 2048 = 2 THEN NULL ELSE 100000 + id END,
+	v = CASE WHEN id // 2048 = 2 THEN NULL ELSE 100000 + id END,
 	s = repeat('Z', 24) || id::VARCHAR,
 	st = {'a': -id, 'b': 'lu_' || id::VARCHAR}
 WHERE id % 2048 = 33;
