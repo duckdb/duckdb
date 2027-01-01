@@ -4,6 +4,7 @@
 #include "duckdb/transaction/commit_state.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -1114,6 +1115,12 @@ void LocalStorage::InitializeIndexesOfNewIndex(ClientContext &context, DataTable
 		return;
 	}
 	auto flush_key = storage.LockShared();
+	constexpr idx_t PARALLEL_ART_BUILD_THRESHOLD = 16384;
+	if (collection.GetTotalRows() >= PARALLEL_ART_BUILD_THRESHOLD && append_entry->GetIndexType() == ART::TYPE_NAME) {
+		auto art = append_entry->GetWriteHandle<ART>();
+		art->BuildFromCollection(context, transaction, collection);
+		return;
+	}
 	auto scan_ids = storage_ids;
 	scan_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
 	vector<LogicalType> scan_types;

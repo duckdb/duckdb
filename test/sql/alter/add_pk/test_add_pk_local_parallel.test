@@ -1,0 +1,411 @@
+# name: test/sql/alter/add_pk/test_add_pk_local_parallel.test
+# description: Test parallel ART build for transaction-local indexes on large uncommitted tables
+# group: [add_pk]
+
+require vector_size 512
+
+statement ok
+SET threads = 4;
+
+statement ok
+ATTACH '{TEST_DIR}/add_pk_local_parallel.db' AS db (ROW_GROUP_SIZE 4096);
+
+# 1. Sorted multi-row-group compound PRIMARY KEY in the same transaction
+statement ok
+CREATE TABLE db.sorted_pk (a INTEGER, b INTEGER, payload VARCHAR);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.sorted_pk
+SELECT (i // 100)::INTEGER, (i % 100)::INTEGER, 'row_' || i::VARCHAR
+FROM range(16384) r(i);
+
+statement ok
+ALTER TABLE db.sorted_pk ADD PRIMARY KEY (a, b);
+
+# Duplicate key from the uncommitted rows must be rejected
+statement error
+INSERT INTO db.sorted_pk VALUES (123, 45, 'dup');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+# Deleting a local row removes its key from the local append index (verifying row IDs)
+statement ok
+DELETE FROM db.sorted_pk WHERE a = 123 AND b = 45;
+
+statement ok
+INSERT INTO db.sorted_pk VALUES (123, 45, 'reinserted');
+
+statement ok
+INSERT INTO db.sorted_pk VALUES (999, 0, 'new_row');
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE payload = 'reinserted') FROM db.sorted_pk;
+----
+16385	1
+
+statement error
+INSERT INTO db.sorted_pk VALUES (123, 45, 'dup_after_commit');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+# 2. Unsorted / shuffled keys across multiple row groups
+statement ok
+CREATE TABLE db.unsorted_u (k BIGINT, v BIGINT);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.unsorted_u
+SELECT (i * 2654435761) % 16384, i
+FROM range(16384) r(i);
+
+statement ok
+CREATE UNIQUE INDEX idx_unsorted_u ON db.unsorted_u (k);
+
+statement error
+INSERT INTO db.unsorted_u VALUES (10000, -1);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement ok
+DELETE FROM db.unsorted_u WHERE k = 10000;
+
+statement ok
+INSERT INTO db.unsorted_u VALUES (10000, -2);
+
+statement ok
+COMMIT;
+
+query IIII
+SELECT count(*), count(DISTINCT k), min(k), max(k) FROM db.unsorted_u;
+----
+16384	16384	0	16383
+
+# 3. VARCHAR keys with NULLs, including an entire all-NULL row group
+statement ok
+CREATE TABLE db.varchar_nulls (id INTEGER, s VARCHAR);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.varchar_nulls
+SELECT i::INTEGER,
+       CASE WHEN i BETWEEN 4096 AND 8191 OR i % 11 = 0 THEN NULL
+            ELSE 'key_' || ((i * 7919) % 20480)::VARCHAR END
+FROM range(20480) r(i);
+
+statement ok
+CREATE UNIQUE INDEX idx_varchar_nulls ON db.varchar_nulls (s);
+
+# Multiple NULLs remain allowed
+statement ok
+INSERT INTO db.varchar_nulls VALUES (-1, NULL);
+
+# Non-NULL duplicate is rejected (i = 1 -> (7919 % 20480) = 7919)
+statement error
+INSERT INTO db.varchar_nulls VALUES (-2, 'key_7919');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement ok
+COMMIT;
+
+query III
+SELECT count(*), count(s) = count(DISTINCT s), count(*) - count(s) > 4096 FROM db.varchar_nulls;
+----
+20481	true	true
+
+# 4. Computed and mixed compound expression unique indexes (exercises per-worker ExpressionExecutor & expr_chunk reset)
+statement ok
+CREATE TABLE db.expr_t (id INTEGER, s VARCHAR);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.expr_t
+SELECT i::INTEGER,
+       CASE WHEN i % 2 = 0 THEN 'Key_' || i::VARCHAR ELSE 'KEY_' || i::VARCHAR END
+FROM range(16384) r(i);
+
+statement ok
+CREATE UNIQUE INDEX idx_expr_lower ON db.expr_t ((lower(s)));
+
+statement error
+INSERT INTO db.expr_t VALUES (-1, 'key_100');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement ok
+INSERT INTO db.expr_t VALUES (-2, 'key_99999');
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM db.expr_t;
+----
+16385
+
+statement ok
+CREATE TABLE db.expr_mixed_t (id INTEGER, s VARCHAR);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.expr_mixed_t
+SELECT i::INTEGER,
+       CASE WHEN i % 2 = 0 THEN 'Even' ELSE 'ODD' END
+FROM range(16384) r(i);
+
+statement ok
+CREATE UNIQUE INDEX idx_expr_mixed ON db.expr_mixed_t (id, (lower(s)));
+
+# Same (id, lower(s)) is rejected, different lower(s) with same id is accepted
+statement error
+INSERT INTO db.expr_mixed_t VALUES (100, 'even');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement ok
+INSERT INTO db.expr_mixed_t VALUES (100, 'odd');
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM db.expr_mixed_t;
+----
+16385
+
+# 5. Local deletes (including a full row group) and updates before ADD PRIMARY KEY
+statement ok
+CREATE TABLE db.del_upd_t (id INTEGER, payload INTEGER);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.del_upd_t SELECT i::INTEGER, i::INTEGER FROM range(20480) r(i);
+
+statement ok
+DELETE FROM db.del_upd_t WHERE id BETWEEN 4096 AND 8191;
+
+statement ok
+DELETE FROM db.del_upd_t WHERE id % 5 = 0;
+
+statement ok
+UPDATE db.del_upd_t SET id = id + 100000 WHERE id % 7 = 0;
+
+statement ok
+ALTER TABLE db.del_upd_t ADD PRIMARY KEY (id);
+
+# Deleted keys and pre-update keys are free
+statement ok
+INSERT INTO db.del_upd_t VALUES (5000, -1), (10, -2), (7, -3);
+
+# Updated key and surviving key are enforced
+statement error
+INSERT INTO db.del_upd_t VALUES (100007, -4);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement error
+INSERT INTO db.del_upd_t VALUES (1, -5);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement ok
+DELETE FROM db.del_upd_t WHERE id = 1;
+
+statement ok
+INSERT INTO db.del_upd_t VALUES (1, -6);
+
+statement ok
+COMMIT;
+
+query IIII
+SELECT count(*) = count(DISTINCT id),
+       count(*) FILTER (WHERE id = 100007),
+       count(*) FILTER (WHERE id = 5000),
+       count(*) FILTER (WHERE id = 1)
+FROM db.del_upd_t;
+----
+true	1	1	1
+
+# 6. All local rows deleted before ADD PRIMARY KEY (total_rows >= threshold, 0 visible rows)
+statement ok
+CREATE TABLE db.all_deleted (id INTEGER);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.all_deleted SELECT i::INTEGER FROM range(16384) r(i);
+
+statement ok
+DELETE FROM db.all_deleted;
+
+statement ok
+ALTER TABLE db.all_deleted ADD PRIMARY KEY (id);
+
+statement ok
+INSERT INTO db.all_deleted VALUES (42);
+
+statement ok
+COMMIT;
+
+query I
+SELECT id FROM db.all_deleted;
+----
+42
+
+# 7. Duplicate key detection: cross-row-group (merge), in-chunk sorted, and in-chunk unsorted
+statement ok
+CREATE TABLE db.dup_t (id INTEGER);
+
+# 7a. Cross-row-group duplicate (row 100 vs row 14000)
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.dup_t SELECT CASE WHEN i = 14000 THEN 100 ELSE i::INTEGER END FROM range(16384) r(i);
+
+statement error
+ALTER TABLE db.dup_t ADD PRIMARY KEY (id);
+----
+<REGEX>:.*Constraint Error.*duplicate key.*
+
+statement ok
+ROLLBACK;
+
+# 7b. In-chunk sorted duplicate (row 100 vs row 101)
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.dup_t SELECT CASE WHEN i = 101 THEN 100 ELSE i::INTEGER END FROM range(16384) r(i);
+
+statement error
+ALTER TABLE db.dup_t ADD PRIMARY KEY (id);
+----
+<REGEX>:.*Constraint Error.*duplicate key.*
+
+statement ok
+ROLLBACK;
+
+# 7c. In-chunk unsorted duplicate (reverse order, row 5000 vs row 5100)
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.dup_t
+SELECT CASE WHEN i = 5100 THEN (16383 - 5000)::INTEGER ELSE (16383 - i)::INTEGER END
+FROM range(16384) r(i);
+
+statement error
+CREATE UNIQUE INDEX idx_dup_unsorted ON db.dup_t (id);
+----
+<REGEX>:.*Constraint Error.*duplicate key.*
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM db.dup_t;
+----
+0
+
+# 8. Uncommitted duplicate against a committed row is deferred until COMMIT
+statement ok
+CREATE TABLE db.comm_dup_t (id INTEGER, src VARCHAR);
+
+statement ok
+INSERT INTO db.comm_dup_t VALUES (42, 'committed');
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.comm_dup_t SELECT i::INTEGER, 'local' FROM range(16384) r(i);
+
+statement ok
+ALTER TABLE db.comm_dup_t ADD PRIMARY KEY (id);
+
+statement error
+INSERT INTO db.comm_dup_t VALUES (100, 'dup');
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement ok
+DELETE FROM db.comm_dup_t WHERE id = 42 AND src = 'local';
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id = 42 AND src = 'committed') FROM db.comm_dup_t;
+----
+16384	1
+
+# 9. Cooperative partial scheduling yields cleanly across row groups
+statement ok
+SET scheduler_process_partial = true;
+
+statement ok
+CREATE TABLE db.partial_t (id INTEGER);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.partial_t SELECT i::INTEGER FROM range(16384) r(i);
+
+statement ok
+ALTER TABLE db.partial_t ADD PRIMARY KEY (id);
+
+statement ok
+COMMIT;
+
+query III
+SELECT count(*), min(id), max(id) FROM db.partial_t;
+----
+16384	0	16383
+
+# 10. Single-worker inline path (worker_count == 1)
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE db.single_t (id INTEGER);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO db.single_t SELECT i::INTEGER FROM range(16384) r(i);
+
+statement ok
+ALTER TABLE db.single_t ADD PRIMARY KEY (id);
+
+statement error
+INSERT INTO db.single_t VALUES (10000);
+----
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
+
+statement ok
+COMMIT;
+
+query III
+SELECT count(*), min(id), max(id) FROM db.single_t;
+----
+16384	0	16383
