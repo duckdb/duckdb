@@ -280,14 +280,50 @@ static string ReadLine(CSVBufferManager &buffer_manager, const LinePosition &beg
 	return line;
 }
 
-idx_t CSVSniffer::CountColumns(const CSVStateMachine &state_machine, const string &line, CSVStates &states) {
-	idx_t columns = 1;
-	states.Initialize();
-	for (const auto byte : line) {
-		state_machine.Transition(states, byte);
-		columns += states.NewValue();
+bool CSVSniffer::IsRowWithoutComment(const CSVStateMachine &uncommented, string line, const char *next_lines,
+                                     const idx_t next_size, const idx_t num_cols, const bool rows_end_with_delimiter,
+                                     CSVStateMachineCache &state_machine_cache) {
+	line.erase(line.find_last_not_of("\r\n") + 1);
+	auto other_options = uncommented.state_machine_options;
+	const bool toggle_quotes = other_options.ToggleQuotes();
+	CSVStates states;
+	bool open_quote = false;
+	const auto is_row = [&](const CSVStateMachine &machine) {
+		states.Initialize();
+		idx_t columns = 1;
+		bool has_later_value = false;
+		for (const auto byte : line) {
+			machine.Transition(states, byte);
+			columns += states.NewValue();
+			has_later_value |= columns > 1 && (states.IsState(CSVState::STANDARD) || states.IsQuotedCurrent());
+		}
+		open_quote = states.EndsInsideQuotes(toggle_quotes);
+		// A delimiter at the end of the line opens no other value
+		const bool delimited_row = columns == num_cols + 1 && states.NewValue();
+		return !open_quote && (columns == num_cols || (delimited_row && (rows_end_with_delimiter || has_later_value)));
+	};
+	const auto is_other_row = [&](const char quote, const char escape) {
+		other_options.quote.Set(quote, false);
+		other_options.escape.Set(escape, false);
+		return is_row(CSVStateMachine(state_machine_cache.Get(other_options), uncommented.options));
+	};
+	if (is_row(uncommented)) {
+		return true;
 	}
-	return columns;
+	if (open_quote) {
+		const idx_t size = MinValue(next_size, uncommented.options.maximum_line_size.GetValue());
+		for (idx_t i = 0; i < size && !states.NewValue() && !states.IsCurrentNewRow() && !states.IsInvalid(); i++) {
+			uncommented.Transition(states, next_lines[i]);
+		}
+		// A comment has no quoted text that goes on in the next lines, but it can have a quote that does not end
+		if ((!states.IsInvalid() && !states.EndsInsideQuotes(toggle_quotes)) || is_other_row('\0', '\0')) {
+			return true;
+		}
+	}
+	// The other rows do not have to show an escape
+	auto &machine_options = uncommented.state_machine_options;
+	return !machine_options.escape.IsSetByUser() && line.find('\\') != string::npos &&
+	       is_other_row(machine_options.quote.GetValue(), '\\');
 }
 
 SetColumnsRow CSVSniffer::CompareWithSetColumns(const CSVStateMachine &state_machine,
@@ -340,9 +376,6 @@ bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, co
 		machine_options.escape.Set('\"', false);
 	}
 	const CSVStateMachine plain_machine(options, machine_options, state_machine_cache);
-	machine_options.quote.Set('\0', false);
-	machine_options.escape.Set('\0', false);
-	const CSVStateMachine unquoted_machine(options, machine_options, state_machine_cache);
 	// The scan does not count comment lines as skipped, so it can start behind a row
 	auto &skip_option = options.dialect_options.skip_rows;
 	const idx_t skip_rows = skip_option.IsSetByUser() ? skip_option.GetValue() : 0;
@@ -386,16 +419,16 @@ bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, co
 			line_end.buffer_pos = row.current_buffer_size;
 		}
 		const auto text = ReadLine(*buffer_manager, line_begin, line_end);
-		CSVStates states;
-		idx_t columns = CountColumns(plain_machine, text, states);
-		if (states.IsQuotedCurrent()) {
-			// The quote does not end in this line
-			columns = CountColumns(unquoted_machine, text, states);
-		}
-		if (columns == set_columns.Size()) {
+		const auto buffer = buffer_manager->GetBuffer(line_end.buffer_idx);
+		const auto takes_row = [&](const bool delimited) {
+			return IsRowWithoutComment(plain_machine, text, buffer->Ptr() + line_end.buffer_pos,
+			                           buffer->actual_size - line_end.buffer_pos, set_columns.Size(), delimited,
+			                           state_machine_cache);
+		};
+		if (takes_row(false)) {
 			return true;
 		}
-		takes_delimited_line |= columns == set_columns.Size() + 1 && states.EmptyLastValue();
+		takes_delimited_line |= takes_row(true);
 	}
 	options.dialect_options.rows_end_with_delimiter = rows_end_with_delimiter;
 	return takes_delimited_line && rows_end_with_delimiter;

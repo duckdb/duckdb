@@ -17,12 +17,15 @@ COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 20500 THEN 'Apt #5,7' ELSE 'T'
 statement ok
 COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 20500 THEN '#20500,7,' ELSE 'T' || i || ',1,' END FROM range(21000) t(i)) TO '{TEST_DIR}/comment_scan_delimiter.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 20500 THEN '#20500,7,' ELSE 'T' || i || ',1' END FROM range(21000) t(i)) TO '{TEST_DIR}/comment_scan_one_delimiter.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
 foreach threads 1 8
 
 statement ok
 SET threads={threads}
 
-foreach file row text delimiter
+foreach file row text delimiter one_delimiter
 
 statement error
 COPY tickets FROM '{TEST_DIR}/comment_scan_{file}.csv' (HEADER false);
@@ -55,6 +58,28 @@ statement error
 FROM read_csv('{TEST_DIR}/comment_scan_missing.csv', columns = {'id': 'INTEGER', 'amount': 'INTEGER'}, header = false);
 ----
 CSV Error on Line: 20501
+
+# a row whose text goes on in the next line, with a quote that does not end or an escape that no other row shows
+foreach line 20 20500
+
+foreach text "Apt'||chr(10)||'rear,left",7 "Apt,7 "\",\"",7
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN {line} THEN '#12 Main St,{text}' ELSE 'Oak St,front,' || i END FROM range(21000) t(i)) TO '{TEST_DIR}/comment_scan_quote.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# also when the second buffer starts in line 20501
+foreach options header=false header=false,buffer_size=378394
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_scan_quote.csv', columns = {'street': 'VARCHAR', 'place': 'VARCHAR', 'id': 'INTEGER'}, {options});
+----
+<REGEX>:.*(automatically detect the CSV parsing dialect|CSV Error on Line: 20501).*
+
+endloop
+
+endloop
+
+endloop
 
 # with the comment given nothing is checked
 query I

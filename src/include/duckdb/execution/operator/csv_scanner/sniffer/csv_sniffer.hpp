@@ -112,8 +112,11 @@ public:
 	                         const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
 	                         const char thousands_separator, const bool strict = true);
 	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size);
-	//! Counts the columns of a line, the states are then those behind its last byte
-	static idx_t CountColumns(const CSVStateMachine &state_machine, const string &line, CSVStates &states);
+	//! If a line that starts with a guessed comment has the given number of columns when it is read without the
+	//! comment, or a quoted text that goes on in the next lines
+	static bool IsRowWithoutComment(const CSVStateMachine &uncommented, string line, const char *next_lines,
+	                                idx_t next_size, idx_t num_cols, bool rows_end_with_delimiter,
+	                                CSVStateMachineCache &state_machine_cache);
 	//! If the text that a guessed comment takes can be a part of a value of this type
 	static bool CanHoldText(const LogicalType &type);
 

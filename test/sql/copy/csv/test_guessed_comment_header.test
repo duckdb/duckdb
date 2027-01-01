@@ -32,7 +32,7 @@ FROM read_csv('{TEST_DIR}/comment_header.csv', columns = {'id': 'INTEGER', 'name
 3	cup
 
 # the same for a row with quotes, NULL values, a delimiter at its end or no line end
-foreach lines '1,"pen"' '1,' '1,pen,','2,ink,' '1,pen'
+foreach lines '1,"pen"' '1,' ',pen' '1,pen,','2,ink,' '1,pen'
 
 statement ok
 COPY (SELECT array_to_string(['# note', '# note', {lines}], '\x0A')::BLOB) TO '{TEST_DIR}/comment_header_row.csv' (FORMAT BLOB);
