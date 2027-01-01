@@ -272,7 +272,7 @@ IndexPointer FixedSizeAllocator::VacuumPointer(const IndexPointer old_ptr) {
 	// new increases the allocation count, we need to counter that here
 	total_segment_count--;
 
-	auto old_handle = GetHandle(old_ptr);
+	const auto old_handle = GetHandle(old_ptr);
 	auto new_handle = GetHandle(new_ptr);
 	new_handle.MarkModified();
 

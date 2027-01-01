@@ -1,0 +1,207 @@
+# name: test/sql/index/art/storage/test_art_readonly_borrowed_buffer.test
+# description: Read-only ART scans borrow pinned persistent blocks and copy-on-write on first mutation.
+# group: [storage]
+
+require noforcestorage
+
+load {TEST_DIR}/art_readonly_borrowed_buffer.db
+
+statement ok
+SET threads=1;
+
+statement ok
+SET checkpoint_threshold='1TB';
+
+statement ok
+SET debug_verify_blocks=true;
+
+# Create 20 small indexed tables whose ART buffers pack into a handful of shared persistent blocks.
+loop i 0 20
+
+statement ok
+CREATE TABLE t_{i} (k BIGINT PRIMARY KEY, v VARCHAR);
+
+statement ok
+INSERT INTO t_{i} SELECT r, 'v-' || r::VARCHAR FROM range(20) tbl(r);
+
+endloop
+
+statement ok
+CHECKPOINT;
+
+restart
+
+statement ok
+SET threads=1;
+
+statement ok
+SET checkpoint_threshold='1TB';
+
+statement ok
+SET debug_verify_blocks=true;
+
+statement ok
+SET index_scan_percentage=1.0;
+
+statement ok
+SET index_scan_max_count=1000;
+
+query TT
+EXPLAIN ANALYZE SELECT v FROM t_0 WHERE k = 5;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+loop i 0 20
+
+query I
+SELECT v FROM t_{i} WHERE k = 5;
+----
+v-5
+
+endloop
+
+# Read-only scans across all 20 indexes must borrow persistent blocks without allocating ART working buffers.
+query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+0
+
+query I
+SELECT memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+# Duplicate-key constraint checks are read-only lookups and must also keep ART_INDEX at 0.
+statement error
+INSERT INTO t_0 VALUES (5, 'dup');
+----
+Duplicate key
+
+query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+0
+
+# First mutations trigger copy-on-write into private ART working buffers.
+statement ok
+INSERT INTO t_0 VALUES (100, 'v-100');
+
+statement ok
+DELETE FROM t_1 WHERE k = 5;
+
+statement ok
+UPDATE t_2 SET k = 200 WHERE k = 5;
+
+query I
+SELECT memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true
+
+query I
+SELECT v FROM t_0 WHERE k = 100;
+----
+v-100
+
+query I
+SELECT count(*) FROM t_1 WHERE k = 5;
+----
+0
+
+query I
+SELECT v FROM t_2 WHERE k = 200;
+----
+v-5
+
+query I
+SELECT v FROM t_19 WHERE k = 5;
+----
+v-5
+
+statement ok
+CHECKPOINT;
+
+restart
+
+statement ok
+SET threads=1;
+
+statement ok
+SET debug_verify_blocks=true;
+
+statement ok
+SET index_scan_percentage=1.0;
+
+statement ok
+SET index_scan_max_count=1000;
+
+query I
+SELECT v FROM t_0 WHERE k = 100;
+----
+v-100
+
+query II
+SELECT count(*), sum(k) FROM t_0;
+----
+21	290
+
+query II
+SELECT count(*), sum(k) FROM t_1;
+----
+19	185
+
+query I
+SELECT v FROM t_2 WHERE k = 200;
+----
+v-5
+
+query II
+SELECT count(*), sum(k) FROM t_2;
+----
+20	385
+
+query I
+SELECT v FROM t_19 WHERE k = 5;
+----
+v-5
+
+query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+0
+
+# Also verify read-only ATTACH borrows persistent blocks cleanly.
+statement ok
+ATTACH '{TEST_DIR}/art_readonly_borrowed_ro.db' AS ro_db;
+
+statement ok
+CREATE TABLE ro_db.r (k VARCHAR PRIMARY KEY, v BIGINT);
+
+statement ok
+INSERT INTO ro_db.r SELECT 'key-' || lpad(r::VARCHAR, 6, '0'), r FROM range(100) tbl(r);
+
+statement ok
+CHECKPOINT ro_db;
+
+statement ok
+DETACH ro_db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_readonly_borrowed_ro.db' AS ro_db (READ_ONLY);
+
+query TT
+EXPLAIN ANALYZE SELECT v FROM ro_db.r WHERE k = 'key-000042';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT v FROM ro_db.r WHERE k = 'key-000042';
+----
+42
+
+query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+0
+
+statement ok
+DETACH ro_db;

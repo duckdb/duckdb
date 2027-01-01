@@ -61,9 +61,14 @@ INSERT INTO parent VALUES (42);
 ----
 Duplicate key
 
-# Loading the index creates separate ART working buffers.
+# Read-only index lookup borrows the shared persistent block without allocating ART working buffers.
 query I
-SELECT memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag='ART_INDEX';
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag='ART_INDEX';
+----
+0
+
+query I
+SELECT memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag='BASE_TABLE';
 ----
 true
 
@@ -75,9 +80,14 @@ INSERT INTO parent VALUES (42);
 ----
 Duplicate key
 
-# The index can release its cached source after copying it into ART working buffers.
+# Read-only lookup borrows the persistent block under BASE_TABLE before the column scan runs.
 query I
-SELECT memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag='ART_INDEX';
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag='ART_INDEX';
+----
+0
+
+query I
+SELECT memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag='BASE_TABLE';
 ----
 true
 
@@ -112,6 +122,15 @@ query II
 SELECT count(*), sum(k) FROM parent;
 ----
 128	8128
+
+# Mutating the index triggers copy-on-write into a dedicated ART working buffer.
+statement ok
+INSERT INTO parent VALUES (128);
+
+query I
+SELECT memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag='ART_INDEX';
+----
+true
 
 statement ok
 DROP TABLE parent;

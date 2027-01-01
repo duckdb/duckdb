@@ -66,12 +66,17 @@ analyzed_plan	<REGEX>:.*Type: Index Scan.*
 
 statement ok
 CREATE TEMP TABLE warm_memory AS
-SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag='ART_INDEX';
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag='BASE_TABLE';
 
 # a checkpoint that rewrites the loaded buffers grows the file
 statement ok
 CREATE TEMP TABLE warm_blocks AS
 SELECT total_blocks FROM pragma_database_size() WHERE database_name = current_database();
+
+query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag='ART_INDEX';
+----
+0
 
 query I
 SELECT memory_usage_bytes > 0 FROM warm_memory;
@@ -87,8 +92,13 @@ statement ok
 CHECKPOINT;
 
 query I
-SELECT memory_usage_bytes = (SELECT memory_usage_bytes FROM warm_memory)
-FROM duckdb_memory() WHERE tag='ART_INDEX';
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag='ART_INDEX';
+----
+0
+
+query I
+SELECT memory_usage_bytes >= (SELECT memory_usage_bytes FROM warm_memory)
+FROM duckdb_memory() WHERE tag='BASE_TABLE';
 ----
 1
 
@@ -100,13 +110,22 @@ FROM pragma_database_size() WHERE database_name = current_database();
 
 endloop
 
+statement ok
+CREATE TEMP TABLE pre_cold_memory AS
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag='BASE_TABLE';
+
 query TT
 EXPLAIN ANALYZE SELECT k FROM cold_art WHERE k=hash(42);
 ----
 analyzed_plan	<REGEX>:.*Type: Index Scan.*
 
 query I
-SELECT memory_usage_bytes > (SELECT memory_usage_bytes FROM warm_memory)
-FROM duckdb_memory() WHERE tag='ART_INDEX';
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag='ART_INDEX';
+----
+0
+
+query I
+SELECT memory_usage_bytes > (SELECT memory_usage_bytes FROM pre_cold_memory)
+FROM duckdb_memory() WHERE tag='BASE_TABLE';
 ----
 1

@@ -46,11 +46,11 @@ INSERT INTO t VALUES (42, 'duplicate');
 ----
 Duplicate key
 
-# The index read caches persistent blocks and allocates separate ART working buffers.
+# Read-only index lookup borrows the persistent BASE_TABLE block without allocating ART working buffers.
 query TI
 SELECT tag, memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag IN ('ART_INDEX', 'BASE_TABLE') ORDER BY tag;
 ----
-ART_INDEX	true
+ART_INDEX	false
 BASE_TABLE	true
 
 query I
@@ -61,5 +61,14 @@ SELECT sum(strlen(s)) FROM t;
 # the scan reads the overflow string blocks from disk
 query I
 SELECT memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag = 'OVERFLOW_STRINGS';
+----
+true
+
+# Mutating the index triggers copy-on-write into an ART working buffer.
+statement ok
+INSERT INTO t VALUES (10000, 'new');
+
+query I
+SELECT memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
 ----
 true
