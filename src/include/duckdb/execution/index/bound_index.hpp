@@ -239,15 +239,13 @@ protected:
 	vector<unique_ptr<Expression>> bound_expressions;
 
 private:
-	//! Expression executor to execute the index expressions
-	mutable ExpressionExecutor executor;
+	//! Expression executor for computed index expressions (null when all expressions are BOUND_REF)
+	unique_ptr<ExpressionExecutor> executor;
 	//! Whether each bound expression needs an allocated output vector (non-BOUND_REF)
 	vector<bool> initialize_expr_chunk;
-	//! Whether any bound expression is computed (non-BOUND_REF)
-	bool has_computed_expressions = false;
 
-	//! Bind the unbound expressions of the index
-	unique_ptr<Expression> BindExpression(unique_ptr<Expression> expr);
+	//! Bind an unbound expression of the index
+	unique_ptr<Expression> BindExpression(const Expression &expr) const;
 };
 
 } // namespace duckdb
