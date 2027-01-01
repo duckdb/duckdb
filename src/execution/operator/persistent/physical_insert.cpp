@@ -616,9 +616,19 @@ SinkResultType PhysicalInsert::Sink(ExecutionContext &context, DataChunk &insert
 		if (return_chunk) {
 			gstate.return_collection.Append(insert_chunk);
 		}
-		// When action_type is throw, we already verify constraints in `OnConflictHandling`
-		storage.LocalAppend(table, context.client, insert_chunk, bound_constraints,
-		                    action_type == OnConflictAction::THROW);
+		if (action_type == OnConflictAction::THROW) {
+			if (insert_chunk.size() > 0) {
+				if (!lstate.local_storage_append_state) {
+					auto append_state = make_uniq<LocalAppendState>();
+					storage.InitializeLocalAppend(*append_state, table, context.client, bound_constraints);
+					lstate.local_storage_append_state = std::move(append_state);
+				}
+				// Constraints were already verified in `OnConflictHandling`.
+				storage.LocalAppend(*lstate.local_storage_append_state, table, context.client, insert_chunk, true);
+			}
+		} else {
+			storage.LocalAppend(table, context.client, insert_chunk, bound_constraints, false);
+		}
 		if (action_type == OnConflictAction::UPDATE && lstate.update_chunk.size() != 0) {
 			(void)HandleInsertConflicts<true>(table, context, lstate, gstate, lstate.update_chunk, *this);
 			(void)HandleInsertConflicts<false>(table, context, lstate, gstate, lstate.update_chunk, *this);
@@ -665,7 +675,14 @@ SinkCombineResultType PhysicalInsert::Combine(ExecutionContext &context, Operato
 	context.thread.profiler.Flush(*this);
 	client_profiler.Flush(context.thread.profiler);
 
-	if (!parallel || !lstate.collection_index.IsValid()) {
+	if (!parallel) {
+		if (lstate.local_storage_append_state) {
+			auto append_state = std::move(lstate.local_storage_append_state);
+			gstate.table.GetStorage().FinalizeLocalAppend(*append_state);
+		}
+		return SinkCombineResultType::FINISHED;
+	}
+	if (!lstate.collection_index.IsValid()) {
 		return SinkCombineResultType::FINISHED;
 	}
 

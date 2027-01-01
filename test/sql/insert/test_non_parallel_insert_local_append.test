@@ -1,0 +1,323 @@
+# name: test/sql/insert/test_non_parallel_insert_local_append.test
+# description: Test non-parallel PhysicalInsert reusing a persistent LocalAppendState across chunks
+# group: [insert]
+
+# Multi-chunk INSERT ... RETURNING with diverse types (including NULLs, strings, lists, structs)
+statement ok
+CREATE TABLE t(i BIGINT, s VARCHAR, l BIGINT[], st STRUCT(a BIGINT, b VARCHAR));
+
+query IIIII
+WITH ins AS (
+	INSERT INTO t
+	SELECT i, CASE WHEN i % 5 = 0 THEN NULL ELSE 'v_' || i END, [i, i + 1], {'a': i, 'b': 's_' || i}
+	FROM range(5000) tbl(i)
+	RETURNING *
+)
+SELECT count(*), sum(i), count(s), sum(l[1]), sum(st.a) FROM ins;
+----
+5000	12497500	4000	12497500	12497500
+
+query IIIII
+SELECT count(*), sum(i), count(s), sum(l[1]), sum(st.a) FROM t;
+----
+5000	12497500	4000	12497500	12497500
+
+# Empty input INSERT ... RETURNING leaves table untouched
+query I
+WITH ins AS (
+	INSERT INTO t
+	SELECT i, 'x', [i], {'a': i, 'b': 'y'}
+	FROM range(0) tbl(i)
+	RETURNING *
+)
+SELECT count(*) FROM ins;
+----
+0
+
+query I
+SELECT count(*) FROM t;
+----
+5000
+
+# Self-insert scanning uncommitted local storage inside a transaction
+statement ok
+CREATE TABLE self_t(i BIGINT, s VARCHAR);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO self_t SELECT i, 'row_' || i FROM range(3000) tbl(i);
+
+query II
+WITH ins AS (
+	INSERT INTO self_t SELECT i, s FROM self_t RETURNING i
+)
+SELECT count(*), sum(i) FROM ins;
+----
+3000	4498500
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), sum(i) FROM self_t;
+----
+6000	8997000
+
+# Multi-pipeline UNION ALL into non-parallel INSERT ... RETURNING
+statement ok
+CREATE TABLE union_t(i BIGINT);
+
+query II
+WITH ins AS (
+	INSERT INTO union_t
+	SELECT i FROM range(3000) tbl(i)
+	UNION ALL
+	SELECT i + 3000 FROM range(3000) tbl(i)
+	RETURNING i
+)
+SELECT count(*), sum(i) FROM ins;
+----
+6000	17997000
+
+query II
+SELECT count(*), sum(i) FROM union_t;
+----
+6000	17997000
+
+# Multi-chunk MERGE INTO ... RETURNING (UPDATE + INSERT)
+statement ok
+CREATE TABLE merge_t(id BIGINT, val BIGINT);
+
+statement ok
+INSERT INTO merge_t SELECT i, i FROM range(1000) tbl(i);
+
+statement ok
+MERGE INTO merge_t
+USING (SELECT i AS id FROM range(6000) tbl(i)) src
+ON merge_t.id = src.id
+WHEN MATCHED THEN UPDATE SET val = merge_t.val + 10
+WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.id)
+RETURNING merge_action, id;
+
+query III
+SELECT count(*), sum(id), sum(val) FROM merge_t;
+----
+6000	17997000	18007000
+
+# Multi-row-group INSERT ... RETURNING (> 122,880 rows crosses a RowGroup boundary)
+statement ok
+CREATE TABLE big_t(i BIGINT);
+
+query II
+WITH ins AS (
+	INSERT INTO big_t
+	SELECT i FROM range(130000) tbl(i)
+	RETURNING i
+)
+SELECT count(*), sum(i) FROM ins;
+----
+130000	8449935000
+
+query II
+SELECT count(*), sum(i) FROM big_t;
+----
+130000	8449935000
+
+# Self-referencing foreign key sees keys appended by earlier chunks while LocalAppendState stays open
+statement ok
+CREATE TABLE fk_t(id BIGINT PRIMARY KEY, parent_id BIGINT REFERENCES fk_t(id));
+
+query III
+WITH ins AS (
+	INSERT INTO fk_t
+	SELECT i, CASE WHEN i < 2048 THEN NULL ELSE i - 2048 END
+	FROM range(5000) tbl(i)
+	RETURNING id, parent_id
+)
+SELECT count(*), count(parent_id), sum(parent_id) FROM ins;
+----
+5000	2952	4355676
+
+query III
+SELECT count(*), count(parent_id), sum(parent_id) FROM fk_t;
+----
+5000	2952	4355676
+
+# Multi-chunk single-threaded CREATE TABLE AS and INSERT INTO ... SELECT
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE ctas_t AS SELECT i, 'v_' || i AS s FROM range(5000) tbl(i);
+
+query II
+SELECT count(*), sum(i) FROM ctas_t;
+----
+5000	12497500
+
+statement ok
+INSERT INTO ctas_t SELECT i + 5000, 'v_' || (i + 5000) FROM range(5000) tbl(i);
+
+query II
+SELECT count(*), sum(i) FROM ctas_t;
+----
+10000	49995000
+
+statement ok
+RESET threads;
+
+# Mid-insert failures on a later chunk (CHECK, local PK duplicate, runtime error) roll back cleanly
+statement ok
+CREATE TABLE pk_t(id BIGINT PRIMARY KEY, val BIGINT CHECK (val >= 0));
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO pk_t VALUES (-1, 1);
+
+statement error
+INSERT INTO pk_t
+SELECT i, CASE WHEN i = 3000 THEN -1 ELSE i END
+FROM range(5000) tbl(i)
+RETURNING id;
+----
+CHECK constraint failed
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM pk_t;
+----
+0
+
+statement ok
+BEGIN;
+
+statement error
+INSERT INTO pk_t
+SELECT CASE WHEN i = 3000 THEN 0 ELSE i END, i
+FROM range(5000) tbl(i)
+RETURNING id;
+----
+<REGEX>:.*[Dd]uplicate key.*
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM pk_t;
+----
+0
+
+statement ok
+BEGIN;
+
+statement error
+INSERT INTO pk_t
+SELECT i, CASE WHEN i = 3000 THEN error('boom') ELSE i END
+FROM range(5000) tbl(i)
+RETURNING id;
+----
+boom
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM pk_t;
+----
+0
+
+# Multi-chunk ON CONFLICT DO NOTHING and DO UPDATE still see earlier chunks of the same statement
+statement ok
+CREATE TABLE upsert_t(id BIGINT PRIMARY KEY, val BIGINT);
+
+statement ok
+INSERT INTO upsert_t
+SELECT i % 2500, i FROM range(5000) tbl(i)
+ON CONFLICT (id) DO NOTHING;
+
+query III
+SELECT count(*), sum(id), sum(val) FROM upsert_t;
+----
+2500	3123750	3123750
+
+statement ok
+INSERT INTO upsert_t
+SELECT i, i + 10 FROM range(5000) tbl(i)
+ON CONFLICT (id) DO UPDATE SET val = excluded.val;
+
+query III
+SELECT count(*), sum(id), sum(val) FROM upsert_t;
+----
+5000	12497500	12547500
+
+# On-disk optimistic row-group flush while LocalAppendState stays open (partial RowGroup + error unwind)
+statement ok
+ATTACH '{TEST_DIR}/non_parallel_insert_flush.db' AS disk_db (ROW_GROUP_SIZE 2048);
+
+statement ok
+SET write_buffer_row_group_count = 1;
+
+statement ok
+CREATE TABLE disk_db.flush_t(id BIGINT, s VARCHAR);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO disk_db.flush_t SELECT i, 'pre_' || i FROM range(500) tbl(i);
+
+query II
+WITH ins AS (
+	INSERT INTO disk_db.flush_t
+	SELECT i + 500, 'v_' || (i + 500)
+	FROM range(5000) tbl(i)
+	RETURNING id
+)
+SELECT count(*), sum(id) FROM ins;
+----
+5000	14997500
+
+statement ok
+COMMIT;
+
+statement ok
+DETACH disk_db;
+
+statement ok
+ATTACH '{TEST_DIR}/non_parallel_insert_flush.db' AS disk_db;
+
+query III
+SELECT count(*), sum(id), count(s) FROM disk_db.flush_t;
+----
+5500	15122250	5500
+
+statement ok
+BEGIN;
+
+statement error
+INSERT INTO disk_db.flush_t
+SELECT i + 5500, CASE WHEN i = 4500 THEN error('flush_boom') ELSE 'e_' || i END
+FROM range(5000) tbl(i)
+RETURNING id;
+----
+flush_boom
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT count(*), sum(id), count(s) FROM disk_db.flush_t;
+----
+5500	15122250	5500
+
+statement ok
+DETACH disk_db;
+
+statement ok
+RESET write_buffer_row_group_count;

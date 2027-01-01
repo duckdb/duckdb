@@ -54,6 +54,8 @@ public:
 	//! The chunk containing the tuples that become an update (if DO UPDATE)
 	DataChunk update_chunk;
 	TableAppendState local_append_state;
+	//! Persistent append state for non-parallel THROW inserts, finalized in Combine.
+	unique_ptr<LocalAppendState> local_storage_append_state;
 	//! An index to the optimistic row group collection vector of the local table storage for this transaction.
 	PhysicalIndex collection_index;
 	unique_ptr<OptimisticDataWriter> optimistic_writer;

@@ -128,6 +128,11 @@ struct ConstraintState {
 };
 
 struct LocalAppendState {
+	LocalAppendState() = default;
+	~LocalAppendState();
+	LocalAppendState(const LocalAppendState &) = delete;
+	LocalAppendState &operator=(const LocalAppendState &) = delete;
+
 	TableAppendState append_state;
 	//! Keeps the storage alive: an ALTER of another connection can replace it in the local storage
 	shared_ptr<LocalTableStorage> storage;
@@ -136,6 +141,8 @@ struct LocalAppendState {
 	unique_ptr<ConstraintState> constraint_state;
 	//! Held from InitializeAppend until FinalizeAppend (or until the state is destroyed)
 	StorageLockKey append_lock;
+	//! Whether FinalizeAppend can safely run on unwind
+	bool can_finalize = false;
 };
 
 } // namespace duckdb
