@@ -6,6 +6,7 @@
 #include "duckdb/main/settings/debug.hpp"
 
 #include "duckdb/common/types/conflict_manager.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/art/art_builder.hpp"
 #include "duckdb/execution/index/art/art_key.hpp"
@@ -627,6 +628,9 @@ static bool KeyColumnNeedsConversion(const LogicalType &type, bool legacy_geomet
 template <bool IS_NOT_NULL>
 static void GenerateConvertedKeys(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys,
                                   StorageVersion storage_version) {
+	if (input.size() == 0) {
+		return;
+	}
 	const auto legacy_geometry = HasLegacyGeometryEncoding(storage_version);
 	bool needs_conversion = false;
 	for (auto &type : input.GetTypes()) {
@@ -667,24 +671,14 @@ void ART::GenerateKeys<true>(ArenaAllocator &allocator, DataChunk &input, unsafe
 	GenerateConvertedKeys<true>(allocator, input, keys, storage_version);
 }
 
-void ART::GenerateKeyVectors(ArenaAllocator &allocator, DataChunk &input, const Vector &row_ids,
-                             unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys) {
-	if (input.size() == 0) {
-		return;
-	}
-	GenerateKeys<>(allocator, input, keys);
-
-	D_ASSERT(row_ids.GetType().InternalType() == ROW_TYPE);
-	TemplatedGenerateKeys<row_t, false>(allocator, row_ids, row_id_keys);
-}
-
 //===--------------------------------------------------------------------===//
 // Build from sorted data.
 //===--------------------------------------------------------------------===//
 
-ARTConflictType ART::Build(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_ids, const idx_t row_count) {
-	ArenaAllocator arena(BufferAllocator::Get(db));
-	ARTBuilder builder(arena, *this, keys, row_ids);
+ARTConflictType ART::Build(const unsafe_vector<ARTKey> &keys, const Vector &row_ids, const idx_t row_count) {
+	D_ASSERT(row_ids.GetType().InternalType() == ROW_TYPE);
+	auto row_id_values = row_ids.Values<row_t>();
+	ARTBuilder builder(*this, keys, row_id_values);
 	builder.Init(root_ptr, row_count - 1);
 
 	auto result = builder.Build();
@@ -722,15 +716,17 @@ ErrorData ART::Insert(IndexLock &l, DataChunk &chunk, Vector &row_ids, IndexAppe
 
 	ArenaAllocator arena(BufferAllocator::Get(db));
 	unsafe_vector<ARTKey> keys(row_count);
-	unsafe_vector<ARTKey> row_id_keys(row_count);
-	GenerateKeyVectors(arena, chunk, row_ids, keys, row_id_keys);
+	GenerateKeys<>(arena, chunk, keys);
 
-	return InsertKeys(arena, keys, row_id_keys, row_count, DeleteIndexInfo(info.delete_indexes), info.append_mode,
-	                  &chunk);
+	auto row_id_values = row_ids.Values<row_t>();
+	return InsertKeys(
+	    keys, [&](idx_t i) { return row_id_values[i].GetValue(); }, row_count, DeleteIndexInfo(info.delete_indexes),
+	    info.append_mode, &chunk);
 }
 
-ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys,
-                          idx_t row_count, const DeleteIndexInfo &delete_info, IndexAppendMode append_mode,
+template <class GET_ROW_ID>
+ErrorData ART::InsertKeys(const unsafe_vector<ARTKey> &keys, const GET_ROW_ID &get_row_id, idx_t row_count,
+                          const DeleteIndexInfo &delete_info, IndexAppendMode append_mode,
                           optional_ptr<DataChunk> chunk) {
 	auto conflict_type = ARTConflictType::NO_CONFLICT;
 	optional_idx conflict_idx;
@@ -741,8 +737,8 @@ ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, un
 		if (keys[i].Empty()) {
 			continue;
 		}
-		conflict_type = ARTOperator::Insert(arena, *this, root_ptr, keys[i], 0, row_id_keys[i],
-		                                    GateStatus::GATE_NOT_SET, delete_info, append_mode);
+		conflict_type = ARTOperator::Insert(*this, root_ptr, keys[i], 0, get_row_id(i), GateStatus::GATE_NOT_SET,
+		                                    delete_info, append_mode);
 		if (conflict_type != ARTConflictType::NO_CONFLICT) {
 			conflict_idx = i;
 			break;
@@ -757,7 +753,7 @@ ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, un
 				continue;
 			}
 			D_ASSERT(root_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
-			ARTOperator::Delete(*this, root_ptr, keys[i], row_id_keys[i]);
+			ARTOperator::Delete(*this, root_ptr, keys[i], get_row_id(i));
 		}
 	}
 
@@ -779,7 +775,7 @@ ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, un
 		}
 		auto leaf_ptr = ARTOperator::Lookup(*this, root_ptr, keys[i], 0);
 		D_ASSERT(leaf_ptr);
-		D_ASSERT(ARTOperator::LookupInLeaf(*this, leaf_ptr.Get(), row_id_keys[i]));
+		D_ASSERT(ARTOperator::LookupInLeaf(*this, leaf_ptr.Get(), get_row_id(i)));
 	}
 #endif
 	return ErrorData();
@@ -850,20 +846,23 @@ idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, opti
 
 	ArenaAllocator allocator(BufferAllocator::Get(db));
 	unsafe_vector<ARTKey> keys(row_count);
-	unsafe_vector<ARTKey> row_id_keys(row_count);
-	GenerateKeyVectors(allocator, expr_chunk, row_ids, keys, row_id_keys);
+	GenerateKeys<>(allocator, expr_chunk, keys);
 
-	return DeleteKeys(keys, row_id_keys, row_count, deleted_sel, non_deleted_sel);
+	D_ASSERT(row_ids.GetType().InternalType() == ROW_TYPE);
+	auto row_id_values = row_ids.Values<row_t>();
+	return DeleteKeys(
+	    keys, [&](idx_t i) { return row_id_values[i].GetValue(); }, row_count, deleted_sel, non_deleted_sel);
 }
 
-idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys, idx_t row_count,
+template <class GET_ROW_ID>
+idx_t ART::DeleteKeys(const unsafe_vector<ARTKey> &keys, const GET_ROW_ID &get_row_id, idx_t row_count,
                       optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) {
 	idx_t delete_count = 0;
 	for (idx_t i = 0; i < row_count; i++) {
 		bool deleted = true;
 		if (!keys[i].Empty()) {
 			D_ASSERT(root_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
-			deleted = ARTOperator::Delete(*this, root_ptr, keys[i], row_id_keys[i]);
+			deleted = ARTOperator::Delete(*this, root_ptr, keys[i], get_row_id(i));
 		}
 		if (deleted) {
 			if (deleted_sel) {
@@ -888,7 +887,7 @@ idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id
 		}
 		auto leaf_ptr = ARTOperator::Lookup(*this, root_ptr, keys[i], 0);
 		if (leaf_ptr) {
-			auto contains_row_id = ARTOperator::LookupInLeaf(*this, leaf_ptr.Get(), row_id_keys[i]);
+			auto contains_row_id = ARTOperator::LookupInLeaf(*this, leaf_ptr.Get(), get_row_id(i));
 			D_ASSERT(!contains_row_id);
 		}
 	}
@@ -1661,17 +1660,18 @@ void ART::RemovalMerge(IndexLock &state, BoundIndex &source_index) {
 	it.FindMinimum(source.root_ptr);
 
 	unsafe_vector<ARTKey> keys(STANDARD_VECTOR_SIZE);
-	unsafe_vector<ARTKey> row_id_keys(STANDARD_VECTOR_SIZE);
+	unsafe_vector<row_t> row_ids(STANDARD_VECTOR_SIZE);
 	ARTKey empty_key = ARTKey();
 
-	KeyRowIdOutput output(arena, keys, row_id_keys, STANDARD_VECTOR_SIZE);
+	KeyRowIdOutput output(arena, keys, row_ids, STANDARD_VECTOR_SIZE);
 	ARTScanProgress result;
 	do {
 		output.Reset();
 		result = it.Scan(empty_key, output, false);
 		if (output.Count() > 0) {
 			scan_count += output.Count();
-			delete_count += DeleteKeys(keys, row_id_keys, output.Count());
+			delete_count += DeleteKeys(
+			    keys, [&](idx_t i) { return row_ids[i]; }, output.Count());
 		}
 	} while (result == ARTScanProgress::PAUSED);
 
@@ -1702,16 +1702,17 @@ ErrorData ART::InsertMerge(IndexLock &state, BoundIndex &source_index, IndexAppe
 	it.FindMinimum(source.root_ptr);
 
 	unsafe_vector<ARTKey> keys(STANDARD_VECTOR_SIZE);
-	unsafe_vector<ARTKey> row_id_keys(STANDARD_VECTOR_SIZE);
+	unsafe_vector<row_t> row_ids(STANDARD_VECTOR_SIZE);
 	ARTKey empty_key = ARTKey();
 
-	KeyRowIdOutput output(arena, keys, row_id_keys, STANDARD_VECTOR_SIZE);
+	KeyRowIdOutput output(arena, keys, row_ids, STANDARD_VECTOR_SIZE);
 	ARTScanProgress result;
 	do {
 		output.Reset();
 		result = it.Scan(empty_key, output, false);
 		if (output.Count() > 0) {
-			auto error = InsertKeys(arena, keys, row_id_keys, output.Count(), DeleteIndexInfo(), append_mode);
+			auto error = InsertKeys(
+			    keys, [&](idx_t i) { return row_ids[i]; }, output.Count(), DeleteIndexInfo(), append_mode);
 			if (error.HasError()) {
 				return error;
 			}

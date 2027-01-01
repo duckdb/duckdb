@@ -160,7 +160,7 @@ void NodePtr::InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const
 //===--------------------------------------------------------------------===//
 
 void NodePtr::DeleteChild(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent_ptr, const uint8_t byte,
-                          const GateStatus status, const ARTKey &row_id) {
+                          const GateStatus status, const row_t row_id) {
 	D_ASSERT(node_ptr_handle.Get().HasMetadata());
 
 	auto type = node_ptr_handle.Get().GetType();

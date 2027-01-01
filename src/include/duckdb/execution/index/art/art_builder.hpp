@@ -8,16 +8,17 @@
 
 #pragma once
 
-#include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/common/stack.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/execution/index/art/art.hpp"
 
 namespace duckdb {
 
 class ARTBuilder {
 public:
 	ARTBuilder() = delete;
-	ARTBuilder(ArenaAllocator &arena, ART &art, const unsafe_vector<ARTKey> &keys, const unsafe_vector<ARTKey> &row_ids)
-	    : arena(arena), art(art), keys(keys), row_ids(row_ids) {
+	ARTBuilder(ART &art, const unsafe_vector<ARTKey> &keys, const VectorIterator<row_t> &row_ids)
+	    : art(art), keys(keys), row_ids(row_ids) {
 	}
 
 public:
@@ -49,14 +50,12 @@ private:
 	void SetChild(const NodeEntry &entry, const NodePtr node_ptr);
 
 private:
-	//! The arena holds any temporary memory allocated during the Build phase.
-	ArenaAllocator &arena;
 	//! The ART holding the node memory.
 	ART &art;
 	//! The keys to build the ART from.
 	const unsafe_vector<ARTKey> &keys;
 	//! The row IDs matching the keys.
-	const unsafe_vector<ARTKey> &row_ids;
+	const VectorIterator<row_t> &row_ids;
 	//! The root of the ART.
 	optional_ptr<NodePtr> root_ptr;
 	//! The stack. While merging, NodeEntry elements are pushed onto of the stack.

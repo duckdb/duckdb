@@ -133,10 +133,6 @@ public:
 	//! Insert a chunk and verify constraint violations (generates keys and calls InsertKeys which does the
 	//! verification).
 	ErrorData Insert(IndexLock &l, DataChunk &data, Vector &row_ids, IndexAppendInfo &info) override DUCKDB_REQUIRES(l);
-	//! Insert keys and row_ids into ART and verify constraint violations.
-	ErrorData InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys,
-	                     idx_t count, const DeleteIndexInfo &delete_info, IndexAppendMode append_mode,
-	                     optional_ptr<DataChunk> chunk = nullptr);
 
 	//! Verify that data can be appended to the index without a constraint violation.
 	void VerifyAppend(DataChunk &chunk, IndexAppendInfo &info, optional_ptr<ConflictManager> manager) override
@@ -146,10 +142,6 @@ public:
 	idx_t TryDelete(IndexLock &state, DataChunk &entries, Vector &row_identifiers,
 	                optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) override
 	    DUCKDB_REQUIRES(state);
-	//! Delete keys and row_ids from the ART.
-	idx_t DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys, idx_t count,
-	                 optional_ptr<SelectionVector> deleted_sel = nullptr,
-	                 optional_ptr<SelectionVector> non_deleted_sel = nullptr);
 
 	//! Reset all ART storage.
 	void ResetStorage(IndexLock &index_lock) override DUCKDB_REQUIRES(index_lock);
@@ -157,7 +149,7 @@ public:
 	void DisownStorage(IndexLock &index_lock) override DUCKDB_REQUIRES(index_lock);
 
 	//! Build an ART from a vector of sorted keys and their row IDs.
-	ARTConflictType Build(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_ids, const idx_t row_count);
+	ARTConflictType Build(const unsafe_vector<ARTKey> &keys, const Vector &row_ids, const idx_t row_count);
 
 	//! Merge another ART into this locked ART; the caller must have exclusive access to the source.
 	//! FIXME: Return ARTConflictType instead of a boolean.
@@ -188,8 +180,6 @@ public:
 	//! ART key generation.
 	template <bool IS_NOT_NULL = false>
 	void GenerateKeys(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const;
-	void GenerateKeyVectors(ArenaAllocator &allocator, DataChunk &input, const Vector &row_ids,
-	                        unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys);
 	//! Returns true if this ART may hold GEOMETRY keys in the legacy pre-v1.5.0 encoding,
 	//! which key generation cannot reproduce byte-identically.
 	bool HasLegacyGeometryKeys() const;
@@ -221,6 +211,15 @@ private:
 
 	//! Returns how many allocators are used based on the target serialization format.
 	static uint8_t GetAllocatorCount(ARTSerializationFormat format);
+
+	template <class GET_ROW_ID>
+	ErrorData InsertKeys(const unsafe_vector<ARTKey> &keys, const GET_ROW_ID &get_row_id, idx_t row_count,
+	                     const DeleteIndexInfo &delete_info, IndexAppendMode append_mode,
+	                     optional_ptr<DataChunk> chunk = nullptr);
+	template <class GET_ROW_ID>
+	idx_t DeleteKeys(const unsafe_vector<ARTKey> &keys, const GET_ROW_ID &get_row_id, idx_t row_count,
+	                 optional_ptr<SelectionVector> deleted_sel = nullptr,
+	                 optional_ptr<SelectionVector> non_deleted_sel = nullptr);
 
 	ARTSearchResult ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult ScanRange(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;

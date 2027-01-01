@@ -61,7 +61,7 @@ ARTConflictType ARTBuilder::Build() {
 
 			// Inline the row ID.
 			if (row_id_count == 1) {
-				Leaf::New(node_ptr_ref, row_ids[entry.start].GetRowId());
+				Leaf::New(node_ptr_ref, row_ids[entry.start].GetValue());
 				SetChild(entry, node_ptr);
 				continue;
 			}
@@ -70,8 +70,7 @@ ARTConflictType ARTBuilder::Build() {
 			// We cannot iterate into the nested leaf with the builder
 			// because row IDs are not sorted.
 			for (idx_t i = entry.start; i < entry.start + row_id_count; i++) {
-				ARTOperator::Insert(arena, art, node_ptr_ref, row_ids[i], 0, row_ids[i], GateStatus::GATE_SET,
-				                    DeleteIndexInfo(), IndexAppendMode::DEFAULT);
+				ARTOperator::InsertRowId(art, node_ptr_ref, row_ids[i].GetValue());
 			}
 			node_ptr_ref.get().SetGateStatus(GateStatus::GATE_SET);
 			SetChild(entry, node_ptr);

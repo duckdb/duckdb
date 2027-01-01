@@ -19,8 +19,7 @@ void Leaf::New(NodePtr &node_ptr, const row_t row_id) {
 	node_ptr.SetRowId(row_id);
 }
 
-void Leaf::MergeInlined(ArenaAllocator &arena, ART &art, NodePtr &left_ptr, NodePtr &right_ptr, GateStatus status,
-                        idx_t depth) {
+void Leaf::MergeInlined(ART &art, NodePtr &left_ptr, NodePtr &right_ptr, GateStatus status, idx_t depth) {
 	D_ASSERT(left_ptr.GetType() == NType::LEAF_INLINED);
 	D_ASSERT(right_ptr.GetType() == NType::LEAF_INLINED);
 
@@ -37,8 +36,10 @@ void Leaf::MergeInlined(ArenaAllocator &arena, ART &art, NodePtr &left_ptr, Node
 	// Get the corresponding row IDs and their ART keys.
 	auto left_row_id = left_ptr.GetRowId();
 	auto right_row_id = right_ptr.GetRowId();
-	auto left_key = ARTKey::CreateARTKey<row_t>(arena, left_row_id);
-	auto right_key = ARTKey::CreateARTKey<row_t>(arena, right_row_id);
+	data_t left_data[sizeof(row_t)];
+	data_t right_data[sizeof(row_t)];
+	auto left_key = ARTKey::CreateARTKey<row_t>(left_data, left_row_id);
+	auto right_key = ARTKey::CreateARTKey<row_t>(right_data, right_row_id);
 
 	auto pos = left_key.GetMismatchPos(right_key, depth);
 
@@ -80,7 +81,6 @@ void Leaf::MergeInlined(ArenaAllocator &arena, ART &art, NodePtr &left_ptr, Node
 void Leaf::TransformToNested(ART &art, NodePtr &node_ptr) {
 	D_ASSERT(node_ptr.GetType() == LEAF);
 
-	ArenaAllocator arena(Allocator::Get(art.db));
 	NodePtr root_ptr = NodePtr();
 
 	// Move all row IDs into the nested leaf.
@@ -89,9 +89,8 @@ void Leaf::TransformToNested(ART &art, NodePtr &node_ptr) {
 		ConstNodeHandle handle(art, current_ptr);
 		auto &leaf = handle.Get<Leaf>();
 		for (uint8_t i = 0; i < leaf.count; i++) {
-			auto row_id = ARTKey::CreateARTKey<row_t>(arena, leaf.row_ids[i]);
-			auto conflict_type = ARTOperator::Insert(arena, art, root_ptr, row_id, 0, row_id, GateStatus::GATE_SET,
-			                                         DeleteIndexInfo(), IndexAppendMode::INSERT_DUPLICATES);
+			auto conflict_type =
+			    ARTOperator::InsertRowId(art, root_ptr, leaf.row_ids[i], 0, IndexAppendMode::INSERT_DUPLICATES);
 			if (conflict_type != ARTConflictType::NO_CONFLICT) {
 				throw InternalException("invalid conflict type in Leaf::TransformToNested");
 			}

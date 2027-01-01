@@ -10,7 +10,6 @@
 #include "duckdb/execution/index/art/base_node.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
 #include "duckdb/execution/index/art/leaf.hpp"
-#include "duckdb/execution/index/art/art_key.hpp"
 #include "duckdb/execution/index/art/art_operator.hpp"
 
 namespace duckdb {
@@ -44,7 +43,7 @@ ARTConflictType ARTMerger::Merge() {
 		if (left_type == NType::LEAF_INLINED) {
 			// Both left and right are inlined leaves.
 			D_ASSERT(right_type == NType::LEAF_INLINED);
-			Leaf::MergeInlined(arena, art, left_ptr, entry.right_ptr, entry.status, entry.depth);
+			Leaf::MergeInlined(art, left_ptr, entry.right_ptr, entry.status, entry.depth);
 			continue;
 		}
 
@@ -130,9 +129,7 @@ ARTConflictType ARTMerger::MergeNodeAndInlined(NodePtr &left_ptr, NodeEntry &ent
 	D_ASSERT(entry.status == GateStatus::GATE_SET);
 
 	// We fall back to the ART insertion code.
-	auto row_id_key = ARTKey::CreateARTKey<row_t>(arena, entry.right_ptr.GetRowId());
-	return ARTOperator::Insert(arena, art, left_ptr, row_id_key, entry.depth, row_id_key, GateStatus::GATE_SET,
-	                           DeleteIndexInfo(), IndexAppendMode::DEFAULT);
+	return ARTOperator::InsertRowId(art, left_ptr, entry.right_ptr.GetRowId(), entry.depth);
 }
 
 void ARTMerger::MergeLeaves(NodePtr &left_ptr, NodeEntry &entry) {

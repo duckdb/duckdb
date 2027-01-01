@@ -9,6 +9,7 @@
 #include "duckdb/execution/index/art/art_operator.hpp"
 #include "duckdb/execution/index/art/iterator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -79,7 +80,6 @@ public:
 	ArenaAllocator arena_allocator;
 
 	unsafe_vector<ARTKey> keys;
-	unsafe_vector<ARTKey> row_ids;
 
 	explicit ARTBuildLocalState(ClientContext &context) : arena_allocator(Allocator::Get(context)) {};
 };
@@ -94,7 +94,6 @@ unique_ptr<IndexBuildLocalState> ARTBuildLocalInit(IndexBuildInitLocalStateInput
 
 	// Initialize the local sink state.
 	state->keys.resize(STANDARD_VECTOR_SIZE);
-	state->row_ids.resize(STANDARD_VECTOR_SIZE);
 
 	return std::move(state);
 }
@@ -106,13 +105,14 @@ void ARTBuildSinkUnsorted(IndexBuildSinkInput &input, DataChunk &key_chunk, Data
 	auto &l_state = input.local_state.Cast<ARTBuildLocalState>();
 	auto row_count = key_chunk.size();
 	auto &art = l_state.local_index->Cast<ART>();
+	D_ASSERT(row_chunk.data[0].GetType().InternalType() == ROW_TYPE);
+	auto row_ids = row_chunk.data[0].Values<row_t>();
 
 	// Insert each key and its corresponding row ID.
 	for (idx_t i = 0; i < row_count; i++) {
 		auto status = art.root_ptr.GetGateStatus();
-		auto conflict_type =
-		    ARTOperator::Insert(l_state.arena_allocator, art, art.root_ptr, l_state.keys[i], 0, l_state.row_ids[i],
-		                        status, DeleteIndexInfo(), IndexAppendMode::DEFAULT);
+		auto conflict_type = ARTOperator::Insert(art, art.root_ptr, l_state.keys[i], 0, row_ids[i].GetValue(), status,
+		                                         DeleteIndexInfo(), IndexAppendMode::DEFAULT);
 		if (conflict_type == ARTConflictType::CONSTRAINT) {
 			throw ConstraintException("Data contains duplicates on indexed column(s)");
 		}
@@ -128,7 +128,7 @@ void ARTBuildSinkSorted(IndexBuildSinkInput &input, DataChunk &key_chunk, DataCh
 	auto art = make_uniq<ART>(input.info.GetIndexName(), l_index->GetConstraintType(), l_index->GetColumnIds(),
 	                          l_index->table_io_manager, l_index->unbound_expressions, storage.db,
 	                          l_index->Cast<ART>().allocators);
-	if (art->Build(l_state.keys, l_state.row_ids, key_chunk.size()) != ARTConflictType::NO_CONFLICT) {
+	if (art->Build(l_state.keys, row_chunk.data[0], key_chunk.size()) != ARTConflictType::NO_CONFLICT) {
 		throw ConstraintException("Data contains duplicates on indexed column(s)");
 	}
 
@@ -144,8 +144,7 @@ void ARTBuildSink(IndexBuildSinkInput &input, DataChunk &key_chunk, DataChunk &r
 
 	lstate.arena_allocator.Reset();
 
-	lstate.local_index->Cast<ART>().GenerateKeyVectors(lstate.arena_allocator, key_chunk, row_chunk.data[0],
-	                                                   lstate.keys, lstate.row_ids);
+	lstate.local_index->Cast<ART>().GenerateKeys<>(lstate.arena_allocator, key_chunk, lstate.keys);
 
 	if (bind_data.sorted) {
 		return ARTBuildSinkSorted(input, key_chunk, row_chunk);
