@@ -53,7 +53,11 @@ void NodePtr::New(ART &art, NodePtr &node_ptr, NType type) {
 
 void NodePtr::FreeNode(ART &art, NodePtr &node_ptr) {
 	D_ASSERT(node_ptr.HasMetadata());
-	GetAllocator(art, node_ptr.GetType()).Free(node_ptr);
+	auto allocator = TryGetAllocator(art, node_ptr.GetType());
+	if (!allocator) {
+		FixedSizeAllocator::ThrowInvalidPointer(node_ptr);
+	}
+	allocator->Free(node_ptr);
 	node_ptr.Clear();
 }
 
@@ -98,8 +102,12 @@ void NodePtr::FreeTree(ART &art, NodePtr &subtree_root_ptr) {
 // Allocators
 //===--------------------------------------------------------------------===//
 
-FixedSizeAllocator &NodePtr::GetAllocator(const ART &art, const NType type) {
-	return *(*art.allocators)[GetAllocatorIdx(type)];
+FixedSizeAllocator &NodePtr::GetAllocator(ART &art, const NType type) {
+	return art.GetOrCreateAllocator(GetAllocatorIdx(type));
+}
+
+optional_ptr<FixedSizeAllocator> NodePtr::TryGetAllocator(const ART &art, const NType type) {
+	return art.TryGetAllocator(GetAllocatorIdx(type));
 }
 
 uint8_t NodePtr::GetAllocatorIdx(const NType type) {
@@ -392,8 +400,8 @@ void NodePtr::TransformToDeprecated(ART &art, NodePtr &node_ptr, TransformToDepr
 	auto on_pop = [&](NodePtr current_ptr) -> ARTScanNodeResult {
 		auto type = current_ptr.GetType();
 		if (type == NType::NODE_4 || type == NType::NODE_16 || type == NType::NODE_48 || type == NType::NODE_256) {
-			auto &alloc = NodePtr::GetAllocator(art, type);
-			if (!alloc.LoadedFromStorage(current_ptr)) {
+			auto alloc = NodePtr::TryGetAllocator(art, type);
+			if (!alloc || !alloc->LoadedFromStorage(current_ptr)) {
 				return ARTScanNodeResult::SKIP;
 			}
 		}

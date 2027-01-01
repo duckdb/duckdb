@@ -126,8 +126,10 @@ public:
 	//! Free the node and its children.
 	static void FreeTree(ART &art, NodePtr &subtree_root_ptr);
 
-	//! Get a reference to the allocator.
-	static FixedSizeAllocator &GetAllocator(const ART &art, const NType type);
+	//! Get a reference to the allocator, lazily creating it if needed.
+	static FixedSizeAllocator &GetAllocator(ART &art, const NType type);
+	//! Get a pointer to the allocator if it has been created, or nullptr.
+	static optional_ptr<FixedSizeAllocator> TryGetAllocator(const ART &art, const NType type);
 	//! Get the index of a node type's allocator.
 	static uint8_t GetAllocatorIdx(const NType type);
 

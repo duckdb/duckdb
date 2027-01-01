@@ -130,13 +130,14 @@ public:
 	void Deserialize(MetadataManager &metadata_manager, const BlockPointer &block_pointer);
 
 	//! Returns true, if the allocator does not contain any segments.
-	inline bool Empty() {
+	inline bool Empty() const {
 		return total_segment_count == 0;
 	}
 	//! Removes empty buffers.
 	void RemoveEmptyBuffers();
 	//! Verifies that the number of empty buffers does not exceed the empty buffer threshold.
 	void VerifyBuffers();
+	[[noreturn]] static void ThrowInvalidPointer(const IndexPointer ptr);
 
 private:
 	//! Returns the buffer containing the segment of the IndexPointer. Pointers are read from storage, so we verify
@@ -148,7 +149,6 @@ private:
 		}
 		return *buffer_it->second;
 	}
-	[[noreturn]] void ThrowInvalidPointer(const IndexPointer ptr) const;
 
 	//! Memory tag of memory that is allocated through the allocator
 	MemoryTag memory_tag;

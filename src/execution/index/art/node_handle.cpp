@@ -6,8 +6,16 @@
 
 namespace duckdb {
 
+static SegmentHandle GetSegmentHandle(const ART &art, const NodePtr node_ptr) {
+	auto allocator = NodePtr::TryGetAllocator(art, node_ptr.GetType());
+	if (!allocator) {
+		FixedSizeAllocator::ThrowInvalidPointer(node_ptr);
+	}
+	return allocator->GetHandle(node_ptr);
+}
+
 NodeHandle::NodeHandle(ART &art, const NodePtr node_ptr)
-    : handle(NodePtr::GetAllocator(art, node_ptr.GetType()).GetHandle(node_ptr)), type(node_ptr.GetType()) {
+    : handle(GetSegmentHandle(art, node_ptr)), type(node_ptr.GetType()) {
 	handle.MarkModified();
 }
 
@@ -29,7 +37,7 @@ NodeHandle &NodeHandle::operator=(NodeHandle &&other) noexcept {
 }
 
 ConstNodeHandle::ConstNodeHandle(const ART &art, const NodePtr node_ptr)
-    : handle(NodePtr::GetAllocator(art, node_ptr.GetType()).GetHandle(node_ptr)), type(node_ptr.GetType()) {
+    : handle(GetSegmentHandle(art, node_ptr)), type(node_ptr.GetType()) {
 }
 
 NodePtrHandle::NodePtrHandle(NodePtr &node_ptr_p, optional<NodeHandle> handle_p)
