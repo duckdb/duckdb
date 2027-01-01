@@ -104,6 +104,8 @@ public:
 	//! Writes which of the first row_count rows are deleted - the slots past them are written as not deleted
 	void Write(WriteStream &writer, VisibilityBound visibility_bound, idx_t row_count) const;
 	static unique_ptr<ChunkVectorInfo> Read(FixedSizeAllocator &allocator, ReadStream &reader);
+	//! Counts the deleted rows in the first vector_row_count rows of a serialized entry without allocating a mask
+	static idx_t ReadDeletedCount(ReadStream &reader, idx_t vector_row_count);
 
 private:
 	template <class INSERT_OP>

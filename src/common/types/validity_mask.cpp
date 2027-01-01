@@ -314,8 +314,8 @@ void ValidityMask::Write(WriteStream &writer, idx_t count) {
 	}
 }
 
-void ValidityMask::Read(ReadStream &reader, idx_t count) {
-	Initialize(count);
+void ValidityMask::ReadInto(ReadStream &reader, idx_t count) {
+	D_ASSERT(validity_mask && capacity >= count);
 	// deserialize the storage type
 	auto flag = reader.Read<ValiditySerialization>();
 	switch (flag) {
@@ -339,6 +339,8 @@ void ValidityMask::Read(ReadStream &reader, idx_t count) {
 	}
 	if (is_valid) {
 		SetAllInvalid(count);
+	} else {
+		SetAllValid(count);
 	}
 	for (idx_t i = 0; i < serialize_count; i++) {
 		idx_t index = is_u32 ? reader.Read<uint32_t>() : reader.Read<uint16_t>();
@@ -348,6 +350,11 @@ void ValidityMask::Read(ReadStream &reader, idx_t count) {
 		}
 		Set(index, is_valid);
 	}
+}
+
+void ValidityMask::Read(ReadStream &reader, idx_t count) {
+	Initialize(count);
+	ReadInto(reader, count);
 }
 
 } // namespace duckdb

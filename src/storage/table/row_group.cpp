@@ -1402,7 +1402,7 @@ void RowGroup::Scan(CollectionScanState &state, DataChunk &result, TableScanType
 //===--------------------------------------------------------------------===//
 RowGroupVersionInfo::RowGroupVersionInfo(vector<MetaBlockPointer> deletes_pointers_p)
     : deletes_pointers(std::move(deletes_pointers_p)), deletes_is_loaded(false), has_reverted_appends(false),
-      version_info(nullptr) {
+      unloaded_delete_count(DConstants::INVALID_INDEX), version_info(nullptr) {
 }
 
 bool RowGroupVersionInfo::HasUnloadedDeletes() const {
@@ -1441,6 +1441,33 @@ shared_ptr<RowVersionManager> RowGroupVersionInfo::GetOrCreate(BlockManager &blo
 		version_info = owned_version_info.get();
 	}
 	return owned_version_info;
+}
+
+idx_t RowGroupVersionInfo::GetCommittedRowCount(BlockManager &block_manager, idx_t row_count) {
+	if (HasUnloadedDeletes()) {
+		auto cached = unloaded_delete_count.load();
+		if (cached != DConstants::INVALID_INDEX) {
+			D_ASSERT(cached <= row_count);
+			return row_count - cached;
+		}
+		lock_guard<mutex> guard(lock);
+		if (HasUnloadedDeletes()) {
+			cached = unloaded_delete_count.load();
+			if (cached == DConstants::INVALID_INDEX) {
+				D_ASSERT(!deletes_pointers.empty());
+				cached =
+				    RowVersionManager::CountDeletes(deletes_pointers[0], block_manager.GetMetadataManager(), row_count);
+				unloaded_delete_count = cached;
+			}
+			D_ASSERT(cached <= row_count);
+			return row_count - cached;
+		}
+	}
+	auto vinfo = version_info.load();
+	if (!vinfo) {
+		return row_count;
+	}
+	return vinfo->GetCommittedRowCount(row_count);
 }
 
 optional_ptr<RowVersionManager> RowGroup::GetVersionInfo() {
@@ -1833,14 +1860,9 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriteInfo &info) const {
 }
 
 idx_t RowGroup::GetCommittedRowCount() {
-	auto vinfo = GetVersionInfo();
-	if (!vinfo) {
-		return count;
-	}
-	ScanOptions options(TransactionData(0, VisibilityBound::AllCommitted()));
-	options.insert_type = InsertedScanType::ALL_ROWS;
-	options.delete_type = DeletedScanType::OMIT_COMMITTED_DELETES;
-	return vinfo->GetRowCount(options, count);
+	// Read count before checking version_info: AppendVersionInfo loads deletes before raising count.
+	const idx_t row_count = count.load();
+	return version_info->GetCommittedRowCount(GetBlockManager(), row_count);
 }
 
 idx_t RowGroup::GetVisibleRowCount(TransactionData transaction) {

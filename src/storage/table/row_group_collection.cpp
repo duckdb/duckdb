@@ -117,6 +117,10 @@ void RowGroupSegmentTree::Initialize(PersistentTableData &data, optional_ptr<vec
 
 idx_t RowGroupSegmentTree::GetRowGroupCountWithoutLoading() const {
 	auto l = Lock();
+	return GetRowGroupCountWithoutLoading(l);
+}
+
+idx_t RowGroupSegmentTree::GetRowGroupCountWithoutLoading(SegmentLock &l) const {
 	const auto loaded = GetLoadedSegmentCount(l);
 	if (finished_loading) {
 		return loaded;
@@ -1917,7 +1921,7 @@ CollectionCheckpointSnapshot RowGroupCollection::SnapshotForCheckpoint(TableData
 	// appends resume once the append lock is released: record the number of row groups now
 	CollectionCheckpointSnapshot snapshot;
 	snapshot.row_groups = GetRowGroups();
-	snapshot.segment_count = snapshot.row_groups->GetSegmentCount();
+	snapshot.segment_count = snapshot.row_groups->GetRowGroupCountWithoutLoading();
 	snapshot.row_group_count = info->CheckpointRowGroupCount(writer.GetCheckpointOptions());
 	writer.SetRowGroupCount(snapshot.row_group_count);
 	return snapshot;
@@ -2320,7 +2324,7 @@ void RowGroupCollection::InstallCheckpoint(CollectionCheckpointResult result, Ta
 		// lock order as in Checkpoint: the new tree, then the one it was written from
 		auto new_lock = new_row_groups->Lock();
 		auto live_lock = live_row_groups->Lock();
-		idx_t live_count = live_row_groups->GetSegmentCount(live_lock);
+		idx_t live_count = live_row_groups->GetRowGroupCountWithoutLoading(live_lock);
 		for (idx_t segment_idx = result.checkpointed_row_group_count; segment_idx < live_count; segment_idx++) {
 			auto entry = live_row_groups->GetSegmentByIndex(live_lock, UnsafeNumericCast<int64_t>(segment_idx));
 			auto row_start = entry->GetRowStart();

@@ -19,6 +19,10 @@ idx_t RowVersionManager::GetRowCount(ScanOptions options, idx_t count) {
 
 idx_t RowVersionManager::GetRowCount(ScanOptions options, idx_t start_vector, idx_t count) {
 	lock_guard<mutex> l(version_lock);
+	return GetRowCountLocked(options, start_vector, count);
+}
+
+idx_t RowVersionManager::GetRowCountLocked(ScanOptions options, idx_t start_vector, idx_t count) {
 	idx_t total_count = 0;
 	// Only visit version vectors belonging to this scan assignment.
 	for (idx_t r = 0, i = start_vector; r < count; r += STANDARD_VECTOR_SIZE, i++) {
@@ -35,6 +39,21 @@ idx_t RowVersionManager::GetRowCount(ScanOptions options, idx_t start_vector, id
 		total_count += row_count;
 	}
 	return total_count;
+}
+
+idx_t RowVersionManager::GetCommittedRowCount(idx_t count) {
+	lock_guard<mutex> l(version_lock);
+	ScanOptions options(TransactionData(0, VisibilityBound::AllCommitted()));
+	options.insert_type = InsertedScanType::ALL_ROWS;
+	options.delete_type = DeletedScanType::OMIT_COMMITTED_DELETES;
+	if (cached_committed_row_count.IsValid() && cached_committed_row_count_rows == count) {
+		D_ASSERT(cached_committed_row_count.GetIndex() == GetRowCountLocked(options, 0, count));
+		return cached_committed_row_count.GetIndex();
+	}
+	idx_t result = GetRowCountLocked(options, 0, count);
+	cached_committed_row_count = result;
+	cached_committed_row_count_rows = count;
+	return result;
 }
 
 optional_ptr<ChunkVectorInfo> RowVersionManager::GetChunkInfo(idx_t vector_idx) {
@@ -105,6 +124,7 @@ void RowVersionManager::AppendVersionInfo(TransactionData transaction, idx_t cou
                                           idx_t row_group_end) {
 	lock_guard<mutex> lock(version_lock);
 	needs_compression_check = true;
+	cached_committed_row_count.SetInvalid();
 	idx_t start_vector_idx = row_group_start / STANDARD_VECTOR_SIZE;
 	idx_t end_vector_idx = (row_group_end - 1) / STANDARD_VECTOR_SIZE;
 
@@ -181,6 +201,7 @@ void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, i
 
 void RowVersionManager::RevertAppend(idx_t new_count) {
 	lock_guard<mutex> lock(version_lock);
+	cached_committed_row_count.SetInvalid();
 	idx_t start_vector_idx = (new_count + (STANDARD_VECTOR_SIZE - 1)) / STANDARD_VECTOR_SIZE;
 	for (idx_t vector_idx = start_vector_idx; vector_idx < vector_info.size(); vector_idx++) {
 		vector_info[vector_idx].reset();
@@ -201,6 +222,7 @@ void RowVersionManager::WriteRows(idx_t vector_idx, TransactionData transaction,
                                   row_t offset, bool is_update, WrittenRows &written) {
 	lock_guard<mutex> lock(version_lock);
 	needs_compression_check = true;
+	cached_committed_row_count.SetInvalid();
 	GetVectorInfo(vector_idx).WriteRows(transaction, ids, count, offset, is_update, written);
 }
 
@@ -208,6 +230,7 @@ void RowVersionManager::CommitWrite(transaction_t old_id, transaction_t new_id, 
                                     bool is_delete) {
 	lock_guard<mutex> lock(version_lock);
 	needs_compression_check = true;
+	cached_committed_row_count.SetInvalid();
 	if (is_delete && IsCommitted(new_id)) {
 		// a reverted commit (new_id is the transaction id again) changes nothing a checkpoint writes
 		if (!newest_uncheckpointed_delete_commit.IsValid() || new_id > newest_uncheckpointed_delete_commit.GetIndex()) {
@@ -224,6 +247,7 @@ void RowVersionManager::RollbackWrite(idx_t vector_idx, const uint16_t rows[], i
                                       const transaction_t previous_ids[], idx_t previous_id_count) {
 	lock_guard<mutex> lock(version_lock);
 	needs_compression_check = true;
+	cached_committed_row_count.SetInvalid();
 	GetVectorInfo(vector_idx).RollbackWrite(rows, count, previous_ids, previous_id_count);
 }
 
@@ -349,6 +373,37 @@ shared_ptr<RowVersionManager> RowVersionManager::Deserialize(MetaBlockPointer de
 	version_info->newest_uncheckpointed_delete_commit = optional_idx();
 	version_info->oldest_uncheckpointed_delete_commit = optional_idx();
 	return version_info;
+}
+
+idx_t RowVersionManager::CountDeletes(MetaBlockPointer delete_pointer, MetadataManager &manager, idx_t row_count) {
+	if (!delete_pointer.IsValid()) {
+		return 0;
+	}
+	MetadataReader source(manager, delete_pointer);
+	auto chunk_count = source.Read<idx_t>();
+	D_ASSERT(chunk_count > 0);
+	idx_t deleted_count = 0;
+	optional_idx prev_vector_index;
+	for (idx_t i = 0; i < chunk_count; i++) {
+		idx_t vector_index = source.Read<idx_t>();
+		if (vector_index >= Storage::MAX_ROW_GROUP_SIZE / STANDARD_VECTOR_SIZE) {
+			throw IOException("In CountDeletes, vector_index %llu is out of range for the max row group size of "
+			                  "%llu. Corrupted file?",
+			                  vector_index, Storage::MAX_ROW_GROUP_SIZE);
+		}
+		if (prev_vector_index.IsValid() && vector_index <= prev_vector_index.GetIndex()) {
+			throw DataCorruptionException(
+			    "In CountDeletes, vector_index %llu is not strictly increasing (previous %llu). Corrupted file?",
+			    vector_index, prev_vector_index.GetIndex());
+		}
+		prev_vector_index = vector_index;
+		deleted_count += ChunkVectorInfo::ReadDeletedCount(source, VectorRowCount(vector_index, row_count));
+	}
+	if (deleted_count > row_count) {
+		throw DataCorruptionException("Deleted row count %llu exceeds row group count %llu. Corrupted file?",
+		                              deleted_count, row_count);
+	}
+	return deleted_count;
 }
 
 bool RowVersionManager::HasUnserializedChanges(VisibilityBound bound) {

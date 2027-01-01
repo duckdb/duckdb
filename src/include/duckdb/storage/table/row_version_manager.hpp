@@ -28,6 +28,8 @@ public:
 	idx_t GetRowCount(ScanOptions options, idx_t count);
 	//! Count visible rows starting at a vector boundary, including a partial final vector
 	idx_t GetRowCount(ScanOptions options, idx_t start_vector, idx_t count);
+	//! Returns the number of committed non-deleted rows (cached until version info is modified)
+	idx_t GetCommittedRowCount(idx_t count);
 
 	idx_t GetSelVector(ScanOptions options, idx_t vector_idx, SelectionVector &sel_vector, idx_t max_count);
 	//! Bulk visibility check. Returns the number of visible rows.
@@ -56,6 +58,8 @@ public:
 	//! Writes the deletes of the first row_count rows of the row group
 	vector<MetaBlockPointer> Checkpoint(RowGroupWriter &writer, idx_t row_count);
 	static shared_ptr<RowVersionManager> Deserialize(MetaBlockPointer delete_pointer, MetadataManager &manager);
+	//! Counts committed deletes in the first row_count rows without deserializing the version manager
+	static idx_t CountDeletes(MetaBlockPointer delete_pointer, MetadataManager &manager, idx_t row_count);
 
 	bool HasUnserializedChanges(VisibilityBound bound);
 	bool HasDeletes();
@@ -73,11 +77,15 @@ private:
 	//! pass finds no ids that could still compress. For deserialized version info this is derived from the
 	//! deserialized content (with the current storage format checkpointed ids are always settled).
 	bool needs_compression_check = false;
+	//! Cached result of GetCommittedRowCount and the row_count it was computed for
+	optional_idx cached_committed_row_count;
+	idx_t cached_committed_row_count_rows = 0;
 
 private:
 	FixedSizeAllocator &GetAllocator() {
 		return allocator;
 	}
+	idx_t GetRowCountLocked(ScanOptions options, idx_t start_vector, idx_t count);
 	optional_ptr<ChunkVectorInfo> GetChunkInfo(idx_t vector_idx);
 	ChunkVectorInfo &GetVectorInfo(idx_t vector_idx);
 	void FillVectorInfo(idx_t vector_idx);

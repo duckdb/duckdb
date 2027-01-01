@@ -1317,7 +1317,7 @@ bool DataTableInfo::AppendRequiresNewRowGroup(RowGroupCollection &collection, op
 		// no active checkpoint
 		return false;
 	}
-	auto current_segment_count = collection.GetSegmentCount();
+	auto current_segment_count = collection.GetRowGroupCountWithoutLoading();
 	if (last_seen_checkpoint.IsValid() && last_seen_checkpoint.GetIndex() == checkpoint_id.GetIndex()) {
 		// we have already seen this checkpoint
 		// however, we might still need to append a new row group if a previous append was reverted
