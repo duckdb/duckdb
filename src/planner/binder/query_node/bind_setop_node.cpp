@@ -20,7 +20,6 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/planner/expression_binder.hpp"
-#include "duckdb/planner/expression_binder/where_binder.hpp"
 #include "duckdb/common/error_data.hpp"
 
 namespace duckdb {
@@ -290,17 +289,87 @@ static bool SelectListProvidesExpression(const ParsedExpression &expr,
 	return false;
 }
 
+static bool OrderExpressionIsSimple(const ParsedExpression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF:
+	case ExpressionClass::POSITIONAL_REFERENCE:
+	case ExpressionClass::CONSTANT:
+	case ExpressionClass::PARAMETER:
+	case ExpressionClass::STAR:
+		return true;
+	case ExpressionClass::COLLATE:
+		return OrderExpressionIsSimple(expr.Cast<CollateExpression>().Child());
+	default:
+		return false;
+	}
+}
+
+static bool HasStar(const ParsedExpression &expr) {
+	bool has_star = false;
+	ParsedExpressionIterator::VisitExpression<StarExpression>(expr, [&](const StarExpression &) { has_star = true; });
+	return has_star;
+}
+
+// ORDER BY and LIMIT BY expressions over the columns of a set operation (e.g. "ORDER BY col IS NULL, col") and
+// LIMIT BY * are evaluated over the result, by binding SELECT * FROM (set operation) ORDER BY ...
+static bool SetOpModifiersNeedResult(const SetOperationNode &statement) {
+	auto needs_result = [&](const ParsedExpression &expr) {
+		// an expression that a child provides is still resolved against the select lists
+		return !OrderExpressionIsSimple(expr) && !SetOpProvidesOrderExpression(expr, statement);
+	};
+	for (auto &modifier : statement.modifiers) {
+		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+			for (auto &order : modifier->Cast<OrderModifier>().orders) {
+				if (needs_result(*order.expression)) {
+					return true;
+				}
+			}
+		} else if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+			for (auto &target : modifier->Cast<LimitByModifier>().targets) {
+				if (HasStar(*target) || needs_result(*target)) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+// whether binding a select list adds expressions that it does not contain as written, e.g. "COLUMNS('b') + 1"
+static bool SelectListExpandsExpressions(const vector<unique_ptr<ParsedExpression>> &select_list) {
+	for (auto &expr : select_list) {
+		if (expr->GetExpressionClass() != ExpressionClass::STAR) {
+			if (HasStar(*expr)) {
+				return true;
+			}
+			continue;
+		}
+		auto &star = expr->Cast<StarExpression>();
+		if (!star.ReplaceList().empty() || (star.Expression() && HasStar(*star.Expression()))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // whether a leaf that names the result selects an expression: the first leaf, or any leaf of a UNION BY NAME
-static bool NamingLeafProvidesOrderExpression(const ParsedExpression &expr, const QueryNode &node) {
+// if the select lists of the leaves are not available after binding, a leaf that expands expressions counts as well
+static bool NamingLeafProvidesOrderExpression(const ParsedExpression &expr, const QueryNode &node, bool is_hidden) {
 	if (node.type == QueryNodeType::SELECT_NODE) {
-		return SelectListProvidesExpression(expr, node.Cast<SelectNode>().select_list);
+		auto &select_list = node.Cast<SelectNode>().select_list;
+		return SelectListProvidesExpression(expr, select_list) ||
+		       (is_hidden && SelectListExpandsExpressions(select_list));
 	}
 	if (node.type != QueryNodeType::SET_OPERATION_NODE) {
 		return true;
 	}
 	auto &setop = node.Cast<SetOperationNode>();
 	for (auto &child : setop.children) {
-		if (NamingLeafProvidesOrderExpression(expr, *child)) {
+		// a WITH clause and modifiers that move to the result hide the select lists
+		auto child_is_hidden = is_hidden || !child->cte_map.map.empty() ||
+		                       (child->type == QueryNodeType::SET_OPERATION_NODE &&
+		                        SetOpModifiersNeedResult(child->Cast<SetOperationNode>()));
+		if (NamingLeafProvidesOrderExpression(expr, *child, child_is_hidden)) {
 			return true;
 		}
 		if (setop.setop_type != SetOperationType::UNION_BY_NAME) {
@@ -334,19 +403,17 @@ static bool LeafProvidesExpression(Binder &leaf_binder, const ParsedExpression &
 
 // the same for the select lists after binding, which has expanded e.g. "COLUMNS('b') + 1" and has qualified the column
 // names. Qualifying can replace a column by an expression (a generated column, the column of a FULL JOIN ... USING), so
-// the ORDER BY expression is also compared as the OrderBinder qualifies it, and as the leaf itself qualifies it
-static bool NamingLeafProvidesOrderExpression(const ParsedExpression &expr, const ParsedExpression &qualified_expr,
-                                              SetOperationType setop_type, const vector<BoundStatement> &children,
+// the ORDER BY expression is also compared as the leaf itself qualifies it
+static bool NamingLeafProvidesOrderExpression(const ParsedExpression &expr, SetOperationType setop_type,
+                                              const vector<BoundStatement> &children,
                                               const vector<shared_ptr<Binder>> &binders) {
 	for (idx_t i = 0; i < children.size(); i++) {
 		auto &info = children[i].extra_info;
 		if (info.setop_type != SetOperationType::NONE) {
-			if (NamingLeafProvidesOrderExpression(expr, qualified_expr, info.setop_type, info.bound_children,
-			                                      info.child_binders)) {
+			if (NamingLeafProvidesOrderExpression(expr, info.setop_type, info.bound_children, info.child_binders)) {
 				return true;
 			}
-		} else if (ContainsExpression(info.original_expressions, qualified_expr) ||
-		           SelectListProvidesExpression(expr, info.original_expressions) ||
+		} else if (SelectListProvidesExpression(expr, info.original_expressions) ||
 		           LeafProvidesExpression(*binders[i], expr, info.original_expressions)) {
 			return true;
 		}
@@ -357,81 +424,26 @@ static bool NamingLeafProvidesOrderExpression(const ParsedExpression &expr, cons
 	return false;
 }
 
-static bool OrderExpressionIsSimple(const ParsedExpression &expr) {
-	switch (expr.GetExpressionClass()) {
-	case ExpressionClass::COLUMN_REF:
-	case ExpressionClass::POSITIONAL_REFERENCE:
-	case ExpressionClass::CONSTANT:
-	case ExpressionClass::PARAMETER:
-	case ExpressionClass::STAR:
-		return true;
-	case ExpressionClass::COLLATE:
-		return OrderExpressionIsSimple(expr.Cast<CollateExpression>().Child());
-	default:
-		return false;
-	}
-}
-
-static bool HasStar(const ParsedExpression &expr) {
-	bool has_star = false;
-	ParsedExpressionIterator::VisitExpression<StarExpression>(expr, [&](const StarExpression &) { has_star = true; });
-	return has_star;
-}
-
-// how the ORDER BY and LIMIT BY expressions of a set operation are resolved, decided on the select lists as written
-struct SetOpModifierResolution {
-	// some expression is evaluated over the result, by binding SELECT * FROM (set operation) ORDER BY ...
-	bool needs_result = false;
-	// expressions that a leaf that names the result selects, or that cannot be evaluated over the result: they stay
-	// that column when the modifiers move to the result
-	vector<reference<const ParsedExpression>> by_position;
-	// expressions that only a later leaf selects: evaluated over the result if they can be, else they stay that column
-	vector<reference<const ParsedExpression>> later_leaf_matches;
-	// expressions that only a later leaf selects and that are evaluated over the result
-	vector<reference<const ParsedExpression>> over_result;
-};
-
-static bool Contains(const vector<reference<const ParsedExpression>> &list, const ParsedExpression &expr) {
-	for (auto &entry : list) {
-		if (&entry.get() == &expr) {
-			return true;
-		}
-	}
-	return false;
-}
-
-// ORDER BY and LIMIT BY expressions over the columns of a set operation (e.g. "ORDER BY col IS NULL, col") and
-// LIMIT BY * are evaluated over the result
-static SetOpModifierResolution ResolveSetOpModifiers(const SetOperationNode &statement) {
-	SetOpModifierResolution resolution;
-	auto classify = [&](const ParsedExpression &expr) {
-		if (OrderExpressionIsSimple(expr)) {
-			return;
-		}
-		if (!SetOpProvidesOrderExpression(expr, statement)) {
-			resolution.needs_result = true;
-		} else if (NamingLeafProvidesOrderExpression(expr, statement)) {
-			resolution.by_position.push_back(expr);
-		} else {
-			resolution.later_leaf_matches.push_back(expr);
+// the ORDER BY and LIMIT BY expressions of a set operation that only leaves that do not name the result select
+static vector<unique_ptr<ParsedExpression>> GetLaterLeafExpressions(const SetOperationNode &statement) {
+	vector<unique_ptr<ParsedExpression>> result;
+	auto add_expression = [&](const ParsedExpression &expr) {
+		if (!OrderExpressionIsSimple(expr) && !NamingLeafProvidesOrderExpression(expr, statement, false)) {
+			result.push_back(expr.Copy());
 		}
 	};
 	for (auto &modifier : statement.modifiers) {
 		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
 			for (auto &order : modifier->Cast<OrderModifier>().orders) {
-				classify(*order.expression);
+				add_expression(*order.expression);
 			}
 		} else if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
 			for (auto &target : modifier->Cast<LimitByModifier>().targets) {
-				if (HasStar(*target)) {
-					resolution.needs_result = true;
-				} else {
-					classify(*target);
-				}
+				add_expression(*target);
 			}
 		}
 	}
-	return resolution;
+	return result;
 }
 
 // whether an expression only refers to columns of the result of the set operation, by their name
@@ -491,18 +503,18 @@ static bool HasOnlyBuiltInOperators(Binder &binder, const ParsedExpression &expr
 	return result;
 }
 
-// whether an expression that only a later leaf selects is evaluated over the result of the set operation: it reads
-// columns of the result and nothing else, applies only built-in operators to them, and binds with their types
-bool Binder::SetOpExpressionBindsOverResult(const vector<Identifier> &names, const vector<LogicalType> &types,
-                                            const ParsedExpression &expr) {
+// binds an expression that only a later leaf selects over the result of the set operation, if it reads columns of the
+// result and nothing else, applies only built-in operators to them, and binds with their types
+unique_ptr<Expression> Binder::TryBindOverSetOpResult(const BoundSetOperationNode &result,
+                                                      const ParsedExpression &expr) {
+	auto &names = result.names;
 	bool has_column = false;
 	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
 	    expr, [&](const ColumnRefExpression &colref) { has_column = true; });
 	if (!has_column || !OnlyResultColumns(expr, names)) {
-		return false;
+		return nullptr;
 	}
-	// what this binder binds is discarded: without a parent it shares no state with the binders of the statement, but
-	// it finds the same functions
+	// without a parent this binder shares no state with the binders of the statement, but it finds the same functions
 	auto trial = Binder::CreateBinder(context);
 	trial->entry_retriever.Inherit(entry_retriever);
 	trial->entry_retriever.SetCallback(nullptr);
@@ -510,16 +522,22 @@ bool Binder::SetOpExpressionBindsOverResult(const vector<Identifier> &names, con
 	trial->macro_binding = macro_binding;
 	trial->lambda_bindings = lambda_bindings;
 	if (!HasOnlyBuiltInOperators(*trial, expr)) {
-		return false;
+		return nullptr;
+	}
+	auto mode = GetBindingMode();
+	if (mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES) {
+		// the types are not known: the expression reads no table, so any column can stand in for it
+		return make_uniq<BoundColumnRefExpression>(result.types[0],
+		                                           ColumnBinding(result.setop_index, ProjectionIndex(0)));
 	}
 	Identifier alias("unnamed_subquery");
 	auto column_names = BindContext::AliasColumnNames(alias, names, vector<Identifier>());
-	trial->bind_context.AddGenericBinding(trial->GenerateTableIndex(), alias, column_names, types);
+	trial->bind_context.AddGenericBinding(result.setop_index, alias, column_names, result.types);
 	try {
 		auto copy = expr.Copy();
 		ExpressionBinder::QualifyColumnNames(*trial, copy);
-		WhereBinder row_binder(*trial, context);
-		return !row_binder.Bind(*copy, 0).HasError();
+		ExpressionBinder row_binder(*trial, context);
+		return row_binder.Bind(*copy);
 	} catch (const std::exception &ex) {
 		// e.g. an operator that rejects the types of the result
 		ErrorData error(ex);
@@ -532,7 +550,7 @@ bool Binder::SetOpExpressionBindsOverResult(const vector<Identifier> &names, con
 			// says nothing about the expression
 			throw;
 		default:
-			return false;
+			return nullptr;
 		}
 	}
 }
@@ -540,21 +558,7 @@ bool Binder::SetOpExpressionBindsOverResult(const vector<Identifier> &names, con
 // an expression that the set operation resolves to one of its columns becomes the position of that column, which
 // means the same over the result of the set operation
 static void ReplaceByPosition(OrderBinder &order_binder, const vector<Identifier> &names,
-                              const SetOpModifierResolution &resolution, unique_ptr<ParsedExpression> &expr) {
-	if (Contains(resolution.over_result, *expr)) {
-		return;
-	}
-	if (Contains(resolution.by_position, *expr)) {
-		// a leaf selects it: an ambiguous position over the columns of the result is evaluated over the result
-		if (OnlyResultColumns(*expr, names) && order_binder.ProjectionIsAmbiguous(*expr)) {
-			return;
-		}
-		auto index = order_binder.TryGetProjection(*expr);
-		if (index.IsValid()) {
-			expr = make_uniq<PositionalReferenceExpression>(index.GetIndex() + 1);
-		}
-		return;
-	}
+                              unique_ptr<ParsedExpression> &expr) {
 	if (HasStar(*expr)) {
 		// expands to the columns of the result
 		return;
@@ -569,7 +573,7 @@ static void ReplaceByPosition(OrderBinder &order_binder, const vector<Identifier
 	case ExpressionClass::COLLATE: {
 		// the collation applies to the position of its child
 		auto &child = expr->Cast<CollateExpression>().ChildMutable();
-		ReplaceByPosition(order_binder, names, resolution, child);
+		ReplaceByPosition(order_binder, names, child);
 		if (child->GetExpressionClass() == ExpressionClass::POSITIONAL_REFERENCE || OnlyResultColumns(*child, names)) {
 			return;
 		}
@@ -590,7 +594,6 @@ static void ReplaceByPosition(OrderBinder &order_binder, const vector<Identifier
 
 // the ORDER BY and LIMIT clauses move to a SELECT * over the result, the caller sets its FROM clause
 static unique_ptr<SelectNode> MoveSetOpModifiersToResult(OrderBinder &order_binder, const vector<Identifier> &names,
-                                                         const SetOpModifierResolution &resolution,
                                                          SetOperationNode &statement) {
 	auto outer = make_uniq<SelectNode>();
 	outer->select_list.push_back(make_uniq<StarExpression>());
@@ -602,11 +605,11 @@ static unique_ptr<SelectNode> MoveSetOpModifiersToResult(OrderBinder &order_bind
 		}
 		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
 			for (auto &order : modifier->Cast<OrderModifier>().orders) {
-				ReplaceByPosition(order_binder, names, resolution, order.expression);
+				ReplaceByPosition(order_binder, names, order.expression);
 			}
 		} else if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
 			for (auto &target : modifier->Cast<LimitByModifier>().targets) {
-				ReplaceByPosition(order_binder, names, resolution, target);
+				ReplaceByPosition(order_binder, names, target);
 			}
 		}
 		outer->modifiers.push_back(std::move(modifier));
@@ -615,30 +618,13 @@ static unique_ptr<SelectNode> MoveSetOpModifiersToResult(OrderBinder &order_bind
 	return outer;
 }
 
-// extracting the table names binds every column as NULL, which can reject the other modifiers over the result: an
-// expression over the result names no table, so any column of the result can stand in for it
-static void ReplaceOverResultByColumn(const SetOpModifierResolution &resolution, SetOperationNode &statement) {
-	auto replace = [&](unique_ptr<ParsedExpression> &expr) {
-		if (Contains(resolution.over_result, *expr)) {
-			expr = make_uniq<PositionalReferenceExpression>(1ULL);
-		}
-	};
-	for (auto &modifier : statement.modifiers) {
-		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
-			for (auto &order : modifier->Cast<OrderModifier>().orders) {
-				replace(order.expression);
-			}
-		} else if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
-			for (auto &target : modifier->Cast<LimitByModifier>().targets) {
-				replace(target);
-			}
-		}
-	}
-}
-
 BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	// looks at the select lists as they are written: binding the children qualifies their column names
-	auto resolution = ResolveSetOpModifiers(statement);
+	auto modifiers_need_result = SetOpModifiersNeedResult(statement);
+	vector<unique_ptr<ParsedExpression>> later_leaf_expressions;
+	if (!modifiers_need_result) {
+		later_leaf_expressions = GetLaterLeafExpressions(statement);
+	}
 	BoundSetOperationNode result;
 	result.setop_type = statement.setop_type;
 	result.setop_all = statement.setop_all;
@@ -703,42 +689,6 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		}
 	}
 
-	// a set operation around this one only sees the select lists of the leaves if the modifiers move to the result just
-	// because of an expression that a later leaf selects
-	const bool hides_leaves = resolution.needs_result;
-	if (hides_leaves) {
-		// the modifiers move to the result regardless: every expression is resolved over the result as before
-		resolution.by_position.clear();
-		resolution.later_leaf_matches.clear();
-	}
-	// the result names come from the leaves that name the result, so an expression over them that only another leaf
-	// selects means its value over the result, if it can be computed there
-	vector<reference<Binder>> leaf_binders;
-	if (!resolution.later_leaf_matches.empty()) {
-		GatherSetOpBinders(result.bound_children, result.child_binders, leaf_binders);
-	}
-	for (auto &expr : resolution.later_leaf_matches) {
-		auto qualified_expr = expr.get().Copy();
-		for (auto &binder : leaf_binders) {
-			ExpressionBinder::QualifyColumnNames(binder.get(), qualified_expr);
-		}
-		if (!NamingLeafProvidesOrderExpression(expr.get(), *qualified_expr, result.setop_type, result.bound_children,
-		                                       result.child_binders) &&
-		    SetOpExpressionBindsOverResult(result.names, result.types, expr.get())) {
-			resolution.over_result.push_back(expr);
-		} else {
-			resolution.by_position.push_back(expr);
-		}
-	}
-	if (!resolution.over_result.empty()) {
-		auto mode = GetBindingMode();
-		if (mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES) {
-			ReplaceOverResultByColumn(resolution, statement);
-		} else {
-			resolution.needs_result = true;
-		}
-	}
-
 	SelectBindState bind_state;
 	unique_ptr<SelectNode> result_select;
 	if (!statement.modifiers.empty()) {
@@ -749,8 +699,20 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 
 		// now we perform the actual resolution of the ORDER BY/DISTINCT expressions
 		OrderBinder order_binder(binders, bind_state);
-		if (resolution.needs_result) {
-			result_select = MoveSetOpModifiersToResult(order_binder, result.names, resolution, statement);
+		if (modifiers_need_result) {
+			result_select = MoveSetOpModifiersToResult(order_binder, result.names, statement);
+		}
+		// the leaves that name the result decide what an expression over these names means: one that only another leaf
+		// selects is evaluated over the result, if it can be
+		for (auto &expr : later_leaf_expressions) {
+			if (NamingLeafProvidesOrderExpression(*expr, result.setop_type, result.bound_children,
+			                                      result.child_binders)) {
+				continue;
+			}
+			auto bound_expr = TryBindOverSetOpResult(result, *expr);
+			if (bound_expr) {
+				order_binder.AddBoundExpression(std::move(expr), std::move(bound_expr));
+			}
 		}
 		PrepareModifiers(order_binder, statement, result);
 	}
@@ -771,24 +733,14 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	// bind SELECT * FROM (set operation) ORDER BY ... over the set operation that is already bound
 	// the columns keep their names, a binding renames duplicates
 	auto names = result_statement.names;
-	auto extra_info = std::move(result_statement.extra_info);
 	auto result_binder = Binder::CreateBinder(context, this);
 	result_binder->bind_context.AddGenericBinding(
 	    result_statement.plan->GetRootIndex(), Identifier("unnamed_subquery"),
 	    BindContext::AliasColumnNames(Identifier("unnamed_subquery"), names, vector<Identifier>()),
 	    result_statement.types);
 	result_select->from_table = make_uniq<BoundRefWrapper>(std::move(result_statement), std::move(result_binder));
-	if (hides_leaves) {
-		auto bound_select = BindNode(*result_select);
-		bound_select.names = std::move(names);
-		return bound_select;
-	}
-	auto select_binder = Binder::CreateBinder(context, this);
-	select_binder->SetCanContainNulls(CanContainNulls());
-	auto bound_select = select_binder->BindNode(*result_select);
-	MoveCorrelatedExpressions(*select_binder);
+	auto bound_select = BindNode(*result_select);
 	bound_select.names = std::move(names);
-	bound_select.extra_info = std::move(extra_info);
 	return bound_select;
 }
 

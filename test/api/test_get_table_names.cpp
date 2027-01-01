@@ -54,6 +54,16 @@ TEST_CASE("Test GetTableNames with a set operation ORDER BY expression over the 
 			REQUIRE(table_names.count("used"));
 		}
 	}
+
+	// the types are not known when only the table names are extracted
+	query = "SELECT a = 1 AS a, b FROM used UNION ALL SELECT b % 2 = 0, b % 2 = 0 FROM (SELECT a, b FROM other) y "
+	        "ORDER BY b % 2 = 0";
+	for (bool qualified : {false, true}) {
+		auto table_names = con.GetTableNames(query, qualified);
+		REQUIRE(table_names.size() == 2);
+		REQUIRE(table_names.count("used"));
+		REQUIRE(table_names.count("other"));
+	}
 }
 
 TEST_CASE("Test GetTableNames", "[api]") {

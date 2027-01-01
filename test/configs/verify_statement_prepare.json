@@ -18,7 +18,8 @@
       "paths": [
         "test/sql/collate/test_collate_orderby_column_number.test",
         "test/sql/projection/select_star_like.test",
-        "test/sql/projection/select_star_similar_to_full_match.test"
+        "test/sql/projection/select_star_similar_to_full_match.test",
+        "test/sql/setops/union_order_by_expression.test"
       ]
     },
     {

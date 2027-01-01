@@ -704,10 +704,8 @@ private:
 	unique_ptr<LogicalOperator> CreatePlan(BoundQueryNode &node);
 
 	void BuildUnionByNameInfo(BoundSetOperationNode &result);
-	//! Whether an ORDER BY or LIMIT BY expression of a set operation that only a later SELECT contains is evaluated
-	//! over the result
-	bool SetOpExpressionBindsOverResult(const vector<Identifier> &names, const vector<LogicalType> &types,
-	                                    const ParsedExpression &expr);
+	//! Binds an ORDER BY or LIMIT BY expression over the result of a set operation, returns nullptr if it cannot be
+	unique_ptr<Expression> TryBindOverSetOpResult(const BoundSetOperationNode &result, const ParsedExpression &expr);
 
 	BoundStatement BindJoin(Binder &parent, TableRef &ref);
 	BoundStatement Bind(BaseTableRef &ref);

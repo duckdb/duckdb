@@ -38,8 +38,8 @@ public:
 	unique_ptr<Expression> CreateExtraReference(unique_ptr<ParsedExpression> expr);
 	//! The index of the projection that an expression refers to by alias or is equal to, if there is one
 	optional_idx TryGetProjection(const ParsedExpression &expr);
-	//! Whether an expression is equal to projected expressions at different positions
-	bool ProjectionIsAmbiguous(const ParsedExpression &expr);
+	//! Adds an expression that is already bound over the columns of the result
+	void AddBoundExpression(unique_ptr<ParsedExpression> expr, unique_ptr<Expression> bound_expr);
 
 	//! Sets the query component, for error messages
 	void SetQueryComponent(string component = string());
@@ -55,6 +55,7 @@ private:
 	vector<reference<Binder>> binders;
 	optional_ptr<vector<unique_ptr<ParsedExpression>>> extra_list;
 	SelectBindState &bind_state;
+	vector<pair<unique_ptr<ParsedExpression>, unique_ptr<Expression>>> bound_expressions;
 	string query_component = "ORDER BY";
 };
 

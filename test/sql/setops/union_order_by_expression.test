@@ -478,21 +478,106 @@ SELECT a, b FROM t3 UNION ALL SELECT b + 1, b - 1 FROM t3 UNION ALL SELECT 50, 0
 2	0
 100	1
 
-# an expression that the first child selects twice is evaluated over the result
-query III
-SELECT b + 1 AS x, b + 1 AS y, b FROM (VALUES (1), (2)) t(b) UNION ALL SELECT 0, 0, b * 3 FROM (VALUES (1)) t(b) ORDER BY b * 3, b + 1
-----
-2	2	1
-3	3	2
-0	0	3
+# an expression that the first child selects twice is ambiguous
+foreach key b*3 b*0
 
-# the first expression ties, so the repeated expression decides the order
-query III
-SELECT b + 1 AS x, b + 1 AS y, b FROM (VALUES (1), (2)) t(b) UNION ALL SELECT 100, 100, b * 0 FROM (VALUES (1)) t(b) ORDER BY b * 0, b + 1
+statement error
+SELECT b + 1 AS x, b + 1 AS y, b FROM (VALUES (1), (2)) t(b) UNION ALL SELECT 0, 0, {key} FROM (VALUES (1)) t(b) ORDER BY {key}, b + 1
 ----
-100	100	0
-2	2	1
-3	3	2
+Ambiguous reference to column
+
+endloop
+
+# the other expressions keep their meaning next to an expression that is evaluated over the result
+query II
+SELECT a, b FROM (VALUES (100, 1)) t(a, b) UNION ALL SELECT b + 1, 20 FROM (VALUES (1)) t(b) ORDER BY t.*, b + 1
+----
+2	20
+100	1
+
+query II
+SELECT b, a FROM (VALUES (1, 9), (2, 5)) t(a, b) UNION ALL SELECT b + 1, 3 FROM (VALUES (6)) t(b) ORDER BY *, b + 1
+----
+9	1
+5	2
+7	3
+
+query II
+SELECT a, b FROM (VALUES (100, 1), (3, 50)) t(a, b) UNION ALL SELECT b + 1, 20 FROM (VALUES (1)) t(b) ORDER BY COLUMNS('^a$'), b + 1
+----
+2	20
+3	50
+100	1
+
+query III
+SELECT x.b COLLATE nocase AS a, x.b, x.d FROM (VALUES ('a', 1)) x(b, d) UNION ALL SELECT 'A', 'z', d + 1 FROM (VALUES (1)) x(d) ORDER BY d + 1 LIMIT 1 BY x.b COLLATE nocase
+----
+a	a	1
+
+# a function call with the name of an operator stays the column of the later child
+query II
+SELECT 9 AS id, 1 AS b UNION ALL SELECT b + 1, 1 FROM (SELECT 2 AS b) t ORDER BY b + 1, id DESC LIMIT 1 BY "+"(b, 1)
+----
+9	1
+3	1
+
+# a column name that is ambiguous in the first child is still a column of the result
+query II
+SELECT t.a, t.b FROM (VALUES (100, 1), (3, 50)) t(a, b) JOIN (VALUES (1), (50)) u(b) ON t.b = u.b UNION ALL SELECT b + 1, 20 FROM (VALUES (1)) v(b) ORDER BY b + 1
+----
+100	1
+2	20
+3	50
+
+# a WITH clause hides what the first child selects after expanding it
+query II
+(WITH w AS (SELECT * FROM (VALUES (1), (7)) t(b)) SELECT COLUMNS('b') + 1 AS x, -b AS b FROM w) UNION ALL SELECT b + 1, 20 FROM (VALUES (4)) t(b) ORDER BY b + 1
+----
+2	-1
+5	20
+8	-7
+
+query II
+(WITH w AS (SELECT * FROM (VALUES (1, 1), (7, 7)) t(x, b)) SELECT * REPLACE (b + 1 AS x, -b AS b) FROM w) UNION ALL SELECT b + 1, 20 FROM (VALUES (4)) t(b) ORDER BY b + 1
+----
+2	-1
+5	20
+8	-7
+
+# and so does an ORDER BY that is evaluated over the result of a nested set operation
+query II
+(SELECT COLUMNS('b') + 1 AS x, -b AS b FROM (VALUES (1), (7)) t(b) UNION ALL SELECT 3, 30 ORDER BY x IS NULL) UNION ALL SELECT b + 1, 20 FROM (SELECT 4 AS b) ORDER BY b + 1
+----
+2	-1
+3	30
+5	20
+8	-7
+
+# the row number of LIMIT BY is not returned when the optimizer simplifies an expression
+statement ok
+CREATE TABLE limited AS SELECT * FROM (VALUES (1, 30), (9, 20)) t(a, b)
+
+query II
+SELECT v.b + 1 AS a, v.b + 1 AS b FROM (VALUES (1, 2), (6, 3)) v(a, b) UNION ALL SELECT b * 3, b BETWEEN 1 AND 4 FROM limited ORDER BY 1, 2 LIMIT 1 BY b BETWEEN 1 AND 4
+----
+3	3
+60	0
+
+query II
+SELECT v.b + 1 AS a, v.b + 1 AS b FROM (VALUES (1, 2), (6, 3)) v(a, b) UNION ALL SELECT b * 3, b BETWEEN 1 AND 4 FROM limited ORDER BY 1, 2 LIMIT 1 BY a, b
+----
+3	3
+4	4
+60	0
+90	0
+
+# an expression that is NULL for the types of the result
+query II
+SELECT a, b FROM (VALUES (2, 1), (1, 2)) t(a, b) UNION ALL SELECT b + NULL, 20 FROM (VALUES (1)) t(b) ORDER BY b + NULL, b DESC
+----
+NULL	20
+1	2
+2	1
 
 # when another expression is evaluated over the result already, every expression over the result columns is
 query II

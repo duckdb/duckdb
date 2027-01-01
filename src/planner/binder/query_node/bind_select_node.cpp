@@ -50,7 +50,6 @@ unique_ptr<Expression> Binder::BindOrderExpression(OrderBinder &order_binder, un
 		// remove the expression from the DISTINCT ON list
 		return nullptr;
 	}
-	D_ASSERT(bound_expr->GetExpressionType() == ExpressionType::VALUE_CONSTANT);
 	return bound_expr;
 }
 
@@ -324,6 +323,11 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
                                                           const vector<Identifier> &names,
                                                           const vector<LogicalType> &sql_types,
                                                           const SelectBindState &bind_state) {
+	if (expr->GetExpressionType() != ExpressionType::VALUE_CONSTANT ||
+	    expr->Cast<BoundConstantExpression>().GetValue().IsNull()) {
+		// already bound over the columns of the result, binding can fold it to NULL
+		return expr;
+	}
 	auto &constant = expr->Cast<BoundConstantExpression>();
 	switch (constant.GetValue().type().id()) {
 	case LogicalTypeId::UBIGINT: {
