@@ -113,6 +113,12 @@ public:
 public:
 	//! Tokenize the behavior's input and return whether autocomplete can be offered.
 	virtual bool TokenizeInput(TokenizerBehavior &behavior) const;
+	//! Whether each submission is one whole statement: such a tokenizer never emits a TERMINATOR
+	//! token, so completeness checks accept any input instead of requiring a final ';'. Clients use
+	//! this to key their input handling (submit on Enter, no SQL highlighting or completion).
+	virtual bool TakesInputWhole() const {
+		return false;
+	}
 
 protected:
 	virtual bool BackslashEscapesStringLiterals() const;

@@ -1623,7 +1623,10 @@ int Linenoise::Edit() {
 			if (Terminal::IsMultiline() && len > 0) {
 				// check if this forms a complete SQL statement or not
 				buf[len] = '\0';
+				// under a grammar that takes input whole, SQLIsComplete would also say complete;
+				// checking enter_submits first skips constructing a parser on every Enter
 				if (buf[0] != '.' && buf[0] != '!' && !AllWhitespace(buf) &&
+				    !duckdb_shell::ShellState::GetLineRules().enter_submits &&
 				    !duckdb_shell::ShellState::SQLIsComplete(buf)) {
 					// not a complete SQL statement yet! continuation
 					pos = len;

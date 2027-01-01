@@ -281,6 +281,10 @@ bool Parser::IsQueryComplete(const string &query_p) {
 		return true;
 	}
 	auto &grammar = GetGrammar();
+	if (grammar.GetTokenizer().TakesInputWhole()) {
+		// each submission is one statement - any input is complete
+		return true;
+	}
 	CompletenessTokenizerBehavior behavior(query);
 	grammar.GetTokenizer().TokenizeInput(behavior);
 	if (behavior.unterminated_input) {
