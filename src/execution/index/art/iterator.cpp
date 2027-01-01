@@ -167,6 +167,7 @@ ARTScanProgress Iterator::Scan(const ARTKey &upper_bound, Output &output, bool e
 
 // Explicit template instantiations for the output policies.
 template ARTScanProgress Iterator::Scan<RowIdSetOutput>(const ARTKey &, RowIdSetOutput &, bool);
+template ARTScanProgress Iterator::Scan<RowIdBufferOutput>(const ARTKey &, RowIdBufferOutput &, bool);
 template ARTScanProgress Iterator::Scan<RowIdVectorOutput>(const ARTKey &, RowIdVectorOutput &, bool);
 template ARTScanProgress Iterator::Scan<KeyRowIdOutput>(const ARTKey &, KeyRowIdOutput &, bool);
 

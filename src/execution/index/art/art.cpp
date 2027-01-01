@@ -1122,36 +1122,37 @@ string ART::GenerateConstraintErrorMessage(VerifyExistenceType verify_type, cons
 	}
 }
 
-void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo delete_index_info,
-                     ConflictManager &manager, optional_idx &conflict_idx, idx_t i) const {
-	// Get the set of deleted row ids for this value if we have any delete indexes
-	vector<row_t> deleted_row_ids;
-	if (delete_index_info.delete_indexes) {
-		for (auto &index : *delete_index_info.delete_indexes) {
-			auto &delete_art = index.get().Cast<ART>();
-			auto deleted_leaf_ptr = ARTOperator::Lookup(delete_art, delete_art.root_ptr, key, 0);
-			if (!deleted_leaf_ptr) {
-				continue;
+static bool AnyRowIdDeleted(const DeleteIndexInfo &delete_index_info, const ARTKey &key,
+                            const array_ptr<const row_t> row_ids) {
+	if (!delete_index_info.delete_indexes) {
+		return false;
+	}
+	for (auto &index : *delete_index_info.delete_indexes) {
+		auto &delete_art = index.get().Cast<ART>();
+		auto deleted_leaf_ptr = ARTOperator::Lookup(delete_art, delete_art.root_ptr, key, 0);
+		if (!deleted_leaf_ptr) {
+			continue;
+		}
+		// All leaves in the delete ART are inlined.
+		if (deleted_leaf_ptr.Get().GetType() != NType::LEAF_INLINED) {
+			throw InternalException("Non-inlined leaf?");
+		}
+		const auto deleted_row_id = deleted_leaf_ptr.Get().GetRowId();
+		for (const auto row_id : row_ids) {
+			if (deleted_row_id == row_id) {
+				return true;
 			}
-			// All leaves in the delete ART are inlined.
-			if (deleted_leaf_ptr.Get().GetType() != NType::LEAF_INLINED) {
-				throw InternalException("Non-inlined leaf?");
-			}
-			auto deleted_row_id = deleted_leaf_ptr.Get().GetRowId();
-			deleted_row_ids.push_back(deleted_row_id);
 		}
 	}
+	return false;
+}
 
+void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo delete_index_info,
+                     ConflictManager &manager, optional_idx &conflict_idx, idx_t i) const {
 	if (leaf_ptr.GetType() == NType::LEAF_INLINED) {
-		auto this_row_id = leaf_ptr.GetRowId();
-		if (!deleted_row_ids.empty()) {
-			// The leaf is inlined, and the same key exists in the delete ART.
-			// check if the row-id matches - if it does there is no conflict
-			for (auto &deleted_row_id : deleted_row_ids) {
-				if (deleted_row_id == this_row_id) {
-					return;
-				}
-			}
+		const auto this_row_id = leaf_ptr.GetRowId();
+		if (AnyRowIdDeleted(delete_index_info, key, array_ptr<const row_t>(this_row_id))) {
+			return;
 		}
 
 		if (manager.AddHit(i, this_row_id)) {
@@ -1164,7 +1165,14 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 	// Up to here, the above code paths work implicitly for FKs, as the leaf is inlined.
 	// FIXME: proper foreign key + delete ART support.
 	if (index_constraint_type == IndexConstraintType::FOREIGN) {
-		D_ASSERT(deleted_row_ids.empty());
+#ifdef DEBUG
+		if (delete_index_info.delete_indexes) {
+			for (auto &index : *delete_index_info.delete_indexes) {
+				auto &delete_art = index.get().Cast<ART>();
+				D_ASSERT(!ARTOperator::Lookup(delete_art, delete_art.root_ptr, key, 0));
+			}
+		}
+#endif
 		// We don't handle FK conflicts in UPSERT, so the row ID should not matter.
 		if (manager.AddHit(i, MAX_ROW_ID)) {
 			conflict_idx = i;
@@ -1176,34 +1184,32 @@ void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo
 	Iterator it(*this);
 	it.FindMinimum(leaf_ptr);
 	ARTKey empty_key = ARTKey();
-	set<row_t> row_ids;
-	RowIdSetOutput output(row_ids, 2);
+	array<row_t, 2> row_ids;
+	RowIdBufferOutput output(array_ptr<row_t>(row_ids.data(), row_ids.size()));
 	auto result = it.Scan(empty_key, output, false);
-	if (result != ARTScanProgress::COMPLETED || row_ids.size() != 2) {
+	if (result != ARTScanProgress::COMPLETED || output.count != 2 || row_ids[0] == row_ids[1]) {
 		throw InternalException("VerifyLeaf expects exactly two row IDs to be scanned");
 	}
 
-	if (!deleted_row_ids.empty()) {
-		for (const auto row_id : row_ids) {
-			for (auto deleted_row_id : deleted_row_ids) {
-				if (deleted_row_id == row_id) {
-					return;
-				}
-			}
-		}
+	if (AnyRowIdDeleted(delete_index_info, key, array_ptr<const row_t>(row_ids.data(), row_ids.size()))) {
+		return;
 	}
 
-	auto row_id_it = row_ids.begin();
-	if (manager.AddHit(i, *row_id_it)) {
+	if (manager.AddHit(i, row_ids[0])) {
 		conflict_idx = i;
 	}
-	row_id_it++;
-	manager.AddSecondHit(i, *row_id_it);
+	manager.AddSecondHit(i, row_ids[1]);
 }
 
 void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictManager &manager) {
 	// Lock the index during constraint checking.
 	IndexLock l(*this);
+
+	// An empty index cannot match any non-NULL key.
+	if (!root_ptr.HasMetadata() && manager.IgnoreNulls()) {
+		manager.FinishLookup();
+		return;
+	}
 
 	DataChunk expr_chunk;
 	InitializeExpressionChunk(expr_chunk, chunk.size());
@@ -1455,30 +1461,35 @@ unique_ptr<BoundIndex> ART::CreateEmptyCopy(const IndexConstraintType constraint
 // Vacuum
 //===--------------------------------------------------------------------===//
 
-void ART::InitializeVacuum(unordered_set<uint8_t> &indexes) {
+uint16_t ART::InitializeVacuum() {
+	static_assert(ALLOCATOR_COUNT <= sizeof(uint16_t) * 8, "allocator_mask must fit all ART allocators");
+	uint16_t allocator_mask = 0;
 	for (idx_t i = 0; i < allocators->size(); i++) {
 		if ((*allocators)[i]->InitializeVacuum()) {
-			indexes.insert(NumericCast<uint8_t>(i));
+			allocator_mask |= static_cast<uint16_t>(1U << i);
+		}
+	}
+	return allocator_mask;
+}
+
+void ART::FinalizeVacuum(const uint16_t allocator_mask) {
+	for (idx_t i = 0; i < allocators->size(); i++) {
+		if (allocator_mask & (1U << i)) {
+			(*allocators)[i]->FinalizeVacuum();
 		}
 	}
 }
 
-void ART::FinalizeVacuum(const unordered_set<uint8_t> &indexes) {
-	for (const auto &idx : indexes) {
-		(*allocators)[idx]->FinalizeVacuum();
-	}
-}
-
-static bool PointerNeedsVacuum(const ART &art, const unordered_set<uint8_t> &indexes, const NodePtr &node_ptr) {
+static bool PointerNeedsVacuum(const ART &art, const uint16_t allocator_mask, const NodePtr &node_ptr) {
 	const auto type = node_ptr.GetType();
 	if (type == NType::LEAF_INLINED) {
 		return false;
 	}
 	const auto idx = NodePtr::GetAllocatorIdx(type);
-	if (indexes.find(idx) == indexes.end()) {
+	if ((allocator_mask & (1U << idx)) == 0) {
 		return false;
 	}
-	return NodePtr::GetAllocator(art, type).NeedsVacuum(node_ptr);
+	return (*art.allocators)[idx]->NeedsVacuum(node_ptr);
 }
 
 static void VacuumPointer(ART &art, NodePtr &node_ptr) {
@@ -1500,20 +1511,18 @@ void ART::Vacuum(IndexLock &state) {
 		}
 		return;
 	}
-	// True, if an allocator needs a vacuum, false otherwise.
-	unordered_set<uint8_t> indexes;
-	InitializeVacuum(indexes);
+	const auto allocator_mask = InitializeVacuum();
 
 	// Skip vacuum, if no allocators require it.
-	if (indexes.empty()) {
+	if (allocator_mask == 0) {
 		return;
 	}
 
 	auto &art = *this;
-	const auto vacuum_deprecated_leaves = indexes.find(NodePtr::GetAllocatorIdx(NType::LEAF)) != indexes.end();
+	const auto vacuum_deprecated_leaves = (allocator_mask & (1U << NodePtr::GetAllocatorIdx(NType::LEAF))) != 0;
 
 	auto needs_update = [&](const NodePtr &child_ptr) -> bool {
-		return PointerNeedsVacuum(art, indexes, child_ptr);
+		return PointerNeedsVacuum(art, allocator_mask, child_ptr);
 	};
 	auto update_child = [&](NodePtr &child_ptr) {
 		VacuumPointer(art, child_ptr);
@@ -1538,7 +1547,7 @@ void ART::Vacuum(IndexLock &state) {
 	ARTScanPreorderLazy(art, root_ptr, needs_update, update_child, on_child, on_pop);
 
 	// Finalize the vacuum operation.
-	FinalizeVacuum(indexes);
+	FinalizeVacuum(allocator_mask);
 }
 
 //===--------------------------------------------------------------------===//

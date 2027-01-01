@@ -100,6 +100,8 @@ public:
 	VerifyExistenceType GetVerifyExistenceType() const {
 		return verify_existence_type;
 	}
+	//! Returns true, if we ignore NULLs, else false.
+	bool IgnoreNulls() const;
 	//! Returns true, if there are any conflicts, else false.
 	bool HasConflicts() const {
 		return conflict_data[FIRST].sel != nullptr;
@@ -210,8 +212,6 @@ private:
 	void Finalize(const std::function<bool(const row_t row_id)> &callback);
 	//! Returns true, if the conflict manager should throw an exception, else false.
 	bool ShouldThrow(const idx_t index_in_chunk) const;
-	//! Returns true, if we ignore NULLs, else false.
-	bool IgnoreNulls() const;
 
 	//! Returns a reference to the conflict data (FIRST or SECOND),
 	//! and initializes it, if uninitialized.
