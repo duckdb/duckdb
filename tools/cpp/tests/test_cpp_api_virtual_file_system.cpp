@@ -39,6 +39,7 @@ struct MemStore {
 	int closes = 0;
 	int open_had_context = 0;
 	int reads_had_context = 0;
+	int path_stats = 0;
 	std::string last_open_value;
 };
 
@@ -209,6 +210,7 @@ auto MemStatPath(Info &info, std::string_view path_view) -> std::optional<FileMe
 	auto &store = StoreOf(info);
 	auto path = std::string(path_view);
 	std::lock_guard<std::mutex> guard(store.lock);
+	store.path_stats++;
 	auto file = store.files.find(path);
 	if (file != store.files.end()) {
 		auto metadata = FileMetadata::Create();
@@ -354,6 +356,19 @@ TEST_CASE("Stable C++ API: a virtual file system serves read_csv and glob", "[cp
 	REQUIRE(store.open_had_context == store.opens);
 	REQUIRE(store.reads_had_context == 0);
 	REQUIRE(store.closes == store.opens);
+}
+
+TEST_CASE("Stable C++ API: a virtual file system without pipes is not asked whether a path is one", "[cpp_api][vfs]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	MemStore store;
+	store.files["mem://data/a.csv"] = CSV_A;
+	auto vfs = CreateMem(store);
+	vfs.SetHasPipes(false).Register(conn);
+
+	auto rows = CollectBigints(conn.Execute("SELECT i FROM read_csv('mem://data/a.csv') ORDER BY i"));
+	REQUIRE(rows == std::vector<int64_t> {1, 2});
+	REQUIRE(store.path_stats == 0);
 }
 
 TEST_CASE("Stable C++ API: a virtual file system takes COPY TO and the consumer path operations", "[cpp_api][vfs]") {

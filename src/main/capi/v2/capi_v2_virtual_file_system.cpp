@@ -43,6 +43,8 @@ struct CV2VirtualFileSystemConfig {
 	vector<string> prefixes;
 	CV2VirtualFileSystemCallbacks callbacks;
 	shared_ptr<CV2UserData> user_data;
+	//! Whether a path can be a pipe, see `VFS_PROPERTY_HAS_PIPES`.
+	bool has_pipes = true;
 
 	bool IsWritable() const {
 		return callbacks.write_at != nullptr;
@@ -335,14 +337,34 @@ protected:
 
 		auto handle = make_uniq<CV2VirtualFile>(*this, file.path, flags, std::move(info.data));
 		handle->op_info = SystemInfo(nullptr);
-		handle->is_seekable = info.is_seekable;
-		handle->is_on_disk = info.is_on_disk;
-		if (!cb.stat) {
-			handle->metadata = reported ? std::move(reported->data) : std::move(metadata.data);
-		}
-		if (flags.OpenForAppending()) {
-			handle->end = NumericCast<idx_t>(GetFileSize(*handle));
-			handle->position = handle->end;
+		try {
+			if (reported) {
+				RequireNoPipe(reported->data, file.path, "The open callback");
+			} else if (!cb.stat) {
+				// Then what the open was given is what the engine knows about the file.
+				RequireNoPipe(metadata.data, file.path, "The metadata given to the open");
+			}
+			handle->is_seekable = info.is_seekable;
+			handle->is_on_disk = info.is_on_disk;
+			if (!cb.stat) {
+				handle->metadata = reported ? std::move(reported->data) : std::move(metadata.data);
+			}
+			if (flags.OpenForAppending()) {
+				handle->end = NumericCast<idx_t>(GetFileSize(*handle));
+				handle->position = handle->end;
+			}
+		} catch (...) {
+			// The file is open, so it is closed, or for a write abandoned, as any other failed open is.
+			auto error = std::current_exception();
+			try {
+				if (flags.OpenForWriting() || flags.OpenForAppending()) {
+					AbortFileWrite(*handle);
+				} else {
+					handle->Close();
+				}
+			} catch (...) { // NOLINT: the error of the open is the one to report
+			}
+			std::rethrow_exception(error);
 		}
 		handle->TryAddLogger(context);
 		DUCKDB_LOG_FILE_SYSTEM_OPEN((*handle));
@@ -558,8 +580,8 @@ public:
 	}
 
 	bool IsPipe(Context &context, const string &filename) override {
-		// Asked on every open; a file system that cannot metadata paths has no pipes to report.
-		if (!config.callbacks.stat_path) {
+		// Asked on every open, so a file system that declares it has no pipes, or cannot stat paths, is not asked.
+		if (!config.has_pipes || !config.callbacks.stat_path) {
 			return false;
 		}
 		return HasType(StatPath(context, filename), FileType::FILE_TYPE_FIFO);
@@ -663,7 +685,7 @@ protected:
 			return false;
 		}
 		for (auto &entry : listing.entries) {
-			auto info = ToOpenFileInfo(entry);
+			auto info = ToOpenFileInfo(entry, "The list callback");
 			callback(info);
 		}
 		return true;
@@ -688,7 +710,7 @@ protected:
 			});
 			if (listing) {
 				for (auto &entry : listing->entries) {
-					result.push_back(ToOpenFileInfo(entry));
+					result.push_back(ToOpenFileInfo(entry, "The glob callback"));
 				}
 			}
 		} else if (!cb.stat_path || IsOpenable(StatPath(context, path))) {
@@ -723,7 +745,8 @@ private:
 		return info;
 	}
 
-	static OpenFileInfo ToOpenFileInfo(const CV2FileListing::Entry &entry) {
+	OpenFileInfo ToOpenFileInfo(const CV2FileListing::Entry &entry, const char *source) const {
+		RequireNoPipe(entry.metadata->data, entry.path, source);
 		OpenFileInfo info(entry.path);
 		info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
 		entry.metadata->FillOptions(*info.extended_info);
@@ -821,10 +844,24 @@ private:
 				info.data.version_tag.clear();
 			}
 		}
+		if (cb.stat) {
+			// Without it, the open checked what the handle holds.
+			RequireNoPipe(info.data, handle.path, "The file stat callback");
+		}
 		if (info.data.file_type != FileType::FILE_TYPE_FIFO) {
 			info.data.file_type = FileType::FILE_TYPE_REGULAR;
 		}
 		return std::move(info.data);
+	}
+
+	//! A file system that declared it has no pipes must not report one: `IsPipe` already answered no for its paths.
+	void RequireNoPipe(const FileMetadata &metadata, const string &path, const char *source) const {
+		if (config.has_pipes || metadata.file_type != FileType::FILE_TYPE_FIFO) {
+			return;
+		}
+		throw InvalidInputException("%s reported \"%s\" as a pipe, but file system \"%s\" declared "
+		                            "VFS_PROPERTY_HAS_PIPES false",
+		                            source, path, config.name);
 	}
 
 	static bool HasType(const optional<FileMetadata> &metadata, FileType type) {
@@ -864,6 +901,7 @@ private:
 		if (!info.HasType()) {
 			info.data.file_type = FileType::FILE_TYPE_REGULAR;
 		}
+		RequireNoPipe(info.data, path_p, "The stat callback");
 		return std::move(info.data);
 	}
 
@@ -1088,6 +1126,22 @@ DUCKDB_V2_ERROR duckdb_v2_vfs_set_user_data(duckdb_v2_vfs_handle file_system, du
 	return WithErrorHandler(err, [&]() {
 		Convert(file_system)->config.user_data =
 		    duckdb::make_shared_ptr<CV2UserData>(data->ptr, data->destroy, data->equals);
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vfs_set_property(duckdb_v2_vfs_handle file_system, DUCKDB_V2_VFS_PROPERTY property,
+                                           bool value, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(file_system);
+	return WithErrorHandler(err, [&]() {
+		auto &config = Convert(file_system)->config;
+		switch (property) {
+		case DUCKDB_V2_VFS_PROPERTY_HAS_PIPES:
+			config.has_pipes = value;
+			break;
+		default:
+			throw duckdb::InvalidInputException("'%d' is not a virtual file system property.",
+			                                    static_cast<int>(property));
+		}
 	});
 }
 
