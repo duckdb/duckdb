@@ -226,3 +226,25 @@ NULL	NULL
 1	49.000000
 2	50.000000
 3	51.000000
+
+# correlated scalar subquery with inequality predicate must not substitute outer column with RHS (#30316)
+statement ok
+CREATE TABLE delim_ineq_t1(a INT, b INT);
+
+statement ok
+INSERT INTO delim_ineq_t1 VALUES (1, 10), (2, -5), (3, 20);
+
+statement ok
+CREATE TABLE delim_ineq_t2(a INT, b INT, c INT);
+
+statement ok
+INSERT INTO delim_ineq_t2 VALUES (1, 99, 10), (2, 99, -5), (3, -1, 20);
+
+query III
+SELECT a, b, (SELECT t1.b + t2.c FROM delim_ineq_t2 t2 WHERE t2.a = t1.a AND t2.b <> t1.b) AS s
+FROM delim_ineq_t1 t1
+ORDER BY a;
+----
+1	10	20
+2	-5	-10
+3	20	40
