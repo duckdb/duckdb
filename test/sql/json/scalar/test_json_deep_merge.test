@@ -339,6 +339,12 @@ SELECT json_deep_merge('{"o":{"a":1}}', '{"o":{"a":null,"a":null,"a":[2]}}')
 ----
 {"o":{"a":[2]}}
 
+# two values for the same key are both kept, like in json_merge_patch
+query TT
+SELECT json_deep_merge('{"a":1}', '{"a":null,"a":2,"a":3}'), json_merge_patch('{"a":1}', '{"a":2,"a":3}')
+----
+{"a":2,"a":3}	{"a":2,"a":3}
+
 # only nulls: the original is kept
 query T
 SELECT json_deep_merge('{"a":1}', '{"a":null,"a":null}')
