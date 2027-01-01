@@ -1,5 +1,6 @@
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/transaction/commit_state.hpp"
@@ -11,6 +12,7 @@
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/typedefs.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -24,9 +26,11 @@
 #include "duckdb/storage/metadata/metadata_reader.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
 #include "duckdb/storage/table/column_data.hpp"
+#include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/row_version_manager.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
@@ -1637,20 +1641,25 @@ void RowGroup::CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t star
 
 void RowGroup::Update(TransactionData transaction, DuckTableEntry &table_entry, DataChunk &update_chunk, row_t *ids,
                       idx_t offset, idx_t count, const vector<PhysicalIndex> &column_ids, idx_t row_group_start) {
+	D_ASSERT(count > 0);
+	D_ASSERT(ids[offset] >= row_t(row_group_start) && ids[offset] < row_t(row_group_start + this->count));
+	auto vector_idx = (UnsafeNumericCast<idx_t>(ids[offset]) - row_group_start) / STANDARD_VECTOR_SIZE;
 #ifdef DEBUG
 	for (size_t i = offset; i < offset + count; i++) {
 		D_ASSERT(ids[i] >= row_t(row_group_start) && ids[i] < row_t(row_group_start + this->count));
+		D_ASSERT((UnsafeNumericCast<idx_t>(ids[i]) - row_group_start) / STANDARD_VECTOR_SIZE == vector_idx);
 	}
 #endif
 	if (transaction.transaction) {
 		// mark the rows before updating them: an update conflicts with any write of a row the transaction does not see
-		auto vector_idx = (UnsafeNumericCast<idx_t>(ids[offset]) - row_group_start) / STANDARD_VECTOR_SIZE;
 		auto vector_start = row_group_start + vector_idx * STANDARD_VECTOR_SIZE;
 		WrittenRows written;
 		WriteRows(transaction, table_entry, vector_idx, vector_start, ids + offset, count,
 		          UnsafeNumericCast<row_t>(vector_start), true, written);
 	}
-	lock_guard<mutex> update_guard(update_lock);
+	// WriteRows conflicts across transactions; only serialize same-transaction updates to the same vector.
+	auto lock_key = transaction.GetTransactionId() ^ Hash(cast_pointer_to_uint64(this) + vector_idx);
+	auto update_guard = GetTableInfo().GetDB().GetStorageManager().GetUpdateLock(lock_key);
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		auto column = column_ids[i];
 		auto &col_data = GetColumn(column.index);
