@@ -16604,8 +16604,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_statement_add_collection(duckdb_v2_sql_st
  * This gives the type before the statement-level rewrites that `duckdb_v2_statement_execute()` applies, if any. So a
  * PRAGMA reports PRAGMA even where execution rewrites it into a SELECT or a CALL.
  * `duckdb_v2_result_get_statement_type()` on the executed result reports the rewritten type of a statement that
- * rewrites into one. A statement the parser expands into a group reports MULTI, here and on its result. Its parts are
- * not visible here, and statement_bind reports ERROR_INPUT_METADATA_DEFERRED for it.
+ * rewrites into one, and the prepared statement's type for an EXECUTE. A statement the parser expands into a group
+ * reports MULTI, here and on its result. Its parts are not visible here, and statement_bind reports
+ * ERROR_INPUT_METADATA_DEFERRED for it.
  *
  * history:
  * - unstable: v2.0.0
@@ -20185,7 +20186,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_result_get_result_type(duckdb_v2_result_h
  * Returns the SQL statement type that produced the result.
  *
  * Prepare-time metadata: available from statement_execute on. A statement that expands into a group reports its type as
- * written: MULTI, or PRAGMA for a pragma such as IMPORT DATABASE.
+ * written: MULTI, or PRAGMA for a pragma such as IMPORT DATABASE. An EXECUTE run by statement_execute reports the type
+ * of the prepared statement it runs.
  *
  * history:
  * - unstable: v2.0.0

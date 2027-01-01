@@ -1010,6 +1010,8 @@ SuccessState ShellState::ExecuteStatement(unique_ptr<duckdb::SQLStatement> state
 	unique_ptr<duckdb::QueryResult> result;
 	unique_ptr<duckdb::QueryResultStream<>> stream;
 	const bool render_materialized = renderer->RequireMaterializedResult();
+	// The result of an EXECUTE reports the type of the statement it runs, but is kept as the last result
+	const bool is_execute = statement->type == duckdb::StatementType::EXECUTE_STATEMENT;
 	if (render_materialized) {
 		// we need to materialize the result prior to rendering
 		result = con.Query(std::move(statement), duckdb::ChunkFormat::BufferManaged());
@@ -1023,7 +1025,8 @@ SuccessState ShellState::ExecuteStatement(unique_ptr<duckdb::SQLStatement> state
 	}
 	// A renderer stops at its row cap and a closed pipe stops the shell outright, so a stream is never read to its end
 	// The result's type, so that a PRAGMA the engine reparses into a SELECT streams as that SELECT
-	const bool render_streaming = !render_materialized && duckdb::StreamsByDefault(res.GetStatementType(), res, false);
+	const bool render_streaming =
+	    !render_materialized && !is_execute && duckdb::StreamsByDefault(res.GetStatementType(), res, false);
 	if (!render_materialized && !render_streaming) {
 		// the statement is not rendered row by row, but its side effects must still happen
 		res.Complete();

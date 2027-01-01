@@ -313,9 +313,9 @@ functions:
 
       This gives the type before the statement-level rewrites that `[[statement_execute]]` applies, if any. So a PRAGMA
       reports PRAGMA even where execution rewrites it into a SELECT or a CALL. `[[result_get_statement_type]]` on the
-      executed result reports the rewritten type of a statement that rewrites into one. A statement the parser expands
-      into a group reports MULTI, here and on its result. Its parts are not visible here, and statement_bind reports
-      ERROR_INPUT_METADATA_DEFERRED for it.
+      executed result reports the rewritten type of a statement that rewrites into one, and the prepared statement's
+      type for an EXECUTE. A statement the parser expands into a group reports MULTI, here and on its result. Its parts
+      are not visible here, and statement_bind reports ERROR_INPUT_METADATA_DEFERRED for it.
     role: getter
     belongs_to: sql_statement
     parameters:

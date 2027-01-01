@@ -671,7 +671,7 @@ const StreamCase STREAM_CASES[] = {
 
 } // namespace
 
-TEST_CASE("V2: only a statement written as a SELECT streams", "[capi_v2][prepared_statement]") {
+TEST_CASE("V2: only a statement that runs as a SELECT streams", "[capi_v2][prepared_statement]") {
 	EnvFixture fx;
 	duckdb_v2_result_handle setup = nullptr;
 	REQUIRE(Query(fx.conn, "CREATE TABLE t(i BIGINT)", &setup) == DUCKDB_V2_ERROR_NONE);
@@ -687,8 +687,24 @@ TEST_CASE("V2: only a statement written as a SELECT streams", "[capi_v2][prepare
 			duckdb_v2_result_destroy(&r);
 		}
 	}
+	SECTION("sql_execute") {
+		// An EXECUTE written in SQL streams like the statement it runs
+		for (auto &entry : STREAM_CASES) {
+			INFO(entry.sql);
+			std::string_view sql(entry.sql);
+			if (sql.rfind("EXPLAIN", 0) == 0 || sql.rfind("CALL", 0) == 0) {
+				// SQL cannot PREPARE an EXPLAIN or a CALL
+				continue;
+			}
+			ExecSQL(fx.conn, std::string("PREPARE s AS ") + entry.sql);
+			duckdb_v2_result_handle r = nullptr;
+			REQUIRE(Query(fx.conn, "EXECUTE s", &r) == DUCKDB_V2_ERROR_NONE);
+			REQUIRE(HoldsConnectionAfterFirstChunk(fx.conn, r) == entry.streams);
+			duckdb_v2_result_destroy(&r);
+			ExecSQL(fx.conn, "DEALLOCATE s");
+		}
+	}
 	SECTION("prepared_statement_execute") {
-		// The engine runs a prepared statement through an EXECUTE, so its result reports that type, not the SELECT's
 		for (auto &entry : STREAM_CASES) {
 			INFO(entry.sql);
 			auto prepared = PsPrepare(fx.conn, entry.sql);

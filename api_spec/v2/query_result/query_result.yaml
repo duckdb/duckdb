@@ -434,7 +434,8 @@ functions:
       Returns the SQL statement type that produced the result.
 
       Prepare-time metadata: available from statement_execute on. A statement that expands into a group reports its type
-      as written: MULTI, or PRAGMA for a pragma such as IMPORT DATABASE.
+      as written: MULTI, or PRAGMA for a pragma such as IMPORT DATABASE. An EXECUTE run by statement_execute reports the
+      type of the prepared statement it runs.
     role: getter
     belongs_to: result
     parameters:
