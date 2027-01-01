@@ -71,6 +71,8 @@ private:
 
 //! Output policy for scanning row IDs only into a set.
 struct RowIdSetOutput {
+	static constexpr bool NEEDS_KEY = false;
+
 	set<row_t> &row_ids;
 	const idx_t capacity;
 
@@ -93,6 +95,8 @@ struct RowIdSetOutput {
 //! Stores Row IDs in an unsafe_vector, deduplicating them when the capacity is reached.
 class RowIdVectorOutput {
 public:
+	static constexpr bool NEEDS_KEY = false;
+
 	explicit RowIdVectorOutput(idx_t capacity);
 
 	bool TryAdd(row_t row_id);
@@ -122,6 +126,8 @@ private:
 
 //! Output policy for scanning keys and row IDs.
 struct KeyRowIdOutput {
+	static constexpr bool NEEDS_KEY = true;
+
 	ArenaAllocator &arena;
 	unsafe_vector<ARTKey> &keys;
 	unsafe_vector<ARTKey> &row_id_keys;
@@ -218,6 +224,11 @@ private:
 	ResumeScanState resume_state;
 
 private:
+	enum class SiblingDrainResult : uint8_t { EXHAUSTED, NEXT_CHILD, PAUSED, COMPLETED };
+
+	//! Pins the top internal node once and emits consecutive inlined leaf siblings within upper_bound.
+	template <typename Output>
+	SiblingDrainResult DrainInlinedSiblings(const ARTKey &upper_bound, Output &output, bool equal);
 	//! Goes to the next leaf in the ART and sets it as last_leaf_ptr,
 	//! returns false if there is no next leaf.
 	bool Next();

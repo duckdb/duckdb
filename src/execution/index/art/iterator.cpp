@@ -4,9 +4,12 @@
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/execution/index/art/base_node.hpp"
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
 #include "duckdb/execution/index/art/node.hpp"
+#include "duckdb/execution/index/art/node256.hpp"
 #include "duckdb/execution/index/art/node256_leaf.hpp"
+#include "duckdb/execution/index/art/node48.hpp"
 #include "duckdb/execution/index/art/node_handle.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
 
@@ -83,10 +86,136 @@ bool IteratorKey::GreaterThan(const ARTKey &key, const bool equal, const uint8_t
 // Iterator
 //===--------------------------------------------------------------------===//
 
+namespace {
+
+struct SiblingUpperBound {
+	uint8_t end_byte = NumericLimits<uint8_t>::Maximum();
+	bool bounded_in_node = false;
+	bool already_exceeded = false;
+};
+
+SiblingUpperBound ComputeSiblingUpperBound(const IteratorKey &current_key, const uint8_t current_byte,
+                                           const ARTKey &upper_bound, const bool equal) {
+	SiblingUpperBound result;
+	const auto key_byte_pos = current_key.Size() - 1;
+	const auto key_data = current_key.Data();
+	D_ASSERT(key_data[key_byte_pos] == current_byte);
+	const auto prefix_cmp_len = MinValue<idx_t>(key_byte_pos, upper_bound.len);
+	for (idx_t i = 0; i < prefix_cmp_len; i++) {
+		if (key_data[i] < upper_bound.data[i]) {
+			return result;
+		}
+		D_ASSERT(key_data[i] == upper_bound.data[i]);
+	}
+
+	D_ASSERT(key_byte_pos < upper_bound.len);
+	result.bounded_in_node = true;
+	const auto ub_byte = upper_bound.data[key_byte_pos];
+	// Only exclude ub_byte itself when this byte is the last byte of upper_bound;
+	// shorter keys or subtrees at ub_byte can still be < upper_bound.
+	const bool exclude_ub_byte = (current_key.Size() == upper_bound.len && !equal);
+	if (exclude_ub_byte && ub_byte == 0) {
+		result.already_exceeded = true;
+		return result;
+	}
+	result.end_byte = exclude_ub_byte ? UnsafeNumericCast<uint8_t>(ub_byte - 1) : ub_byte;
+	result.already_exceeded = current_byte >= result.end_byte;
+	return result;
+}
+
+} // namespace
+
+template <typename Output>
+Iterator::SiblingDrainResult Iterator::DrainInlinedSiblings(const ARTKey &upper_bound, Output &output,
+                                                            const bool equal) {
+	D_ASSERT(!nodes.empty());
+	auto &top = nodes.top();
+	D_ASSERT(top.node_ptr.IsInternalNode());
+	D_ASSERT(current_key.Size() >= 1);
+
+	if (top.byte == NumericLimits<uint8_t>::Maximum()) {
+		return SiblingDrainResult::EXHAUSTED;
+	}
+
+	SiblingUpperBound bound;
+	if (!upper_bound.Empty() && status == GateStatus::GATE_NOT_SET) {
+		D_ASSERT(nested_depth == 0);
+		bound = ComputeSiblingUpperBound(current_key, top.byte, upper_bound, equal);
+		if (bound.already_exceeded) {
+			return SiblingDrainResult::COMPLETED;
+		}
+	}
+
+	const auto key_byte_pos = current_key.Size() - 1;
+	const auto start_byte = UnsafeNumericCast<uint8_t>(top.byte + 1);
+	D_ASSERT(start_byte <= bound.end_byte);
+
+	bool paused = false;
+	NodePtr stopped_child;
+	uint8_t stopped_byte = 0;
+
+	auto visit_child = [&](const uint8_t byte, const NodePtr child_ptr) -> bool {
+		if (child_ptr.GetType() != NType::LEAF_INLINED) {
+			stopped_child = child_ptr;
+			stopped_byte = byte;
+			return false;
+		}
+		if constexpr (Output::NEEDS_KEY) {
+			D_ASSERT(current_key.Size() >= nested_depth);
+			current_key[key_byte_pos] = byte;
+			output.SetKey(current_key, current_key.Size() - nested_depth);
+		}
+		if (!output.TryAdd(child_ptr.GetRowId())) {
+			paused = true;
+			stopped_child = child_ptr;
+			stopped_byte = byte;
+			return false;
+		}
+		return true;
+	};
+
+	{
+		ConstNodeHandle handle(art, top.node_ptr);
+		switch (top.node_ptr.GetType()) {
+		case NType::NODE_4:
+			Node4::ForEachChild(handle.Get<Node4>(), start_byte, bound.end_byte, visit_child);
+			break;
+		case NType::NODE_16:
+			Node16::ForEachChild(handle.Get<Node16>(), start_byte, bound.end_byte, visit_child);
+			break;
+		case NType::NODE_48:
+			Node48::ForEachChild(handle.Get<Node48>(), start_byte, bound.end_byte, visit_child);
+			break;
+		case NType::NODE_256:
+			Node256::ForEachChild(handle.Get<Node256>(), start_byte, bound.end_byte, visit_child);
+			break;
+		default:
+			throw InternalException("Invalid node type for Iterator::DrainInlinedSiblings: %d.",
+			                        top.node_ptr.GetType());
+		}
+	}
+
+	if (stopped_child.HasMetadata()) {
+		top.byte = stopped_byte;
+		current_key[key_byte_pos] = stopped_byte;
+		if (status == GateStatus::GATE_SET) {
+			D_ASSERT(nested_depth >= 1);
+			row_id[nested_depth - 1] = stopped_byte;
+		}
+		if (paused) {
+			last_leaf_ptr = stopped_child;
+			return SiblingDrainResult::PAUSED;
+		}
+		FindMinimum(stopped_child);
+		return SiblingDrainResult::NEXT_CHILD;
+	}
+
+	return bound.bounded_in_node ? SiblingDrainResult::COMPLETED : SiblingDrainResult::EXHAUSTED;
+}
+
 template <typename Output>
 ARTScanProgress Iterator::Scan(const ARTKey &upper_bound, Output &output, bool equal) {
-	bool has_next;
-	do {
+	while (true) {
 		// An empty upper bound indicates that no upper bound exists.
 		if (!upper_bound.Empty()) {
 			if (status == GateStatus::GATE_NOT_SET || entered_nested_leaf) {
@@ -160,9 +289,23 @@ ARTScanProgress Iterator::Scan(const ARTKey &upper_bound, Output &output, bool e
 		}
 
 		entered_nested_leaf = false;
-		has_next = Next();
-	} while (has_next);
-	return ARTScanProgress::COMPLETED;
+		if (!nodes.empty() && nodes.top().node_ptr.GetType() != NType::PREFIX) {
+			switch (DrainInlinedSiblings(upper_bound, output, equal)) {
+			case SiblingDrainResult::PAUSED:
+				return ARTScanProgress::PAUSED;
+			case SiblingDrainResult::COMPLETED:
+				return ARTScanProgress::COMPLETED;
+			case SiblingDrainResult::NEXT_CHILD:
+				continue;
+			case SiblingDrainResult::EXHAUSTED:
+				PopNode();
+				break;
+			}
+		}
+		if (!Next()) {
+			return ARTScanProgress::COMPLETED;
+		}
+	}
 }
 
 // Explicit template instantiations for the output policies.
