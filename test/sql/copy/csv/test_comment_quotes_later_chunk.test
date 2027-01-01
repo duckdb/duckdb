@@ -189,3 +189,48 @@ SELECT name, amount, count(*) FROM read_csv('{TEST_DIR}/comment_quotes_columns.c
 ----
 pen	1	2998
 pad	NULL	1
+
+# without a doubled quote, no escape is taken that the file does not have
+statement ok
+COPY (SELECT '"' || i || '" ,"it''s C:\x"' FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_space.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options header=false comment='#' escape_mode='anywhere' unescaped_quote='ignore'
+
+query III
+SELECT count(*), max(amount), max(name) FROM read_csv('{TEST_DIR}/comment_quotes_space.csv', columns = {'amount': 'INTEGER', 'name': 'VARCHAR'}, {options});
+----
+3000	2999	it's C:\x
+
+endloop
+
+# values of a type that the file has in several forms keep no quotes either
+statement ok
+COPY (SELECT unnest(['1,"pen",2024-02-02', '2,"ink",2024/03/03', '3,"cup",2024-04-04'])) TO '{TEST_DIR}/comment_quotes_dates.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+FROM read_csv('{TEST_DIR}/comment_quotes_dates.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR', 'day': 'DATE'});
+----
+1	pen	2024-02-02
+2	ink	2024-03-03
+3	cup	2024-04-04
+
+# also when the first doubled quote comes behind the sample
+statement ok
+COPY (SELECT '"' || i || '" ,"' || if(i = 25000, '6"" nail', 'it''s C:\x') || '"' FROM range(30000) t(i)) TO '{TEST_DIR}/comment_quotes_behind.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options header=false comment='#' comment='#',ignore_errors=true
+
+query IIII
+SELECT count(*), max(amount), min(name), max(name) FROM read_csv('{TEST_DIR}/comment_quotes_behind.csv', columns = {'amount': 'INTEGER', 'name': 'VARCHAR'}, {options});
+----
+30000	29999	6" nail	it's C:\x
+
+endloop
+
+statement ok
+COPY (SELECT '"the "Bus" stop",' || i FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_inside.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT max(name), count(*) FROM read_csv('{TEST_DIR}/comment_quotes_inside.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, unescaped_quote = 'ignore');
+----
+the "Bus" stop	3000

@@ -772,8 +772,39 @@ bool CSVSniffer::RefineCandidates() {
 		// No candidates to refine
 		return false;
 	}
-	if (candidates.size() == 1 || candidates[0]->FinishedFile()) {
-		// Only one candidate nothing to refine, or all candidates already checked
+	if (candidates.size() == 1) {
+		// Only one candidate nothing to refine
+		return true;
+	}
+	// Candidates with the same quotes in the first rows only differ in their escape, the first one left counts
+	string first_quotes;
+	for (auto &candidate : candidates) {
+		if (options.ColumnsTellComments() && candidate->ever_quoted) {
+			first_quotes += candidate->GetStateMachine().state_machine_options.quote.GetValue();
+		}
+	}
+	const auto keep_first_quoted = [&](const bool keep_doubled_quotes) {
+		// Without quotes, the values of a quoted file would keep them
+		const bool drop_unquoted = !first_quotes.empty() && !candidates.empty() && candidates[0]->ever_quoted;
+		string kept_quotes;
+		for (auto it = candidates.begin(); it != candidates.end();) {
+			auto &machine_options = (*it)->GetStateMachine().state_machine_options;
+			const char quote = machine_options.quote.GetValue();
+			const bool is_repeated = kept_quotes.find(quote) != string::npos;
+			if ((is_repeated && !(keep_doubled_quotes && machine_options.escape == quote)) ||
+			    (drop_unquoted && !(*it)->ever_quoted)) {
+				it = candidates.erase(it);
+				continue;
+			}
+			if (first_quotes.find(quote) != string::npos) {
+				kept_quotes += quote;
+			}
+			it++;
+		}
+	};
+	if (candidates[0]->FinishedFile()) {
+		// All candidates already checked
+		keep_first_quoted(false);
 		return true;
 	}
 
@@ -826,6 +857,8 @@ bool CSVSniffer::RefineCandidates() {
 			break;
 		}
 	}
+	// Doubled quotes can follow behind the sample, the first candidate gives an error there
+	keep_first_quoted(!options.dialect_options.state_machine_options.allow_unescaped_quotes.GetValue());
 	// If we have multiple candidates with quotes set, we will give the preference to ones
 	// that have actually quoted values, otherwise we will choose quotes = \0
 	vector<unique_ptr<ColumnCountScanner>> successful_candidates = std::move(candidates);

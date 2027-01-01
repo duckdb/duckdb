@@ -67,8 +67,9 @@ public:
 	}
 
 	static inline void SetUnquoted(ScannerResult &result) {
+		auto &options = result.state_machine.dialect_options.state_machine_options;
 		if (result.states.states[0] == CSVState::UNQUOTED && result.states.states[1] == CSVState::UNQUOTED &&
-		    result.state_machine.dialect_options.state_machine_options.escape != '\0') {
+		    options.escape != '\0' && options.allow_unescaped_quotes.GetValue()) {
 			// This means we touched an unescaped quote, we must go through the remove escape code to remove it.
 			result.escaped = true;
 		}
