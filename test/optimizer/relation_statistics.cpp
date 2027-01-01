@@ -2622,6 +2622,381 @@ TEST_CASE("Shared key filters restrict domains only with supported input statist
 	}
 }
 
+TEST_CASE("Mixed equivalence classes apply subset-scoped filter bounds to supported subsets",
+          "[optimizer][relation_statistics]") {
+	struct EqualityGraphFixture {
+		JoinRelationSetManager sets;
+		vector<unique_ptr<FilterInfo>> filters;
+		JoinPredicateModel model;
+
+		JoinRelationSet &Relation(idx_t idx) {
+			return sets.GetJoinRelation(RelationIndex(idx));
+		}
+
+		JoinRelationSet &Union(const vector<idx_t> &indices) {
+			unordered_set<RelationIndex> relations;
+			for (auto idx : indices) {
+				relations.insert(RelationIndex(idx));
+			}
+			return sets.GetJoinRelation(relations);
+		}
+
+		void AddEqualityEdge(ColumnBinding left, ColumnBinding right) {
+			auto &left_set = Relation(left.table_index.index);
+			auto &right_set = Relation(right.table_index.index);
+			auto &pair_set = sets.Union(left_set, right_set);
+			auto filter = make_uniq<FilterInfo>(CreateJoinComparison(left, right, ExpressionType::COMPARE_EQUAL),
+			                                    pair_set, filters.size());
+			filter->SetLeftSet(left_set);
+			filter->SetRightSet(right_set);
+			filter->left_binding = left;
+			filter->right_binding = right;
+			auto &ref = *filter;
+			filters.push_back(std::move(filter));
+			model.RegisterPredicate(ref, JoinPredicateClass::INNER_EQUALITY, left, right);
+		}
+	};
+
+	const auto a = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+	const auto u = ColumnBinding(TableIndex(1), ProjectionIndex(0));
+	const auto c = ColumnBinding(TableIndex(2), ProjectionIndex(0));
+	const auto d = ColumnBinding(TableIndex(3), ProjectionIndex(0));
+
+	SECTION("3-relation mixed classes restrict only fully-bounded subsets") {
+		enum class ThirdMemberMode { CARDINALITY_FILTERED, HLL_UNFILTERED, COMBINED_FILTERED };
+		for (auto supported_source :
+		     {DistinctCountSource::MIN_MAX, DistinctCountSource::HLL, DistinctCountSource::EXACT}) {
+			for (auto mode : {ThirdMemberMode::CARDINALITY_FILTERED, ThirdMemberMode::HLL_UNFILTERED,
+			                  ThirdMemberMode::COMBINED_FILTERED}) {
+				for (idx_t c_bound : {idx_t(1), idx_t(2)}) {
+					CAPTURE(supported_source, mode, c_bound);
+					EqualityGraphFixture fixture;
+					fixture.AddEqualityEdge(a, u);
+					fixture.AddEqualityEdge(a, c);
+					fixture.AddEqualityEdge(u, c);
+					fixture.model.BuildEqualityClosure();
+					CardinalityEstimator estimator(fixture.sets, fixture.model);
+
+					auto a_stats = CreateStats({a}, {10}, 200);
+					auto u_stats = CreateStats({u}, {1}, 20);
+					auto c_stats = CreateStats({c}, {c_bound}, 100);
+					u_stats.columns[0].total_domain = DistinctCount(10, supported_source);
+					c_stats.columns[0].total_domain = DistinctCount(10, supported_source);
+					u_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+					c_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(c_bound);
+					if (mode == ThirdMemberMode::CARDINALITY_FILTERED) {
+						a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
+						a_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+					} else if (mode == ThirdMemberMode::HLL_UNFILTERED) {
+						a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+					} else {
+						a_stats.columns[0].total_domain = DistinctCount(20, DistinctCountSource::COMBINED);
+						a_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+					}
+
+					estimator.Initialize({a_stats, u_stats, c_stats});
+					auto &uc_set = fixture.Union({1, 2});
+					auto &au_set = fixture.Union({0, 1});
+					auto &ac_set = fixture.Union({0, 2});
+					if (mode == ThirdMemberMode::COMBINED_FILTERED) {
+						// Combined domains must not be overridden by subset filter bounds.
+						REQUIRE(estimator.EstimateCardinality(uc_set).GetIndex() == 100);
+						REQUIRE(estimator.EstimateCardinality(au_set).GetIndex() == 200);
+						REQUIRE(estimator.EstimateCardinality(ac_set).GetIndex() == 1000);
+					} else {
+						REQUIRE(estimator.EstimateCardinality(uc_set).GetIndex() == 2000 / c_bound);
+						REQUIRE(estimator.EstimateCardinality(au_set).GetIndex() == 400);
+						REQUIRE(estimator.EstimateCardinality(ac_set).GetIndex() == 2000);
+					}
+				}
+			}
+		}
+	}
+
+	SECTION("Chain and triangle topologies agree on 3-relation mixed classes") {
+		for (idx_t c_bound : {idx_t(1), idx_t(2)}) {
+			CAPTURE(c_bound);
+			auto make_stats = [&]() {
+				auto a_stats = CreateStats({a}, {10}, 200);
+				auto u_stats = CreateStats({u}, {1}, 20);
+				auto c_stats = CreateStats({c}, {c_bound}, 100);
+				a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
+				a_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+				u_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+				c_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+				u_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+				c_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(c_bound);
+				return vector<RelationStats> {a_stats, u_stats, c_stats};
+			};
+
+			EqualityGraphFixture chain;
+			chain.AddEqualityEdge(a, u);
+			chain.AddEqualityEdge(u, c);
+			chain.model.BuildEqualityClosure();
+			CardinalityEstimator chain_est(chain.sets, chain.model);
+			chain_est.Initialize(make_stats());
+
+			EqualityGraphFixture triangle;
+			triangle.AddEqualityEdge(a, u);
+			triangle.AddEqualityEdge(u, c);
+			triangle.AddEqualityEdge(a, c);
+			triangle.model.BuildEqualityClosure();
+			CardinalityEstimator triangle_est(triangle.sets, triangle.model);
+			triangle_est.Initialize(make_stats());
+
+			REQUIRE(chain_est.EstimateCardinality(chain.Union({1, 2})).GetIndex() == 2000 / c_bound);
+			REQUIRE(triangle_est.EstimateCardinality(triangle.Union({1, 2})).GetIndex() == 2000 / c_bound);
+			// Adding the redundant implied edge a = c must not change the full-set estimate.
+			REQUIRE(chain_est.EstimateCardinality(chain.Union({0, 1, 2})).GetIndex() == 4000);
+			REQUIRE(triangle_est.EstimateCardinality(triangle.Union({0, 1, 2})).GetIndex() == 4000);
+		}
+	}
+
+	SECTION("4-relation mixed class: chain vs clique and 3-way all-supported subset") {
+		auto make_stats = [&]() {
+			auto a_stats = CreateStats({a}, {10}, 200);
+			auto u_stats = CreateStats({u}, {1}, 20);
+			auto c_stats = CreateStats({c}, {2}, 100);
+			auto d_stats = CreateStats({d}, {4}, 40);
+			a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
+			a_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+			u_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			c_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			d_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			u_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+			c_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(2);
+			d_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(4);
+			return vector<RelationStats> {a_stats, u_stats, c_stats, d_stats};
+		};
+
+		EqualityGraphFixture chain;
+		chain.AddEqualityEdge(a, u);
+		chain.AddEqualityEdge(u, c);
+		chain.AddEqualityEdge(c, d);
+		chain.model.BuildEqualityClosure();
+		CardinalityEstimator chain_est(chain.sets, chain.model);
+		chain_est.Initialize(make_stats());
+
+		EqualityGraphFixture clique;
+		clique.AddEqualityEdge(a, u);
+		clique.AddEqualityEdge(a, c);
+		clique.AddEqualityEdge(a, d);
+		clique.AddEqualityEdge(u, c);
+		clique.AddEqualityEdge(u, d);
+		clique.AddEqualityEdge(c, d);
+		clique.model.BuildEqualityClosure();
+		CardinalityEstimator clique_est(clique.sets, clique.model);
+		clique_est.Initialize(make_stats());
+
+		// 3-way all-supported subset {u, c, d} uses retained_bound = max(1, 2, 4) = 4 in both topologies.
+		REQUIRE(chain_est.EstimateCardinality(chain.Union({1, 2, 3})).GetIndex() == 5000);
+		REQUIRE(clique_est.EstimateCardinality(clique.Union({1, 2, 3})).GetIndex() == 5000);
+		// Pairwise bounded subsets use their own max bound.
+		REQUIRE(chain_est.EstimateCardinality(chain.Union({1, 2})).GetIndex() == 1000);
+		REQUIRE(chain_est.EstimateCardinality(chain.Union({2, 3})).GetIndex() == 1000);
+		// Full 4-relation set contains unbounded a, so both topologies stay unrestricted and agree.
+		REQUIRE(chain_est.EstimateCardinality(chain.Union({0, 1, 2, 3})).GetIndex() == 16000);
+		REQUIRE(clique_est.EstimateCardinality(clique.Union({0, 1, 2, 3})).GetIndex() == 16000);
+	}
+
+	SECTION("Min/max uplift is preserved up to the subset filter bound") {
+		EqualityGraphFixture fixture;
+		fixture.AddEqualityEdge(a, u);
+		fixture.AddEqualityEdge(u, c);
+		fixture.model.BuildEqualityClosure();
+		CardinalityEstimator estimator(fixture.sets, fixture.model);
+
+		auto a_stats = CreateStats({a}, {7}, 70);
+		auto u_stats = CreateStats({u}, {1}, 20);
+		auto c_stats = CreateStats({c}, {4}, 40);
+		a_stats.columns[0].total_domain = DistinctCount(7, DistinctCountSource::MIN_MAX);
+		u_stats.columns[0].total_domain = DistinctCount(1, DistinctCountSource::HLL);
+		c_stats.columns[0].total_domain = DistinctCount(7, DistinctCountSource::MIN_MAX);
+		u_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(4);
+		c_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(4);
+
+		join_column_sources_t sources;
+		sources.emplace(a, JoinColumnSources(JoinColumnSource {a, 100, 100, a_stats.columns[0].total_domain}));
+		sources.emplace(u, JoinColumnSources(JoinColumnSource {u, 100, 100, u_stats.columns[0].total_domain}));
+		sources.emplace(c, JoinColumnSources(JoinColumnSource {c, 100, 100, c_stats.columns[0].total_domain}));
+
+		estimator.Initialize({a_stats, u_stats, c_stats}, {}, sources);
+		// {u, c} keeps uplift capped at bound 4 (20 * 40 / 4 = 200), not HLL=1 (800) or min_max=7 (114).
+		REQUIRE(estimator.EstimateCardinality(fixture.Union({1, 2})).GetIndex() == 200);
+		// {a, u} keeps the unrestricted uplift 7 (70 * 20 / 7 = 200).
+		REQUIRE(estimator.EstimateCardinality(fixture.Union({0, 1})).GetIndex() == 200);
+	}
+
+	SECTION("Zero filter bound normalizes safely without dividing by zero") {
+		EqualityGraphFixture fixture;
+		fixture.AddEqualityEdge(a, u);
+		fixture.AddEqualityEdge(u, c);
+		fixture.model.BuildEqualityClosure();
+		CardinalityEstimator estimator(fixture.sets, fixture.model);
+
+		auto a_stats = CreateStats({a}, {10}, 200);
+		auto u_stats = CreateStats({u}, {1}, 20);
+		auto c_stats = CreateStats({c}, {1}, 100);
+		a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
+		u_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+		c_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+		u_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(0);
+		c_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(0);
+
+		estimator.Initialize({a_stats, u_stats, c_stats});
+		REQUIRE(estimator.EstimateCardinality(fixture.Union({1, 2})).GetIndex() == 2000);
+		REQUIRE(estimator.EstimateCardinality(fixture.Union({0, 1})).GetIndex() == 400);
+	}
+
+	SECTION("MARK synthetic column in a mixed class does not trip assertions or mis-restrict") {
+		EqualityGraphFixture fixture;
+		const auto mark = ColumnBinding(TableIndex(1), ProjectionIndex(1));
+		fixture.AddEqualityEdge(mark, a);
+		fixture.AddEqualityEdge(a, c);
+		fixture.model.BuildEqualityClosure();
+
+		vector<unique_ptr<JoinOrderOperator>> operators;
+		AddOperator(operators, fixture.sets, fixture.Relation(0), fixture.Relation(1), JoinOrderOperatorType::MARK);
+
+		auto a_stats = CreateStats({a}, {1}, 20);
+		auto b_stats = CreateStats({u}, {1}, 5);
+		auto c_stats = CreateStats({c}, {1}, 100);
+		a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+		c_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+		a_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+		c_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+
+		CardinalityEstimator estimator(fixture.sets, fixture.model);
+		estimator.Initialize({a_stats, b_stats, c_stats}, operators);
+		// {a, c} has both bindings supported and filtered, so it restricts cleanly.
+		REQUIRE(estimator.EstimateCardinality(fixture.Union({0, 2})).GetIndex() == 2000);
+		// Full set including the MARK boundary estimates cleanly without tripping assertions.
+		REQUIRE(estimator.EstimateCardinality(fixture.Union({0, 1, 2})).GetIndex() == 20);
+	}
+
+	SECTION("Disconnected parts of one class keep their own bounds") {
+		const auto e = ColumnBinding(TableIndex(4), ProjectionIndex(0));
+		for (bool bound_de : {true, false}) {
+			CAPTURE(bound_de);
+			EqualityGraphFixture fixture;
+			fixture.AddEqualityEdge(a, u);
+			fixture.AddEqualityEdge(u, c);
+			fixture.AddEqualityEdge(c, d);
+			fixture.AddEqualityEdge(d, e);
+			fixture.model.BuildEqualityClosure();
+			CardinalityEstimator estimator(fixture.sets, fixture.model);
+
+			auto a_stats = CreateStats({a}, {1}, 20);
+			auto u_stats = CreateStats({u}, {1}, 30);
+			auto c_stats = CreateStats({c}, {10}, 200);
+			auto d_stats = CreateStats({d}, {bound_de ? idx_t(4) : idx_t(10)}, 40);
+			auto e_stats = CreateStats({e}, {bound_de ? idx_t(4) : idx_t(10)}, 50);
+			a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			u_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			c_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
+			d_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			e_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			a_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+			u_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+			c_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+			if (bound_de) {
+				d_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(4);
+				e_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(4);
+			}
+
+			estimator.Initialize({a_stats, u_stats, c_stats, d_stats, e_stats});
+			auto au_rows = estimator.EstimateCardinality(fixture.Union({0, 1}));
+			auto de_rows = estimator.EstimateCardinality(fixture.Union({3, 4}));
+			auto aude_rows = estimator.EstimateCardinality(fixture.Union({0, 1, 3, 4}));
+			REQUIRE(au_rows.GetIndex() == 600);
+			REQUIRE(de_rows.GetIndex() == (bound_de ? 500 : 200));
+			REQUIRE(aude_rows == au_rows * de_rows);
+		}
+	}
+
+	SECTION("A bounded key next to a second key between the same pair") {
+		const auto u_extra = ColumnBinding(TableIndex(1), ProjectionIndex(1));
+		const auto c_extra = ColumnBinding(TableIndex(2), ProjectionIndex(1));
+		for (auto extra_source : {DistinctCountSource::EXACT, DistinctCountSource::CARDINALITY}) {
+			CAPTURE(extra_source);
+			EqualityGraphFixture fixture;
+			fixture.AddEqualityEdge(a, u);
+			fixture.AddEqualityEdge(u, c);
+			fixture.AddEqualityEdge(u_extra, c_extra);
+			fixture.model.BuildEqualityClosure();
+			CardinalityEstimator estimator(fixture.sets, fixture.model);
+
+			auto a_stats = CreateStats({a}, {10}, 200);
+			auto u_stats = CreateStats({u, u_extra}, {1, 7}, 20);
+			auto c_stats = CreateStats({c, c_extra}, {1, 7}, 100);
+			a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
+			u_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			c_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			a_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+			u_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+			c_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+			if (extra_source == DistinctCountSource::CARDINALITY) {
+				u_stats.columns[1].total_domain = DistinctCount(20, DistinctCountSource::CARDINALITY);
+				c_stats.columns[1].total_domain = DistinctCount(100, DistinctCountSource::CARDINALITY);
+			}
+
+			estimator.Initialize({a_stats, u_stats, c_stats});
+			auto expected = extra_source == DistinctCountSource::EXACT ? 2000.0 / 7 : 100.0;
+			REQUIRE(estimator.EstimateCardinality(fixture.Union({1, 2})).GetDouble() == Approx(expected));
+		}
+	}
+
+	SECTION("A loose subset bound keeps the smaller domain") {
+		EqualityGraphFixture fixture;
+		fixture.AddEqualityEdge(a, u);
+		fixture.AddEqualityEdge(u, c);
+		fixture.model.BuildEqualityClosure();
+		CardinalityEstimator estimator(fixture.sets, fixture.model);
+
+		auto a_stats = CreateStats({a}, {10}, 200);
+		auto u_stats = CreateStats({u}, {3}, 20);
+		auto c_stats = CreateStats({c}, {3}, 100);
+		a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
+		u_stats.columns[0].total_domain = DistinctCount(3, DistinctCountSource::HLL);
+		c_stats.columns[0].total_domain = DistinctCount(3, DistinctCountSource::HLL);
+		u_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(7);
+		c_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(9);
+
+		estimator.Initialize({a_stats, u_stats, c_stats});
+		// Bounds above the selected domain leave it unchanged: 2000 / 3, not 2000 / 9.
+		REQUIRE(estimator.EstimateCardinality(fixture.Union({1, 2})).GetDouble() == Approx(2000.0 / 3));
+	}
+
+	SECTION("Two mixed classes between the same pair are clamped independently") {
+		const auto a_extra = ColumnBinding(TableIndex(0), ProjectionIndex(1));
+		const auto u_extra = ColumnBinding(TableIndex(1), ProjectionIndex(1));
+		const auto c_extra = ColumnBinding(TableIndex(2), ProjectionIndex(1));
+		EqualityGraphFixture fixture;
+		fixture.AddEqualityEdge(a, u);
+		fixture.AddEqualityEdge(u, c);
+		fixture.AddEqualityEdge(a_extra, u_extra);
+		fixture.AddEqualityEdge(u_extra, c_extra);
+		fixture.model.BuildEqualityClosure();
+		CardinalityEstimator estimator(fixture.sets, fixture.model);
+
+		auto a_stats = CreateStats({a, a_extra}, {10, 10}, 200);
+		auto u_stats = CreateStats({u, u_extra}, {1, 2}, 20);
+		auto c_stats = CreateStats({c, c_extra}, {1, 2}, 100);
+		a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
+		a_stats.columns[1].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
+		for (auto stats : {&u_stats, &c_stats}) {
+			stats->columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			stats->columns[1].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			stats->columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+			stats->columns[1].semi_anti_join_domain_evidence.TightenDomainBound(2);
+		}
+
+		estimator.Initialize({a_stats, u_stats, c_stats});
+		// Both keys are clamped, to 1 and 2: 2000 / 2.
+		REQUIRE(estimator.EstimateCardinality(fixture.Union({1, 2})).GetIndex() == 1000);
+	}
+}
+
 TEST_CASE("Large cardinality estimates saturate and preserve integer bounds", "[optimizer][relation_statistics]") {
 	auto maximum = NumericLimits<idx_t>::Maximum();
 	REQUIRE(RelationStatisticsHelper::CardinalityFromDouble(0) == 0);

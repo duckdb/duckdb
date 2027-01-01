@@ -1,0 +1,112 @@
+# name: test/optimizer/joins/filtered_equivalence_parquet_join_order.test
+# description: Subset-scoped filter bounds prevent Cartesian dim-dim joins in mixed Parquet and DuckDB equivalence classes
+# group: [joins]
+
+require parquet
+
+# estimates depend on sampled distinct counts
+require vector_size 2048
+
+statement ok
+CREATE TABLE d1 AS
+SELECT 'g' || (i % 500) AS grp, (i // 500)::INTEGER AS k1
+FROM range(200000) t(i);
+
+statement ok
+CREATE TABLE d2 AS
+SELECT 'g' || (i % 500) AS grp, (i // 500)::INTEGER AS k2
+FROM range(200000) t(i);
+
+statement ok
+ANALYZE d1;
+
+statement ok
+ANALYZE d2;
+
+statement ok
+COPY (
+	SELECT 'g' || (i % 500) AS grp,
+	       ((i // 500) % 400)::INTEGER AS k1,
+	       ((i // 500) % 400)::INTEGER AS k2,
+	       i AS val
+	FROM range(200000) t(i)
+) TO '{TEST_DIR}/fact.parquet' (FORMAT PARQUET);
+
+statement ok
+CREATE VIEW vf AS
+SELECT * FROM read_parquet('{TEST_DIR}/fact.parquet') WHERE grp = 'g1';
+
+statement ok
+CREATE VIEW v1 AS
+SELECT * FROM d1 WHERE grp = 'g1';
+
+statement ok
+CREATE VIEW v2 AS
+SELECT * FROM d2 WHERE grp = 'g1';
+
+# Written in the bad (d1 x d2) join order to ensure the optimizer actively reorders to a star join.
+query I
+SELECT count(*)
+FROM v1
+JOIN v2 ON v1.grp = v2.grp
+JOIN vf ON vf.grp = v1.grp AND vf.k1 = v1.k1 AND vf.k2 = v2.k2;
+----
+400
+
+# With grp = 'g1' on both dimensions, v1.grp = v2.grp has bound 1,
+# so the optimizer must reorder to a star join with vf instead of joining d1 and d2 first.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM v1
+JOIN v2 ON v1.grp = v2.grp
+JOIN vf ON vf.grp = v1.grp AND vf.k1 = v1.k1 AND vf.k2 = v2.k2;
+----
+physical_plan	<!REGEX>:(?s).*("Conditions": "grp = grp"|CROSS_PRODUCT).*
+
+statement ok
+CREATE TABLE d1_in AS
+SELECT 'g' || (i % 500) AS grp, (i // 500)::INTEGER AS k1
+FROM range(20000) t(i);
+
+statement ok
+CREATE TABLE d2_in AS
+SELECT 'g' || (i % 500) AS grp, (i // 500)::INTEGER AS k2
+FROM range(20000) t(i);
+
+statement ok
+ANALYZE d1_in;
+
+statement ok
+ANALYZE d2_in;
+
+statement ok
+CREATE VIEW vf_in AS
+SELECT * FROM read_parquet('{TEST_DIR}/fact.parquet') WHERE grp IN ('g1', 'g2');
+
+statement ok
+CREATE VIEW v1_in AS
+SELECT * FROM d1_in WHERE grp IN ('g1', 'g2');
+
+statement ok
+CREATE VIEW v2_in AS
+SELECT * FROM d2_in WHERE grp IN ('g1', 'g2');
+
+query I
+SELECT count(*)
+FROM v1_in
+JOIN v2_in ON v1_in.grp = v2_in.grp
+JOIN vf_in ON vf_in.grp = v1_in.grp AND vf_in.k1 = v1_in.k1 AND vf_in.k2 = v2_in.k2;
+----
+80
+
+# With grp IN ('g1', 'g2'), v1_in.grp = v2_in.grp has bound 2,
+# still preventing a d1_in x d2_in join ahead of vf_in.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM v1_in
+JOIN v2_in ON v1_in.grp = v2_in.grp
+JOIN vf_in ON vf_in.grp = v1_in.grp AND vf_in.k1 = v1_in.k1 AND vf_in.k2 = v2_in.k2;
+----
+physical_plan	<!REGEX>:(?s).*("Conditions": "grp = grp"|CROSS_PRODUCT).*
