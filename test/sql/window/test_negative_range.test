@@ -58,3 +58,32 @@ FROM issue10855
 ----
 Out of Range Error: Invalid RANGE PRECEDING value
 
+# Issue #30259: NaN RANGE offsets must error symmetrically for ASC and DESC
+statement ok
+CREATE TABLE issue30259 AS SELECT * FROM (VALUES (1.0::DOUBLE), (2.0::DOUBLE), (3.0::DOUBLE)) t(x);
+
+statement error
+SELECT x, count(*) OVER (ORDER BY x DESC RANGE BETWEEN 'nan'::DOUBLE PRECEDING AND CURRENT ROW)
+FROM issue30259;
+----
+Out of Range Error: Invalid RANGE PRECEDING value
+
+statement error
+SELECT x, count(*) OVER (ORDER BY x ASC RANGE BETWEEN CURRENT ROW AND 'nan'::DOUBLE FOLLOWING)
+FROM issue30259;
+----
+Out of Range Error: Invalid RANGE FOLLOWING value
+
+statement error
+SELECT x, count(*) OVER (ORDER BY x ASC RANGE BETWEEN 'nan'::DOUBLE PRECEDING AND CURRENT ROW)
+FROM issue30259;
+----
+Out of Range Error: Invalid RANGE PRECEDING value
+
+statement error
+SELECT x, count(*) OVER (ORDER BY x DESC RANGE BETWEEN CURRENT ROW AND 'nan'::DOUBLE FOLLOWING)
+FROM issue30259;
+----
+Out of Range Error: Invalid RANGE FOLLOWING value
+
+
