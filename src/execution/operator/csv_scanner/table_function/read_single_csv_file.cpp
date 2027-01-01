@@ -556,6 +556,14 @@ static unique_ptr<NodeStatistics> ReadSingleCSVFileCardinality(ClientContext &co
 	return make_uniq<NodeStatistics>(per_file_cardinality);
 }
 
+static void ReadSingleCSVFileRelease(FunctionData &bind_data) {
+	auto &csv_data = bind_data.Cast<ReadSingleCSVFileData>();
+	// the scan opens the file again - a pipe cannot be read a second time, so it is kept
+	if (csv_data.buffer_manager && !csv_data.buffer_manager->file_handle->IsPipe()) {
+		csv_data.buffer_manager.reset();
+	}
+}
+
 TableFunction ReadCSVTableFunction::GetSingleFileFunction() {
 	TableFunction read_csv("read_single_csv_file", FunctionSignature().AddPositionalOnly("file", LogicalType::ANY),
 	                       ReadSingleCSVFileFunction, ReadSingleCSVFileBind, ReadSingleCSVFileInitGlobal,
@@ -583,6 +591,7 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	settings.supports_read_ahead = ReadSingleCSVFileSupportsReadAhead;
 	settings.open_file_memory = ReadSingleCSVFileOpenFileMemory;
 	settings.schedule_io = ReadSingleCSVFileScheduleIO;
+	settings.release_file = ReadSingleCSVFileRelease;
 	// the scanner converts to the types the scan asks for while parsing, rather than casting its output
 	settings.supports_cast_map = true;
 	settings.reports_bytes_scanned = true;

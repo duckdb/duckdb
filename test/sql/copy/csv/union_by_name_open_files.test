@@ -1,0 +1,35 @@
+# name: test/sql/copy/csv/union_by_name_open_files.test
+# description: UNION_BY_NAME does not keep every CSV file open after binding it
+# group: [csv]
+
+statement ok
+SET threads=1;
+
+statement ok
+COPY (SELECT i AS id, 'x' AS name FROM range(100) t(i)) TO '{TEST_DIR}/union_open_files' (FORMAT csv, PARTITION_BY (id), WRITE_PARTITION_COLUMNS);
+
+statement ok
+CALL enable_logging('FileSystem', storage='memory');
+
+statement ok
+EXPLAIN SELECT * FROM read_csv('{TEST_DIR}/union_open_files/**/*.csv', union_by_name=true);
+
+statement ok
+CALL disable_logging();
+
+# the largest number of files that were open at the same time while binding
+query I
+SELECT max(open_files) < 10
+FROM (
+	SELECT sum(CASE WHEN message LIKE '%"op":"OPEN"%' THEN 1 WHEN message LIKE '%"op":"CLOSE"%' THEN -1 ELSE 0 END)
+	       OVER (ORDER BY timestamp ROWS UNBOUNDED PRECEDING) AS open_files
+	FROM duckdb_logs
+	WHERE type = 'FileSystem' AND message LIKE '%union_open_files%'
+);
+----
+true
+
+query II
+SELECT count(*), sum(id) FROM read_csv('{TEST_DIR}/union_open_files/**/*.csv', union_by_name=true);
+----
+100	4950

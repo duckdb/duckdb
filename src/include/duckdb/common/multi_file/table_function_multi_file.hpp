@@ -189,6 +189,9 @@ struct TableFunctionMultiFileData : public TableFunctionData {
 	}
 };
 
+//! Releases what the bind data of a file holds open, once the file has been bound only to learn its schema
+typedef void (*table_function_release_file_t)(FunctionData &bind_data);
+
 //! Settings of a multi-file wrapper - how the wrapped single-file function is exposed as a multi-file function
 struct TableFunctionMultiFileSettings {
 	//! How the file paths passed to the function are globbed
@@ -212,6 +215,7 @@ struct TableFunctionMultiFileSettings {
 	table_function_prepare_read_ahead_t prepare_read_ahead = nullptr;
 	table_function_combine_schema_t combine_schema = nullptr;
 	table_function_get_file_columns_t get_file_columns = nullptr;
+	table_function_release_file_t release_file = nullptr;
 	//! Whether one local state may be used to scan several files in turn - the scan then keeps the state it created
 	//! rather than making a new one per file, so that what the function learns while reading a file (like the order
 	//! its filters are best applied in) carries over to the next

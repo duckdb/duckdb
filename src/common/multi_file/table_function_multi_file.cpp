@@ -207,6 +207,9 @@ shared_ptr<BaseUnionData> TableFunctionFileReader::GetUnionData(idx_t file_idx) 
 	if (file_idx == 0) {
 		// keep the first reader around so we don't need to bind it again
 		result->reader = shared_from_this();
+	} else if (settings.release_file && bind_data) {
+		// every file stays in the union data until the query ends - only the first one keeps its resources
+		settings.release_file(*bind_data);
 	}
 	return std::move(result);
 }
