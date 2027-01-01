@@ -338,26 +338,36 @@ SetColumnsRow CSVSniffer::CompareWithSetColumns(const CSVStateMachine &state_mac
 	}
 	StringValueScanner scanner(0U, buffer_manager, row_machine, make_shared_ptr<CSVErrorHandler>(true), nullptr, true,
 	                           row_start, 1);
-	auto &result = scanner.ParseChunk();
-	auto &row = result.ToChunk();
-	const auto &end = result.line_positions_per_row[0].end;
+	optional_ptr<StringValueResult> result;
+	try {
+		result = scanner.ParseChunk();
+	} catch (const InvalidInputException &) {
+		// Only the scan reports invalid UTF-8, and only in the columns that are read
+		return SetColumnsRow::UNKNOWN;
+	}
+	auto &row = result->ToChunk();
+	const auto &end = result->line_positions_per_row[0].end;
 	if (row.size() == 0 || IsBefore(row_end, {end.buffer_idx, end.buffer_pos})) {
 		// This is a later row, the line is empty or has an error
 		return SetColumnsRow::UNKNOWN;
 	}
-	bool holds_names = true;
+	bool found_name = false;
+	bool only_names = true;
 	bool converts = true;
 	bool only_text = true;
 	for (idx_t col = 0; col < set_columns.Size(); col++) {
 		const bool is_null = !FlatVector::Validity(row.data[col]).RowIsValid(0);
 		const auto value = is_null ? string_t("", 0) : FlatVector::GetData<string_t>(row.data[col])[0];
 		auto &type = (*set_columns.types)[col];
-		holds_names = holds_names && !is_null && value.GetString() == (*set_columns.names)[col];
+		const bool is_name = !is_null && value.GetString() == (*set_columns.names)[col];
+		found_name = found_name || is_name;
+		// The name of an index column can be empty
+		only_names = only_names && (is_name || is_null);
 		only_text = only_text && type.id() == LogicalTypeId::VARCHAR;
 		converts = converts && CanYouCastIt(buffer_manager->context, value, type, options.dialect_options, is_null,
 		                                    options.decimal_separator[0], options.thousands_separator, false);
 	}
-	if (holds_names) {
+	if (found_name && only_names) {
 		return SetColumnsRow::NAMES;
 	}
 	if (!converts) {

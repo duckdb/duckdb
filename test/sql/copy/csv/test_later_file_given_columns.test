@@ -280,6 +280,17 @@ FROM read_csv(['{TEST_DIR}/later_three.csv', '{TEST_DIR}/later_names.csv'], head
 4	5	6
 7	8	9
 
+# a row with invalid text only counts when the text is read
+statement ok
+COPY (SELECT 'a;b\x0A4;5;caf\xE9\x0A7;8;9\x0A'::BLOB) TO '{TEST_DIR}/later_invalid_text.csv' (FORMAT BLOB);
+
+query II
+SELECT a, b FROM read_csv(['{TEST_DIR}/later_three.csv', '{TEST_DIR}/later_invalid_text.csv'], header = true, columns = {'a': 'INTEGER', 'b': 'INTEGER', 'c': 'VARCHAR'}, maximum_sample_files = 1) ORDER BY a;
+----
+1	2
+4	5
+7	8
+
 # an empty line that is skipped in the first file is no reason to skip a line of a later one
 statement ok
 COPY (SELECT unnest(['', 'a;b', 'x;1'])) TO '{TEST_DIR}/later_first_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
@@ -409,6 +420,16 @@ FROM read_csv(['{TEST_DIR}/later_first_skip.csv', '{TEST_DIR}/later_empty_skip.c
 
 endloop
 
+# behind a file with a header they are the header as well when one of them is empty
+statement ok
+COPY (SELECT unnest([',b', '3,ink'])) TO '{TEST_DIR}/later_empty_name.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_number.csv', '{TEST_DIR}/later_empty_name.csv'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'}) ORDER BY a;
+----
+1	2
+3	ink
+
 # the dates have the format of the first file
 statement ok
 COPY (SELECT unnest(['a;b', '01/31/2024;1'])) TO '{TEST_DIR}/later_first_date.csv' (HEADER false, QUOTE '', DELIMITER '|');
@@ -461,6 +482,15 @@ FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/later_wrong.{end}'], he
 CSV Error on Line: 3
 
 endloop
+
+# also when the row behind it has the given names
+statement ok
+COPY (SELECT unnest(['x;y;z', 'y;2;3', 'a;b', 'z;3'])) TO '{TEST_DIR}/later_wrong_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/later_wrong_names.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, maximum_sample_files = 1);
+----
+CSV Error on Line: 2
 
 # also when its line ends differ from those of the first file
 statement ok

@@ -45,7 +45,7 @@ Error when sniffing file
 endloop
 
 # a row with the given names, or one that does not have the given types, is the header
-foreach header id,name ID,Name nr,product id, "id","name"
+foreach header id,name ID,Name nr,product id, ,name "id","name"
 
 statement ok
 COPY (SELECT unnest(['# note', '{header}', '1,pen'])) TO '{TEST_DIR}/comment_header_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
