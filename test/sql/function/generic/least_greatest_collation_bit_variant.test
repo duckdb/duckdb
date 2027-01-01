@@ -1,0 +1,51 @@
+# name: test/sql/function/generic/least_greatest_collation_bit_variant.test
+# description: least / greatest over the NOCASE text, VARIANT, BIT types pick by the order of the <, > operators
+# group: [generic]
+
+# compares the least / greatest over the VARCHAR type, ignoring capitals
+statement ok
+SET default_collation='nocase'
+
+query II
+SELECT least('a', 'B'), greatest('a', 'B')
+----
+a	B
+
+statement ok
+RESET default_collation
+
+# compares the least / greatest over the BIT type, which in this case is 0, 10 respectively
+query II
+SELECT least('10'::BIT, '0'::BIT), greatest('10'::BIT, '0'::BIT)
+----
+0	10
+
+# same as the one above but compares the least / greatest over the NOCASE text type
+query II
+SELECT least('a' COLLATE NOCASE, 'B' COLLATE NOCASE), greatest('a' COLLATE NOCASE, 'B' COLLATE NOCASE)
+----
+a	B
+
+# same as the one above but compares the least / greatest over the text and NOCASE text type
+query II
+SELECT least('a' COLLATE NOCASE, 'B' ), greatest('a' COLLATE NOCASE, 'B' )
+----
+a	B
+
+# same as the one above but compares the least / greatest over a list of the NOCASE text type
+query II
+SELECT least(['a' COLLATE NOCASE], ['B' COLLATE NOCASE]), greatest(['a' COLLATE NOCASE], ['B' COLLATE NOCASE])
+----
+[a]	[B]
+
+# same as the one above but compares the least / greatest over the VARIANT type
+query II
+SELECT least((-5)::VARIANT, 3::VARIANT), greatest((-5)::VARIANT, 3::VARIANT)
+----
+-5	3
+
+# same as the one above but compares the least / greatest with a NULL type among the values
+query II
+SELECT least('b' COLLATE NOCASE, NULL, 'A' COLLATE NOCASE), greatest('b' COLLATE NOCASE, NULL, 'A' COLLATE NOCASE)
+----
+A	b
