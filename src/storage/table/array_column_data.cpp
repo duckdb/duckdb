@@ -282,11 +282,9 @@ void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &s
 				child_offsets.push_back(child_offset + i);
 			}
 		}
-		const auto child_count = child_offsets.size();
-		Vector child_fetch(child_type, child_count);
 		child_column->FetchRows(transaction, *state.child_states[1], StorageIndex(0), child_offsets.data(),
-		                        *FlatVector::IncrementalSelectionVector(), child_count, child_fetch, 0);
-		VectorOperations::Copy(child_fetch, child_vec, child_count, 0, result_offset * array_size);
+		                        *FlatVector::IncrementalSelectionVector(), child_offsets.size(), child_vec,
+		                        result_offset * array_size);
 		return;
 	}
 

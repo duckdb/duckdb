@@ -387,10 +387,12 @@ void ListColumnData::FetchRows(TransactionData transaction, ColumnFetchState &st
 			state.child_states.push_back(make_uniq<ColumnFetchState>(state.context));
 		}
 		const auto child_count = child_offsets.size();
-		Vector child_fetch(child_type, child_count);
+		const auto list_size = ListVector::GetListSize(result);
+		ListVector::Reserve(result, list_size + child_count);
 		child_column->FetchRows(transaction, *state.child_states[1], StorageIndex(0), child_offsets.data(),
-		                        *FlatVector::IncrementalSelectionVector(), child_count, child_fetch, 0);
-		ListVector::Append(result, child_fetch, child_count);
+		                        *FlatVector::IncrementalSelectionVector(), child_count,
+		                        ListVector::GetChildMutable(result), list_size);
+		ListVector::SetListSize(result, list_size + child_count);
 		child_offsets.clear();
 	};
 	idx_t start_idx = 0;
