@@ -53,9 +53,11 @@ TEST_CASE("Test TIMESTAMPTZ Arrow export of a fixed offset time zone", "[arrow]"
 
 	// every spelling of a fixed offset a session can hold, with the offset Arrow carries for it
 	const vector<std::pair<string, string>> offsets = {
-	    {"GMT+05:30", "+05:30"}, {"GMT-03:30", "-03:30"}, {"GMT+0530", "+05:30"},  {"GMT-0330", "-03:30"},
-	    {"GMT+5", "+05:00"},     {"GMT+05", "+05:00"},    {"gmt+05:30", "+05:30"}, {"GMT+14", "+14:00"},
-	    {"GMT-14", "-14:00"},    {"GMT+0", "+00:00"},     {"GMT-0", "+00:00"}};
+	    {"GMT+05:30", "+05:30"},    {"GMT-03:30", "-03:30"}, {"GMT+0530", "+05:30"},  {"GMT-0330", "-03:30"},
+	    {"GMT+5", "+05:00"},        {"GMT+05", "+05:00"},    {"gmt+05:30", "+05:30"}, {"GMT+14", "+14:00"},
+	    {"GMT-14", "-14:00"},       {"GMT+0", "+00:00"},     {"GMT-0", "+00:00"},     {"GMT-00:30", "-00:30"},
+	    {"GMT+05:30:00", "+05:30"}, {"GMT+130", "+01:30"},   {"GMT-230", "-02:30"},   {"GMT+530", "+05:30"},
+	    {"GMT+053000", "+05:30"}};
 	for (const auto &offset : offsets) {
 		INFO("session time zone " << offset.first);
 		SetTimeZone(con, offset.first);

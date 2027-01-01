@@ -37,30 +37,38 @@ unsafe_unique_array<char> AddName(const string &name) {
 }
 
 //! Arrow names a time zone either as a tz database name or as an offset of the form "+hh:mm" or "-hh:mm".
-//! A fixed offset is spelled GMT±hh[:mm[:ss]] or UTC±hh[:mm[:ss]] here, which is neither, so give Arrow
+//! A fixed offset is spelled GMT±hh[:mm[:ss]] or GMT±h[h][mm[ss]] here, which is neither, so give Arrow
 //! the offset. An offset with a seconds component keeps its name, which Arrow's form cannot carry.
 static string ArrowTimeZoneName(const string &time_zone) {
 	static constexpr idx_t PREFIX_SIZE = 3;
 	if (time_zone.size() <= PREFIX_SIZE) {
 		return time_zone;
 	}
-	const auto prefix = time_zone.c_str();
-	if (!StringUtil::CIEquals(prefix, PREFIX_SIZE, "GMT", PREFIX_SIZE) &&
-	    !StringUtil::CIEquals(prefix, PREFIX_SIZE, "UTC", PREFIX_SIZE)) {
+	if (!StringUtil::CIEquals(time_zone.c_str(), PREFIX_SIZE, "GMT", PREFIX_SIZE)) {
 		return time_zone;
 	}
 	//	Without a sign there is no offset to read, and the name is a tz database name such as GMT or GMT0
 	if (time_zone[PREFIX_SIZE] != '+' && time_zone[PREFIX_SIZE] != '-') {
 		return time_zone;
 	}
+	//	Without colons the session reads the digits as H, HH, Hmm, HHmm, Hmmss or HHmmss
+	auto utc_offset = time_zone.substr(PREFIX_SIZE);
+	if (utc_offset.find(':') == string::npos) {
+		if (utc_offset.size() % 2 == 0) {
+			utc_offset.insert(1, "0");
+		}
+		for (idx_t colon = 3; colon < utc_offset.size(); colon += 3) {
+			utc_offset.insert(colon, ":");
+		}
+	}
 	int hh;
 	int mm;
 	int ss;
-	auto pos = PREFIX_SIZE;
-	if (!Timestamp::TryParseUTCOffset(time_zone.c_str(), pos, time_zone.size(), hh, mm, ss, false)) {
+	idx_t pos = 0;
+	if (!Timestamp::TryParseUTCOffset(utc_offset.c_str(), pos, utc_offset.size(), hh, mm, ss, false)) {
 		return time_zone;
 	}
-	if (pos != time_zone.size() || ss != 0) {
+	if (pos != utc_offset.size() || ss != 0) {
 		return time_zone;
 	}
 	char offset[1 + 2 + 1 + 2];
