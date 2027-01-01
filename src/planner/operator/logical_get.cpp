@@ -478,6 +478,9 @@ void LogicalGet::Serialize(Serializer &serializer) const {
 	if (bind_info) {
 		throw NotImplementedException("Cannot serialize a table function with process-local bind input");
 	}
+	if (bind_data && !bind_data->SupportSerialization()) {
+		throw NotImplementedException("Cannot serialize a table function scan over an input that cannot be read again");
+	}
 	LogicalOperator::Serialize(serializer);
 	serializer.WriteProperty(200, "table_index", table_index);
 	serializer.WriteProperty(201, "returned_types", returned_types);

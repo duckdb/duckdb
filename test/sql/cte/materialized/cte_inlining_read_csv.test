@@ -1,0 +1,32 @@
+# name: test/sql/cte/materialized/cte_inlining_read_csv.test
+# description: A twice-referenced CSV CTE under a LIMIT is inlined into two scans
+# group: [materialized]
+
+statement ok
+COPY (SELECT 1 a UNION ALL SELECT 2) TO '{TEST_DIR}/cte_inlining_read_csv.csv' (FORMAT CSV, HEADER)
+
+statement ok
+SET explain_output='optimized_only';
+
+# CSV scans have no serialization callbacks, yet they can be copied by re-binding their call,
+# so the inlining optimizer treats them like parquet and json scans
+query II
+EXPLAIN (FORMAT JSON) WITH source AS (SELECT * FROM read_csv('{TEST_DIR}/cte_inlining_read_csv.csv'))
+SELECT * FROM (SELECT * FROM source UNION ALL SELECT * FROM source) LIMIT 10;
+----
+logical_opt	<REGEX>:.*READ_CSV.*READ_CSV.*
+
+query II
+EXPLAIN (FORMAT JSON) WITH source AS (SELECT * FROM read_csv('{TEST_DIR}/cte_inlining_read_csv.csv'))
+SELECT * FROM (SELECT * FROM source UNION ALL SELECT * FROM source) LIMIT 10;
+----
+logical_opt	<!REGEX>:.*CTE_SCAN.*
+
+query I rowsort
+WITH source AS (SELECT * FROM read_csv('{TEST_DIR}/cte_inlining_read_csv.csv'))
+SELECT * FROM (SELECT * FROM source UNION ALL SELECT * FROM source) LIMIT 10;
+----
+1
+1
+2
+2
