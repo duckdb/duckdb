@@ -1,0 +1,17 @@
+# name: test/sql/optimizer/test_having_pushdown_volatile_agg.test
+# description: Ensure HAVING filters are not pushed below aggregates with volatile arguments
+# group: [optimizer]
+
+statement ok
+CREATE SEQUENCE s;
+
+statement ok
+CREATE TABLE r(p INTEGER);
+
+statement ok
+INSERT INTO r VALUES (1),(1),(2),(2);
+
+query II
+SELECT p, sum(nextval('s')) total FROM r GROUP BY p HAVING p = 2;
+----
+2	7
