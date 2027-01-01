@@ -1,0 +1,45 @@
+# name: test/sql/storage/compression/bitpacking/bitpacking_delta_for_unsigned.test
+# description: Test unsigned DELTA_FOR with a negative minimum delta and nonzero bit width
+# group: [bitpacking]
+
+require block_size 262144
+
+require vector_size 2048
+
+load {TEST_DIR}/bitpacking_delta_for_unsigned.db
+
+foreach type UTINYINT USMALLINT UINTEGER UBIGINT UHUGEINT
+
+statement ok
+SET force_compression = 'bitpacking'
+
+# A triangle wave with a step every seven rows gives deltas in [-2, 2].
+statement ok
+CREATE TABLE t AS
+SELECT i AS id, (10 + abs(i % 64 - 32) + i // 7 % 2)::{type} AS v
+FROM range(4133) r(i)
+
+statement ok
+CHECKPOINT
+
+# Two full groups and one partial group should all use DELTA_FOR.
+query I
+SELECT segment_info
+FROM pragma_storage_info('t', include_segment_info=true)
+WHERE column_name = 'v' AND segment_type != 'VALIDITY'
+----
+DELTA_FOR: 3
+
+restart
+
+query II
+SELECT count(*),
+       countif(v IS DISTINCT FROM (10 + abs(id % 64 - 32) + id // 7 % 2)::{type})
+FROM t
+----
+4133	0
+
+statement ok
+DROP TABLE t
+
+endloop
