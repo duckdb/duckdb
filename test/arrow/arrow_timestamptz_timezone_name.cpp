@@ -49,6 +49,9 @@ string OffsetName(int64_t offset_seconds) {
 
 TEST_CASE("Test TIMESTAMPTZ Arrow export of a fixed offset time zone", "[arrow]") {
 	DuckDB db(nullptr);
+	if (!db.ExtensionIsLoaded("icu")) {
+		return;
+	}
 	Connection con(db);
 
 	// every spelling of a fixed offset a session can hold, with the offset Arrow carries for it
@@ -57,7 +60,7 @@ TEST_CASE("Test TIMESTAMPTZ Arrow export of a fixed offset time zone", "[arrow]"
 	    {"GMT+5", "+05:00"},        {"GMT+05", "+05:00"},    {"gmt+05:30", "+05:30"}, {"GMT+14", "+14:00"},
 	    {"GMT-14", "-14:00"},       {"GMT+0", "+00:00"},     {"GMT-0", "+00:00"},     {"GMT-00:30", "-00:30"},
 	    {"GMT+05:30:00", "+05:30"}, {"GMT+130", "+01:30"},   {"GMT-230", "-02:30"},   {"GMT+530", "+05:30"},
-	    {"GMT+053000", "+05:30"}};
+	    {"GMT+053000", "+05:30"},   {"GMT+5:30", "+05:30"},  {"GMT+53000", "+05:30"}};
 	for (const auto &offset : offsets) {
 		INFO("session time zone " << offset.first);
 		SetTimeZone(con, offset.first);
@@ -70,6 +73,9 @@ TEST_CASE("Test TIMESTAMPTZ Arrow export of a fixed offset time zone", "[arrow]"
 
 TEST_CASE("Test TIMESTAMPTZ Arrow export of a tz database time zone", "[arrow]") {
 	DuckDB db(nullptr);
+	if (!db.ExtensionIsLoaded("icu")) {
+		return;
+	}
 	Connection con(db);
 
 	// a tz database name is already what Arrow asks for, and carries transitions an offset cannot
@@ -86,6 +92,9 @@ TEST_CASE("Test TIMESTAMPTZ Arrow export of a tz database time zone", "[arrow]")
 
 TEST_CASE("Test TIMESTAMPTZ Arrow export of an offset with seconds", "[arrow]") {
 	DuckDB db(nullptr);
+	if (!db.ExtensionIsLoaded("icu")) {
+		return;
+	}
 	Connection con(db);
 
 	// Arrow's offset form holds hours and minutes only, so an offset with seconds keeps its name
