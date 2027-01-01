@@ -12,6 +12,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/limits.hpp"
@@ -238,6 +239,7 @@ inline void Radix::EncodeData(data_ptr_t dataptr, double value) {
 
 template <>
 inline void Radix::EncodeData(data_ptr_t dataptr, interval_t value) {
+	value = value.Normalize();
 	EncodeData<int32_t>(dataptr, value.months);
 	dataptr += sizeof(value.months);
 	EncodeData<int32_t>(dataptr, value.days);
