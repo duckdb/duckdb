@@ -116,8 +116,8 @@ public:
 	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size, const bool strict = true);
 	//! If a line that starts with a guessed comment has the given number of columns when it is read without the
 	//! comment, or a quoted text that goes on in the next lines
-	static bool IsRowWithoutComment(const CSVStateMachine &uncommented, string line, const char *next_lines,
-	                                idx_t next_size, idx_t num_cols, bool rows_end_with_delimiter,
+	static bool IsRowWithoutComment(const CSVStateMachine &uncommented, string line, CSVBufferManager &buffer_manager,
+	                                const LinePosition &line_end, idx_t num_cols, bool rows_end_with_delimiter,
 	                                CSVStateMachineCache &state_machine_cache);
 	//! If the text that a guessed comment takes can be a part of a value of this type
 	static bool CanHoldText(const LogicalType &type);

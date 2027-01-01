@@ -294,11 +294,10 @@ void StringValueResult::CheckGuessedComment(const idx_t line_end) {
 	if (text.find_first_not_of(' ', value_start) + 1 == text_pos && (column == 0 || value_start + 1 < text_pos)) {
 		// The scan leaves out the whole line
 		const bool rows_end_with_delimiter = state_machine.options.dialect_options.rows_end_with_delimiter;
-		const auto &buffer = *buffer_handles.at(line.end.buffer_idx);
-		takes_data = column > 0 || CSVSniffer::IsRowWithoutComment(
-		                               *uncommented_machine, text, buffer.Ptr() + line_end,
-		                               buffer.actual_size - line_end, types.size(), rows_end_with_delimiter,
-		                               CSVStateMachineCache::Get(csv_file_scan->buffer_manager->context));
+		auto &buffer_manager = *csv_file_scan->buffer_manager;
+		takes_data = column > 0 || CSVSniffer::IsRowWithoutComment(*uncommented_machine, text, buffer_manager, line.end,
+		                                                           types.size(), rows_end_with_delimiter,
+		                                                           CSVStateMachineCache::Get(buffer_manager.context));
 	}
 	if (takes_data) {
 		error_handler.Error(CSVError::GuessedCommentError(

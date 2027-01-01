@@ -280,9 +280,9 @@ static string ReadLine(CSVBufferManager &buffer_manager, const LinePosition &beg
 	return line;
 }
 
-bool CSVSniffer::IsRowWithoutComment(const CSVStateMachine &uncommented, string line, const char *next_lines,
-                                     const idx_t next_size, const idx_t num_cols, const bool rows_end_with_delimiter,
-                                     CSVStateMachineCache &state_machine_cache) {
+bool CSVSniffer::IsRowWithoutComment(const CSVStateMachine &uncommented, string line, CSVBufferManager &buffer_manager,
+                                     const LinePosition &line_end, const idx_t num_cols,
+                                     const bool rows_end_with_delimiter, CSVStateMachineCache &state_machine_cache) {
 	line.erase(line.find_last_not_of("\r\n") + 1);
 	auto other_options = uncommented.state_machine_options;
 	const bool toggle_quotes = other_options.ToggleQuotes();
@@ -311,12 +311,23 @@ bool CSVSniffer::IsRowWithoutComment(const CSVStateMachine &uncommented, string 
 		return true;
 	}
 	if (open_quote) {
-		const idx_t size = MinValue(next_size, uncommented.options.maximum_line_size.GetValue());
-		for (idx_t i = 0; i < size && !states.NewValue() && !states.IsCurrentNewRow() && !states.IsInvalid(); i++) {
-			uncommented.Transition(states, next_lines[i]);
+		idx_t size = uncommented.options.maximum_line_size.GetValue();
+		const auto goes_on = [&]() {
+			return size > 0 && !states.NewValue() && !states.IsCurrentNewRow() && !states.IsInvalid();
+		};
+		idx_t pos = line_end.buffer_pos;
+		for (idx_t i = line_end.buffer_idx; goes_on(); i++) {
+			const auto buffer = buffer_manager.GetBuffer(i);
+			if (!buffer) {
+				break;
+			}
+			for (; pos < buffer->actual_size && goes_on(); pos++, size--) {
+				uncommented.Transition(states, buffer->Ptr()[pos]);
+			}
+			pos = 0;
 		}
 		// A comment has no quoted text that goes on in the next lines, but it can have a quote that does not end
-		if ((!states.IsInvalid() && !states.EndsInsideQuotes(toggle_quotes)) || is_other_row('\0', '\0')) {
+		if ((size > 0 && !states.IsInvalid() && !states.EndsInsideQuotes(toggle_quotes)) || is_other_row('\0', '\0')) {
 			return true;
 		}
 	}
@@ -436,10 +447,8 @@ bool CSVSniffer::GuessedCommentTakesRows(const ColumnCountScanner &candidate, co
 		found_names |= std::all_of(set_columns.names->begin(), set_columns.names->end(), [&](const Identifier &name) {
 			return text.find(name.GetIdentifierName()) != string::npos;
 		});
-		const auto buffer = buffer_manager->GetBuffer(line_end.buffer_idx);
 		const auto takes_row = [&](const bool delimited) {
-			return IsRowWithoutComment(plain_machine, text, buffer->Ptr() + line_end.buffer_pos,
-			                           buffer->actual_size - line_end.buffer_pos, set_columns.Size(), delimited,
+			return IsRowWithoutComment(plain_machine, text, *buffer_manager, line_end, set_columns.Size(), delimited,
 			                           state_machine_cache);
 		};
 		if (takes_row(false)) {
