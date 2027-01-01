@@ -90,6 +90,8 @@ public:
 	//! Whether a registered cast can change this default conversion, including nested casts.
 	//! Data-dependent VARIANT conversions are treated conservatively.
 	DUCKDB_API bool CanOverrideDefaultCast(const LogicalType &source, const LogicalType &target) const;
+	//! Whether a registered cast would be picked for this source -> target pair. Does not bind any cast.
+	DUCKDB_API bool HasRegisteredCast(const LogicalType &source, const LogicalType &target) const;
 
 	//! Returns registered source types that can match this target, without invoking bind callbacks.
 	DUCKDB_API vector<LogicalType> GetRegisteredCastSourceTypes(const LogicalType &target) const;
@@ -120,7 +122,6 @@ private:
 
 private:
 	void RegisterCastFunction(const LogicalType &source, const LogicalType &target, MapCastNode node);
-	bool HasRegisteredCast(const LogicalType &source, const LogicalType &target) const;
 };
 
 } // namespace duckdb
