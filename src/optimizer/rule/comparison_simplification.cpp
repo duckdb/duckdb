@@ -338,9 +338,11 @@ unique_ptr<Expression> ComparisonSimplificationRule::Apply(LogicalOperator &op, 
 			return SimplifyEqualityCastComparison(GetContext(), expr, cast_expression, constant_value, column_ref_left,
 			                                      changes_made);
 		}
-		if ((!BoundCastExpression::CastIsInvertible(target_type, cast_expression.GetReturnType()) &&
-		     !BoundCastExpression::CastIsOrderPreserving(target_type, cast_expression.GetReturnType())) ||
-		    casts.CanOverrideDefaultCast(target_type, cast_expression.GetReturnType())) {
+		auto &return_type = cast_expression.GetReturnType();
+		if ((!BoundCastExpression::CastIsInvertible(target_type, return_type) &&
+		     !BoundCastExpression::CastIsOrderPreserving(target_type, return_type)) ||
+		    casts.CanOverrideDefaultCast(target_type, return_type) ||
+		    casts.CanOverrideDefaultCast(return_type, target_type)) {
 			return nullptr;
 		}
 
