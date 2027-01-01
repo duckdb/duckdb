@@ -801,10 +801,21 @@ duckdb::LogicalType ResolveChildType(CV2Factory &factory, duckdb_v2_logical_type
 	return ResolveCommonType(factory, types);
 }
 
+// Children of another type are cast as CastValueV2 casts: with the factory's client if it has one.
+void CastChildren(CV2Factory &factory, const duckdb::LogicalType &type, duckdb::vector<duckdb::Value> &values) {
+	auto context = factory.TryGetClientContext();
+	for (auto &value : values) {
+		if (value.type() != type) {
+			value = context ? value.CastAs(*context, type) : value.DefaultCastAs(type);
+		}
+	}
+}
+
 duckdb::Value BuildList(CV2Factory &factory, duckdb_v2_logical_type_handle child_type,
                         const duckdb_v2_value_handle *children, idx_t child_count) {
 	auto values = CollectChildren(children, child_count);
 	auto type = ResolveChildType(factory, child_type, values, "element type");
+	CastChildren(factory, type, values);
 	return duckdb::Value::LIST(type, std::move(values));
 }
 
@@ -817,6 +828,7 @@ duckdb::Value BuildArray(CV2Factory &factory, duckdb_v2_logical_type_handle chil
 		throw duckdb::InvalidInputException("an ARRAY must have at least one element");
 	}
 	auto type = ResolveChildType(factory, child_type, values, "element type");
+	CastChildren(factory, type, values);
 	return duckdb::Value::ARRAY(type, std::move(values));
 }
 
@@ -854,6 +866,8 @@ duckdb::Value BuildMap(CV2Factory &factory, duckdb_v2_logical_type_handle key_ty
 	auto value_values = CollectChildren(values, entry_count);
 	auto resolved_key = ResolveChildType(factory, key_type, key_values, "key type");
 	auto resolved_value = ResolveChildType(factory, value_type, value_values, "value type");
+	CastChildren(factory, resolved_key, key_values);
+	CastChildren(factory, resolved_value, value_values);
 	return duckdb::Value::MAP(resolved_key, resolved_value, std::move(key_values), std::move(value_values));
 }
 

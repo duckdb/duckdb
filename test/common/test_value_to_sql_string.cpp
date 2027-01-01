@@ -110,6 +110,8 @@ TEST_CASE("Value::ToSQLString round-trips typed VARIANT payloads", "[api][value_
 	                                 "'POINT (1 2)'::GEOMETRY",
 	                                 "[]::SMALLINT[]",
 	                                 "[1::SMALLINT,2::SMALLINT,NULL]",
+	                                 "[1::SMALLINT,2::SMALLINT]",
+	                                 "[1.5::DOUBLE,2.5::DOUBLE]",
 	                                 "[1::SMALLINT::VARIANT,'x'::VARIANT,NULL::VARIANT]",
 	                                 "[NULL,NULL]",
 	                                 "{}",
@@ -137,6 +139,15 @@ TEST_CASE("Value::ToSQLString round-trips typed VARIANT payloads", "[api][value_
 		auto rendered = EvalScalar(con, expression).ToSQLString();
 		auto selector = expression[0] == '[' ? "[1]" : ".v";
 		REQUIRE(EvalScalar(con, "variant_typeof((" + rendered + ")" + selector + ")") == Value("INT16"));
+	}
+	// homogeneous lists keep their element types
+	for (auto &entry : {std::make_pair("[1::SMALLINT, 2::SMALLINT]::VARIANT", "INT16"),
+	                    std::make_pair("[1.5::DOUBLE, 2.5::DOUBLE]::VARIANT", "DOUBLE")}) {
+		auto rendered = EvalScalar(con, entry.first).ToSQLString();
+		INFO(rendered);
+		REQUIRE(EvalScalar(con, "variant_typeof((" + rendered + ")[2])") == Value(entry.second));
+		REQUIRE(EvalScalar(con, "(" + string(entry.first) + ") IS NOT DISTINCT FROM (" + rendered + ")") ==
+		        Value::BOOLEAN(true));
 	}
 	string deep = "{'it''s': [7::SMALLINT::VARIANT, 12.34::DECIMAL(9,2)::VARIANT, 'a''b'::VARIANT]}::VARIANT";
 	string path;

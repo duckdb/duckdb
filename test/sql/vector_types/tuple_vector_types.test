@@ -1,0 +1,23 @@
+# name: test/sql/vector_types/tuple_vector_types.test
+# description: Vector Types test: TUPLE children of lists and maps
+# group: [vector_types]
+
+query I
+SELECT count(*) FROM test_vector_types(NULL::TUPLE(INTEGER)[]);
+----
+11
+
+query I
+SELECT count(*) FROM test_vector_types(NULL::MAP(INTEGER, TUPLE(INTEGER)));
+----
+8
+
+query I
+SELECT typeof(t) FROM test_vector_types(NULL::TUPLE(INTEGER, VARCHAR)[]) tbl(t) LIMIT 1;
+----
+TUPLE(INTEGER, VARCHAR)[]
+
+query I
+SELECT 'still usable';
+----
+still usable

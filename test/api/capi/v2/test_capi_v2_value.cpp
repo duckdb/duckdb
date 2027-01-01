@@ -1507,6 +1507,118 @@ TEST_CASE("V2: MAP takes parallel keys and values", "[capi_v2][value][composite]
 	duckdb_v2_value_destroy(&one_value[0]);
 }
 
+TEST_CASE("V2: MAP casts keys and values to their resolved or declared types", "[capi_v2][value][composite]") {
+	EnvFixture fx;
+	// keys of different types resolve to their common type
+	auto mixed = V2Map(fx.factory, {V2I32(fx.factory, 1), MakeInt64Value(fx.factory, 2)},
+	                   {V2Varchar(fx.factory, "x"), V2Varchar(fx.factory, "y")});
+	REQUIRE(V2TypeOf(mixed) == "MAP(BIGINT, VARCHAR)");
+	REQUIRE(Render(mixed) == "{1=x, 2=y}");
+	duckdb_v2_value_destroy(&mixed);
+
+	// declared types take keys and values of another type
+	auto bigint_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
+	duckdb_v2_value_handle keys[2] = {V2I32(fx.factory, 1), V2I32(fx.factory, 2)};
+	duckdb_v2_value_handle values[2] = {V2I32(fx.factory, 3), V2I32(fx.factory, 4)};
+	duckdb_v2_value_handle map = nullptr;
+	REQUIRE(duckdb_v2_value_create_map(fx.factory, bigint_type, bigint_type, keys, values, 2, &map, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(V2TypeOf(map) == "MAP(BIGINT, BIGINT)");
+	REQUIRE(Render(map) == "{1=3, 2=4}");
+	duckdb_v2_value_destroy(&map);
+
+	// duplicates are found among the cast keys
+	duckdb_v2_value_handle dup_keys[2] = {V2I32(fx.factory, 1), MakeInt64Value(fx.factory, 1)};
+	REQUIRE(duckdb_v2_value_create_map(fx.factory, nullptr, nullptr, dup_keys, values, 2, &map, nullptr) !=
+	        DUCKDB_V2_ERROR_NONE);
+	for (idx_t i = 0; i < 2; i++) {
+		duckdb_v2_value_destroy(&keys[i]);
+		duckdb_v2_value_destroy(&values[i]);
+		duckdb_v2_value_destroy(&dup_keys[i]);
+	}
+	duckdb_v2_logical_type_destroy(&bigint_type);
+}
+
+TEST_CASE("V2: casts that need ICU work with both factory kinds", "[capi_v2][value][composite]") {
+	EnvFixture fx;
+	ExecSQL(fx.conn, "SET TimeZone = 'America/Los_Angeles'");
+	duckdb_v2_factory_handle instance_factory = nullptr;
+	REQUIRE(duckdb_v2_instance_get_factory(fx.instance, &instance_factory, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto tstz_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP_TZ);
+	auto varchar_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+	struct Case {
+		duckdb_v2_factory_handle factory;
+		//! TIMESTAMPTZ 2024-01-01 12:00:00+00 cast to VARCHAR
+		const char *as_text;
+		//! VARCHAR '2024-01-01 12:00:00' (no offset) cast to TIMESTAMPTZ, rendered in UTC
+		const char *from_local_text;
+	};
+	// The connection's factory casts through ICU in the connection's time zone; the instance factory has no client,
+	// so it uses the built-in casts, which work in UTC.
+	const Case cases[] = {{fx.factory, "2024-01-01 04:00:00-08", "2024-01-01 20:00:00+00"},
+	                      {instance_factory, "2024-01-01 12:00:00+00", "2024-01-01 12:00:00+00"}};
+	for (auto &c : cases) {
+		auto factory = c.factory;
+		auto text = V2Varchar(factory, "2024-01-01 12:00:00+00");
+		duckdb_v2_value_handle ts = nullptr;
+		duckdb_v2_error_info_handle err = nullptr;
+		REQUIRE(duckdb_v2_value_cast(factory, text, tstz_type, &ts, &err) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(err == nullptr);
+		REQUIRE(V2TypeOf(ts) == "TIMESTAMP WITH TIME ZONE");
+
+		duckdb_v2_value_handle back = nullptr;
+		REQUIRE(duckdb_v2_value_cast(factory, ts, varchar_type, &back, &err) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(back) == "VARCHAR");
+		REQUIRE(Render(back) == c.as_text);
+		duckdb_v2_value_destroy(&back);
+
+		duckdb_v2_value_handle list = nullptr;
+		REQUIRE(duckdb_v2_value_create_list(factory, varchar_type, &ts, 1, &list, &err) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(list) == "VARCHAR[]");
+		REQUIRE(V2ChildText(list, 0) == c.as_text);
+		duckdb_v2_value_destroy(&list);
+
+		duckdb_v2_value_handle array = nullptr;
+		REQUIRE(duckdb_v2_value_create_array(factory, varchar_type, &ts, 1, &array, &err) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(array) == "VARCHAR[1]");
+		REQUIRE(V2ChildText(array, 0) == c.as_text);
+		duckdb_v2_value_destroy(&array);
+
+		duckdb_v2_value_handle map = nullptr;
+		REQUIRE(duckdb_v2_value_create_map(factory, varchar_type, varchar_type, &ts, &ts, 1, &map, &err) ==
+		        DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(map) == "MAP(VARCHAR, VARCHAR)");
+		REQUIRE(V2ChildText(map, 0) == c.as_text);
+		REQUIRE(V2ChildText(map, 1) == c.as_text);
+		duckdb_v2_value_destroy(&map);
+
+		// The other direction: text without an offset is read in the factory's time zone.
+		auto local_text = V2Varchar(factory, "2024-01-01 12:00:00");
+		REQUIRE(duckdb_v2_value_create_list(factory, tstz_type, &local_text, 1, &list, &err) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(list) == "TIMESTAMP WITH TIME ZONE[]");
+		REQUIRE(V2ChildText(list, 0) == c.from_local_text);
+		duckdb_v2_value_destroy(&list);
+
+		REQUIRE(duckdb_v2_value_create_array(factory, tstz_type, &local_text, 1, &array, &err) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(array) == "TIMESTAMP WITH TIME ZONE[1]");
+		REQUIRE(V2ChildText(array, 0) == c.from_local_text);
+		duckdb_v2_value_destroy(&array);
+
+		REQUIRE(duckdb_v2_value_create_map(factory, tstz_type, tstz_type, &local_text, &local_text, 1, &map, &err) ==
+		        DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(map) == "MAP(TIMESTAMP WITH TIME ZONE, TIMESTAMP WITH TIME ZONE)");
+		REQUIRE(V2ChildText(map, 0) == c.from_local_text);
+		REQUIRE(V2ChildText(map, 1) == c.from_local_text);
+		duckdb_v2_value_destroy(&map);
+
+		duckdb_v2_value_destroy(&local_text);
+		duckdb_v2_value_destroy(&ts);
+		duckdb_v2_value_destroy(&text);
+	}
+	duckdb_v2_logical_type_destroy(&tstz_type);
+	duckdb_v2_logical_type_destroy(&varchar_type);
+}
+
 TEST_CASE("V2: composite constructors invalid-arg refusals", "[capi_v2][value][composite]") {
 	EnvFixture fx;
 	duckdb_v2_value_handle out = nullptr;

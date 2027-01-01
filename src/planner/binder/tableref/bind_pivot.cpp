@@ -719,7 +719,11 @@ unique_ptr<SelectNode> Binder::BindPivot(PivotRef &ref, vector<unique_ptr<Parsed
 			if (entry.values.size() == 1) {
 				val = entry.values[0];
 			} else {
-				val = Value::LIST(LogicalType::VARCHAR, entry.values);
+				vector<Value> string_values;
+				for (auto &entry_value : entry.values) {
+					string_values.push_back(entry_value.CastAs(context, LogicalType::VARCHAR));
+				}
+				val = Value::LIST(LogicalType::VARCHAR, std::move(string_values));
 			}
 			if (pivots.find(val) != pivots.end()) {
 				throw BinderException(ref, "The value \"%s\" was specified multiple times in the IN clause",

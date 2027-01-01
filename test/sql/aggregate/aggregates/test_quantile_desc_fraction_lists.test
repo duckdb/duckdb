@@ -1,0 +1,51 @@
+# name: test/sql/aggregate/aggregates/test_quantile_desc_fraction_lists.test
+# description: Descending percentiles with fraction lists that mix zero, integers and decimals
+# group: [aggregates]
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES (1), (2), (3), (4), (5)) t(x);
+
+query I
+SELECT percentile_cont([0, 0.25, 0.5, 0.75, 1]) WITHIN GROUP (ORDER BY x DESC) FROM t;
+----
+[5.0, 4.0, 3.0, 2.0, 1.0]
+
+query I
+SELECT percentile_cont([0.25, 0.5]) WITHIN GROUP (ORDER BY x DESC) FROM t;
+----
+[4.0, 3.0]
+
+query I
+SELECT percentile_cont([0, 1]) WITHIN GROUP (ORDER BY x DESC) FROM t;
+----
+[5.0, 1.0]
+
+query I
+SELECT percentile_cont([0, 0.5]) WITHIN GROUP (ORDER BY x) FROM t;
+----
+[1.0, 3.0]
+
+query I
+SELECT quantile_cont(x, [0.0, 0.5] ORDER BY x DESC) FROM t;
+----
+[5.0, 3.0]
+
+query I
+SELECT percentile_disc([0.5, 0.0]) WITHIN GROUP (ORDER BY x DESC) FROM t;
+----
+[3, 5]
+
+query I
+SELECT percentile_disc([0, 0.25, 1]) WITHIN GROUP (ORDER BY x DESC) FROM t;
+----
+[5, 4, 1]
+
+statement error
+SELECT percentile_disc([1, NULL]) WITHIN GROUP (ORDER BY x DESC) FROM t;
+----
+QUANTILE parameter cannot be NULL
+
+statement error
+SELECT percentile_cont([0.5, NULL]) WITHIN GROUP (ORDER BY x DESC) FROM t;
+----
+QUANTILE parameter cannot be NULL

@@ -29,16 +29,21 @@ TEST_CASE("Value::MAP over entries keeps the entries whose key and value have it
 		REQUIRE(!entry_at(map, i).type().HasAlias());
 	}
 
-	// a value of another type in the second entry casts the keys and the values
 	auto child_type = LogicalType::STRUCT({{"key", LogicalType::INTEGER}, {"value", LogicalType::INTEGER}});
-	map = Value::MAP(child_type, {Value::STRUCT({{"key", Value::INTEGER(1)}, {"value", Value::INTEGER(2)}}),
-	                              Value::STRUCT({{"key", Value::INTEGER(3)}, {"value", Value("4")}})});
-	REQUIRE(value_at(map, 1).type() == LogicalType::INTEGER);
-	REQUIRE(value_at(map, 1) == Value::INTEGER(4));
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	// a value of another type in the second entry is refused
+	REQUIRE_THROWS_WITH(
+	    Value::MAP(child_type, {Value::STRUCT({{"key", Value::INTEGER(1)}, {"value", Value::INTEGER(2)}}),
+	                            Value::STRUCT({{"key", Value::INTEGER(3)}, {"value", Value("4")}})}),
+	    Catch::Contains("has type VARCHAR, expected INTEGER"));
 
-	// the type of the key decides, not the type of the entry, so a VARCHAR key in a retyped entry is cast
+	// the type of the key decides, not the type of the entry, so a VARCHAR key in a retyped entry is refused
 	auto retyped = Value::STRUCT({{"key", Value("1")}, {"value", Value::INTEGER(2)}}).WithType(child_type);
-	map = Value::MAP(child_type, {retyped});
-	REQUIRE(key_at(map, 0).type() == LogicalType::INTEGER);
-	REQUIRE(key_at(map, 0) == Value::INTEGER(1));
+	REQUIRE_THROWS_WITH(Value::MAP(child_type, {retyped}), Catch::Contains("has type VARCHAR, expected INTEGER"));
+#endif
+
+	// entries built with the map's key and value types are kept
+	map = Value::MAP(child_type, {Value::STRUCT({{"key", Value::INTEGER(3)}, {"value", Value::INTEGER(4)}})});
+	REQUIRE(key_at(map, 0) == Value::INTEGER(3));
+	REQUIRE(value_at(map, 0) == Value::INTEGER(4));
 }

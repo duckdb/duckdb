@@ -1,0 +1,79 @@
+diff --git a/src/spatial/modules/gdal/gdal_module.cpp b/src/spatial/modules/gdal/gdal_module.cpp
+index 42097c8..32b54ff 100644
+--- a/src/spatial/modules/gdal/gdal_module.cpp
++++ b/src/spatial/modules/gdal/gdal_module.cpp
+@@ -2025,19 +2025,23 @@ public:
+ 	vector<OpenFileInfo> files;
+ };
+ 
++LogicalType GetCrsType() {
++	return LogicalType::STRUCT({
++	    {"name", LogicalType::VARCHAR},
++	    {"auth_name", LogicalType::VARCHAR},
++	    {"auth_code", LogicalType::VARCHAR},
++	    {"wkt", LogicalType::VARCHAR},
++	    {"proj4", LogicalType::VARCHAR},
++	    {"projjson", LogicalType::VARCHAR},
++	});
++}
++
+ LogicalType GetGeometryFieldType() {
+ 	return LogicalType::STRUCT({
+ 	    {"name", LogicalType::VARCHAR},
+ 	    {"type", LogicalType::VARCHAR},
+ 	    {"nullable", LogicalType::BOOLEAN},
+-	    {"crs", LogicalType::STRUCT({
+-	                {"name", LogicalType::VARCHAR},
+-	                {"auth_name", LogicalType::VARCHAR},
+-	                {"auth_code", LogicalType::VARCHAR},
+-	                {"wkt", LogicalType::VARCHAR},
+-	                {"proj4", LogicalType::VARCHAR},
+-	                {"projjson", LogicalType::VARCHAR},
+-	            })},
++	    {"crs", GetCrsType()},
+ 	});
+ }
+ 
+@@ -2145,23 +2149,22 @@ static Value GetLayerData(const GDALDatasetUniquePtr &dataset) {
+ 
+ 				char *wkt_ptr = nullptr;
+ 				crs->exportToWkt(&wkt_ptr);
+-				crs_value_fields.emplace_back("wkt", wkt_ptr ? Value(wkt_ptr) : Value());
++				crs_value_fields.emplace_back("wkt", wkt_ptr ? Value(wkt_ptr) : Value(LogicalType::VARCHAR));
+ 				CPLFree(wkt_ptr);
+ 
+ 				char *proj4_ptr = nullptr;
+ 				crs->exportToProj4(&proj4_ptr);
+-				crs_value_fields.emplace_back("proj4", proj4_ptr ? Value(proj4_ptr) : Value());
++				crs_value_fields.emplace_back("proj4", proj4_ptr ? Value(proj4_ptr) : Value(LogicalType::VARCHAR));
+ 				CPLFree(proj4_ptr);
+ 
+ 				char *projjson_ptr = nullptr;
+ 				crs->exportToPROJJSON(&projjson_ptr, nullptr);
+-				crs_value_fields.emplace_back("projjson", projjson_ptr ? Value(projjson_ptr) : Value());
++				crs_value_fields.emplace_back("projjson", projjson_ptr ? Value(projjson_ptr) : Value(LogicalType::VARCHAR));
+ 				CPLFree(projjson_ptr);
+ 
+ 				geometry_field_value_fields.emplace_back("crs", Value::STRUCT(crs_value_fields));
+ 			} else {
+-				Value null_crs;
+-				geometry_field_value_fields.emplace_back("crs", null_crs);
++				geometry_field_value_fields.emplace_back("crs", Value(GetCrsType()));
+ 			}
+ 
+ 			geometry_fields.push_back(Value::STRUCT(geometry_field_value_fields));
+@@ -2175,10 +2178,10 @@ static Value GetLayerData(const GDALDatasetUniquePtr &dataset) {
+ 			standard_field_value_fields.emplace_back("name", Value(field->GetNameRef()));
+ 			standard_field_value_fields.emplace_back("type", Value(OGR_GetFieldTypeName(field->GetType())));
+ 			standard_field_value_fields.emplace_back("subtype", Value(OGR_GetFieldSubTypeName(field->GetSubType())));
+-			standard_field_value_fields.emplace_back("nullable", Value(field->IsNullable()));
+-			standard_field_value_fields.emplace_back("unique", Value(field->IsUnique()));
+-			standard_field_value_fields.emplace_back("width", Value(field->GetWidth()));
+-			standard_field_value_fields.emplace_back("precision", Value(field->GetPrecision()));
++			standard_field_value_fields.emplace_back("nullable", Value::BOOLEAN(static_cast<bool>(field->IsNullable())));
++			standard_field_value_fields.emplace_back("unique", Value::BOOLEAN(static_cast<bool>(field->IsUnique())));
++			standard_field_value_fields.emplace_back("width", Value::BIGINT(field->GetWidth()));
++			standard_field_value_fields.emplace_back("precision", Value::BIGINT(field->GetPrecision()));
+ 			standard_fields.push_back(Value::STRUCT(standard_field_value_fields));
+ 		}
+ 		layer_value_fields.emplace_back("fields", Value::LIST(GetStandardFieldType(), std::move(standard_fields)));

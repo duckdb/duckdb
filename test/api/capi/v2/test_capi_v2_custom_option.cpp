@@ -199,6 +199,26 @@ TEST_CASE("V2 custom option: the type can come from the default value", "[capi_v
 	REQUIRE(ReadOption(fx.config, "unset") == -1);
 }
 
+TEST_CASE("V2 custom option: a VARCHAR option takes a TIMESTAMPTZ default", "[capi_v2][custom_option]") {
+	EnvFixture fx;
+	auto default_value =
+	    MakeValueFromText(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP_TZ, "2024-01-01 12:00:00+00");
+	auto option = MakeOption(fx.factory, "tstz_text", false, nullptr);
+	auto varchar_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+	REQUIRE(duckdb_v2_custom_option_set_type(option, varchar_type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_logical_type_destroy(&varchar_type);
+	REQUIRE(duckdb_v2_custom_option_set_default_value(option, default_value, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_value_destroy(&default_value);
+	RegisterOption(fx.conn, option);
+
+	duckdb_v2_value_handle value = nullptr;
+	DUCKDB_V2_SETTING_SCOPE scope = DUCKDB_V2_SETTING_SCOPE_DEFAULT;
+	REQUIRE(duckdb_v2_config_get_option_value(fx.config, "tstz_text", 9, &value, &scope, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(Render(value) == "2024-01-01 12:00:00+00");
+	duckdb_v2_value_destroy(&value);
+}
+
 TEST_CASE("V2 custom option: supported scopes are enforced", "[capi_v2][custom_option]") {
 	EnvFixture fx;
 	auto option = MakeOption(fx.factory, "global_only", true, nullptr);

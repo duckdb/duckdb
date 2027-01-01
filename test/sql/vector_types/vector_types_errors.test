@@ -11,3 +11,13 @@ statement error
 FROM test_vector_types({a: 1, b: 2}::VARIANT);
 ----
 Unimplemented type for test_vector_types
+
+statement error
+SELECT count(*) FROM test_vector_types(NULL::UNION(a INTEGER));
+----
+Unimplemented type for test_vector_types
+
+statement error
+SELECT count(*) FROM test_vector_types(NULL::UNION(a INTEGER, b VARCHAR)[]);
+----
+Unimplemented type for test_vector_types
