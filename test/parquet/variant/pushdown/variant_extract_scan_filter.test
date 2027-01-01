@@ -1,0 +1,70 @@
+# name: test/parquet/variant/pushdown/variant_extract_scan_filter.test
+# description: Project shredded VARIANT fields with a fallible scan predicate
+# group: [pushdown]
+
+require parquet
+
+statement ok
+COPY (FROM (VALUES
+    ({'a': 1, 'b': 'x'}::VARIANT),
+    ({'a': 2, 'b': 'bad'}::VARIANT),
+    ({'a': 3, 'b': 7}::VARIANT),
+    ({'a': 4}::VARIANT),
+    (NULL::VARIANT)
+) t(v)) TO '{TEST_DIR}/variant_extract_scan_filter.parquet'
+(FORMAT PARQUET, SHREDDING {'v': 'STRUCT(a INTEGER, b VARCHAR)'});
+
+query I
+SELECT v.a FROM '{TEST_DIR}/variant_extract_scan_filter.parquet' WHERE v.b::VARCHAR = 'x';
+----
+1
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT v.a FROM '{TEST_DIR}/variant_extract_scan_filter.parquet' WHERE v.b::VARCHAR = 'x';
+----
+physical_plan	<REGEX>:.*"Function": "(READ_PARQUET|PARQUET_SCAN)",\s*"Projections":\s*("v\.a"|\[\s*("v\.a",\s*"v\.b"|"v\.b",\s*"v\.a")\s*\]).*
+
+# The type check must protect the cast from the string values.
+query I
+SELECT v.a FROM '{TEST_DIR}/variant_extract_scan_filter.parquet'
+WHERE variant_typeof(v.b) = 'INT32' AND v.b::INTEGER > 0;
+----
+3
+
+# Both references in the CASE predicate use the same extracted field.
+query I
+SELECT v.a FROM '{TEST_DIR}/variant_extract_scan_filter.parquet'
+WHERE CASE WHEN variant_typeof(v.b) = 'INT32' THEN v.b::INTEGER > 0 ELSE false END;
+----
+3
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT v.a FROM '{TEST_DIR}/variant_extract_scan_filter.parquet'
+WHERE CASE WHEN variant_typeof(v.b) = 'INT32' THEN v.b::INTEGER > 0 ELSE false END;
+----
+physical_plan	<REGEX>:.*"Function": "(READ_PARQUET|PARQUET_SCAN)",\s*"Projections":\s*("v\.a"|\[\s*("v\.a",\s*"v\.b"|"v\.b",\s*"v\.a")\s*\]),\s*"Filters":\s*"[^"]*CASE.*
+
+statement ok
+COPY (SELECT {'a': '1', 'b': '0'}::VARIANT AS v, 5 AS payload)
+TO '{TEST_DIR}/variant_extract_scan_filter_int.parquet';
+
+statement ok
+COPY (
+    SELECT {'a': a, 'b': b}::VARIANT AS v, payload
+    FROM (VALUES ('1', '0', '7'), ('0', '1', '8'), ('0', '0', 'bad')) t(a, b, payload)
+) TO '{TEST_DIR}/variant_extract_scan_filter_varchar.parquet';
+
+# Apply the two-field filter before converting the payload of rejected rows.
+query I
+SELECT payload FROM read_parquet([
+    '{TEST_DIR}/variant_extract_scan_filter_int.parquet',
+    '{TEST_DIR}/variant_extract_scan_filter_varchar.parquet'
+])
+WHERE v.a::INTEGER = 1 OR v.b::INTEGER = 1
+ORDER BY payload;
+----
+5
+7
+8
