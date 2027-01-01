@@ -53,6 +53,10 @@ public:
 		return ARTKey(new_data, len);
 	}
 
+	static idx_t GetStringKeyLength(string_t value);
+	//! Encodes `value` into `key_data`; `known_no_escapes = true` requires `value` to contain no `\00` or `\01` bytes.
+	static idx_t EncodeStringData(data_ptr_t key_data, string_t value, bool known_no_escapes = false);
+
 public:
 	data_t &operator[](idx_t i) {
 		return data[i];

@@ -1,0 +1,262 @@
+# name: test/sql/index/art/multi_column/test_art_compound_key_encoding.test
+# description: Test fixed-size and mixed compound ART key encoding including NULLs and escaped bytes
+# group: [multi_column]
+
+statement ok
+CREATE TABLE t_fixed (a INTEGER, b BIGINT, c DOUBLE, d BOOLEAN);
+
+statement ok
+CREATE UNIQUE INDEX idx_fixed ON t_fixed USING ART (a, b, c, d);
+
+statement ok
+CREATE INDEX idx_a ON t_fixed USING ART (a);
+
+statement ok
+CREATE INDEX idx_b ON t_fixed USING ART (b);
+
+statement ok
+CREATE INDEX idx_c ON t_fixed USING ART (c);
+
+statement ok
+CREATE INDEX idx_d ON t_fixed USING ART (d);
+
+statement ok
+INSERT INTO t_fixed VALUES
+    (-10, -100000000000, -1.5, false),
+    (0, 0, 0.0, true),
+    (1, 42, 3.25, false),
+    (NULL, 1, 1.0, true),
+    (2, NULL, 2.0, false),
+    (3, 3, NULL, true),
+    (4, 4, 4.0, NULL);
+
+query I
+SELECT bool_and(
+    index_key({'table': 't_fixed', 'index': 'idx_fixed'}, a, b, c, d)
+    IS NOT DISTINCT FROM (
+        index_key({'table': 't_fixed', 'index': 'idx_a'}, a)
+        || index_key({'table': 't_fixed', 'index': 'idx_b'}, b)
+        || index_key({'table': 't_fixed', 'index': 'idx_c'}, c)
+        || index_key({'table': 't_fixed', 'index': 'idx_d'}, d)
+    )
+) FROM t_fixed;
+----
+true
+
+statement error
+INSERT INTO t_fixed VALUES (1, 42, 3.25, false);
+----
+Constraint Error
+
+# Duplicate NULL compound keys are allowed in UNIQUE indexes.
+statement ok
+INSERT INTO t_fixed VALUES (NULL, 1, 1.0, true), (2, NULL, 2.0, false);
+
+statement ok
+DELETE FROM t_fixed WHERE a = 1 AND b = 42;
+
+statement ok
+INSERT INTO t_fixed VALUES (1, 42, 3.25, false);
+
+# Mixed fixed-size + VARCHAR/BLOB compound key including empty strings, >8B strings, and \x00/\x01 bytes.
+statement ok
+CREATE TABLE t_mixed (a INTEGER, s VARCHAR, b BLOB, n BIGINT);
+
+statement ok
+CREATE UNIQUE INDEX idx_mixed ON t_mixed USING ART (a, s, b, n);
+
+statement ok
+CREATE INDEX idx_ma ON t_mixed USING ART (a);
+
+statement ok
+CREATE INDEX idx_ms ON t_mixed USING ART (s);
+
+statement ok
+CREATE INDEX idx_mb ON t_mixed USING ART (b);
+
+statement ok
+CREATE INDEX idx_mn ON t_mixed USING ART (n);
+
+statement ok
+INSERT INTO t_mixed VALUES
+    (1, '', '\x00'::BLOB, 10),
+    (2, 'short', '\x01\x00\x01'::BLOB, 20),
+    (3, 'exact_8b', '\x80\x81\xFF\x02\x7F\x00\x01\xFE'::BLOB, 30),
+    (4, 'longer_than_sixteen_bytes_ascii_string', 'plain_blob_without_escapes'::BLOB, 40),
+    (NULL, 'null_first', 'ok'::BLOB, 50),
+    (5, NULL, 'ok'::BLOB, 60),
+    (6, 'null_blob', NULL, 70),
+    (7, 'null_last', 'ok'::BLOB, NULL);
+
+query I
+SELECT bool_and(
+    index_key({'table': 't_mixed', 'index': 'idx_mixed'}, a, s, b, n)
+    IS NOT DISTINCT FROM (
+        index_key({'table': 't_mixed', 'index': 'idx_ma'}, a)
+        || index_key({'table': 't_mixed', 'index': 'idx_ms'}, s)
+        || index_key({'table': 't_mixed', 'index': 'idx_mb'}, b)
+        || index_key({'table': 't_mixed', 'index': 'idx_mn'}, n)
+    )
+) FROM t_mixed;
+----
+true
+
+statement error
+INSERT INTO t_mixed VALUES (3, 'exact_8b', '\x80\x81\xFF\x02\x7F\x00\x01\xFE'::BLOB, 30);
+----
+Constraint Error
+
+statement ok
+DELETE FROM t_mixed WHERE a = 3;
+
+statement ok
+INSERT INTO t_mixed VALUES (3, 'exact_8b', '\x80\x81\xFF\x02\x7F\x00\x01\xFE'::BLOB, 30);
+
+# Wide all-fixed-size compound key across multiple chunks (> STANDARD_VECTOR_SIZE).
+statement ok
+CREATE TABLE t_wide (
+    c0 INTEGER, c1 INTEGER, c2 INTEGER, c3 INTEGER,
+    c4 BIGINT, c5 BIGINT, c6 SMALLINT, c7 TINYINT
+);
+
+statement ok
+INSERT INTO t_wide
+SELECT i, i % 10, i % 100, i % 7, i * 1000, -i, (i % 50)::SMALLINT, (i % 120)::TINYINT
+FROM range(5000) t(i);
+
+statement ok
+CREATE UNIQUE INDEX idx_wide ON t_wide USING ART (c0, c1, c2, c3, c4, c5, c6, c7);
+
+statement error
+INSERT INTO t_wide VALUES (42, 2, 42, 0, 42000, -42, 42, 42);
+----
+Constraint Error
+
+# All-NULL chunks for both fixed-size and mixed compound keys (exercises total_bytes == 0).
+statement ok
+INSERT INTO t_fixed SELECT NULL, NULL, NULL, NULL FROM range(10);
+
+statement ok
+INSERT INTO t_mixed SELECT NULL, NULL, NULL, NULL FROM range(10);
+
+# Compound key with only VARCHAR columns (fixed_size == 0) including NULLs and constant vectors.
+statement ok
+CREATE TABLE t_str_compound (s1 VARCHAR, s2 VARCHAR);
+
+statement ok
+CREATE UNIQUE INDEX idx_str_compound ON t_str_compound USING ART (s1, s2);
+
+statement ok
+CREATE INDEX idx_s1 ON t_str_compound USING ART (s1);
+
+statement ok
+CREATE INDEX idx_s2 ON t_str_compound USING ART (s2);
+
+statement ok
+INSERT INTO t_str_compound VALUES
+    ('', ''),
+    ('a', ''),
+    ('', 'b'),
+    ('exact_8b', 'longer_than_eight_bytes'),
+    (NULL, 'only_right'),
+    ('only_left', NULL),
+    (NULL, NULL);
+
+statement ok
+INSERT INTO t_str_compound
+SELECT 'const_prefix', 'val_' || i::VARCHAR
+FROM range(100) t(i)
+WHERE i % 2 = 0;
+
+query I
+SELECT bool_and(
+    index_key({'table': 't_str_compound', 'index': 'idx_str_compound'}, s1, s2)
+    IS NOT DISTINCT FROM (
+        index_key({'table': 't_str_compound', 'index': 'idx_s1'}, s1)
+        || index_key({'table': 't_str_compound', 'index': 'idx_s2'}, s2)
+    )
+) FROM t_str_compound;
+----
+true
+
+statement error
+INSERT INTO t_str_compound VALUES ('const_prefix', 'val_42');
+----
+Constraint Error
+
+# Multi-chunk mixed compound key with NULLs across chunks (exercises reusable keys vector).
+statement ok
+CREATE TABLE t_mixed_large (k INTEGER, s VARCHAR, v BIGINT);
+
+statement ok
+INSERT INTO t_mixed_large
+SELECT
+    CASE WHEN i % 17 = 0 THEN NULL ELSE i END,
+    CASE WHEN i % 13 = 0 THEN NULL ELSE 'row_' || i::VARCHAR END,
+    CASE WHEN i % 19 = 0 THEN NULL ELSE i * 10 END
+FROM range(5000) t(i);
+
+statement ok
+CREATE UNIQUE INDEX idx_mixed_large ON t_mixed_large USING ART (k, s, v);
+
+statement error
+INSERT INTO t_mixed_large VALUES (1, 'row_1', 10);
+----
+Constraint Error
+
+statement ok
+INSERT INTO t_mixed_large VALUES (NULL, 'row_1', 10), (1, NULL, 10), (1, 'row_1', NULL);
+
+# Remaining fixed-size physical types (HUGEINT, UHUGEINT, FLOAT, unsigned integers).
+statement ok
+CREATE TABLE t_more_fixed (
+    h HUGEINT, uh UHUGEINT, f FLOAT,
+    u8 UTINYINT, u16 USMALLINT, u32 UINTEGER, u64 UBIGINT
+);
+
+statement ok
+CREATE UNIQUE INDEX idx_more_fixed ON t_more_fixed USING ART (h, uh, f, u8, u16, u32, u64);
+
+statement ok
+CREATE INDEX idx_mh ON t_more_fixed USING ART (h);
+
+statement ok
+CREATE INDEX idx_muh ON t_more_fixed USING ART (uh);
+
+statement ok
+CREATE INDEX idx_mf ON t_more_fixed USING ART (f);
+
+statement ok
+CREATE INDEX idx_mu8 ON t_more_fixed USING ART (u8);
+
+statement ok
+CREATE INDEX idx_mu16 ON t_more_fixed USING ART (u16);
+
+statement ok
+CREATE INDEX idx_mu32 ON t_more_fixed USING ART (u32);
+
+statement ok
+CREATE INDEX idx_mu64 ON t_more_fixed USING ART (u64);
+
+statement ok
+INSERT INTO t_more_fixed VALUES
+    ('-170141183460469231731687303715884105727'::HUGEINT, 0::UHUGEINT, -1.5::FLOAT, 0::UTINYINT, 0::USMALLINT, 0::UINTEGER, 0::UBIGINT),
+    (0::HUGEINT, 1::UHUGEINT, 0.0::FLOAT, 128::UTINYINT, 32768::USMALLINT, 2147483648::UINTEGER, 9223372036854775808::UBIGINT),
+    ('170141183460469231731687303715884105727'::HUGEINT, '340282366920938463463374607431768211455'::UHUGEINT, 3.5::FLOAT, 255::UTINYINT, 65535::USMALLINT, 4294967295::UINTEGER, 18446744073709551615::UBIGINT),
+    (NULL, 1::UHUGEINT, 1.0::FLOAT, 1::UTINYINT, 1::USMALLINT, 1::UINTEGER, 1::UBIGINT);
+
+query I
+SELECT bool_and(
+    index_key({'table': 't_more_fixed', 'index': 'idx_more_fixed'}, h, uh, f, u8, u16, u32, u64)
+    IS NOT DISTINCT FROM (
+        index_key({'table': 't_more_fixed', 'index': 'idx_mh'}, h)
+        || index_key({'table': 't_more_fixed', 'index': 'idx_muh'}, uh)
+        || index_key({'table': 't_more_fixed', 'index': 'idx_mf'}, f)
+        || index_key({'table': 't_more_fixed', 'index': 'idx_mu8'}, u8)
+        || index_key({'table': 't_more_fixed', 'index': 'idx_mu16'}, u16)
+        || index_key({'table': 't_more_fixed', 'index': 'idx_mu32'}, u32)
+        || index_key({'table': 't_more_fixed', 'index': 'idx_mu64'}, u64)
+    )
+) FROM t_more_fixed;
+----
+true

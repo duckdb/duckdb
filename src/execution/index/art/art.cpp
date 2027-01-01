@@ -443,161 +443,303 @@ unique_ptr<ARTScanData> ART::TryInitializeScan(const vector<IndexScanKey> &scan_
 // ART Keys
 //===--------------------------------------------------------------------===//
 
-template <class T, bool IS_NOT_NULL>
-static void TemplatedGenerateKeys(ArenaAllocator &allocator, const Vector &input, unsafe_vector<ARTKey> &keys) {
-	const idx_t count = input.size();
-	D_ASSERT(keys.size() >= count);
+template <class T>
+struct ARTKeyTypeTag {
+	using type = T;
+};
 
-	UnifiedVectorFormat data;
-	input.ToUnifiedFormat(data);
-	auto input_data = UnifiedVectorFormat::GetData<T>(data);
-
-	for (idx_t i = 0; i < count; i++) {
-		auto idx = data.sel->get_index(i);
-		if (IS_NOT_NULL || data.validity.RowIsValid(idx)) {
-			ARTKey::CreateARTKey<T>(allocator, keys[i], input_data[idx]);
-			continue;
-		}
-
-		// We need to reset the key value in the reusable keys vector.
-		keys[i] = ARTKey();
+template <class FN>
+static void DispatchFixedSizeKeyType(const PhysicalType type, FN &&fn) {
+	switch (type) {
+	case PhysicalType::BOOL:
+		fn(ARTKeyTypeTag<bool> {});
+		break;
+	case PhysicalType::INT8:
+		fn(ARTKeyTypeTag<int8_t> {});
+		break;
+	case PhysicalType::INT16:
+		fn(ARTKeyTypeTag<int16_t> {});
+		break;
+	case PhysicalType::INT32:
+		fn(ARTKeyTypeTag<int32_t> {});
+		break;
+	case PhysicalType::INT64:
+		fn(ARTKeyTypeTag<int64_t> {});
+		break;
+	case PhysicalType::INT128:
+		fn(ARTKeyTypeTag<hugeint_t> {});
+		break;
+	case PhysicalType::UINT8:
+		fn(ARTKeyTypeTag<uint8_t> {});
+		break;
+	case PhysicalType::UINT16:
+		fn(ARTKeyTypeTag<uint16_t> {});
+		break;
+	case PhysicalType::UINT32:
+		fn(ARTKeyTypeTag<uint32_t> {});
+		break;
+	case PhysicalType::UINT64:
+		fn(ARTKeyTypeTag<uint64_t> {});
+		break;
+	case PhysicalType::UINT128:
+		fn(ARTKeyTypeTag<uhugeint_t> {});
+		break;
+	case PhysicalType::FLOAT:
+		fn(ARTKeyTypeTag<float> {});
+		break;
+	case PhysicalType::DOUBLE:
+		fn(ARTKeyTypeTag<double> {});
+		break;
+	default:
+		throw InternalException("Invalid type for index");
 	}
 }
 
 template <class T, bool IS_NOT_NULL>
-static void ConcatenateKeys(ArenaAllocator &allocator, const Vector &input, unsafe_vector<ARTKey> &keys) {
-	const idx_t count = input.size();
-	UnifiedVectorFormat data;
-	input.ToUnifiedFormat(data);
-	auto input_data = UnifiedVectorFormat::GetData<T>(data);
-
-	for (idx_t i = 0; i < count; i++) {
-		auto idx = data.sel->get_index(i);
-
-		if (IS_NOT_NULL) {
-			auto other_key = ARTKey::CreateARTKey<T>(allocator, input_data[idx]);
-			keys[i].Concat(allocator, other_key);
-			continue;
+static void EncodeFixedSizeColumn(const Vector &input, unsafe_vector<ARTKey> &keys, const data_ptr_t buffer,
+                                  const idx_t count, const idx_t total_key_size, const idx_t col_offset) {
+	auto values = input.Values<T>();
+	auto ptr = buffer + col_offset;
+	if (IS_NOT_NULL || !values.CanHaveNull()) {
+		for (idx_t i = 0; i < count; i++, ptr += total_key_size) {
+			Radix::EncodeData<T>(ptr, values.GetValueUnsafe(i));
 		}
-
-		// A previous column entry was NULL.
+		return;
+	}
+	for (idx_t i = 0; i < count; i++, ptr += total_key_size) {
 		if (keys[i].Empty()) {
 			continue;
 		}
-
-		// This column entry is NULL, so we set the whole key to NULL.
-		if (!data.validity.RowIsValid(idx)) {
+		auto entry = values[i];
+		if (!entry.IsValid()) {
 			keys[i] = ARTKey();
 			continue;
 		}
+		Radix::EncodeData<T>(ptr, entry.GetValueUnsafe());
+	}
+}
 
-		// Concatenate the keys.
-		auto other_key = ARTKey::CreateARTKey<T>(allocator, input_data[idx]);
-		keys[i].Concat(allocator, other_key);
+template <class T, bool IS_NOT_NULL>
+static void GenerateSingleFixedSizeKeys(ArenaAllocator &allocator, const Vector &input, unsafe_vector<ARTKey> &keys) {
+	const idx_t count = input.size();
+	D_ASSERT(keys.size() >= count);
+	if (count == 0) {
+		return;
+	}
+	auto buffer = allocator.Allocate(count * sizeof(T));
+	auto ptr = buffer;
+	for (idx_t i = 0; i < count; i++, ptr += sizeof(T)) {
+		keys[i] = ARTKey(ptr, sizeof(T));
+	}
+	EncodeFixedSizeColumn<T, IS_NOT_NULL>(input, keys, buffer, count, sizeof(T), 0);
+}
+
+template <bool IS_NOT_NULL>
+static void GenerateStringKeys(ArenaAllocator &allocator, const Vector &input, unsafe_vector<ARTKey> &keys,
+                               const idx_t count) {
+	D_ASSERT(keys.size() >= count);
+	auto values = input.Values<string_t>();
+	if (IS_NOT_NULL || !values.CanHaveNull()) {
+		for (idx_t i = 0; i < count; i++) {
+			ARTKey::CreateARTKey<string_t>(allocator, keys[i], values.GetValueUnsafe(i));
+		}
+		return;
+	}
+	for (idx_t i = 0; i < count; i++) {
+		auto entry = values[i];
+		if (entry.IsValid()) {
+			ARTKey::CreateARTKey<string_t>(allocator, keys[i], entry.GetValueUnsafe());
+		} else {
+			keys[i] = ARTKey();
+		}
+	}
+}
+
+template <class T>
+static void EncodeVariableCompoundFixedColumn(const Vector &input, unsafe_vector<ARTKey> &keys, const idx_t count) {
+	auto values = input.Values<T>();
+	for (idx_t i = 0; i < count; i++) {
+		if (!keys[i].Empty()) {
+			Radix::EncodeData<T>(keys[i].data, values.GetValueUnsafe(i));
+			keys[i].data += sizeof(T);
+		}
+	}
+}
+
+template <bool IS_NOT_NULL>
+static bool AccumulateStringKeyLengths(const Vector &input, unsafe_vector<ARTKey> &keys, const idx_t count) {
+	auto values = input.Values<string_t>();
+	const bool check_nulls = !IS_NOT_NULL && values.CanHaveNull();
+	bool has_escapes = false;
+	for (idx_t i = 0; i < count; i++) {
+		if (keys[i].len == DConstants::INVALID_INDEX) {
+			continue;
+		}
+		auto entry = values[i];
+		if (check_nulls && !entry.IsValid()) {
+			keys[i].len = DConstants::INVALID_INDEX;
+			continue;
+		}
+		const auto str = entry.GetValueUnsafe();
+		const auto key_len = ARTKey::GetStringKeyLength(str);
+		keys[i].len += key_len;
+		has_escapes |= (key_len != str.GetSize() + 1);
+	}
+	return has_escapes;
+}
+
+template <bool IS_NOT_NULL>
+static void GenerateCompoundVariableKeys(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys,
+                                         const idx_t fixed_size) {
+	const idx_t count = input.size();
+	const idx_t col_count = input.ColumnCount();
+	D_ASSERT(keys.size() >= count);
+
+	for (idx_t i = 0; i < count; i++) {
+		keys[i].len = fixed_size;
+	}
+
+	// Pass 1: mark NULL rows and compute the exact encoded byte length of each compound key in keys[i].len.
+	uint64_t col_escape_mask = 0;
+	bool high_col_escapes = false;
+	for (idx_t c = 0; c < col_count; c++) {
+		if (input.data[c].GetType().InternalType() == PhysicalType::VARCHAR) {
+			if (AccumulateStringKeyLengths<IS_NOT_NULL>(input.data[c], keys, count)) {
+				if (c < 64) {
+					col_escape_mask |= (uint64_t(1) << c);
+				} else {
+					high_col_escapes = true;
+				}
+			}
+			continue;
+		}
+		if (!IS_NOT_NULL) {
+			auto validity = input.data[c].Validity();
+			if (validity.CanHaveNull()) {
+				for (idx_t i = 0; i < count; i++) {
+					if (keys[i].len != DConstants::INVALID_INDEX && !validity.IsValid(i)) {
+						keys[i].len = DConstants::INVALID_INDEX;
+					}
+				}
+			}
+		}
+	}
+
+	idx_t total_bytes = 0;
+	for (idx_t i = 0; i < count; i++) {
+		if (keys[i].len != DConstants::INVALID_INDEX) {
+			total_bytes += keys[i].len;
+		}
+	}
+	if (total_bytes == 0) {
+		for (idx_t i = 0; i < count; i++) {
+			keys[i] = ARTKey();
+		}
+		return;
+	}
+
+	// Single arena allocation when within ARENA_ALLOCATOR_MAX_CAPACITY; fall back to per-row allocations otherwise.
+	const bool single_alloc = total_bytes <= ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY;
+	const data_ptr_t buffer = single_alloc ? allocator.Allocate(total_bytes) : nullptr;
+	auto ptr = buffer;
+	for (idx_t i = 0; i < count; i++) {
+		if (keys[i].len == DConstants::INVALID_INDEX) {
+			keys[i] = ARTKey();
+			continue;
+		}
+		D_ASSERT(keys[i].len > 0);
+		if (single_alloc) {
+			keys[i].data = ptr;
+			ptr += keys[i].len;
+		} else {
+			keys[i].data = allocator.Allocate(keys[i].len);
+		}
+	}
+
+	// Pass 2: encode each column, advancing keys[i].data as a per-row write cursor.
+	for (idx_t c = 0; c < col_count; c++) {
+		const auto type = input.data[c].GetType().InternalType();
+		if (type == PhysicalType::VARCHAR) {
+			const bool known_no_escapes = c < 64 ? ((col_escape_mask & (uint64_t(1) << c)) == 0) : !high_col_escapes;
+			auto values = input.data[c].Values<string_t>();
+			for (idx_t i = 0; i < count; i++) {
+				if (!keys[i].Empty()) {
+					keys[i].data += ARTKey::EncodeStringData(keys[i].data, values.GetValueUnsafe(i), known_no_escapes);
+				}
+			}
+			continue;
+		}
+		DispatchFixedSizeKeyType(type, [&](auto tag) {
+			using T = typename decltype(tag)::type;
+			EncodeVariableCompoundFixedColumn<T>(input.data[c], keys, count);
+		});
+	}
+
+#ifdef DEBUG
+	if (single_alloc) {
+		auto expected_end = buffer;
+		for (idx_t i = 0; i < count; i++) {
+			if (!keys[i].Empty()) {
+				expected_end += keys[i].len;
+				D_ASSERT(keys[i].data == expected_end);
+			}
+		}
+	}
+#endif
+
+	// Rewind each key pointer back to the start of its slice.
+	for (idx_t i = 0; i < count; i++) {
+		if (!keys[i].Empty()) {
+			keys[i].data -= keys[i].len;
+		}
 	}
 }
 
 template <bool IS_NOT_NULL>
 void GenerateKeysInternal(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) {
-	if (input.size() == 0) {
+	const idx_t count = input.size();
+	if (count == 0) {
 		return;
 	}
-	switch (input.data[0].GetType().InternalType()) {
-	case PhysicalType::BOOL:
-		TemplatedGenerateKeys<bool, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::INT8:
-		TemplatedGenerateKeys<int8_t, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::INT16:
-		TemplatedGenerateKeys<int16_t, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::INT32:
-		TemplatedGenerateKeys<int32_t, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::INT64:
-		TemplatedGenerateKeys<int64_t, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::INT128:
-		TemplatedGenerateKeys<hugeint_t, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::UINT8:
-		TemplatedGenerateKeys<uint8_t, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::UINT16:
-		TemplatedGenerateKeys<uint16_t, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::UINT32:
-		TemplatedGenerateKeys<uint32_t, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::UINT64:
-		TemplatedGenerateKeys<uint64_t, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::UINT128:
-		TemplatedGenerateKeys<uhugeint_t, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::FLOAT:
-		TemplatedGenerateKeys<float, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::DOUBLE:
-		TemplatedGenerateKeys<double, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	case PhysicalType::VARCHAR:
-		TemplatedGenerateKeys<string_t, IS_NOT_NULL>(allocator, input.data[0], keys);
-		break;
-	default:
-		throw InternalException("Invalid type for index");
-	}
+	D_ASSERT(keys.size() >= count);
 
-	// We concatenate the keys for each remaining column of a compound key.
-	for (idx_t i = 1; i < input.ColumnCount(); i++) {
-		switch (input.data[i].GetType().InternalType()) {
-		case PhysicalType::BOOL:
-			ConcatenateKeys<bool, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::INT8:
-			ConcatenateKeys<int8_t, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::INT16:
-			ConcatenateKeys<int16_t, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::INT32:
-			ConcatenateKeys<int32_t, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::INT64:
-			ConcatenateKeys<int64_t, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::INT128:
-			ConcatenateKeys<hugeint_t, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::UINT8:
-			ConcatenateKeys<uint8_t, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::UINT16:
-			ConcatenateKeys<uint16_t, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::UINT32:
-			ConcatenateKeys<uint32_t, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::UINT64:
-			ConcatenateKeys<uint64_t, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::UINT128:
-			ConcatenateKeys<uhugeint_t, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::FLOAT:
-			ConcatenateKeys<float, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::DOUBLE:
-			ConcatenateKeys<double, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		case PhysicalType::VARCHAR:
-			ConcatenateKeys<string_t, IS_NOT_NULL>(allocator, input.data[i], keys);
-			break;
-		default:
-			throw InternalException("Invalid type for index");
+	const idx_t col_count = input.ColumnCount();
+	D_ASSERT(col_count > 0);
+	bool all_fixed_size = true;
+	idx_t fixed_size = 0;
+	for (idx_t c = 0; c < col_count; c++) {
+		const auto type = input.data[c].GetType().InternalType();
+		if (type == PhysicalType::VARCHAR) {
+			all_fixed_size = false;
+		} else {
+			fixed_size += GetTypeIdSize(type);
 		}
 	}
+
+	if (all_fixed_size) {
+		auto buffer = allocator.Allocate(count * fixed_size);
+		auto ptr = buffer;
+		for (idx_t i = 0; i < count; i++, ptr += fixed_size) {
+			keys[i] = ARTKey(ptr, fixed_size);
+		}
+		idx_t col_offset = 0;
+		for (idx_t c = 0; c < col_count; c++) {
+			const auto type = input.data[c].GetType().InternalType();
+			DispatchFixedSizeKeyType(type, [&](auto tag) {
+				using T = typename decltype(tag)::type;
+				EncodeFixedSizeColumn<T, IS_NOT_NULL>(input.data[c], keys, buffer, count, fixed_size, col_offset);
+			});
+			col_offset += GetTypeIdSize(type);
+		}
+		return;
+	}
+
+	if (col_count == 1) {
+		GenerateStringKeys<IS_NOT_NULL>(allocator, input.data[0], keys, count);
+		return;
+	}
+
+	GenerateCompoundVariableKeys<IS_NOT_NULL>(allocator, input, keys, fixed_size);
 }
 
 //! Whether the GEOMETRY keys of an index of the storage version are in the legacy (pre-v1.5.0) encoding.
@@ -629,8 +771,11 @@ static void GenerateConvertedKeys(ArenaAllocator &allocator, DataChunk &input, u
                                   StorageVersion storage_version) {
 	const auto legacy_geometry = HasLegacyGeometryEncoding(storage_version);
 	bool needs_conversion = false;
-	for (auto &type : input.GetTypes()) {
-		needs_conversion = needs_conversion || KeyColumnNeedsConversion(type, legacy_geometry);
+	for (idx_t i = 0; i < input.ColumnCount(); i++) {
+		if (KeyColumnNeedsConversion(input.data[i].GetType(), legacy_geometry)) {
+			needs_conversion = true;
+			break;
+		}
 	}
 	if (!needs_conversion) {
 		GenerateKeysInternal<IS_NOT_NULL>(allocator, input, keys);
@@ -638,7 +783,9 @@ static void GenerateConvertedKeys(ArenaAllocator &allocator, DataChunk &input, u
 	}
 
 	vector<LogicalType> new_types;
-	for (auto &type : input.GetTypes()) {
+	new_types.reserve(input.ColumnCount());
+	for (idx_t i = 0; i < input.ColumnCount(); i++) {
+		auto &type = input.data[i].GetType();
 		new_types.push_back(KeyColumnNeedsConversion(type, legacy_geometry) ? LogicalType::BLOB : type);
 	}
 	DataChunk converted;
@@ -675,7 +822,7 @@ void ART::GenerateKeyVectors(ArenaAllocator &allocator, DataChunk &input, const 
 	GenerateKeys<>(allocator, input, keys);
 
 	D_ASSERT(row_ids.GetType().InternalType() == ROW_TYPE);
-	TemplatedGenerateKeys<row_t, false>(allocator, row_ids, row_id_keys);
+	GenerateSingleFixedSizeKeys<row_t, false>(allocator, row_ids, row_id_keys);
 }
 
 //===--------------------------------------------------------------------===//
