@@ -41,7 +41,6 @@ public:
 	void FetchUpdates(TransactionData transaction, idx_t vector_index, Vector &result);
 	//! Fetch the latest values for the tuples of an UpdateInfo, written densely into result
 	void FetchCommitted(UpdateInfo &info, Vector &result);
-	void FetchCommittedRange(idx_t start_row, idx_t count, Vector &result);
 	void FetchRange(TransactionData transaction, idx_t start_row, idx_t count, Vector &result, idx_t result_offset = 0);
 	//! Returns false without modifying state if base_data is null and the target vector has no update node yet.
 	bool Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index, Vector &update,
@@ -78,8 +77,8 @@ public:
 	typedef void (*rollback_update_function_t)(UpdateInfo &root, UpdateInfo &rollback_info);
 	typedef void (*fetch_update_function_t)(const SnapshotView &view, UpdateInfo &info, Vector &result);
 	typedef void (*fetch_committed_function_t)(UpdateInfo &root, UpdateInfo &info, Vector &result);
-	typedef void (*fetch_range_function_t)(optional_ptr<const SnapshotView> view, UpdateInfo &info, idx_t start,
-	                                       idx_t end, idx_t result_offset, Vector &result);
+	typedef void (*fetch_range_function_t)(const SnapshotView &view, UpdateInfo &info, idx_t start, idx_t end,
+	                                       idx_t result_offset, Vector &result);
 	typedef void (*fetch_rows_function_t)(const SnapshotView &view, UpdateInfo &info, const idx_t *offsets,
 	                                      const SelectionVector &sel, idx_t fetch_offset, idx_t count,
 	                                      idx_t vector_offset, Vector &result, idx_t result_offset);
@@ -100,8 +99,6 @@ private:
 	get_effective_updates_t get_effective_updates;
 
 private:
-	void FetchRangeInternal(optional_ptr<const SnapshotView> view, idx_t start_row, idx_t count, Vector &result,
-	                        idx_t result_offset);
 	UndoBufferPointer GetUpdateNode(StorageLockKey &lock, idx_t vector_idx) const;
 	void InitializeUpdateInfo(idx_t vector_idx);
 	void ReallocateRootInfoIfNeeded(UpdateInfo &current_info, idx_t update_count, idx_t vector_index);
