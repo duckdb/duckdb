@@ -542,4 +542,12 @@ TEST_CASE("SetNull handles ARRAY vectors with shared or constant elements", "[ve
 		ConstantVector::SetNull(array, count_t(3));
 		REQUIRE(ConstantVector::IsNull(array));
 	}
+	SECTION("STRUCT elements with a constant field") {
+		Vector array(LogicalType::ARRAY(LogicalType::STRUCT({{"x", LogicalType::BIGINT}}), 2), idx_t(1));
+		StructVector::GetEntries(ArrayVector::GetChildMutable(array))[0].SetVectorType(VectorType::CONSTANT_VECTOR);
+		FlatVector::SetSize(array, count_t(1));
+		ConstantVector::SetNull(array, count_t(3));
+		REQUIRE(ConstantVector::IsNull(array));
+		REQUIRE(StructVector::GetEntries(ArrayVector::GetChild(array))[0].GetVectorType() == VectorType::FLAT_VECTOR);
+	}
 }
