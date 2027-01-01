@@ -243,8 +243,8 @@ private:
 	void InitializeMergeUpperBounds(unsafe_vector<idx_t> &upper_bounds);
 	void InitializeMerge(NodePtr &other_root_ptr, unsafe_vector<idx_t> &upper_bounds);
 
-	void InitializeVacuum(unordered_set<uint8_t> &indexes);
-	void FinalizeVacuum(const unordered_set<uint8_t> &indexes);
+	uint16_t InitializeVacuum();
+	void FinalizeVacuum(uint16_t allocator_mask);
 
 	void InitAllocators(const IndexStorageInfo &info);
 	void TransformToDeprecated();

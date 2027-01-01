@@ -90,6 +90,27 @@ struct RowIdSetOutput {
 	}
 };
 
+//! Output policy for scanning row IDs into a fixed-capacity buffer.
+struct RowIdBufferOutput {
+	array_ptr<row_t> row_ids;
+	idx_t count = 0;
+
+	explicit RowIdBufferOutput(array_ptr<row_t> row_ids) : row_ids(row_ids) {
+	}
+
+	bool TryAdd(const row_t rid) {
+		D_ASSERT(count <= row_ids.size());
+		if (count >= row_ids.size()) {
+			return false;
+		}
+		row_ids[count++] = rid;
+		return true;
+	}
+	void SetKey(const IteratorKey &, const idx_t) {
+		// No-op: we don't need keys for row ID output.
+	}
+};
+
 //! Stores Row IDs in an unsafe_vector, deduplicating them when the capacity is reached.
 class RowIdVectorOutput {
 public:
