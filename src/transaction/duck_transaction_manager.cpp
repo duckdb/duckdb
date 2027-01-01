@@ -589,10 +589,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	if (commit_wal) {
 		// make the commit durable before acknowledging it; one fsync can cover many commits
 		D_ASSERT(!error.HasError());
-		bool synced = false;
+		idx_t synced_offset = 0;
 		try {
-			commit_wal->SyncUpTo(info.wal_sync_offset);
-			synced = true;
+			synced_offset = commit_wal->SyncUpTo(info.wal_sync_offset);
 		} catch (std::exception &ex) {
 			// published and no longer revertable, but not durable: invalidate. The WAL keeps the
 			// bytes; whether a restart replays them is in doubt
@@ -604,11 +603,11 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 		// durable, or durability has failed: now leave the list of active transactions
 		t_lock.lock();
-		if (synced) {
+		if (synced_offset > 0) {
+			D_ASSERT(synced_offset >= info.wal_sync_offset);
 			// advance the durable bound over every commit the sync covered
 			for (auto &active_transaction : active_transactions) {
-				if (active_transaction->wal_sync_offset != 0 &&
-				    active_transaction->wal_sync_offset <= info.wal_sync_offset &&
+				if (active_transaction->wal_sync_offset != 0 && active_transaction->wal_sync_offset <= synced_offset &&
 				    active_transaction->commit_id >= durable_bound) {
 					durable_bound = VisibilityBound::Through(active_transaction->commit_id);
 				}
