@@ -28,12 +28,12 @@ SELECT * FROM read_json('{TEST_DIR}/bad_second_value.json', format='array', colu
 ----
 in record/value 2: unexpected character
 
-# Errors several buffers into the file, both for malformed JSON and for a value that cannot be transformed
+# Errors far into the file, both for malformed JSON and for a value that cannot be transformed
 statement ok
 COPY (SELECT CASE WHEN i = 699 THEN '{"a":}' ELSE '{"a":' || i || ',"pad":"' || repeat('p', 100) || '"}' END FROM range(1000) t(i)) TO '{TEST_DIR}/bad_line_700.ndjson' (FORMAT csv, HEADER false, QUOTE '')
 
 statement error
-SELECT * FROM read_json('{TEST_DIR}/bad_line_700.ndjson', format='newline_delimited', columns={a: 'INTEGER', pad: 'VARCHAR'}, maximum_object_size=1024)
+SELECT * FROM read_json('{TEST_DIR}/bad_line_700.ndjson', format='newline_delimited', columns={a: 'INTEGER', pad: 'VARCHAR'})
 ----
 in line 700: unexpected character
 
@@ -41,6 +41,6 @@ statement ok
 COPY (SELECT CASE WHEN i = 699 THEN '{"a":"x"}' ELSE '{"a":' || i || ',"pad":"' || repeat('p', 100) || '"}' END FROM range(1000) t(i)) TO '{TEST_DIR}/bad_value_700.ndjson' (FORMAT csv, HEADER false, QUOTE '')
 
 statement error
-SELECT * FROM read_json('{TEST_DIR}/bad_value_700.ndjson', format='newline_delimited', columns={a: 'INTEGER', pad: 'VARCHAR'}, maximum_object_size=1024)
+SELECT * FROM read_json('{TEST_DIR}/bad_value_700.ndjson', format='newline_delimited', columns={a: 'INTEGER', pad: 'VARCHAR'})
 ----
 in line 700: Failed to cast value
