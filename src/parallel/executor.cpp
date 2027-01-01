@@ -294,6 +294,16 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 
 		// collect all pipelines from the root pipelines (recursively) for the progress bar and verify them
 		root_pipeline->GetPipelines(pipelines, true);
+
+		// Only refine initial sink scheduling for non-recursive queries.
+		// A hash join always adds a second pipeline, so an aggregate directly above one is not refined.
+		if (recursive_ctes.empty()) {
+			for (auto &meta_pipeline : to_schedule) {
+				if (meta_pipeline->GetSink() && meta_pipeline->GetPipelineCount() == 1) {
+					meta_pipeline->GetBasePipeline()->single_sink_producer = true;
+				}
+			}
+		}
 		for (auto &pipeline : pipelines) {
 			for (auto &op : pipeline->GetOperators()) {
 				stateful_operators.push_back(op);

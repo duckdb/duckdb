@@ -494,7 +494,7 @@ static void AdjustRecursiveSinkWorkers(Pipeline &pipeline, idx_t max_threads) {
 	if (!sink || !sink->sink_state || !sink->sink_state->reschedule_single_producer) {
 		return;
 	}
-	sink->sink_state->AdjustRescheduledWorkers(pipeline.executor.context, max_threads);
+	sink->sink_state->AdjustScheduledWorkers(pipeline.executor.context, max_threads, true);
 }
 
 //! Conservative upper bound on the workers the schedule can assign to one producer pipeline.

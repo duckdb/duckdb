@@ -1,0 +1,66 @@
+# name: benchmark/micro/aggregate/sequential_wide_aggregation.benchmark
+# description: Wide conditional aggregation over sequential input
+# group: [aggregate]
+
+name Sequential wide conditional aggregation
+group aggregate
+
+load
+SET threads=4;
+SET memory_limit='256MiB';
+SET preserve_insertion_order=false;
+
+run
+SELECT COUNT(*), CAST(SUM(c0+c1+c2+c3+c4+c5+c6+c7+c8+c9+c10+c11+c12+c13+c14+c15+c16+c17+c18+c19+c20+c21+c22+c23+c24+c25+c26+c27+c28+c29+c30+c31) AS BIGINT)
+FROM (
+    SELECT
+        'SRC_' || CAST(g % 7 AS VARCHAR) AS k1,
+        DATE '2024-01-01' + CAST(g % 36 AS INT) AS k2,
+        CAST(g % 5 AS INT) AS k3,
+        'CUST_' || CAST(g % 50000 AS VARCHAR) AS k4,
+        'SKU_' || CAST(g % 20000 AS VARCHAR) AS k5,
+        'DIM_' || CAST(g AS VARCHAR) AS k6,
+        SUM(CASE WHEN acc = 0 THEN val ELSE 0 END) AS c0,
+        SUM(CASE WHEN acc = 1 THEN val ELSE 0 END) AS c1,
+        SUM(CASE WHEN acc = 2 THEN val ELSE 0 END) AS c2,
+        SUM(CASE WHEN acc = 3 THEN val ELSE 0 END) AS c3,
+        SUM(CASE WHEN acc = 4 THEN val ELSE 0 END) AS c4,
+        SUM(CASE WHEN acc = 5 THEN val ELSE 0 END) AS c5,
+        SUM(CASE WHEN acc = 6 THEN val ELSE 0 END) AS c6,
+        SUM(CASE WHEN acc = 7 THEN val ELSE 0 END) AS c7,
+        SUM(CASE WHEN acc = 8 THEN val ELSE 0 END) AS c8,
+        SUM(CASE WHEN acc = 9 THEN val ELSE 0 END) AS c9,
+        SUM(CASE WHEN acc = 10 THEN val ELSE 0 END) AS c10,
+        SUM(CASE WHEN acc = 11 THEN val ELSE 0 END) AS c11,
+        SUM(CASE WHEN acc = 12 THEN val ELSE 0 END) AS c12,
+        SUM(CASE WHEN acc = 13 THEN val ELSE 0 END) AS c13,
+        SUM(CASE WHEN acc = 14 THEN val ELSE 0 END) AS c14,
+        SUM(CASE WHEN acc = 15 THEN val ELSE 0 END) AS c15,
+        SUM(CASE WHEN acc = 16 THEN val ELSE 0 END) AS c16,
+        SUM(CASE WHEN acc = 17 THEN val ELSE 0 END) AS c17,
+        SUM(CASE WHEN acc = 18 THEN val ELSE 0 END) AS c18,
+        SUM(CASE WHEN acc = 19 THEN val ELSE 0 END) AS c19,
+        SUM(CASE WHEN acc = 20 THEN val ELSE 0 END) AS c20,
+        SUM(CASE WHEN acc = 21 THEN val ELSE 0 END) AS c21,
+        SUM(CASE WHEN acc = 22 THEN val ELSE 0 END) AS c22,
+        SUM(CASE WHEN acc = 23 THEN val ELSE 0 END) AS c23,
+        SUM(CASE WHEN acc = 24 THEN val ELSE 0 END) AS c24,
+        SUM(CASE WHEN acc = 25 THEN val ELSE 0 END) AS c25,
+        SUM(CASE WHEN acc = 26 THEN val ELSE 0 END) AS c26,
+        SUM(CASE WHEN acc = 27 THEN val ELSE 0 END) AS c27,
+        SUM(CASE WHEN acc = 28 THEN val ELSE 0 END) AS c28,
+        SUM(CASE WHEN acc = 29 THEN val ELSE 0 END) AS c29,
+        SUM(CASE WHEN acc = 30 THEN val ELSE 0 END) AS c30,
+        SUM(CASE WHEN acc = 31 THEN val ELSE 0 END) AS c31
+    FROM (
+        SELECT
+            hash(i) % 50000 AS g,
+            i % 32 AS acc,
+            CAST((i % 10000) * 0.01 AS DECIMAL(38,6)) AS val
+        FROM range(400000) t(i)
+    ) src
+    GROUP BY k1, k2, k3, k4, k5, k6
+) grouped;
+
+result II
+49985	19998000

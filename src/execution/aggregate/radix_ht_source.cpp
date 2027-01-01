@@ -20,7 +20,13 @@ idx_t RadixPartitionedHashTable::MaxThreads(GlobalSinkState &sink_p) const {
 
 	// Small aggregates are not worth parallelizing: limit the threads by the amount of data to combine and scan
 	const auto data_size = sink.size_before_combining + sink.retained_arena_size.load();
-	const auto threads_for_size = MaxValue<idx_t>(data_size / RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD, 1);
+	// A single non-spilling worker materializes each group only once. A result that fills the initial table
+	// may therefore need more source workers than its compact materialized size suggests.
+	const auto compact = !sink.external && sink.sink_worker_count < sink.number_of_threads &&
+	                     sink.FillsFirstTable(sink.count_before_combining);
+	const auto bytes_per_thread = compact ? RadixHTConfig::MINIMUM_COMPACT_SOURCE_BYTES_PER_THREAD
+	                                      : RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD;
+	const auto threads_for_size = MaxValue<idx_t>(data_size / bytes_per_thread, 1);
 	const auto max_threads =
 	    MinValue<idx_t>(MinValue<idx_t>(TaskScheduler::GetScheduler(sink.context).NumberOfThreads(), threads_for_size),
 	                    sink.partitions.size());

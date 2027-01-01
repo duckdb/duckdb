@@ -16,7 +16,7 @@ RadixHTGlobalSinkState::RadixHTGlobalSinkState(ClientContext &context_p, const R
     : context(context_p),
       temporary_memory_state(TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext())),
       finalized(false), external(false), iteration_reused(false), active_threads(0),
-      number_of_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()),
+      number_of_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()), sink_worker_count(number_of_threads),
       memory_limit(BufferManager::GetBufferManager(context).GetOperatorMemoryLimit()),
       block_alloc_size(BufferManager::GetBufferManager(context).GetBlockAllocSize()), radix_ht(radix_ht_p),
       spill_plan(AggregateStateSpilling::TryCreateSpillPlan(radix_ht.GetLayout())),
@@ -54,7 +54,7 @@ idx_t RadixHTGlobalSinkState::CalculateMinimumReservation(const idx_t radix_bits
 	    num_partitions * blocks_per_partition * block_alloc_size + config.sink_capacity * sizeof(ht_entry_t);
 
 	// This really is the minimum reservation that we can do
-	return number_of_threads * ht_size;
+	return sink_worker_count * ht_size;
 }
 
 RadixHTGlobalSinkState::~RadixHTGlobalSinkState() = default;
@@ -142,7 +142,7 @@ void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix
 	ht->ResetForNewIteration(gstate.config.GetRadixBits(), combined_group_count);
 	combined_group_count = 0;
 	local_sink_capacity = MaxValue(gstate.config.sink_capacity, ht->Capacity());
-	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
+	if (gstate.sink_worker_count > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
 		ht->EnableHLL(true);
 	}
 }
@@ -178,14 +178,35 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 }
 
 void RadixPartitionedHashTable::AdjustScheduledWorkers(ClientContext &context, GlobalSinkState &gstate_p,
-                                                       const idx_t scheduled_workers) const {
+                                                       const idx_t scheduled_workers, bool rescheduled) const {
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 	if (gstate.active_threads != 0 || !gstate.contributions.empty() || gstate.external) {
-		// data already flowed into this sink, so the configuration can no longer be replaced
 		return;
 	}
-	gstate.ResetConfigForNewIteration(context, scheduled_workers);
+	if (rescheduled) {
+		gstate.ResetConfigForNewIteration(context, scheduled_workers);
+		return;
+	}
+	if (scheduled_workers != 1 || gstate.sink_worker_count <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
+		return;
+	}
+
+	// Preserve the original sink policy for layouts with a spill plan
+	// or aggregates without suitable state serialization metadata.
+	if (gstate.spill_plan) {
+		return;
+	}
+	for (const auto &aggregate : gstate.radix_ht.GetLayout().GetAggregates()) {
+		if (aggregate.function.HasStateDestructorCallback() || !aggregate.function.HasGetStateTypeCallback()) {
+			return;
+		}
+	}
+
+	// Reserve one worker's share of the original minimum. ExternalRadixBits scales it back to all threads.
+	const auto reservation_bits = MaxValue(gstate.config.GetRadixBits(), gstate.config.GetMaximumSinkRadixBits());
+	gstate.sink_worker_count = scheduled_workers;
+	gstate.SetReservationFloor(context, reservation_bits);
 }
 
 void RadixPartitionedHashTable::ResetLocalSinkState(ExecutionContext &context, GlobalSinkState &gstate_p,
@@ -307,7 +328,7 @@ static idx_t SpillableLimit(RadixHTGlobalSinkState &gstate, GroupedAggregateHash
 		return thread_limit;
 	}
 	// The arena's minimum reservation can exceed the memory limit.
-	return MinValue(thread_limit, gstate.memory_limit / gstate.number_of_threads / 10 * 8);
+	return MinValue(thread_limit, gstate.memory_limit / gstate.sink_worker_count / 10 * 8);
 }
 
 // Without a spill plan, arena pressure alone must not repeatedly abandon and re-create the same states.
@@ -348,13 +369,13 @@ static void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState
 	const auto aggregate_allocator_size = ht.GetAggregateAllocator()->AllocationSize();
 	// Account for tuple metadata and the headroom deducted by GetThreadLimit.
 	const auto minimum_reservation =
-	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10 +
+	    (gstate.minimum_reservation + gstate.sink_worker_count * gstate.block_alloc_size) / 8 * 10 +
 	    gstate.retained_arena_size.load();
-	temporary_memory_state.SetMinimumReservation(aggregate_allocator_size * gstate.number_of_threads +
+	temporary_memory_state.SetMinimumReservation(aggregate_allocator_size * gstate.sink_worker_count +
 	                                             minimum_reservation);
 	// Grow from current demand, not the previous request, which might not have been granted.
 	const auto remaining_size =
-	    MaxValue<idx_t>(gstate.retained_arena_size.load() + 2 * gstate.number_of_threads * required_size,
+	    MaxValue<idx_t>(gstate.retained_arena_size.load() + 2 * gstate.sink_worker_count * required_size,
 	                    temporary_memory_state.GetRemainingSize());
 	temporary_memory_state.SetRemainingSizeAndUpdateReservation(context.GetContext(), remaining_size);
 }
@@ -373,7 +394,7 @@ static bool AdaptPartitioning(ClientContext &context, RadixHTGlobalSinkState &gs
 		lstate.DetachData(config.GetRadixBits());
 		abandoned = true;
 	}
-	if (gstate.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
+	if (gstate.sink_worker_count <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
 		return abandoned;
 	}
 	config.AdaptToData(ht);
@@ -392,12 +413,14 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	if (!lstate.ht) {
 		lstate.local_sink_capacity = gstate.config.sink_capacity;
 		lstate.ht = CreateHT(context.client, lstate.local_sink_capacity, gstate.config.GetRadixBits());
-		if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
+		if (gstate.sink_worker_count > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
 			lstate.ht->EnableHLL(true);
 		}
 	}
 	if (!lstate.registered) {
 		gstate.active_threads++;
+		D_ASSERT(gstate.sink_worker_count == gstate.number_of_threads ||
+		         gstate.active_threads <= gstate.sink_worker_count);
 		lstate.registered = true;
 	}
 
@@ -486,13 +509,26 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 	const auto single_ht =
 	    !gstate.external && gstate.contributions.size() == 1 && gstate.contributions.front()->CanScanDirectly();
 	if (single_ht) {
-		// Scan the original collections directly when every group is unique.
-		for (auto &partitions : gstate.contributions.front()->native) {
-			for (auto &partition : partitions) {
-				for (auto &data : partition) {
-					auto output = make_uniq<AggregatePartition>();
-					output->output = std::move(data);
-					gstate.partitions.push_back(std::move(output));
+		// One worker does not repartition while sinking unless it spills, and one thread scans each collection. Split
+		// the rows once the groups fill the first table, when they need more partitions or when one thread's share of
+		// them was written without partitioning. Fewer groups stay where they are: every partition needs a block.
+		const auto &contribution = *gstate.contributions.front();
+		const auto &unpartitioned = contribution.native[0];
+		const auto unpartitioned_size = unpartitioned.empty() ? 0 : unpartitioned[0].front()->Rows().SizeInBytes();
+		if (gstate.sink_worker_count < gstate.number_of_threads && gstate.FillsFirstTable(contribution.NativeCount()) &&
+		    (contribution.MaximumRadixBits() < bits ||
+		     unpartitioned_size >= RadixHTConfig::MINIMUM_COMPACT_SOURCE_BYTES_PER_THREAD)) {
+			gstate.Repartition(bits);
+		}
+		// Scan the collections directly when every group is unique.
+		for (auto &input : gstate.contributions) {
+			for (auto &partitions : input->native) {
+				for (auto &partition : partitions) {
+					for (auto &data : partition) {
+						auto output = make_uniq<AggregatePartition>();
+						output->output = std::move(data);
+						gstate.partitions.push_back(std::move(output));
+					}
 				}
 			}
 		}

@@ -19,7 +19,7 @@ RadixHTAdaptivity::SinkResult RadixHTAdaptivity::HandleSinkBoundary(RadixHTGloba
 		MaybeSkipLookups(gstate, lstate);
 	}
 
-	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
+	if (gstate.sink_worker_count > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
 		// Keep the materialized rows and clear only the local pointer table.
 		ht.Abandon();
 		MaybeResumeLookups(ht);
@@ -29,7 +29,7 @@ RadixHTAdaptivity::SinkResult RadixHTAdaptivity::HandleSinkBoundary(RadixHTGloba
 }
 
 bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate) {
-	if (gstate.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
+	if (gstate.sink_worker_count <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
 		return false;
 	}
 	auto &ht = *lstate.ht;
@@ -74,10 +74,10 @@ bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSink
 	}
 	// The old pointer table remains allocated until the new allocation succeeds.
 	const auto desired_size = current_size + table_size;
-	if (desired_size > gstate.GetThreadLimit() && desired_size <= gstate.memory_limit / gstate.number_of_threads) {
+	if (desired_size > gstate.GetThreadLimit() && desired_size <= gstate.memory_limit / gstate.sink_worker_count) {
 		const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 		auto &memory_state = *gstate.temporary_memory_state;
-		const auto request = desired_size * gstate.number_of_threads;
+		const auto request = desired_size * gstate.sink_worker_count;
 		const auto doubled_request = request <= NumericLimits<idx_t>::Maximum() / 2 ? request * 2 : request;
 		memory_state.SetRemainingSizeAndUpdateReservation(gstate.context.GetContext(),
 		                                                  MaxValue(memory_state.GetRemainingSize(), doubled_request));
@@ -110,7 +110,7 @@ void RadixHTAdaptivity::MaybeSkipLookups(const RadixHTGlobalSinkState &gstate, c
 	auto &ht = *lstate.ht;
 	const auto &state = ht.GetAdaptivityState();
 	// Retries run at table boundaries, so keep each append-only fill within the retry window.
-	if (state.LookupsSkipped() || gstate.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD ||
+	if (state.LookupsSkipped() || gstate.sink_worker_count <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD ||
 	    GroupedAggregateHashTable::ResizeThreshold(ht.Capacity()) > MAX_LOOKUP_RETRY_ROWS) {
 		return;
 	}

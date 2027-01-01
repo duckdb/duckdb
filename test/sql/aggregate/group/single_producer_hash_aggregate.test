@@ -1,0 +1,66 @@
+# name: test/sql/aggregate/group/single_producer_hash_aggregate.test
+# description: Sequential hash aggregation with multiple configured threads
+# group: [group]
+
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='128MiB';
+
+statement ok
+SET preserve_insertion_order=false;
+
+statement ok
+SET max_temp_directory_size='0B';
+
+query IIIIIIIII
+SELECT
+    COUNT(*),
+    CAST(SUM(c0) AS BIGINT),
+    CAST(SUM(c1) AS BIGINT),
+    CAST(SUM(c2) AS BIGINT),
+    CAST(SUM(c3) AS BIGINT),
+    CAST(SUM(c4) AS BIGINT),
+    CAST(SUM(c5) AS BIGINT),
+    CAST(SUM(c6) AS BIGINT),
+    CAST(SUM(c7) AS BIGINT)
+FROM (
+    SELECT
+        'SRC_' || CAST(g % 7 AS VARCHAR) AS k1,
+        DATE '2024-01-01' + CAST(g % 36 AS INT) AS k2,
+        CAST(g % 5 AS INT) AS k3,
+        'CUST_' || CAST(g % 50000 AS VARCHAR) AS k4,
+        'SKU_' || CAST(g % 20000 AS VARCHAR) AS k5,
+        'DIM_' || CAST(g AS VARCHAR) AS k6,
+        SUM(CASE WHEN acc = 0 THEN val ELSE 0 END) AS c0,
+        SUM(CASE WHEN acc = 1 THEN val ELSE 0 END) AS c1,
+        SUM(CASE WHEN acc = 2 THEN val ELSE 0 END) AS c2,
+        SUM(CASE WHEN acc = 3 THEN val ELSE 0 END) AS c3,
+        SUM(CASE WHEN acc = 4 THEN val ELSE 0 END) AS c4,
+        SUM(CASE WHEN acc = 5 THEN val ELSE 0 END) AS c5,
+        SUM(CASE WHEN acc = 6 THEN val ELSE 0 END) AS c6,
+        SUM(CASE WHEN acc = 7 THEN val ELSE 0 END) AS c7
+    FROM (
+        SELECT
+            hash(i) % 50000 AS g,
+            i % 8 AS acc,
+            CAST((i % 10000) * 0.01 AS DECIMAL(38,6)) AS val
+        FROM range(1000000) t(i)
+    ) src
+    GROUP BY k1, k2, k3, k4, k5, k6
+) pivoted;
+----
+50000	6245000	6246250	6247500	6248750	6250000	6251250	6252500	6253750
+
+statement ok
+RESET max_temp_directory_size;
+
+statement ok
+RESET preserve_insertion_order;
+
+statement ok
+RESET memory_limit;
+
+statement ok
+RESET threads;

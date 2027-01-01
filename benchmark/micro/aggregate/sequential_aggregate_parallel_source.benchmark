@@ -1,0 +1,18 @@
+# name: benchmark/micro/aggregate/sequential_aggregate_parallel_source.benchmark
+# description: Expensive downstream processing after sequential aggregation
+# group: [aggregate]
+
+name Sequential aggregation with parallel downstream processing
+group aggregate
+
+load
+SET threads=8;
+CREATE TABLE t AS SELECT i::VARCHAR AS k FROM range(100000) r(i);
+
+run
+SELECT sum(length(regexp_replace(repeat(k || n::VARCHAR, 10),
+                                '[0-9]', 'x', 'g')))
+FROM (SELECT k, count(*) AS n FROM t GROUP BY k);
+
+result I
+5888900

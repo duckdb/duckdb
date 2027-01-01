@@ -97,9 +97,10 @@ public:
 		state = SinkFinalizeType::READY;
 	}
 
-	//! Called when the rescheduled execution's actual worker count is known, before any data flows.
-	//! Only called for sinks with a single producer pipeline, where no other producer can interfere.
-	virtual void AdjustRescheduledWorkers(ClientContext &context, idx_t scheduled_workers) {
+	//! Adapt the sink to the workers scheduled for it before any data flows. `rescheduled` is true in every iteration
+	//! of a recursive CTE, where it restarts the sink's configuration.
+	//! Only called for sinks with a single producer pipeline.
+	virtual void AdjustScheduledWorkers(ClientContext &context, idx_t scheduled_workers, bool rescheduled) {
 	}
 
 	template <class TARGET>

@@ -43,7 +43,12 @@ public:
 	idx_t GetThreadLimit() const {
 		const auto reservation = temporary_memory_state->GetReservation();
 		const auto retained = retained_arena_size.load();
-		return (reservation - MinValue(reservation, retained)) / number_of_threads / 10 * 8;
+		return (reservation - MinValue(reservation, retained)) / sink_worker_count / 10 * 8;
+	}
+
+	//! An estimate of whether this many groups fill the initial hash table, including one vector of headroom.
+	bool FillsFirstTable(const idx_t count) const {
+		return count + STANDARD_VECTOR_SIZE >= GroupedAggregateHashTable::ResizeThreshold(config.sink_capacity);
 	}
 
 	//! Whether the aggregate arena may exceed the thread memory limit before the next check
@@ -68,6 +73,8 @@ public:
 
 	//! Worker count and memory limits.
 	const idx_t number_of_threads;
+	//! Configured thread count, refined for eligible single-worker sinks.
+	idx_t sink_worker_count;
 	const idx_t memory_limit;
 	const idx_t block_alloc_size;
 

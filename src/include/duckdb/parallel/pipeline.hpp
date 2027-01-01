@@ -301,6 +301,9 @@ private:
 	//! Which leads to duplicate entries in the set of active batch indexes
 	multiset<idx_t> batch_indexes;
 
+	//! Whether this pipeline is the only producer of its sink. Never set in queries with a recursive CTE.
+	bool single_sink_producer = false;
+
 private:
 	void RemoveDependency(const shared_ptr<Pipeline> &pipeline);
 	//! Add a dependency on a pipeline within the same MetaPipeline (or sibling MetaPipelines in case of recursive

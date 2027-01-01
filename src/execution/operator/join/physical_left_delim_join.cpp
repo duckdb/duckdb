@@ -90,9 +90,9 @@ public:
 		GlobalSinkState::Reset(context);
 	}
 
-	void AdjustRescheduledWorkers(ClientContext &context, idx_t scheduled_workers) override {
-		if (delim_join.distinct.sink_state) {
-			delim_join.distinct.sink_state->AdjustRescheduledWorkers(context, scheduled_workers);
+	void AdjustScheduledWorkers(ClientContext &context, idx_t scheduled_workers, bool rescheduled) override {
+		if (rescheduled && delim_join.distinct.sink_state) {
+			delim_join.distinct.sink_state->AdjustScheduledWorkers(context, scheduled_workers, rescheduled);
 		}
 	}
 

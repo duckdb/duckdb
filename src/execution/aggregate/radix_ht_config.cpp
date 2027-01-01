@@ -181,7 +181,12 @@ idx_t RadixHTConfig::ExternalRadixBits(const bool dynamic) const {
 	// However, we can't go to, e.g., 256 partitions when we have 8 threads and 200 MiB of memory
 	// Because we'll have too many pages in memory to do the partitioning in the first place
 
-	const auto reservation = sink.temporary_memory_state->GetReservation();
+	auto reservation = sink.temporary_memory_state->GetReservation();
+	if (sink.sink_worker_count < sink.number_of_threads) {
+		// Match the configured-thread accounting for partition buffers.
+		const auto minimum_reservation = sink.temporary_memory_state->GetMinimumReservation() * sink.number_of_threads;
+		reservation = MaxValue(reservation, minimum_reservation);
+	}
 	// An unspillable arena cannot fund a larger partitioning working set.
 	const auto use_reservation = dynamic && (sink.spill_plan || reservation <= sink.memory_limit);
 	const auto gross_limit = use_reservation ? reservation : sink.memory_limit / 2;

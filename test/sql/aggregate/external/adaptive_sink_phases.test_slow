@@ -97,22 +97,31 @@ FROM (
                 WHEN i < 4000000 THEN (hash(i) % 524288)::BIGINT
                 ELSE 524288 + i % 262144 END AS k,
            count(*) AS n, sum(i) AS s
-    FROM range(6000000) t(i)
+    FROM retirement_input WHERE i < 6000000
     GROUP BY k
 ) grouped;
 ----
 786432	6000000	17999997000000
+
+statement ok
+CREATE TABLE growth_input AS SELECT i FROM range(20000000) t(i);
 
 # New groups keep arriving throughout the input.
 query III
 SELECT count(*), sum(n), sum(s)
 FROM (
     SELECT i // 16 AS k, count(*) AS n, sum(i) AS s
-    FROM range(20000000) t(i)
+    FROM growth_input
     GROUP BY k
 ) grouped;
 ----
 1250000	20000000	199999990000000
+
+statement ok
+DROP TABLE growth_input;
+
+statement ok
+SET threads=3;
 
 # A unique prefix causes lookup skipping, then a small recurring domain allows recovery.
 # Check every group's aggregates against the arithmetic progression of its input rows.
@@ -120,7 +129,7 @@ query I
 WITH actual AS (
     SELECT CASE WHEN i < 4000000 THEN i ELSE i % 64 END AS k,
            count(*) AS n, sum(i) AS s, min(i) AS lo, max(i) AS hi
-    FROM range(12000000) t(i)
+    FROM retirement_input
     GROUP BY k
 ), expected AS (
     SELECT k,

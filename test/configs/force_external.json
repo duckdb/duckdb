@@ -27,6 +27,12 @@
       "paths": [
         "test/sql/cte/materialized/cte_streaming_over_materialization.test"
       ]
+    },
+    {
+      "reason": "Requires hash aggregation to complete without spilling, which conflicts with forced external execution.",
+      "paths": [
+        "test/sql/aggregate/group/single_producer_hash_aggregate.test"
+      ]
     }
   ]
 }
