@@ -39,7 +39,7 @@ FROM range(20000) t(i);
 statement ok
 CHECKPOINT;
 
-# uncommitted and committed updates on top of the checkpointed data
+# a committed update on top of the checkpointed data
 statement ok
 UPDATE tbl SET strings = ['an updated string that is not inlined ' || id] WHERE id % 1000 = 3;
 
@@ -109,3 +109,46 @@ query II
 SELECT id, strings FROM tbl WHERE id = 1003;
 ----
 1003	[an updated string that is not inlined 1003]
+
+# repeat the comparison with uncommitted updates of half of the looked up rows
+statement ok
+BEGIN;
+
+statement ok
+UPDATE tbl SET strings = ['an uncommitted string that is not inlined ' || id], long_ints = range(id % 300)
+WHERE id % 82 = 0;
+
+statement ok
+SET index_scan_max_count=0;
+
+statement ok
+CREATE TABLE expected_uncommitted AS FROM tbl WHERE id IN (SELECT id FROM lookup);
+
+statement ok
+SET index_scan_max_count=5000;
+
+query II
+EXPLAIN ANALYZE SELECT * FROM tbl WHERE id IN (SELECT id FROM lookup);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+statement ok
+CREATE TABLE actual_uncommitted AS FROM tbl WHERE id IN (SELECT id FROM lookup);
+
+query I
+SELECT count(*) FROM actual_uncommitted WHERE strings[1] LIKE 'an uncommitted string%';
+----
+200
+
+query I
+SELECT count(*) FROM (FROM actual_uncommitted EXCEPT ALL FROM expected_uncommitted);
+----
+0
+
+query I
+SELECT count(*) FROM (FROM expected_uncommitted EXCEPT ALL FROM actual_uncommitted);
+----
+0
+
+statement ok
+ROLLBACK;
