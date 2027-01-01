@@ -51,11 +51,13 @@ static bool IsReusableBufferType(VectorBufferType buffer_type) {
 	}
 }
 
-//! Whether the buffer of the vector can be turned into a NULL constant in place: it must not be shared with other
-//! vectors (e.g. a referenced payload), and the children that are nulled as well must be flat or constant
-static bool CanSetNullInPlace(const Vector &vector) {
+//! Whether "rows" entries can be nulled in place, which needs unshared buffers with enough room and flat ARRAY elements
+static bool CanSetNullInPlace(const Vector &vector, idx_t rows, bool in_array = false) {
+	if (in_array && vector.GetVectorType() != VectorType::FLAT_VECTOR) {
+		return false;
+	}
 	auto &buffer_ref = vector.GetBufferRef();
-	if (!buffer_ref || buffer_ref.use_count() > 1) {
+	if (!buffer_ref || buffer_ref.use_count() > 1 || buffer_ref->Capacity() < rows) {
 		return false;
 	}
 	switch (buffer_ref->GetBufferType()) {
@@ -65,15 +67,13 @@ static bool CanSetNullInPlace(const Vector &vector) {
 		return true;
 	case VectorBufferType::STRUCT_BUFFER:
 		for (auto &entry : StructVector::GetEntries(vector)) {
-			if (!CanSetNullInPlace(entry)) {
+			if (!CanSetNullInPlace(entry, rows, in_array)) {
 				return false;
 			}
 		}
 		return true;
-	case VectorBufferType::ARRAY_BUFFER: {
-		auto child_type = ArrayVector::GetChild(vector).GetVectorType();
-		return child_type == VectorType::FLAT_VECTOR || child_type == VectorType::CONSTANT_VECTOR;
-	}
+	case VectorBufferType::ARRAY_BUFFER:
+		return CanSetNullInPlace(ArrayVector::GetChild(vector), rows * ArrayType::GetSize(vector.GetType()), true);
 	default:
 		return false;
 	}
@@ -86,7 +86,7 @@ void ConstantVector::SetNull(Vector &vector, count_t count) {
 		Reference(vector, Value(vector.GetType()), count);
 		return;
 	}
-	if (!CanSetNullInPlace(vector)) {
+	if (!CanSetNullInPlace(vector, 1)) {
 		// the buffer is shared with other vectors (or has children that cannot be nulled) - use a fresh buffer
 		auto capacity = MaxValue<idx_t>(buffer_ref->Capacity(), 1);
 		vector.Initialize(VectorDataInitialization::UNINITIALIZED, capacity);
