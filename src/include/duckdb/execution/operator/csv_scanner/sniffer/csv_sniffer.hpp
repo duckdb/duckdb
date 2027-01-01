@@ -156,7 +156,7 @@ private:
 	bool DialectFitsSetColumns();
 	//! If the given names stand behind the line that the scan would skip as the header of this file
 	bool names_behind_header = false;
-	//! If the rows of the sample behind the header have the given columns with this dialect
+	//! If the rows of the sample have the given columns with this dialect, with errors ignored one line is enough
 	bool ReadsSetColumns(const DialectOptions &dialect) const;
 	//! If the scan would skip a row of this file as the header, which the dialect of the first file reads
 	bool SkipsRowAsHeader(const DialectOptions &first_file) const;
