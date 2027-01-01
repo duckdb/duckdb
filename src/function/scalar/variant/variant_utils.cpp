@@ -1,5 +1,7 @@
+#include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/variant_vector.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
 #include "duckdb/common/typedefs.hpp"
@@ -444,6 +446,22 @@ LogicalType VariantUtils::ShreddedType(const LogicalType &logical_type) {
 		return type;
 	});
 	return LogicalType::STRUCT({{"unshredded", VariantShredding::GetUnshreddedType()}, {"shredded", shredding_type}});
+}
+
+void VariantUtils::ShredPrimitive(const Vector &typed, Vector &result, idx_t count) {
+	D_ASSERT(!typed.GetType().IsNested());
+	Vector shredded_vector(ShreddedType(typed.GetType()), count);
+	auto &top_shredded = StructVector::GetEntries(shredded_vector);
+	//! NULL out everything in the unshredded part
+	auto &unshredded_child = top_shredded[0];
+	for (auto &unshredded_entry : StructVector::GetEntries(unshredded_child)) {
+		ConstantVector::SetNull(unshredded_entry, count_t(count));
+	}
+	ConstantVector::SetNull(unshredded_child, count_t(count));
+	top_shredded[1].Reference(typed);
+
+	FlatVector::SetSize(shredded_vector, count_t(count));
+	result.Shred(shredded_vector, count);
 }
 
 bool VariantUtils::VariantSupportsType(const LogicalType &type) {
