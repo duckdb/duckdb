@@ -234,8 +234,6 @@ public:
 	}
 
 public:
-	unsafe_unique_array<BitmaskTableEntry> bitmask_table;
-
 	//! Analyze phase
 
 	//! The amount of set bits found

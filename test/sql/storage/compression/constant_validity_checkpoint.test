@@ -1,0 +1,176 @@
+# name: test/sql/storage/compression/constant_validity_checkpoint.test
+# description: Test constant validity fast path during checkpoint
+# group: [compression]
+
+require noforcestorage
+
+load {TEST_DIR}/constant_validity_checkpoint.db readwrite v1.4.0
+
+statement ok
+SET checkpoint_threshold='10mb';
+
+# 1. All-valid and all-NULL scalar/nested columns checkpoint validity directly to Constant.
+statement ok
+CREATE TABLE t AS
+SELECT
+	i::INTEGER AS non_null_int,
+	'v' || (i % 4)::VARCHAR AS non_null_str,
+	NULL::INTEGER AS all_null_int,
+	{'a': i, 'b': NULL::INTEGER} AS st,
+	[i, i + 1] AS lst,
+	[i, i + 1]::INTEGER[2] AS arr
+FROM range(5000) t(i);
+
+statement ok
+CALL enable_logging(level='trace');
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET enable_logging=false;
+
+query I
+SELECT bool_and(message.starts_with('ColumnDataCheckpointer FinalAnalyze(CONSTANT)')) AND count(*) > 0
+FROM duckdb_logs
+WHERE message.starts_with('ColumnDataCheckpointer FinalAnalyze(') AND message.contains('."t".') AND message.contains('(VALIDITY)');
+----
+true
+
+query I
+SELECT bool_and(compression = 'Constant' AND block_id = -1)
+FROM pragma_storage_info('t')
+WHERE segment_type = 'VALIDITY';
+----
+true
+
+# 2. Same-validity updates and rolled-back NULL updates keep validity Constant.
+statement ok
+UPDATE t SET non_null_int = non_null_int + 1 WHERE non_null_int < 10;
+
+statement ok
+UPDATE t SET all_null_int = NULL WHERE non_null_int < 10;
+
+statement ok
+CHECKPOINT;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t SET non_null_int = NULL WHERE non_null_int = 50;
+
+statement ok
+ROLLBACK;
+
+statement ok
+CHECKPOINT;
+
+query I
+SELECT bool_and(compression = 'Constant' AND block_id = -1)
+FROM pragma_storage_info('t')
+WHERE column_name IN ('non_null_int', 'all_null_int') AND segment_type = 'VALIDITY';
+----
+true
+
+# 3. NULL / non-NULL updates fall back from Constant.
+statement ok
+UPDATE t SET non_null_int = NULL WHERE non_null_int = 100;
+
+statement ok
+UPDATE t SET all_null_int = 42 WHERE non_null_int = 200;
+
+statement ok
+CHECKPOINT;
+
+query I
+SELECT bool_and(compression != 'Constant')
+FROM pragma_storage_info('t')
+WHERE column_name IN ('non_null_int', 'all_null_int') AND segment_type = 'VALIDITY';
+----
+true
+
+# 4. Multi-segment validity: matching all-valid takes Constant fast path; mixed all-valid + all-NULL falls back.
+statement ok
+CREATE TABLE t_same (id INTEGER PRIMARY KEY, a INTEGER);
+
+statement ok
+CREATE TABLE t_mixed (id INTEGER PRIMARY KEY, a INTEGER);
+
+statement ok
+INSERT INTO t_same SELECT i, i FROM range(1000) t(i);
+
+statement ok
+INSERT INTO t_mixed SELECT i, i FROM range(1000) t(i);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+INSERT INTO t_same SELECT i, i FROM range(1000, 2000) t(i);
+
+statement ok
+INSERT INTO t_mixed VALUES (1000, NULL);
+
+query I
+SELECT count(*) >= 2 AND max(row_group_id) = 0
+FROM pragma_storage_info('t_mixed') WHERE segment_type = 'VALIDITY' AND column_name = 'a';
+----
+true
+
+statement ok
+CALL enable_logging(level='trace');
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET enable_logging=false;
+
+query I
+SELECT bool_and(message.starts_with('ColumnDataCheckpointer FinalAnalyze(CONSTANT)')) AND count(*) > 0
+FROM duckdb_logs
+WHERE message.starts_with('ColumnDataCheckpointer FinalAnalyze(') AND message.contains('."t_same".') AND message.contains('(VALIDITY)');
+----
+true
+
+query II
+SELECT
+	(SELECT count(*) = 1 AND bool_and(compression = 'Constant' AND block_id = -1)
+	 FROM pragma_storage_info('t_same') WHERE segment_type = 'VALIDITY' AND column_name = 'a'),
+	(SELECT bool_and(compression != 'Constant')
+	 FROM pragma_storage_info('t_mixed') WHERE segment_type = 'VALIDITY' AND column_name = 'a');
+----
+true	true
+
+# 5. All-valid VARCHAR under DICT_FSST keeps Constant validity (not Empty Validity).
+statement ok
+SET force_compression='dict_fsst';
+
+statement ok
+CREATE TABLE t_str AS SELECT 'value-' || (i % 5)::VARCHAR AS s FROM range(5000) t(i);
+
+statement ok
+CHECKPOINT;
+
+query I
+SELECT bool_and(compression = 'Constant' AND block_id = -1)
+FROM pragma_storage_info('t_str')
+WHERE segment_type = 'VALIDITY';
+----
+true
+
+restart
+
+query IIIIIIII
+SELECT count(non_null_int), sum(non_null_int), count(non_null_str), count(all_null_int), sum(all_null_int), count(st), count(lst), count(arr) FROM t;
+----
+4999	12497410	5000	1	42	5000	5000	5000
+
+query IIIIIII
+SELECT
+	(SELECT count(*) FROM t_same), (SELECT sum(a) FROM t_same),
+	(SELECT count(*) FROM t_mixed), (SELECT count(a) FROM t_mixed), (SELECT sum(a) FROM t_mixed),
+	(SELECT count(s) FROM t_str), (SELECT count(DISTINCT s) FROM t_str);
+----
+2000	1999000	1001	1000	499500	5000	5
