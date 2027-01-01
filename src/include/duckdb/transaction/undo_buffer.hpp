@@ -54,6 +54,8 @@ public:
 	bool ChangesMade();
 	UndoBufferProperties GetProperties();
 
+	//! Verify the foreign keys that reference the deleted rows, see DataTable::VerifyDeleteForeignKeysOnCommit
+	void VerifyForeignKeys();
 	//! Cleanup the undo buffer
 	void Cleanup(VisibilityBound lowest_visibility_bound);
 	//! Commit the changes made in the UndoBuffer: should be called on commit

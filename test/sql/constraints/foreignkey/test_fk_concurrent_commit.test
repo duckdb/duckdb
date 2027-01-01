@@ -1,0 +1,310 @@
+# name: test/sql/constraints/foreignkey/test_fk_concurrent_commit.test
+# description: A foreign key holds when one transaction deletes the key while another one references it (issue #31166)
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE parent (id INTEGER PRIMARY KEY, name VARCHAR)
+
+statement ok
+CREATE TABLE child (cid INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent(id))
+
+statement ok
+INSERT INTO parent SELECT i, 'p' || i FROM range(1, 21) t(i)
+
+# the reference is committed first: the delete fails
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM parent WHERE id = 1
+
+statement ok con2
+INSERT INTO child VALUES (1, 1)
+
+statement ok con2
+COMMIT
+
+statement error con1
+COMMIT
+----
+<REGEX>:TransactionContext Error.*Failed to commit.*Violates foreign key constraint because key "pid: 1" is still referenced.*
+
+# the delete is committed first: the reference fails
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO child VALUES (2, NULL), (3, 3), (4, 2)
+
+statement ok con1
+DELETE FROM parent WHERE id = 2
+
+statement ok con1
+COMMIT
+
+statement error con2
+COMMIT
+----
+<REGEX>:TransactionContext Error.*Failed to commit.*Violates foreign key constraint because key "id: 2" does not exist in the referenced table.*
+
+query II
+SELECT (SELECT count(*) FROM parent WHERE id IN (1, 2)), (SELECT list(cid) FROM child)
+----
+1	[1]
+
+# an update that changes the key removes the old one
+statement ok con1
+BEGIN
+
+statement ok con1
+UPDATE parent SET id = 103 WHERE id = 3
+
+statement ok con2
+INSERT INTO child VALUES (3, 3)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Violates foreign key constraint because key "pid: 3" is still referenced.*
+
+# a replaced row keeps its key, whichever transaction commits first
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT OR REPLACE INTO parent VALUES (4, 'replaced'), (5, 'replaced')
+
+statement ok con2
+INSERT INTO child VALUES (4, 4)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO child VALUES (5, 5)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+# but not if the new row is deleted again, or if only some of the keys are replaced
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM parent WHERE id IN (6, 7)
+
+statement ok con1
+INSERT INTO parent VALUES (6, 'again')
+
+statement ok con2
+INSERT INTO child VALUES (6, 6), (7, 7)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Violates foreign key constraint because key "pid: 7" is still referenced.*
+
+query II
+SELECT c.cid, p.name FROM child c LEFT JOIN parent p ON p.id = c.pid ORDER BY ALL
+----
+1	p1
+3	p3
+4	replaced
+5	replaced
+6	p6
+7	p7
+
+# transactions that touch different keys do not conflict
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM parent WHERE id = 8
+
+statement ok con2
+INSERT INTO parent VALUES (200, 'new')
+
+statement ok con2
+INSERT INTO child VALUES (9, 9), (10, NULL), (200, 200)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+# neither does a reference that is gone again when the delete commits
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM parent WHERE id = 11
+
+statement ok con2
+INSERT INTO child VALUES (11, 11)
+
+statement ok con2
+DELETE FROM child WHERE cid = 11
+
+statement ok con1
+COMMIT
+
+# or one that the transaction removes itself
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO child VALUES (12, 12), (13, 13)
+
+statement ok con1
+DELETE FROM parent WHERE id = 12
+
+statement ok con2
+DELETE FROM child WHERE cid = 12
+
+statement ok con2
+COMMIT
+
+# a delete that is rolled back does not affect the reference
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM parent WHERE id = 14
+
+statement ok con2
+INSERT INTO child VALUES (14, 14)
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM child c WHERE pid IS NOT NULL AND NOT EXISTS (FROM parent p WHERE p.id = c.pid)
+----
+0
+
+# a table that references itself
+statement ok
+CREATE TABLE tree (id INTEGER PRIMARY KEY, up INTEGER REFERENCES tree(id))
+
+statement ok
+INSERT INTO tree VALUES (1, NULL), (2, NULL)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM tree WHERE id = 1
+
+statement ok con2
+INSERT INTO tree VALUES (3, 1)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Violates foreign key constraint because key "up: 1" is still referenced.*
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO tree VALUES (4, 2)
+
+statement ok con2
+INSERT INTO tree VALUES (5, 4)
+
+statement ok con1
+DELETE FROM tree WHERE id = 2
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*Violates foreign key constraint because key "id: 2" does not exist.*
+
+query II
+FROM tree ORDER BY ALL
+----
+1	NULL
+3	1
+
+# a key of several columns, listed in another order than in the table, in a table that is altered meanwhile
+statement ok
+CREATE TABLE parent_two (x INTEGER, a VARCHAR, b INTEGER, UNIQUE (b, a))
+
+statement ok
+CREATE TABLE child_two (fa VARCHAR, y INTEGER, fb INTEGER, FOREIGN KEY (fb, fa) REFERENCES parent_two(b, a))
+
+statement ok
+INSERT INTO parent_two VALUES (0, 'one', 1), (0, 'two', 2), (0, NULL, 3)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM parent_two
+
+statement ok con1
+ALTER TABLE parent_two ADD COLUMN z INTEGER
+
+statement ok con2
+INSERT INTO child_two VALUES ('two', 0, 2), (NULL, 0, 3)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Violates foreign key constraint because key "fb: 2, fa: two" is still referenced.*
+
+# more rows than fit in a vector, where only one of them conflicts
+statement ok
+CREATE TABLE parent_big (id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE child_big (pid INTEGER REFERENCES parent_big(id))
+
+statement ok
+INSERT INTO parent_big FROM range(20000)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM parent_big WHERE id % 2 = 0
+
+statement ok con2
+INSERT INTO child_big VALUES (1), (15000)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Violates foreign key constraint because key "pid: 15000" is still referenced.*
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO child_big FROM range(20000)
+
+statement ok con1
+DELETE FROM parent_big WHERE id = 17000
+
+statement error con2
+COMMIT
+----
+<REGEX>:.*Violates foreign key constraint because key "id: 17000" does not exist.*
+
+query II
+SELECT (SELECT count(*) FROM parent_big), (SELECT count(*) FROM child_big)
+----
+19999	2

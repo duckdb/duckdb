@@ -891,19 +891,40 @@ static bool IsAppend(VerifyExistenceType verify_type) {
 void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
                                            const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
                                            DataChunk &chunk, VerifyExistenceType verify_type) {
-	reference<const vector<PhysicalIndex>> src_keys_ptr = bound_foreign_key.info.fk_keys;
-	reference<const vector<PhysicalIndex>> dst_keys_ptr = bound_foreign_key.info.pk_keys;
+	// A foreign key always references a table in the same (possibly nested) schema, so we qualify it with this table's
+	// schema path.
+	auto &foreign_key = bound_foreign_key.info;
+	auto &table_entry = Catalog::GetEntry<TableCatalogEntry>(
+	    context, QualifiedName::FromCatalogSchema(db.GetName(), info->GetSchemaPath(), foreign_key.table));
+	if (chunk.size() == 0) {
+		return;
+	}
+
+	// An unbound constraint index holds stored keys this engine cannot match: binding it refuses the write.
+	auto &data_table = table_entry.GetStorage();
+	auto fk_index = IsAppend(verify_type)
+	                    ? data_table.info->indexes.FindForeignKeyIndex(foreign_key.pk_keys,
+	                                                                   ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE)
+	                    : data_table.info->indexes.FindForeignKeyIndex(foreign_key.fk_keys,
+	                                                                   ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE);
+	if (fk_index && fk_index->GetBindState() != IndexBindState::BOUND) {
+		data_table.info->BindIndexes(context, ART::TYPE_NAME);
+	}
+	VerifyForeignKey(LocalStorage::Get(context, db), foreign_key, table_entry, chunk, verify_type);
+}
+
+void DataTable::VerifyForeignKey(LocalStorage &local_storage, const ForeignKeyInfo &foreign_key,
+                                 TableCatalogEntry &table_entry, DataChunk &chunk, VerifyExistenceType verify_type) {
+	reference<const vector<PhysicalIndex>> src_keys_ptr = foreign_key.fk_keys;
+	reference<const vector<PhysicalIndex>> dst_keys_ptr = foreign_key.pk_keys;
 
 	auto is_append = IsAppend(verify_type);
 	if (!is_append) {
-		src_keys_ptr = bound_foreign_key.info.pk_keys;
-		dst_keys_ptr = bound_foreign_key.info.fk_keys;
+		src_keys_ptr = foreign_key.pk_keys;
+		dst_keys_ptr = foreign_key.fk_keys;
 	}
 
-	// Get the column types in their physical order. A foreign key always references a table in the same (possibly
-	// nested) schema, so we qualify it with this table's schema path.
-	auto &table_entry = Catalog::GetEntry<TableCatalogEntry>(
-	    context, QualifiedName::FromCatalogSchema(db.GetName(), info->GetSchemaPath(), bound_foreign_key.info.table));
+	// Get the column types in their physical order.
 	vector<LogicalType> types;
 	for (auto &col : table_entry.GetColumns().Physical()) {
 		types.emplace_back(col.Type());
@@ -918,9 +939,6 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 	}
 
 	auto count = chunk.size();
-	if (count <= 0) {
-		return;
-	}
 
 	// Record conflicts instead of throwing immediately.
 	unordered_set<column_t> empty_column_list;
@@ -931,20 +949,14 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 
 	// Global constraint verification.
 	auto &data_table = table_entry.GetStorage();
-	auto &local_storage = LocalStorage::Get(context, db);
 	// a new constraint index of the transaction on the referenced table is checked once it holds the keys the
 	// transaction deleted, and the lookup fails if an ALTER of the transaction replaced the table meanwhile
 	auto index_key = local_storage.LockNewIndexShared(data_table);
 	auto sibling_storage = local_storage.GetStorage(data_table);
 	auto sibling_delete_indexes = sibling_storage ? &sibling_storage->GetDeleteIndexes() : nullptr;
 
-	// An unbound constraint index holds stored keys this engine cannot match: binding it refuses the write.
 	auto fk_type = is_append ? ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE : ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE;
 	auto fk_index = data_table.info->indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type);
-	if (fk_index && fk_index->GetBindState() != IndexBindState::BOUND) {
-		data_table.info->BindIndexes(context, ART::TYPE_NAME);
-	}
-
 	data_table.info->indexes.VerifyForeignKey(sibling_delete_indexes, dst_keys_ptr, dst_chunk, global_conflict_manager);
 	auto global_error = IsForeignKeyConstraintError(global_conflict_manager, is_append, count);
 
@@ -1034,6 +1046,125 @@ void DataTable::VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage>
                                                  const BoundForeignKeyConstraint &bound_foreign_key,
                                                  ClientContext &context, DataChunk &chunk) {
 	VerifyForeignKeyConstraint(storage, bound_foreign_key, context, chunk, VerifyExistenceType::DELETE_FK);
+}
+
+//! The table on the other side of a foreign key, as the transaction sees it
+static optional_ptr<TableCatalogEntry> GetForeignKeyTable(DuckTransaction &transaction, DuckTableEntry &table,
+                                                          const ForeignKeyInfo &foreign_key) {
+	CatalogTransaction catalog_transaction(table.GetStorage().db.GetDatabase(), transaction.GetTransactionId(),
+	                                       transaction.view.visibility_bound);
+	auto entry = table.schema.GetEntry(catalog_transaction, CatalogType::TABLE_ENTRY, foreign_key.table);
+	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
+		// the transaction dropped the table
+		return nullptr;
+	}
+	return entry->Cast<TableCatalogEntry>();
+}
+
+void DataTable::VerifyAppendForeignKeysOnCommit(DuckTransaction &transaction, DuckTableEntry &table,
+                                                RowGroupCollection &appended_rows) {
+	for (auto &constraint : table.GetConstraints()) {
+		if (constraint->type != ConstraintType::FOREIGN_KEY) {
+			continue;
+		}
+		auto &foreign_key = constraint->Cast<ForeignKeyConstraint>().info;
+		if (!foreign_key.IsAppendConstraint()) {
+			continue;
+		}
+		auto referenced_table = GetForeignKeyTable(transaction, table, foreign_key);
+		if (!referenced_table || referenced_table->GetStorage().info->last_delete_commit < transaction.start_time) {
+			// every key that was there when the row was appended is still there
+			continue;
+		}
+		vector<StorageIndex> column_ids;
+		for (auto &key : foreign_key.fk_keys) {
+			column_ids.emplace_back(key.index);
+		}
+		DataChunk table_chunk;
+		table_chunk.InitializeEmpty(GetTypes());
+		for (auto &key_chunk : appended_rows.Chunks(transaction, column_ids)) {
+			for (idx_t i = 0; i < column_ids.size(); i++) {
+				table_chunk.data[column_ids[i].GetPrimaryIndex()].Reference(key_chunk.data[i]);
+			}
+			table_chunk.SetCardinalityUnsafe(key_chunk.size());
+			VerifyForeignKey(transaction.GetLocalStorage(), foreign_key, *referenced_table, table_chunk,
+			                 VerifyExistenceType::APPEND_FK);
+		}
+	}
+}
+
+//! Selects the deleted keys that the transaction did not append again
+static idx_t SelectRemovedKeys(optional_ptr<LocalTableStorage> storage, const vector<PhysicalIndex> &pk_keys,
+                               DataChunk &table_chunk, SelectionVector &sel) {
+	const auto count = table_chunk.size();
+	unordered_set<column_t> empty_column_list;
+	ConflictInfo empty_conflict_info(empty_column_list, false);
+	ConflictManager appended_keys(VerifyExistenceType::APPEND_FK, count, &empty_conflict_info);
+	appended_keys.SetMode(ConflictManagerMode::SCAN);
+	if (storage &&
+	    storage->GetAppendIndexes().FindForeignKeyIndex(pk_keys, ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE)) {
+		storage->GetAppendIndexes().VerifyForeignKey(nullptr, pk_keys, table_chunk, appended_keys);
+	}
+	idx_t removed_count = 0;
+	for (idx_t i = 0; i < count; i++) {
+		if (!appended_keys.HasConflicts() || !appended_keys.GetFirstValidity().RowIsValid(i)) {
+			sel.set_index(removed_count++, i);
+		}
+	}
+	return removed_count;
+}
+
+void DataTable::VerifyDeleteForeignKeysOnCommit(DuckTransaction &transaction, DuckTableEntry &table,
+                                                const Vector &row_ids, idx_t count) {
+	for (auto &constraint : table.GetConstraints()) {
+		if (constraint->type != ConstraintType::FOREIGN_KEY) {
+			continue;
+		}
+		auto &foreign_key = constraint->Cast<ForeignKeyConstraint>().info;
+		if (!foreign_key.IsDeleteConstraint()) {
+			continue;
+		}
+		auto referencing_table = GetForeignKeyTable(transaction, table, foreign_key);
+		if (!referencing_table || referencing_table->GetStorage().info->last_append_commit < transaction.start_time) {
+			// nothing references a deleted key that did not do so when the row was deleted
+			continue;
+		}
+		vector<StorageIndex> column_ids;
+		vector<LogicalType> key_types;
+		auto types = GetTypes();
+		for (auto &key : foreign_key.pk_keys) {
+			column_ids.emplace_back(key.index);
+			key_types.push_back(types[key.index]);
+		}
+		DataChunk key_chunk;
+		key_chunk.Initialize(Allocator::Get(db), key_types, count);
+		ColumnFetchState fetch_state(db.GetContext());
+		fetch_state.fetch_type = FetchType::FORCE_FETCH;
+		FetchCommitted(key_chunk, column_ids, row_ids, count, fetch_state);
+
+		DataChunk table_chunk;
+		table_chunk.InitializeEmpty(types);
+		auto reference_keys = [&]() {
+			for (idx_t i = 0; i < column_ids.size(); i++) {
+				table_chunk.data[column_ids[i].GetPrimaryIndex()].Reference(key_chunk.data[i]);
+			}
+			table_chunk.SetCardinalityUnsafe(key_chunk.size());
+		};
+		reference_keys();
+
+		// an update or a replace deletes the row and appends its key again: references to that key stay valid
+		auto &local_storage = transaction.GetLocalStorage();
+		SelectionVector sel(count);
+		auto removed_count = SelectRemovedKeys(local_storage.FindStorage(*info), foreign_key.pk_keys, table_chunk, sel);
+		if (removed_count == 0) {
+			continue;
+		}
+		if (removed_count < key_chunk.size()) {
+			key_chunk.Slice(sel, removed_count);
+			reference_keys();
+		}
+		VerifyForeignKey(local_storage, foreign_key, *referencing_table, table_chunk, VerifyExistenceType::DELETE_FK);
+	}
 }
 
 void DataTable::VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
@@ -1402,6 +1533,11 @@ void DataTable::WriteToLog(WriteAheadLog &log, idx_t row_start, idx_t count,
 void DataTable::CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count) {
 	lock_guard<mutex> lock(append_lock);
 	row_groups->CommitAppend(commit_id, row_start, count);
+	info->last_append_commit = commit_id;
+}
+
+void DataTable::CommitDelete(transaction_t commit_id) {
+	info->last_delete_commit = commit_id;
 }
 
 void DataTable::RevertAppendInternal(idx_t start_row) {

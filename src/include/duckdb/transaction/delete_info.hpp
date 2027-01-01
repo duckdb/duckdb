@@ -10,6 +10,7 @@
 
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/vector_size.hpp"
 
 namespace duckdb {
@@ -44,6 +45,13 @@ struct DeleteInfo {
 	//! The rows, or nullptr if they are consecutive
 	const uint16_t *GetStoredRows() const {
 		return is_consecutive ? nullptr : rows;
+	}
+	//! Writes the row ids of the deleted rows, at most STANDARD_VECTOR_SIZE
+	void GetRowIds(row_t *row_ids) const {
+		auto stored_rows = GetStoredRows();
+		for (idx_t i = 0; i < count; i++) {
+			row_ids[i] = UnsafeNumericCast<row_t>(base_row + (stored_rows ? stored_rows[i] : i));
+		}
 	}
 	//! The previous ids are stored after the rows, aligned
 	transaction_t *GetPreviousIds() {

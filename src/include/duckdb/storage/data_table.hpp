@@ -20,6 +20,7 @@ namespace duckdb {
 enum class VerifyExistenceType : uint8_t;
 
 class BoundForeignKeyConstraint;
+struct ForeignKeyInfo;
 class AttachedDatabase;
 class ClientContext;
 class ColumnList;
@@ -199,6 +200,8 @@ public:
 	void FinalizeAppend(DuckTransaction &transaction, TableAppendState &state);
 	//! Commit the append
 	void CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count);
+	//! Record that a commit deletes rows from the table
+	void CommitDelete(transaction_t commit_id);
 	//! Write a segment of the table to the WAL
 	void WriteToLog(WriteAheadLog &log, idx_t row_start, idx_t count, optional_ptr<StorageCommitState> commit_state);
 	//! Revert a set of appends made by the given AppendState, used to revert appends in the event of an error during
@@ -299,6 +302,12 @@ public:
 	bool HasIndexes() const;
 	bool HasUniqueIndexes() const;
 	bool HasForeignKeyIndex(const vector<PhysicalIndex> &keys, ForeignKeyType type);
+	//! Verify the foreign keys of the rows a committing transaction appended to or deleted from the table again, if
+	//! another transaction deleted from or appended to the other table since the transaction started
+	void VerifyAppendForeignKeysOnCommit(DuckTransaction &transaction, DuckTableEntry &table,
+	                                     RowGroupCollection &appended_rows);
+	void VerifyDeleteForeignKeysOnCommit(DuckTransaction &transaction, DuckTableEntry &table, const Vector &row_ids,
+	                                     idx_t count);
 	void SetIndexStorageInfo(vector<IndexStorageInfo> index_storage_info);
 	void VacuumIndexes();
 	void VerifyIndexBuffers() const;
@@ -359,6 +368,8 @@ private:
 	void VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
 	                                const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
 	                                DataChunk &chunk, VerifyExistenceType type);
+	void VerifyForeignKey(LocalStorage &local_storage, const ForeignKeyInfo &foreign_key,
+	                      TableCatalogEntry &table_entry, DataChunk &chunk, VerifyExistenceType type);
 	void VerifyAppendForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
 	                                      const BoundForeignKeyConstraint &bound_foreign_key, ClientContext &context,
 	                                      DataChunk &chunk);

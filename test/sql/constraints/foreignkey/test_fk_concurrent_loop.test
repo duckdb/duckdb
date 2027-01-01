@@ -1,0 +1,38 @@
+# name: test/sql/constraints/foreignkey/test_fk_concurrent_loop.test
+# description: No reference is left without its key when connections delete keys and reference them at the same time
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE parent (id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE child (pid INTEGER REFERENCES parent(id))
+
+statement ok
+INSERT INTO parent FROM range(200)
+
+concurrentloop threadid 0 8
+
+loop i 0 50
+
+# every key is deleted by one connection and referenced by another one at the same time
+onlyif threadid<4
+statement maybe
+DELETE FROM parent WHERE id % 4 = {threadid} AND id // 4 = {i}
+----
+Violates foreign key constraint
+
+skipif threadid<4
+statement maybe
+INSERT INTO child VALUES ({i} * 4 + {threadid} - 4)
+----
+Violates foreign key constraint
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM child WHERE NOT EXISTS (FROM parent WHERE id = pid)
+----
+0
