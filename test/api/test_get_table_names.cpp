@@ -59,6 +59,24 @@ TEST_CASE("Test GetTableNames", "[api]") {
 	REQUIRE(table_names.size() == 1);
 	REQUIRE(table_names.count("my_table"));
 
+	// CTE alias validation must not inspect dummy columns used during table-name extraction.
+	table_names = con.GetTableNames("WITH cte(a, b) AS (SELECT * FROM my_table) SELECT * FROM cte");
+	REQUIRE(table_names.size() == 1);
+	REQUIRE(table_names.count("my_table"));
+
+	table_names = con.GetTableNames(
+	    "WITH RECURSIVE cte(a, b) AS (SELECT * FROM my_table UNION ALL SELECT * FROM cte WHERE false) "
+	    "SELECT * FROM cte");
+	REQUIRE(table_names.size() == 1);
+	REQUIRE(table_names.count("my_table"));
+
+	table_names = con.GetTableNames(
+	    "WITH RECURSIVE cte(a, b) AS (SELECT * FROM my_table UNION ALL SELECT * FROM cte WHERE false) "
+	    "SELECT * FROM cte",
+	    true);
+	REQUIRE(table_names.size() == 1);
+	REQUIRE(table_names.count("my_table"));
+
 	// subqueries
 	table_names = con.GetTableNames("SELECT * FROM (SELECT * FROM (SELECT * FROM my_table) bla) bla3");
 	REQUIRE(table_names.size() == 1);
