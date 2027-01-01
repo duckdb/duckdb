@@ -1,0 +1,225 @@
+# name: test/sql/transactions/test_append_commit_row_group_boundaries.test
+# description: Test append commit visibility across row group boundaries, local deletes, reverts, and rowid gaps
+# group: [transactions]
+
+require skip_reload
+
+statement ok
+ATTACH '{TEST_DIR}/append_commit_rg_boundaries.db' AS db (STORAGE_VERSION 'latest', ROW_GROUP_SIZE 2048, vacuum_rebuild_indexes 0);
+
+statement ok con1
+CREATE TABLE db.t (i INTEGER, v VARCHAR);
+
+# Seed initial rows into RG0
+statement ok con1
+INSERT INTO db.t SELECT i, 'v' || i::VARCHAR FROM range(10) tbl(i);
+
+# Single-RG append at non-zero offset with snapshot isolation
+statement ok con2
+BEGIN TRANSACTION;
+
+query III con2
+SELECT count(*), min(i), max(i) FROM db.t;
+----
+10	0	9
+
+statement ok con1
+INSERT INTO db.t SELECT i, 'v' || i::VARCHAR FROM range(10, 15) tbl(i);
+
+query III con2
+SELECT count(*), min(i), max(i) FROM db.t;
+----
+10	0	9
+
+statement ok con2
+COMMIT;
+
+query III con2
+SELECT count(*), min(i), max(i) FROM db.t;
+----
+15	0	14
+
+# Fill RG0 to exact capacity (2048 rows)
+statement ok con1
+INSERT INTO db.t SELECT i, 'v' || i::VARCHAR FROM range(15, 2048) tbl(i);
+
+# Rollover from full RG0 into new RG1 (start_in_row_group == 0)
+statement ok con2
+BEGIN TRANSACTION;
+
+query III con2
+SELECT count(*), min(i), max(i) FROM db.t;
+----
+2048	0	2047
+
+statement ok con1
+INSERT INTO db.t SELECT i, 'v' || i::VARCHAR FROM range(2048, 2058) tbl(i);
+
+query III con2
+SELECT count(*), min(i), max(i) FROM db.t;
+----
+2048	0	2047
+
+statement ok con2
+COMMIT;
+
+query III con2
+SELECT count(*), min(i), max(i) FROM db.t;
+----
+2058	0	2057
+
+# Cross-row-group non-bulk append via AppendToTable (spans RG1 and RG2, < ROW_GROUP_SIZE)
+statement ok con1
+INSERT INTO db.t SELECT i, 'v' || i::VARCHAR FROM range(2058, 4088) tbl(i);
+
+statement ok con2
+BEGIN TRANSACTION;
+
+query III con2
+SELECT count(*), min(i), max(i) FROM db.t;
+----
+4088	0	4087
+
+statement ok con1
+INSERT INTO db.t SELECT i, 'v' || i::VARCHAR FROM range(4088, 4108) tbl(i);
+
+query III con2
+SELECT count(*), min(i), max(i) FROM db.t;
+----
+4088	0	4087
+
+statement ok con2
+COMMIT;
+
+query III con2
+SELECT count(*), min(i), max(i) FROM db.t;
+----
+4108	0	4107
+
+# Single-RG append after transaction-local deletes (at non-zero offset in RG2)
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con1
+INSERT INTO db.t SELECT i, 'v' || i::VARCHAR FROM range(4108, 4128) tbl(i);
+
+statement ok con1
+DELETE FROM db.t WHERE i >= 4121;
+
+statement ok con1
+COMMIT;
+
+query IIII con2
+SELECT count(*), min(i), max(i), sum(i) FROM db.t;
+----
+4121	0	4120	8489260
+
+# Failed commit reverts cleanly and subsequent single-RG append commits at the reverted offset
+statement ok con1
+SET debug_force_commit_failure = true;
+
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con1
+INSERT INTO db.t VALUES (9999, 'abort');
+
+statement error con1
+COMMIT;
+----
+Forced commit failure
+
+statement ok con1
+SET debug_force_commit_failure = false;
+
+statement ok con1
+INSERT INTO db.t VALUES (4121, 'after_revert');
+
+query III con2
+SELECT count(*), min(i), max(i) FROM db.t;
+----
+4122	0	4121
+
+query I con2
+SELECT count(*) FROM db.t WHERE i = 9999;
+----
+0
+
+query T con2
+SELECT v FROM db.t WHERE i = 4121;
+----
+after_revert
+
+# Bulk append (>= ROW_GROUP_SIZE) via MergeStorage fallback path
+statement ok con2
+BEGIN TRANSACTION;
+
+statement ok con1
+INSERT INTO db.t SELECT i, 'v' || i::VARCHAR FROM range(4122, 6172) tbl(i);
+
+query III con2
+SELECT count(*), min(i), max(i) FROM db.t;
+----
+4122	0	4121
+
+statement ok con2
+COMMIT;
+
+query III con2
+SELECT count(*), min(i), max(i) FROM db.t;
+----
+6172	0	6171
+
+# Single-RG append into a partial row group after a vacuumed rowid gap
+statement ok con1
+CREATE TABLE db.t_gap AS SELECT i FROM range(6000) tbl(i);
+
+statement ok con1
+CREATE UNIQUE INDEX idx_gap ON db.t_gap(i);
+
+statement ok con1
+CHECKPOINT db;
+
+statement ok con1
+SET max_vacuum_tasks = 0;
+
+statement ok con1
+DELETE FROM db.t_gap WHERE i >= 2048 AND i < 4096;
+
+statement ok con1
+CHECKPOINT db;
+
+statement ok con2
+BEGIN TRANSACTION;
+
+query III con2
+SELECT min(rowid), max(rowid), count(*) FROM db.t_gap;
+----
+0	5999	3952
+
+statement ok con1
+INSERT INTO db.t_gap SELECT i FROM range(6000, 6005) tbl(i);
+
+query III con2
+SELECT min(rowid), max(rowid), count(*) FROM db.t_gap;
+----
+0	5999	3952
+
+statement ok con2
+COMMIT;
+
+query III con2
+SELECT min(rowid), max(rowid), count(*) FROM db.t_gap;
+----
+0	6004	3957
+
+query III con2
+SELECT min(rowid), max(rowid), count(*) FROM db.t_gap WHERE i >= 6000;
+----
+6000	6004	5
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;

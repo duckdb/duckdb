@@ -105,7 +105,8 @@ public:
 	void PushWrite(UndoFlags type, DuckTableEntry &table_entry, RowVersionManager &info, idx_t vector_idx,
 	               idx_t base_row, const WrittenRows &written);
 	void PushSequenceUsage(SequenceCatalogEntry &entry, const SequenceData &data);
-	void PushAppend(DuckTableEntry &table_entry, idx_t row_start, idx_t row_count);
+	void PushAppend(DuckTableEntry &table_entry, idx_t row_start, idx_t row_count,
+	                optional_ptr<RowVersionManager> version_info = nullptr, idx_t start_in_row_group = 0);
 	UndoBufferReference CreateUpdateInfo(DuckTableEntry &table_entry, idx_t type_size, idx_t capacity,
 	                                     idx_t value_capacity, idx_t row_group_start);
 

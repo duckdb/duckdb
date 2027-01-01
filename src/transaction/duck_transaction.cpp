@@ -134,12 +134,15 @@ bool DuckTransaction::DeletedFrom(DataTable &table) {
 	return deleted_tables.find(*table.GetDataTableInfo()) != deleted_tables.end();
 }
 
-void DuckTransaction::PushAppend(DuckTableEntry &table_entry, idx_t start_row, idx_t row_count) {
+void DuckTransaction::PushAppend(DuckTableEntry &table_entry, idx_t start_row, idx_t row_count,
+                                 optional_ptr<RowVersionManager> version_info, idx_t start_in_row_group) {
 	auto undo_entry = undo_buffer.CreateEntry(UndoFlags::INSERT_TUPLE, sizeof(AppendInfo));
 	auto append_info = reinterpret_cast<AppendInfo *>(undo_entry.GetDataMutable());
 	append_info->table = &table_entry;
 	append_info->start_row = start_row;
 	append_info->count = row_count;
+	append_info->version_info = version_info;
+	append_info->start_in_row_group = start_in_row_group;
 }
 
 UndoBufferReference DuckTransaction::CreateUpdateInfo(DuckTableEntry &table_entry, idx_t type_size, idx_t capacity,
