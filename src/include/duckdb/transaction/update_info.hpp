@@ -80,17 +80,30 @@ struct UpdateInfo {
 		return !view.Sees(version_number.load());
 	}
 
-	//! Collect the update infos after the root that are not visible to the transaction, newest to oldest
-	static void GetInvisibleUpdates(UpdateInfo &root, const SnapshotView &view, vector<UndoBufferReference> &result) {
+	//! Visit the update infos after the root that are not visible to the transaction, newest to oldest.
+	//! Stops early when callback returns false.
+	template <class FUNC>
+	static void ForEachInvisibleUpdate(UpdateInfo &root, const SnapshotView &view, FUNC &&callback) {
 		auto update_ptr = root.next;
 		while (update_ptr.IsSet()) {
 			auto pin = update_ptr.Pin();
 			auto &info = Get(pin);
 			update_ptr = info.next;
-			if (info.AppliesToTransaction(view)) {
-				result.push_back(std::move(pin));
+			if (!info.AppliesToTransaction(view)) {
+				continue;
+			}
+			if (!callback(pin, info)) {
+				return;
 			}
 		}
+	}
+
+	//! Collect the update infos after the root that are not visible to the transaction, newest to oldest
+	static void GetInvisibleUpdates(UpdateInfo &root, const SnapshotView &view, vector<UndoBufferReference> &result) {
+		ForEachInvisibleUpdate(root, view, [&](UndoBufferReference &pin, UpdateInfo &) {
+			result.push_back(std::move(pin));
+			return true;
+		});
 	}
 
 	Value GetValue(idx_t index);
