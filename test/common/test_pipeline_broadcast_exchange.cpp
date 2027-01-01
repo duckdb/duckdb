@@ -111,4 +111,104 @@ TEST_CASE("Completed broadcast spools support concurrent spilling scans", "[broa
 }
 #endif
 
+TEST_CASE("Fresh broadcast exchange pools chunks without Reset", "[broadcast_spool]") {
+	DuckDB db;
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+	vector<LogicalType> types = {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT};
+
+	DataChunk input;
+	input.Initialize(Allocator::DefaultAllocator(), types);
+	auto fill_input = [&](int64_t base) {
+		input.Reset();
+		for (idx_t col = 0; col < types.size(); col++) {
+			input.data[col].Append(Value::BIGINT(base + NumericCast<int64_t>(col)));
+		}
+	};
+
+	const auto baseline = buffer_manager.GetUsedMemory();
+
+	{
+		PipelineBroadcastExchange exchange(*con.context, types,
+		                                   PipelineBroadcastExchangeCompletionMode::RUN_TO_COMPLETION,
+		                                   OrderPreservationType::NO_ORDER, false);
+		auto consumer_idx = exchange.RegisterConsumer();
+		exchange.SelectBufferedConsumer(consumer_idx, PipelineBroadcastExchangeScanMode::CHUNK);
+
+		auto local = exchange.GetLocalState(*con.context, 0);
+		auto scan_state = exchange.GetScanState();
+		SourcePartitionInfo partition;
+		InterruptState interrupt;
+		optional_idx batch;
+		SourceBatchIndexState batch_state;
+		DataChunk output;
+		output.InitializeEmpty(types);
+
+		fill_input(0);
+		REQUIRE(exchange.Push(input, *local, partition, interrupt) == SinkResultType::NEED_MORE_INPUT);
+		REQUIRE(exchange.Scan(consumer_idx, output, *scan_state, batch, batch_state, interrupt) ==
+		        SourceResultType::HAVE_MORE_OUTPUT);
+		const auto one_chunk_memory = buffer_manager.GetUsedMemory() - baseline;
+		REQUIRE(one_chunk_memory > 0);
+
+		// Subsequent pushes reuse the retired chunk rather than reallocating from BufferAllocator.
+		for (int64_t step = 1; step <= 10; step++) {
+			fill_input(step * 10);
+			REQUIRE(exchange.Push(input, *local, partition, interrupt) == SinkResultType::NEED_MORE_INPUT);
+			REQUIRE(exchange.Scan(consumer_idx, output, *scan_state, batch, batch_state, interrupt) ==
+			        SourceResultType::HAVE_MORE_OUTPUT);
+			REQUIRE(output.size() == 1);
+			for (idx_t col = 0; col < types.size(); col++) {
+				REQUIRE(output.GetValue(col, 0) == Value::BIGINT(step * 10 + NumericCast<int64_t>(col)));
+			}
+			REQUIRE(buffer_manager.GetUsedMemory() == baseline + 2 * one_chunk_memory);
+		}
+
+		// Finish releases cached chunks while keeping the consumer's current chunk alive.
+		exchange.Finish();
+		REQUIRE(buffer_manager.GetUsedMemory() == baseline + one_chunk_memory);
+
+		output.Destroy();
+		scan_state.reset();
+		REQUIRE(buffer_manager.GetUsedMemory() == baseline);
+	}
+
+	// Destroying an exchange without Finish/Cancel also releases cached chunks.
+	shared_ptr<PipelineBroadcastExchangeScanState> lingering_scan;
+	DataChunk lingering_output;
+	lingering_output.InitializeEmpty(types);
+	idx_t one_chunk_memory = 0;
+	{
+		PipelineBroadcastExchange exchange(*con.context, types,
+		                                   PipelineBroadcastExchangeCompletionMode::RUN_TO_COMPLETION,
+		                                   OrderPreservationType::NO_ORDER, false);
+		auto consumer_idx = exchange.RegisterConsumer();
+		exchange.SelectBufferedConsumer(consumer_idx, PipelineBroadcastExchangeScanMode::CHUNK);
+
+		auto local = exchange.GetLocalState(*con.context, 0);
+		lingering_scan = exchange.GetScanState();
+		SourcePartitionInfo partition;
+		InterruptState interrupt;
+		optional_idx batch;
+		SourceBatchIndexState batch_state;
+
+		fill_input(100);
+		REQUIRE(exchange.Push(input, *local, partition, interrupt) == SinkResultType::NEED_MORE_INPUT);
+		REQUIRE(exchange.Scan(consumer_idx, lingering_output, *lingering_scan, batch, batch_state, interrupt) ==
+		        SourceResultType::HAVE_MORE_OUTPUT);
+		one_chunk_memory = buffer_manager.GetUsedMemory() - baseline;
+		REQUIRE(one_chunk_memory > 0);
+
+		fill_input(200);
+		REQUIRE(exchange.Push(input, *local, partition, interrupt) == SinkResultType::NEED_MORE_INPUT);
+		REQUIRE(exchange.Scan(consumer_idx, lingering_output, *lingering_scan, batch, batch_state, interrupt) ==
+		        SourceResultType::HAVE_MORE_OUTPUT);
+		REQUIRE(buffer_manager.GetUsedMemory() == baseline + 2 * one_chunk_memory);
+	}
+	REQUIRE(buffer_manager.GetUsedMemory() == baseline + one_chunk_memory);
+	lingering_output.Destroy();
+	lingering_scan.reset();
+	REQUIRE(buffer_manager.GetUsedMemory() == baseline);
+}
+
 } // namespace duckdb

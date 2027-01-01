@@ -89,7 +89,7 @@ struct PipelineBroadcastExchange::ChunkPool : public enable_shared_from_this<Pip
 	ResetMode reset_mode;
 	idx_t max_cached_chunks;
 	idx_t generation = 0;
-	bool caching_enabled = false;
+	bool caching_enabled = true;
 
 	annotated_mutex lock;
 	vector<unique_ptr<DataChunk>> cached_chunks;
@@ -275,6 +275,10 @@ struct PipelineBroadcastExchange::BufferState {
 	BufferState(ClientContext &context_p, const vector<LogicalType> &types_p, idx_t max_threads)
 	    : context(context_p), types(types_p),
 	      chunk_pool(make_shared_ptr<ChunkPool>(BufferAllocator::Get(context), types, max_threads)) {
+	}
+
+	~BufferState() {
+		EndExecution();
 	}
 
 	void BeginExecution() {
