@@ -227,6 +227,39 @@ TEST_CASE("Closing a partly drained stream leaves the connection usable", "[api]
 	REQUIRE(CHECK_COLUMN(next, 0, {42}));
 }
 
+namespace {
+
+struct HandleInterruptsState : public ClientContextState {
+	bool OnInterrupt(const ClientContext &context) override {
+		calls++;
+		return true;
+	}
+	atomic<idx_t> calls {0};
+};
+
+} // namespace
+
+TEST_CASE("Closing a stream stops its busy producer also when a state handles interrupts",
+          "[api][query_result_stream]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads = 2"));
+	REQUIRE_NO_FAIL(con.Query("SET max_streaming_buffer_size = '16KB'"));
+	auto hook = con.context->context->GetRegisteredState().GetOrCreate<HandleInterruptsState>("interrupt_hook");
+
+	// The rows after the first chunk would keep the producer busy for seconds
+	auto stream = OpenStream(con, "SELECT i, CASE WHEN i >= 2048 THEN levenshtein(repeat('a', 1000), repeat('b', "
+	                              "1000 + (i % 2))) END AS d FROM range(6000) t(i)");
+	REQUIRE(stream->Fetch());
+	auto start = std::chrono::steady_clock::now();
+	stream.reset();
+	REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+	REQUIRE(hook->calls == 0);
+
+	auto next = con.Query("SELECT 42");
+	REQUIRE(CHECK_COLUMN(next, 0, {42}));
+}
+
 TEST_CASE("Closing a partly drained read-only stream keeps the open transaction", "[api][query_result_stream]") {
 	DuckDB db(nullptr);
 	Connection con(db);
