@@ -751,6 +751,12 @@
         "id": 101,
         "name": "return_type",
         "type": "LogicalType"
+      },
+      {
+        "id": 102,
+        "name": "has_fixed_type",
+        "type": "bool",
+        "default": "false"
       }
     ],
     "constructor": [

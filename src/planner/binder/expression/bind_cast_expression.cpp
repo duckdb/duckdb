@@ -22,10 +22,10 @@ BindResult ExpressionBinder::BindExpression(const CastExpression &expr, idx_t de
 			// no cast required: type matches
 			return BindResult(std::move(child));
 		}
-		child = BoundCastExpression::AddCastToType(context, std::move(child), target_type, true);
+		child = BoundCastExpression::AddFixedCastToType(context, std::move(child), target_type, true);
 	} else {
 		// otherwise add a cast to the target type
-		child = BoundCastExpression::AddCastToType(context, std::move(child), target_type);
+		child = BoundCastExpression::AddFixedCastToType(context, std::move(child), target_type);
 	}
 	return BindResult(std::move(child));
 }

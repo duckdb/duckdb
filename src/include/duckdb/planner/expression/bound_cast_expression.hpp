@@ -46,6 +46,9 @@ struct BoundCastExpression {
 	                                                       const LogicalType &target_type, bool try_cast = false);
 	DUCKDB_API static unique_ptr<Expression> AddCastToType(ClientContext &context, unique_ptr<Expression> expr,
 	                                                       const LogicalType &target_type, bool try_cast = false);
+	//! Cast an expression to a fixed target type (e.g. explicit CAST or binder target type), fixing a parameter's type
+	static unique_ptr<Expression> AddFixedCastToType(ClientContext &context, unique_ptr<Expression> expr,
+	                                                 const LogicalType &target_type, bool try_cast = false);
 
 	//! If the expression returns an array, cast it to return a list with the same child type. Otherwise do nothing.
 	DUCKDB_API static unique_ptr<Expression> AddArrayCastToList(ClientContext &context, unique_ptr<Expression> expr);

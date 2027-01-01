@@ -86,3 +86,23 @@ SELECT max(ts) - min(ts) FROM local_times;
 
 statement ok
 COMMIT;
+
+# fixed-type parameter cast to TIMESTAMPTZ uses the execution-time TimeZone
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+PREPARE param_tz AS SELECT epoch_us(CAST($1 AS TIMESTAMPTZ));
+
+query I
+EXECUTE param_tz('2026-01-01 00:00:00');
+----
+1767225600000000
+
+statement ok
+SET TimeZone = 'Europe/Amsterdam';
+
+query I
+EXECUTE param_tz('2026-01-01 00:00:00');
+----
+1767222000000000

@@ -30,15 +30,18 @@ static unique_ptr<Expression> AddCastExpressionInternal(unique_ptr<Expression> e
 	return BoundCastExpression::Create(std::move(expr), target_type, std::move(bound_cast), try_cast);
 }
 
-static unique_ptr<Expression> AddCastToTypeInternal(unique_ptr<Expression> expr, const LogicalType &target_type,
-                                                    CastFunctionSet &cast_functions, GetCastFunctionInput &get_input,
-                                                    bool try_cast) {
+static unique_ptr<Expression> AddCastToTypeInternal(Context &context, unique_ptr<Expression> expr,
+                                                    const LogicalType &target_type, bool try_cast, bool fixed_type) {
 	D_ASSERT(expr);
+	auto &cast_functions = CastFunctionSet::Get(context.GetDatabase());
+	GetCastFunctionInput get_input(context);
+	get_input.query_location = expr->GetQueryLocation();
 	if (expr->GetExpressionClass() == ExpressionClass::BOUND_PARAMETER) {
 		auto &parameter = expr->Cast<BoundParameterExpression>();
 		if (!target_type.IsValid()) {
 			// invalidate the parameter
 			parameter.ParameterData()->return_type = LogicalType::INVALID;
+			parameter.ParameterData()->has_fixed_type = false;
 			parameter.SetReturnType(target_type);
 			return expr;
 		}
@@ -50,12 +53,17 @@ static unique_ptr<Expression> AddCastToTypeInternal(unique_ptr<Expression> expr,
 		if (parameter.ParameterData()->return_type.id() == LogicalTypeId::UNKNOWN) {
 			// prepared statement parameter cast - but there is no type, convert the type
 			parameter.ParameterData()->return_type = target_type;
+			parameter.ParameterData()->has_fixed_type = fixed_type && target_type.IsComplete();
 			parameter.SetReturnType(target_type);
 			return expr;
 		}
 		// prepared statement parameter already has a type
 		if (parameter.ParameterData()->return_type == target_type) {
 			// this type! we are done
+			// another unresolved occurrence of this parameter is inferred from operands, not fixed
+			if (!fixed_type && parameter.GetReturnType().id() == LogicalTypeId::UNKNOWN) {
+				parameter.ParameterData()->has_fixed_type = false;
+			}
 			parameter.SetReturnType(parameter.ParameterData()->return_type);
 			return expr;
 		}
@@ -68,6 +76,7 @@ static unique_ptr<Expression> AddCastToTypeInternal(unique_ptr<Expression> expr,
 		}
 		// invalidate the type
 		parameter.ParameterData()->return_type = LogicalType::INVALID;
+		parameter.ParameterData()->has_fixed_type = false;
 		parameter.SetReturnType(target_type);
 		return expr;
 	} else if (expr->GetExpressionClass() == ExpressionClass::BOUND_DEFAULT) {
@@ -84,15 +93,17 @@ static unique_ptr<Expression> AddCastToTypeInternal(unique_ptr<Expression> expr,
 
 unique_ptr<Expression> BoundCastExpression::AddCastToType(Context &context, unique_ptr<Expression> expr,
                                                           const LogicalType &target_type, bool try_cast) {
-	auto &cast_functions = CastFunctionSet::Get(context.GetDatabase());
-	GetCastFunctionInput get_input(context);
-	get_input.query_location = expr->GetQueryLocation();
-	return AddCastToTypeInternal(std::move(expr), target_type, cast_functions, get_input, try_cast);
+	return AddCastToTypeInternal(context, std::move(expr), target_type, try_cast, false);
 }
 
 unique_ptr<Expression> BoundCastExpression::AddCastToType(ClientContext &context, unique_ptr<Expression> expr,
                                                           const LogicalType &target_type, bool try_cast) {
 	return AddCastToType(context.GetContext(), std::move(expr), target_type, try_cast);
+}
+
+unique_ptr<Expression> BoundCastExpression::AddFixedCastToType(ClientContext &context, unique_ptr<Expression> expr,
+                                                               const LogicalType &target_type, bool try_cast) {
+	return AddCastToTypeInternal(context.GetContext(), std::move(expr), target_type, try_cast, true);
 }
 
 unique_ptr<Expression> BoundCastExpression::AddArrayCastToList(ClientContext &context, unique_ptr<Expression> expr) {
