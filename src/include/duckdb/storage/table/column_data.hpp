@@ -269,12 +269,13 @@ protected:
 
 	void FetchUpdates(TransactionData transaction, idx_t vector_index, Vector &result, idx_t scan_count,
 	                  UpdateScanType update_type);
-	void FetchUpdateRow(TransactionData transaction, row_t row_id, Vector &result, idx_t result_idx);
 	//! Returns false without modifying state if base_vector is null and the target vector has no update node yet.
 	bool UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
 	                    Vector &update_vector, row_t *row_ids, idx_t update_count,
 	                    optional_ptr<const Vector> base_vector, idx_t row_group_start);
 	idx_t GetVectorCount(idx_t vector_index) const;
+	//! The update segment, if any
+	optional_ptr<UpdateSegment> GetUpdates() const;
 
 	static bool IsDirectNullCheckFilter(const TableFilter &filter);
 	//! Checks the filter against the statistics of one segment and of the updates of the column
