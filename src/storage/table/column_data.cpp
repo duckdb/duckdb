@@ -3,7 +3,6 @@
 #include "duckdb/main/attached_database.hpp"
 
 #include "duckdb/common/exception/transaction_exception.hpp"
-#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/main/settings/storage.hpp"
@@ -846,20 +845,12 @@ void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetc
 	}
 }
 
-idx_t ColumnData::MaxBulkFetchRun(const LogicalType &type) {
-	if (TypeVisitor::Contains(type, LogicalTypeId::VARIANT)) {
-		// VARIANT fetches one value at a time
-		return 0;
+idx_t ColumnData::MaxBulkFetchRun() {
+	if (!TypeIsConstantSize(type.InternalType())) {
+		return NumericLimits<idx_t>::Maximum();
 	}
-	const bool has_variable_size = TypeVisitor::Contains(type, [](const LogicalType &child_type) {
-		auto physical_type = child_type.InternalType();
-		return physical_type != PhysicalType::STRUCT && !TypeIsConstantSize(physical_type);
-	});
-	if (!has_variable_size) {
-		// starting a scan of fixed-size values is cheap, so long runs are faster to scan
-		return STANDARD_VECTOR_SIZE / 8;
-	}
-	return NumericLimits<idx_t>::Maximum();
+	// starting a scan of fixed-size values is cheap, so long runs are faster to scan
+	return STANDARD_VECTOR_SIZE / 8;
 }
 
 void ColumnData::FetchScannedRows(ColumnScanState &state, const SelectionVector &sel, idx_t count, Vector &result,

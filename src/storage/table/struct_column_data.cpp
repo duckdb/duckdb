@@ -336,6 +336,18 @@ unique_ptr<BaseStatistics> StructColumnData::GetUpdateStatistics() {
 	return stats.ToUnique();
 }
 
+idx_t StructColumnData::MaxBulkFetchRun() {
+	idx_t max_run = 0;
+	for (auto &sub_column : sub_columns) {
+		const auto sub_run = sub_column->MaxBulkFetchRun();
+		if (sub_run == 0) {
+			return 0;
+		}
+		max_run = MaxValue<idx_t>(max_run, sub_run);
+	}
+	return max_run;
+}
+
 void StructColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state,
                                  const StorageIndex &storage_index, const idx_t *offsets, const SelectionVector &sel,
                                  idx_t fetch_count, Vector &result, idx_t result_offset) {

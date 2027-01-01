@@ -244,6 +244,14 @@ unique_ptr<BaseStatistics> ArrayColumnData::GetUpdateStatistics() {
 	return nullptr;
 }
 
+idx_t ArrayColumnData::MaxBulkFetchRun() {
+	const auto child_run = child_column->MaxBulkFetchRun();
+	if (child_run == 0 || child_run == NumericLimits<idx_t>::Maximum()) {
+		return child_run;
+	}
+	return MaxValue<idx_t>(child_run / ArrayType::GetSize(type), 1);
+}
+
 void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,
                                 const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
                                 idx_t result_offset) {
@@ -261,7 +269,7 @@ void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &s
 	auto &child_type = ArrayType::GetChildType(type);
 	auto array_size = ArrayType::GetSize(type);
 
-	if (array_size <= MaxBulkFetchRun(child_type)) {
+	if (array_size <= child_column->MaxBulkFetchRun()) {
 		// fetch the elements of all arrays at once
 		if (state.child_states.size() < 2) {
 			state.child_states.push_back(make_uniq<ColumnFetchState>(state.context));

@@ -1,0 +1,19 @@
+# name: benchmark/micro/index/point/index_scan_repeated_string_list.benchmark
+# description: Fetch long lists of repeated strings through an index scan
+# group: [point]
+
+name Index scan of repeated string lists
+group art
+
+storage persistent
+
+load
+CREATE TABLE strings (id BIGINT PRIMARY KEY, col VARCHAR[]);
+INSERT INTO strings SELECT i, list_transform(range(1000), lambda x: 'a repeated string ' || hash(i, x) % 10)
+FROM range(3000) r(i);
+CHECKPOINT;
+SET threads = 1;
+SET dynamic_or_filter_threshold = 1000;
+
+run
+SELECT sum(hash(col)) FROM strings WHERE id IN (SELECT range * 6 FROM range(500));

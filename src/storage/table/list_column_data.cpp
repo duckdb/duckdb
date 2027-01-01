@@ -334,6 +334,15 @@ void ListColumnData::UpdateColumn(TransactionData transaction, DuckTableEntry &t
 unique_ptr<BaseStatistics> ListColumnData::GetUpdateStatistics() {
 	return nullptr;
 }
+idx_t ListColumnData::MaxBulkFetchRun() {
+	const auto child_run = child_column->MaxBulkFetchRun();
+	if (child_run == 0 || child_run == NumericLimits<idx_t>::Maximum()) {
+		return child_run;
+	}
+	const auto average_length = child_column->GetMaxEntry() / MaxValue<idx_t>(GetMaxEntry(), 1);
+	return MaxValue<idx_t>(child_run / MaxValue<idx_t>(average_length, 1), 1);
+}
+
 void ListColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,
                                const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
                                idx_t result_offset) {
@@ -367,7 +376,7 @@ void ListColumnData::FetchRows(TransactionData transaction, ColumnFetchState &st
 	auto &validity_mask = FlatVector::ValidityMutable(result);
 	auto list_data = FlatVector::GetDataMutable<list_entry_t>(result);
 	auto &child_type = ListType::GetChildType(result.GetType());
-	const auto max_bulk_fetch_run = MaxBulkFetchRun(child_type);
+	const auto max_bulk_fetch_run = child_column->MaxBulkFetchRun();
 	vector<idx_t> child_offsets;
 	// fetches the elements of the pending lists at once
 	auto fetch_pending = [&]() {
