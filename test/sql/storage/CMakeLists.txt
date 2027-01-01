@@ -4,6 +4,7 @@ add_library_unity(
   OBJECT
   metadata_block_torn_write.cpp
   metadata_compaction_abort.cpp
+  metadata_handle_reuse.cpp
   test_buffer_manager.cpp
   test_checksum.cpp
   test_storage.cpp

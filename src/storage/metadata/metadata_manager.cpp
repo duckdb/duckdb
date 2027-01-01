@@ -102,6 +102,48 @@ MetadataHandle MetadataManager::Pin(const MetadataPointer &pointer) {
 	return Pin(GetDatabase().GetContext(), pointer);
 }
 
+static uint8_t ExtractSubBlockIndex(MetaBlockPointer pointer) {
+	auto index = pointer.GetBlockIndex();
+	if (index >= MetadataManager::METADATA_BLOCK_COUNT) {
+		throw IOException("Metadata block index %llu exceeds metadata block count %llu", index,
+		                  MetadataManager::METADATA_BLOCK_COUNT);
+	}
+	return UnsafeNumericCast<uint8_t>(index);
+}
+
+#ifdef DEBUG
+static void VerifySubBlockNotFree(const MetadataBlock &block, uint8_t index) {
+	for (auto &free_block : block.free_blocks) {
+		if (free_block == index) {
+			throw InternalException("Pinning block %d.%d but it is marked as a free block", block.block_id, free_block);
+		}
+	}
+}
+#endif
+
+bool MetadataManager::TryReuseHandle(MetadataHandle &handle, MetaBlockPointer pointer) const {
+	if (!handle.handle.IsValid()) {
+		return false;
+	}
+	auto block_id = pointer.GetBlockId();
+	if (UnsafeNumericCast<idx_t>(block_id) != handle.pointer.block_index) {
+		return false;
+	}
+	auto index = ExtractSubBlockIndex(pointer);
+#ifdef DEBUG
+	{
+		lock_guard<mutex> guard(block_lock);
+		auto entry = blocks.find(block_id);
+		if (entry == blocks.end()) {
+			throw InternalException("Trying to pin block %lld - but the block did not exist", block_id);
+		}
+		VerifySubBlockNotFree(entry->second, index);
+	}
+#endif
+	handle.pointer.index = index;
+	return true;
+}
+
 MetadataHandle MetadataManager::Pin(Context &context, const MetadataPointer &pointer) {
 	D_ASSERT(pointer.index < METADATA_BLOCK_COUNT);
 	shared_ptr<BlockHandle> block_handle;
@@ -113,12 +155,7 @@ MetadataHandle MetadataManager::Pin(Context &context, const MetadataPointer &poi
 		}
 		auto &block = entry->second;
 #ifdef DEBUG
-		for (auto &free_block : block.free_blocks) {
-			if (free_block == pointer.index) {
-				throw InternalException("Pinning block %d.%d but it is marked as a free block", block.block_id,
-				                        free_block);
-			}
-		}
+		VerifySubBlockNotFree(block, pointer.index);
 #endif
 		block_handle = block.block;
 	}
@@ -199,19 +236,16 @@ MetadataPointer MetadataManager::FromDiskPointer(MetaBlockPointer pointer) {
 
 MetadataPointer MetadataManager::FromDiskPointerInternal(unique_lock<mutex> &block_lock, MetaBlockPointer pointer) {
 	auto block_id = pointer.GetBlockId();
-	auto index = pointer.GetBlockIndex();
-	if (index >= METADATA_BLOCK_COUNT) {
-		throw IOException("Metadata block index %llu exceeds metadata block count %llu", index, METADATA_BLOCK_COUNT);
-	}
+	auto index = ExtractSubBlockIndex(pointer);
 
 	auto entry = blocks.find(block_id);
 	if (entry == blocks.end()) { // LCOV_EXCL_START
 		throw DataCorruptionException("Failed to load metadata pointer (id %llu, idx %llu, ptr %llu)\n", block_id,
-		                              index, pointer.block_pointer);
+		                              idx_t(index), pointer.block_pointer);
 	} // LCOV_EXCL_STOP
 	MetadataPointer result;
 	result.block_index = UnsafeNumericCast<idx_t>(block_id);
-	result.index = UnsafeNumericCast<uint8_t>(index);
+	result.index = index;
 	return result;
 }
 
@@ -226,11 +260,7 @@ MetadataPointer MetadataManager::RegisterDiskPointer(MetaBlockPointer pointer) {
 }
 
 BlockPointer MetadataManager::ToBlockPointer(MetaBlockPointer meta_pointer, const idx_t metadata_block_size) {
-	auto index = meta_pointer.GetBlockIndex();
-	if (index >= MetadataManager::METADATA_BLOCK_COUNT) {
-		throw IOException("Metadata block index %llu exceeds metadata block count %llu", index,
-		                  MetadataManager::METADATA_BLOCK_COUNT);
-	}
+	auto index = ExtractSubBlockIndex(meta_pointer);
 	BlockPointer result;
 	result.block_id = meta_pointer.GetBlockId();
 	result.offset = index * NumericCast<uint32_t>(metadata_block_size) + meta_pointer.offset;
