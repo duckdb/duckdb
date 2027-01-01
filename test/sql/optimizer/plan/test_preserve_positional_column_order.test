@@ -1,0 +1,194 @@
+# name: test/sql/optimizer/plan/test_preserve_positional_column_order.test
+# description: Preserve positional column order for generated CTEs and UNION ALL branches when projection_pullup is disabled
+# group: [plan]
+
+statement ok
+CREATE TABLE t(a INT, b DOUBLE);
+
+statement ok
+INSERT INTO t VALUES (1, 2);
+
+statement ok
+CREATE TABLE t_same(a INT, b INT);
+
+statement ok
+INSERT INTO t_same VALUES (1, 999);
+
+statement ok
+CREATE TABLE t1(a INT, b DOUBLE);
+
+statement ok
+CREATE TABLE t2(a INT, b DOUBLE);
+
+statement ok
+CREATE TABLE t3(a INT, b DOUBLE);
+
+statement ok
+CREATE TABLE t4(a INT, b DOUBLE);
+
+statement ok
+INSERT INTO t1 SELECT i, i::DOUBLE FROM range(1000) tbl(i);
+
+statement ok
+INSERT INTO t2 SELECT i, i::DOUBLE FROM range(500) tbl(i);
+
+statement ok
+INSERT INTO t3 VALUES (1, 1.0);
+
+statement ok
+INSERT INTO t4 VALUES (1, 1.0);
+
+# 1. PairDependentFullOuterJoin CTE over CROSS JOIN (#27726)
+statement ok
+SET disabled_optimizers='projection_pullup';
+
+query I
+SELECT y.a FROM t x CROSS JOIN t y FULL JOIN t z ON (SELECT x.b + y.b + z.b) > 0;
+----
+1
+
+# 2. Same-type columns must not silently return the swapped column (x.b = 999 instead of y.a = 1)
+query I
+SELECT y.a FROM t_same x CROSS JOIN t_same y FULL JOIN t_same z ON (SELECT x.b + y.b + z.b) > 0;
+----
+1
+
+# 3. Asymmetric INNER JOIN directly under a materialized CTE
+query I
+SELECT y.a FROM t x JOIN t y ON x.b = y.b FULL JOIN t z ON (SELECT x.b + y.b + z.b) > 0;
+----
+1
+
+# 4. DisjunctiveJoinRewriter CTEs and UNION ALL branches (INNER, LEFT, FULL)
+query I
+SELECT y.a FROM (t x CROSS JOIN t y) JOIN t z ON (x.b = z.b OR y.b = z.b);
+----
+1
+
+query I
+SELECT y.a FROM (t x CROSS JOIN t y) LEFT JOIN t z ON (x.b = z.b OR y.b = z.b);
+----
+1
+
+query I
+SELECT y.a FROM (t x CROSS JOIN t y) FULL JOIN t z ON (x.b = z.b OR y.b = z.b);
+----
+1
+
+# 5. LogicalFilter between materialized CTE and CrossProduct (with filter_pushdown disabled)
+statement ok
+SET disabled_optimizers='projection_pullup,filter_pushdown';
+
+query I
+SELECT y.a
+FROM ((t2 x CROSS JOIN t1 y) JOIN t3 w ON x.a + y.a = 3)
+FULL JOIN t3 z ON (SELECT x.b + y.b + w.b + z.b) > 0
+ORDER BY 1;
+----
+0
+1
+2
+3
+
+statement ok
+SET disabled_optimizers='projection_pullup,build_side_probe_side,filter_pushdown';
+
+query I
+SELECT y.a
+FROM ((t2 x CROSS JOIN t1 y) JOIN t3 w ON x.a + y.a = 3)
+FULL JOIN t3 z ON (SELECT x.b + y.b + w.b + z.b) > 0
+ORDER BY 1;
+----
+0
+1
+2
+3
+
+# 6. JoinOrderOptimizer: 3-way join under a materialized CTE
+statement ok
+SET disabled_optimizers='projection_pullup,build_side_probe_side';
+
+query I
+SELECT y.a
+FROM (t1 x CROSS JOIN t2 y)
+JOIN t3 w ON x.b = w.b
+FULL JOIN t3 z ON (SELECT x.b + y.b + w.b + z.b) > 0
+ORDER BY 1
+LIMIT 5;
+----
+0
+1
+2
+3
+4
+
+# 7. JoinOrderOptimizer: nested non-reorderable FULL JOIN under a materialized CTE
+statement ok
+SET disabled_optimizers='projection_pullup,build_side_probe_side,outer_join_simplification';
+
+query I
+SELECT y.a
+FROM ((t1 x CROSS JOIN t2 y) JOIN t3 w ON x.b = w.b FULL JOIN t4 u ON w.b = u.b)
+FULL JOIN t3 z ON (SELECT x.b + y.b + w.b + z.b + coalesce(u.b, 0)) > 0
+ORDER BY 1
+LIMIT 5;
+----
+0
+1
+2
+3
+4
+
+# 8. JoinOrderOptimizer: DisjunctiveJoinRewriter materialized CTE over 3-way join
+statement ok
+SET disabled_optimizers='projection_pullup,build_side_probe_side';
+
+query I
+SELECT y.a
+FROM ((t1 x CROSS JOIN t2 y) JOIN t3 w ON x.b = w.b)
+JOIN t3 z ON (x.b = z.b OR y.b = z.b)
+ORDER BY 1
+LIMIT 5;
+----
+0
+1
+2
+3
+4
+
+# 9. DuplicateEliminatedDomainOptimizer: runtime domain_source CTE over flipped CROSS JOIN
+statement ok
+CREATE TABLE fact_data AS SELECT (i % 1000)::INTEGER k, i::BIGINT v FROM range(10000) tbl(i);
+
+statement ok
+CREATE VIEW fact AS SELECT (k + 1000) % 1000 k, v FROM fact_data;
+
+statement ok
+CREATE TABLE dom_small(k INTEGER);
+
+statement ok
+INSERT INTO dom_small VALUES (1), (2);
+
+statement ok
+CREATE TABLE dom_wide(b DOUBLE, a INTEGER, pad VARCHAR);
+
+statement ok
+INSERT INTO dom_wide VALUES (9.5, 42, 'x'), (8.5, 43, 'y'), (7.5, 44, 'z'), (6.5, 45, 'w');
+
+statement ok
+SET disabled_optimizers='projection_pullup';
+
+query III
+SELECT dom_small.k, dom_wide.a, a.s
+FROM (dom_small CROSS JOIN dom_wide)
+LEFT JOIN (SELECT k, sum(v) s FROM fact GROUP BY k) a ON dom_small.k = a.k
+ORDER BY 1, 2;
+----
+1	42	45010
+1	43	45010
+1	44	45010
+1	45	45010
+2	42	45020
+2	43	45020
+2	44	45020
+2	45	45020
