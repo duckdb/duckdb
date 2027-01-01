@@ -35,6 +35,8 @@ struct ExtensionAlias {
 
 struct ExtensionInitResult {
 	string filename;
+	// Set by the opener so the loader does not resolve provider-managed paths through the filesystem.
+	string canonical_filename_path;
 	string filebase;
 	ExtensionABIType abi_type = ExtensionABIType::UNKNOWN;
 

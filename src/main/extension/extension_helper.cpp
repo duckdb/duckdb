@@ -399,6 +399,10 @@ void ExtensionHelper::PrepareExtensionUpdates(ClientContext &context, vector<Ext
 	auto &fs = FileSystem::GetFileSystem(context);
 	DatabaseInstance &db = DatabaseInstance::GetDatabase(context);
 
+	if (!DBConfig::GetConfig(db).GetExternalExtensionProvider().UsesExtensionDirectory()) {
+		return;
+	}
+
 	// scan the install directories for installed extensions, each is updated in the directory it was found in
 	for (auto &ext_directory : ExtensionHelper::GetInstalledExtensionDirectories(db, fs)) {
 		fs.ListFiles(ext_directory.path, [&](const string &path, bool is_directory) {
@@ -421,6 +425,10 @@ void ExtensionHelper::PrepareExtensionUpdate(ClientContext &context, const strin
                                              vector<PendingExtensionUpdate> &pending) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	DatabaseInstance &db = DatabaseInstance::GetDatabase(context);
+	if (!DBConfig::GetConfig(db).GetExternalExtensionProvider().UsesExtensionDirectory()) {
+		throw InvalidInputException("Failed to update the extension '%s', extensions are not installed locally",
+		                            extension_name);
+	}
 	auto ext_directory = ExtensionHelper::ExtensionDirectory(db, fs);
 
 	auto full_extension_path = fs.JoinPath(ext_directory, extension_name + ".duckdb_extension");
