@@ -132,7 +132,7 @@ int32_t SimpleTimeZone::CompareToRule(int8_t month, int8_t month_len, int8_t pre
 }
 
 int32_t SimpleTimeZone::GetOffsetForFields(int32_t year, int8_t month, int8_t dom, int8_t dow, int32_t millis) const {
-	if (!use_daylight || year < 0) {
+	if (year < 0) {
 		return raw_offset;
 	}
 
@@ -164,6 +164,9 @@ int32_t SimpleTimeZone::GetOffsetForFields(int32_t year, int8_t month, int8_t do
 void SimpleTimeZone::GetOffset(int64_t millis, int32_t &raw_offset_out, int32_t &dst_offset_out) const {
 	raw_offset_out = raw_offset;
 	dst_offset_out = 0;
+	if (!use_daylight) {
+		return;
+	}
 
 	// convert to local standard time
 	millis += raw_offset;
@@ -182,6 +185,9 @@ void SimpleTimeZone::GetOffsetFromLocal(int64_t millis, LocalOption non_existing
                                         int32_t &raw_offset_out, int32_t &dst_offset_out) const {
 	raw_offset_out = raw_offset;
 	dst_offset_out = 0;
+	if (!use_daylight) {
+		return;
+	}
 
 	int32_t year;
 	int8_t month, dom, dow;

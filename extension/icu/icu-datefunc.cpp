@@ -132,80 +132,34 @@ static unique_ptr<TimeZone> GetNormalizedTimeZone(string &tz_str) {
 		return tz;
 	}
 
-	//	Map UTC±NN00 to Etc/UTC±N
-	do {
-		if (tz_str.size() <= 4) {
-			break;
-		}
-		if (tz_str.compare(0, 3, "UTC")) {
-			break;
-		}
+	// UTC±hh[:mm[:ss]] has the same sign convention as GMT±hh[:mm[:ss]]
+	if (tz_str.compare(0, 3, "UTC") != 0) {
+		return nullptr;
+	}
+	const auto gmt_id = "GMT" + tz_str.substr(3);
+	tz = GetKnownTimeZone(gmt_id);
+	if (!tz) {
+		return nullptr;
+	}
 
-		idx_t pos = 3;
-		const auto utc = tz_str[pos++];
-		// Invert the sign (UTC and Etc use opposite sign conventions)
-		// https://en.wikipedia.org/wiki/Tz_database#Area
-		auto sign = utc;
-		if (utc == '+') {
-			sign = '-';
-		} else if (utc == '-') {
-			sign = '+';
-		} else {
-			break;
+	// Prefer Etc/GMT±h for whole hours, which has the opposite sign convention
+	// https://en.wikipedia.org/wiki/Tz_database#Area
+	// Etc/GMT only covers UTC-12 to UTC+14, so a whole hour outside that range keeps its GMT zone
+	int32_t offset;
+	int32_t dst_offset;
+	tz->GetOffset(0, offset, dst_offset);
+	static constexpr int64_t MSECS_PER_HOUR = Interval::MSECS_PER_SEC * Interval::SECS_PER_HOUR;
+	if (offset % MSECS_PER_HOUR == 0) {
+		const auto etc_id = (offset > 0 ? "Etc/GMT-" : "Etc/GMT+") + std::to_string(std::abs(offset / MSECS_PER_HOUR));
+		auto etc_tz = GetKnownTimeZone(etc_id);
+		if (etc_tz) {
+			tz_str = etc_id;
+			return etc_tz;
 		}
-
-		// Collect remaining characters (digits and colons)
-		string remainder;
-		for (; pos < tz_str.size(); ++pos) {
-			const auto ch = tz_str[pos];
-			if (ch != ':' && !StringUtil::CharacterIsDigit(ch)) {
-				break;
-			}
-			remainder += ch;
-		}
-		if (pos < tz_str.size()) {
-			break;
-		}
-
-		// Step 1: Strip leading zeros
-		idx_t start = 0;
-		while (start < remainder.size() && remainder[start] == '0') {
-			++start;
-		}
-		remainder = remainder.substr(start);
-
-		// Step 2: Parse hours based on whether colon is present
-		string hours_str;
-		auto colon_idx = remainder.find(':');
-		if (colon_idx != string::npos) {
-			// Has colon: split by colon, part before colon is hours
-			hours_str = remainder.substr(0, colon_idx);
-		} else if (remainder.size() <= 2) {
-			// 1-2 digits: entire string is hours
-			hours_str = remainder;
-		} else {
-			// No colon, 3+ digits: HHMM format, last 2 are minutes, rest are hours
-			hours_str = remainder.substr(0, remainder.size() - 2);
-		}
-
-		// Build the mapped timezone string
-		string mapped = "Etc/GMT";
-		if (hours_str.empty()) {
-			// Zero offset
-			mapped += "+0";
-		} else {
-			mapped += sign;
-			mapped += hours_str;
-		}
-		// Final sanity check
-		tz = GetKnownTimeZone(mapped);
-		if (tz) {
-			tz_str = mapped;
-			return tz;
-		}
-	} while (false);
-
-	return nullptr;
+	}
+	// Name the offset the way UTC offsets are printed, so that every spelling of one offset gets the same name
+	tz_str = "GMT" + Time::ToUTCOffset(0, 0, int(offset / Interval::MSECS_PER_SEC));
+	return GetKnownTimeZone(tz_str);
 }
 
 static unique_ptr<TimeZone> GetTimeZoneInternal(string &tz_str, vector<string> &candidates) {
