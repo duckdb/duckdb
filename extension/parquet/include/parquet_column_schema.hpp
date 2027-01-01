@@ -29,6 +29,7 @@ using duckdb_parquet::FieldRepetitionType;
 using duckdb_parquet::SchemaElement;
 
 using duckdb_parquet::FileMetaData;
+struct ParquetMetadata;
 struct ParquetOptions;
 
 enum class ParquetColumnSchemaType { COLUMN, FILE_ROW_NUMBER, EXPRESSION, VARIANT, GEOMETRY, FILE_ROW_GROUP_NUMBER };
@@ -123,7 +124,7 @@ public:
 	static ParquetColumnSchema FileRowGroupNumber();
 
 public:
-	unique_ptr<BaseStatistics> Stats(const FileMetaData &file_meta_data, const ParquetOptions &parquet_options,
+	unique_ptr<BaseStatistics> Stats(const ParquetMetadata &parquet_metadata, const ParquetOptions &parquet_options,
 	                                 idx_t row_group_idx_p, const duckdb_parquet::ColumnChunkList &columns) const;
 	void ValidateColumnMetadata(const duckdb_parquet::ColumnChunk &column, int64_t row_group_num_rows,
 	                            bool validate_row_count, const char *file_name = nullptr) const;
