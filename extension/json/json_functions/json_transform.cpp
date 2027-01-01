@@ -720,7 +720,7 @@ static bool TransformObjectInternal(yyjson_val *objects[], yyjson_alc *alc, Vect
 }
 
 static bool TransformArrayToList(yyjson_val *arrays[], yyjson_alc *alc, Vector &result, const idx_t count,
-                                 JSONTransformOptions &options) {
+                                 JSONTransformOptions &options, optional_ptr<const ColumnIndex> column_index) {
 	bool success = true;
 
 	// Initialize list vector
@@ -786,7 +786,13 @@ static bool TransformArrayToList(yyjson_val *arrays[], yyjson_alc *alc, Vector &
 	}
 
 	// Transform array values
-	if (!JSONTransform::Transform(nested_vals, alc, ListVector::GetChildMutable(result), offset, options, nullptr)) {
+	optional_ptr<const ColumnIndex> child_column_index;
+	if (column_index && column_index->HasChildren()) {
+		D_ASSERT(column_index->ChildIndexCount() == 1);
+		child_column_index = &column_index->GetChildIndex(0);
+	}
+	if (!JSONTransform::Transform(nested_vals, alc, ListVector::GetChildMutable(result), offset, options,
+	                              child_column_index)) {
 		success = false;
 	}
 
@@ -1224,7 +1230,7 @@ bool JSONTransform::Transform(yyjson_val *vals[], yyjson_alc *alc, Vector &resul
 	case LogicalTypeId::TUPLE:
 		return TransformArrayToTuple(vals, alc, result, count, options);
 	case LogicalTypeId::LIST:
-		return TransformArrayToList(vals, alc, result, count, options);
+		return TransformArrayToList(vals, alc, result, count, options, column_index);
 	case LogicalTypeId::MAP:
 		return TransformObjectToMap(vals, alc, result, count, options);
 	case LogicalTypeId::UNION:

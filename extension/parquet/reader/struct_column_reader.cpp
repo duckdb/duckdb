@@ -85,12 +85,10 @@ idx_t StructColumnReader::Read(ColumnReaderInput &input, Vector &result) {
 	optional_idx read_count;
 	for (idx_t i = 0; i < child_readers.size(); i++) {
 		auto &child = child_readers[i];
-		auto &target_vector = struct_entries[i];
 		if (!child) {
-			// if we are not scanning this vector - set it to NULL
-			ConstantVector::SetNull(target_vector, count_t(num_values));
 			continue;
 		}
+		auto &target_vector = struct_entries[i];
 		ColumnReaderInput child_input(num_values, define_out, repeat_out);
 		auto child_num_values = child->Read(child_input, target_vector);
 		if (!read_count.IsValid()) {
@@ -101,6 +99,12 @@ idx_t StructColumnReader::Read(ColumnReaderInput &input, Vector &result) {
 	}
 	if (!read_count.IsValid()) {
 		read_count = num_values;
+	}
+	for (idx_t i = 0; i < child_readers.size(); i++) {
+		if (!child_readers[i]) {
+			// if we are not scanning this vector - set it to NULL
+			ConstantVector::SetNull(struct_entries[i], count_t(read_count.GetIndex()));
+		}
 	}
 	// set the validity mask for this level
 	auto &validity = FlatVector::ValidityMutable(result);

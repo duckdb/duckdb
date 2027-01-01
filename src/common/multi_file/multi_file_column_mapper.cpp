@@ -614,6 +614,16 @@ static bool MapChildIndexesToLocal(ColumnIndex &index, const LogicalType &global
 		return true;
 	}
 	auto &child_indexes = index.GetChildIndexesMutable();
+	if (global_type.id() == LogicalTypeId::LIST && local_type.id() == LogicalTypeId::LIST) {
+		D_ASSERT(child_indexes.size() == 1);
+		if (!MapChildIndexesToLocal(child_indexes[0], ListType::GetChildType(global_type),
+		                            ListType::GetChildType(local_type))) {
+			// The file has none of the projected element fields, but list lengths and element validities are still
+			// needed.
+			child_indexes.clear();
+		}
+		return true;
+	}
 	if (global_type.id() != LogicalTypeId::STRUCT || local_type.id() != LogicalTypeId::STRUCT) {
 		child_indexes.clear();
 		return true;

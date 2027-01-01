@@ -5,6 +5,7 @@
 #include "duckdb/common/pair.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/function/scalar/struct_functions.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
@@ -16,6 +17,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
@@ -57,6 +59,28 @@ static void GatherCTEScans(const TableIndex cte_index, const LogicalOperator &op
 	for (auto &child : op.children) {
 		GatherCTEScans(cte_index, *child, expected_readers);
 	}
+}
+
+//! Copy only integer primary-index paths (rejecting VARIANT field names and stripping cast types)
+static bool ExtractPrimaryColumnIndexes(const vector<ColumnIndex> &columns, vector<ColumnIndex> &result) {
+	result.reserve(columns.size());
+	for (auto &col : columns) {
+		if (!col.HasPrimaryIndex()) {
+			return false;
+		}
+		vector<ColumnIndex> children;
+		if (!ExtractPrimaryColumnIndexes(col.GetChildIndexes(), children)) {
+			return false;
+		}
+		result.emplace_back(col.GetPrimaryIndex(), std::move(children));
+	}
+	return true;
+}
+
+static vector<ColumnIndex> WrapChildColumns(idx_t index, vector<ColumnIndex> children) {
+	vector<ColumnIndex> result;
+	result.emplace_back(index, std::move(children));
+	return result;
 }
 
 RemoveUnusedColumns::RemoveUnusedColumns(Optimizer &optimizer)
@@ -654,9 +678,31 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			VisitOperator(unnest.children[0]);
 			return;
 		}
+		vector<vector<ColumnIndex>> unnest_child_columns;
+		for (idx_t i = 0; i < unnest.expressions.size(); i++) {
+			auto entry = column_references.find(ColumnBinding(unnest.unnest_index, ProjectionIndex(i)));
+			if (entry != column_references.end()) {
+				unnest_child_columns.push_back(entry->second.child_columns);
+			}
+		}
 		ClearUnusedExpressions(unnest.expressions, unnest.unnest_index);
+		D_ASSERT(unnest_child_columns.size() == unnest.expressions.size());
 		ApplySecureViewReplacements();
-		break;
+		for (idx_t i = 0; i < unnest.expressions.size(); i++) {
+			vector<ColumnIndex> element_columns;
+			if (!unnest_child_columns[i].empty() &&
+			    unnest.expressions[i]->GetExpressionClass() == ExpressionClass::BOUND_UNNEST &&
+			    ExtractPrimaryColumnIndexes(unnest_child_columns[i], element_columns)) {
+				auto &child = unnest.expressions[i]->Cast<BoundUnnestExpression>().ChildMutable();
+				if (child->GetReturnType().id() == LogicalTypeId::LIST &&
+				    VisitWithChildColumns(child, WrapChildColumns(0, std::move(element_columns)))) {
+					continue;
+				}
+			}
+			VisitExpression(&unnest.expressions[i]);
+		}
+		VisitPrunableChildren(unnest);
+		return;
 	}
 	case LogicalOperatorType::LOGICAL_SECURE_VIEW: {
 		auto &view = op.Cast<LogicalSecureView>();
@@ -887,11 +933,12 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			remove.VisitOperator(op.children[0]);
 			return;
 		}
+		vector<vector<ColumnIndex>> projected_child_columns;
 		if (!everything_referenced) {
 			CheckPushdownExtract(op);
 			auto old_expression_count = proj.expressions.size();
 			ClearUnusedExpressions(proj.expressions, proj.table_index);
-			RewriteExpressions(proj, old_expression_count);
+			RewriteExpressions(proj, old_expression_count, projected_child_columns);
 
 			if (proj.expressions.empty()) {
 				// nothing references the projected expressions
@@ -905,7 +952,15 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		}
 		// then recurse into the children of this projection
 		RemoveUnusedColumns remove(*this, false);
-		remove.VisitOperatorExpressions(op);
+		for (idx_t i = 0; i < proj.expressions.size(); i++) {
+			vector<ColumnIndex> child_columns;
+			if (i < projected_child_columns.size() && !projected_child_columns[i].empty() &&
+			    ExtractPrimaryColumnIndexes(projected_child_columns[i], child_columns) &&
+			    remove.VisitWithChildColumns(proj.expressions[i], std::move(child_columns))) {
+				continue;
+			}
+			remove.VisitExpression(&proj.expressions[i]);
+		}
 		remove.VisitOperator(op.children[0]);
 		return;
 	}
@@ -1259,7 +1314,8 @@ static unique_ptr<Expression> ConstructStructExtractFromPath(ClientContext &cont
 	return target;
 }
 
-void RemoveUnusedColumns::RewriteExpressions(LogicalProjection &proj, idx_t expression_count) {
+void RemoveUnusedColumns::RewriteExpressions(LogicalProjection &proj, idx_t expression_count,
+                                             vector<vector<ColumnIndex>> &projected_child_columns) {
 	D_ASSERT(mode == RemoveUnusedColumnsMode::APPLY);
 	vector<unique_ptr<Expression>> expressions;
 	auto &context = this->context;
@@ -1276,6 +1332,7 @@ void RemoveUnusedColumns::RewriteExpressions(LogicalProjection &proj, idx_t expr
 		if (entry->second.child_columns.empty() ||
 		    entry->second.supports_pushdown_extract != PushdownExtractSupport::ENABLED) {
 			expressions.push_back(std::move(proj.expressions[expression_idx++]));
+			projected_child_columns.push_back(entry->second.child_columns);
 			continue;
 		}
 		auto &expr = *proj.expressions[expression_idx++];
@@ -1308,6 +1365,7 @@ void RemoveUnusedColumns::RewriteExpressions(LogicalProjection &proj, idx_t expr
 		    });
 		for (; start < expressions.size(); start++) {
 			VisitExpression(&expressions[start]);
+			projected_child_columns.emplace_back();
 		}
 	}
 	proj.expressions = std::move(expressions);
@@ -1851,7 +1909,7 @@ static ColumnBinding ColRefBinding(const unique_ptr<Expression> &col) {
 	return col->Cast<BoundColumnRefExpression>().Binding();
 }
 
-void BaseColumnPruner::MergeChildColumns(vector<ColumnIndex> &current_child_columns, ColumnIndex &new_child_column) {
+static void MergeChildColumnsImpl(vector<ColumnIndex> &current_child_columns, ColumnIndex &new_child_column) {
 	if (current_child_columns.empty()) {
 		// there's already a reference to the full column - we can't extract only a subfield
 		// skip struct projection pushdown
@@ -1881,14 +1939,19 @@ void BaseColumnPruner::MergeChildColumns(vector<ColumnIndex> &current_child_colu
 			// new child is a reference to a full column - clear any existing bindings (if any)
 			nested_child_columns.clear();
 		} else {
-			// new child has a sub-reference - merge recursively
-			D_ASSERT(new_child_column.ChildIndexCount() == 1);
-			MergeChildColumns(nested_child_columns, new_child_column.GetChildIndex(0));
+			// new child has sub-references - merge recursively
+			for (auto &nested_child : new_child_column.GetChildIndexesMutable()) {
+				MergeChildColumnsImpl(nested_child_columns, nested_child);
+			}
 		}
 		return;
 	}
 	// this child column is not projected yet - add it in
 	current_child_columns.push_back(std::move(new_child_column));
+}
+
+void BaseColumnPruner::MergeChildColumns(vector<ColumnIndex> &current_child_columns, ColumnIndex &new_child_column) {
+	MergeChildColumnsImpl(current_child_columns, new_child_column);
 }
 
 void BaseColumnPruner::AddBinding(unique_ptr<Expression> &col, ColumnIndex child_column) {
@@ -1991,6 +2054,263 @@ static bool TryGetCastChild(unique_ptr<Expression> &expr, optional_ptr<unique_pt
 	return true;
 }
 
+static bool IsStructExtractOnStruct(const BoundFunctionExpression &function) {
+	if (function.Function().GetCatalogName() != SYSTEM_CATALOG || function.GetChildren().empty() ||
+	    function.GetChildren()[0]->GetReturnType().id() != LogicalTypeId::STRUCT || !function.BindInfo()) {
+		return false;
+	}
+	auto &name = function.Function().GetName();
+	return name == "struct_extract" || name == "struct_extract_at" || name == "array_extract";
+}
+
+static bool IsListExtractOnList(const BoundFunctionExpression &function) {
+	if (function.Function().GetCatalogName() != SYSTEM_CATALOG || function.GetChildren().size() != 2 ||
+	    function.GetChildren()[0]->GetReturnType().id() != LogicalTypeId::LIST) {
+		return false;
+	}
+	auto &name = function.Function().GetName();
+	return name == "list_extract" || name == "list_element" || name == "array_extract";
+}
+
+static bool IsListLambdaFunction(const BoundFunctionExpression &function, const char *const *names, idx_t name_count,
+                                 idx_t expected_args) {
+	if (function.Function().GetCatalogName() != SYSTEM_CATALOG || !function.Function().HasBindLambdaCallback() ||
+	    function.GetChildren().size() != expected_args || !function.BindInfo() ||
+	    function.GetChildren()[0]->GetReturnType().id() != LogicalTypeId::LIST ||
+	    function.GetChildren()[1]->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
+		return false;
+	}
+	auto &func_name = function.Function().GetName();
+	for (idx_t i = 0; i < name_count; i++) {
+		if (func_name == names[i]) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool IsListTransform(const BoundFunctionExpression &function) {
+	static constexpr const char *NAMES[] = {"list_transform", "array_transform", "list_apply", "array_apply", "apply"};
+	return IsListLambdaFunction(function, NAMES, sizeof(NAMES) / sizeof(NAMES[0]), 2);
+}
+
+static bool IsListFilter(const BoundFunctionExpression &function) {
+	static constexpr const char *NAMES[] = {"list_filter", "array_filter", "filter"};
+	return IsListLambdaFunction(function, NAMES, sizeof(NAMES) / sizeof(NAMES[0]), 2);
+}
+
+static bool IsListReduceWithInitial(const BoundFunctionExpression &function) {
+	static constexpr const char *NAMES[] = {"list_reduce", "array_reduce", "reduce"};
+	if (!IsListLambdaFunction(function, NAMES, sizeof(NAMES) / sizeof(NAMES[0]), 3)) {
+		return false;
+	}
+	return function.BindInfo()->Cast<ListLambdaBindData>().has_initial;
+}
+
+//! Unlike MergeChildColumnsImpl, an empty target here means "no fields collected yet", not "full column"
+static void MergeExtractedChildColumns(vector<ColumnIndex> &target, vector<ColumnIndex> &source) {
+	for (auto &child : source) {
+		if (target.empty()) {
+			target.push_back(std::move(child));
+		} else {
+			MergeChildColumnsImpl(target, child);
+		}
+	}
+}
+
+static bool CollectRefChildColumns(const Expression &expr, idx_t target_index, vector<ColumnIndex> needed,
+                                   vector<ColumnIndex> &out_columns);
+
+static bool CollectLambdaCapturesRefChildColumns(const BoundLambdaExpression &lambda, const Expression &lambda_body,
+                                                 idx_t target_index, vector<ColumnIndex> &out_columns) {
+	auto &captures = lambda.Captures();
+	for (idx_t c_idx = 0; c_idx < captures.size(); c_idx++) {
+		auto &capture = *captures[c_idx];
+		if (capture.GetExpressionClass() == ExpressionClass::BOUND_REF &&
+		    capture.Cast<BoundReferenceExpression>().Index() == target_index) {
+			if (!CollectRefChildColumns(lambda_body, lambda.ParameterCount() + c_idx, {}, out_columns)) {
+				return false;
+			}
+		} else if (!CollectRefChildColumns(capture, target_index, {}, out_columns)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool CollectFilterListNeeded(const ListLambdaBindData &bind_data, vector<ColumnIndex> needed,
+                                    vector<ColumnIndex> &list_needed) {
+	if (!bind_data.lambda_expr || needed.empty()) {
+		return false;
+	}
+	D_ASSERT(needed.size() == 1 && needed[0].GetPrimaryIndex() == 0);
+	auto element_cols = std::move(needed[0].GetChildIndexesMutable());
+	const idx_t elem_idx = bind_data.has_index ? 1 : 0;
+	vector<ColumnIndex> filter_cols;
+	if (element_cols.empty() || !CollectRefChildColumns(*bind_data.lambda_expr, elem_idx, {}, filter_cols)) {
+		return false;
+	}
+	MergeExtractedChildColumns(element_cols, filter_cols);
+	list_needed = WrapChildColumns(0, std::move(element_cols));
+	return true;
+}
+
+static bool CollectTransformListNeeded(const BoundFunctionExpression &func, const ListLambdaBindData &bind_data,
+                                       vector<ColumnIndex> needed, vector<ColumnIndex> &list_needed) {
+	if (!bind_data.lambda_expr) {
+		return false;
+	}
+	vector<ColumnIndex> elem_needed;
+	if (IsListTransform(func) && !needed.empty()) {
+		D_ASSERT(needed.size() == 1 && needed[0].GetPrimaryIndex() == 0);
+		elem_needed = std::move(needed[0].GetChildIndexesMutable());
+	}
+	const idx_t elem_idx = bind_data.has_index ? 1 : 0;
+	vector<ColumnIndex> element_cols;
+	if (!CollectRefChildColumns(*bind_data.lambda_expr, elem_idx, std::move(elem_needed), element_cols) ||
+	    element_cols.empty()) {
+		return false;
+	}
+	list_needed = WrapChildColumns(0, std::move(element_cols));
+	return true;
+}
+
+static bool CollectRefChildColumns(const Expression &expr, idx_t target_index, vector<ColumnIndex> needed,
+                                   vector<ColumnIndex> &out_columns) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+		if (expr.Cast<BoundReferenceExpression>().Index() != target_index) {
+			return true;
+		}
+		if (needed.empty()) {
+			return false;
+		}
+		MergeExtractedChildColumns(out_columns, needed);
+		return true;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		auto &func = expr.Cast<BoundFunctionExpression>();
+		if (IsStructExtractOnStruct(func)) {
+			auto field_idx = func.BindInfo()->Cast<StructExtractBindData>().index;
+			return CollectRefChildColumns(*func.GetChildren()[0], target_index,
+			                              WrapChildColumns(field_idx, std::move(needed)), out_columns);
+		}
+		if (!needed.empty() && IsListExtractOnList(func)) {
+			if (!CollectRefChildColumns(*func.GetChildren()[1], target_index, {}, out_columns)) {
+				return false;
+			}
+			return CollectRefChildColumns(*func.GetChildren()[0], target_index, WrapChildColumns(0, std::move(needed)),
+			                              out_columns);
+		}
+		if (IsListFilter(func)) {
+			auto &bind_data = func.BindInfo()->Cast<ListLambdaBindData>();
+			auto &lambda = func.GetChildren()[1]->Cast<BoundLambdaExpression>();
+			if (bind_data.lambda_expr) {
+				if (!CollectLambdaCapturesRefChildColumns(lambda, *bind_data.lambda_expr, target_index, out_columns)) {
+					return false;
+				}
+				vector<ColumnIndex> list_needed;
+				// On failure, list_needed stays empty so the full list (not its parent struct) is required
+				CollectFilterListNeeded(bind_data, std::move(needed), list_needed);
+				return CollectRefChildColumns(*func.GetChildren()[0], target_index, std::move(list_needed),
+				                              out_columns);
+			}
+		}
+		if (IsListTransform(func) || IsListReduceWithInitial(func)) {
+			auto &bind_data = func.BindInfo()->Cast<ListLambdaBindData>();
+			auto &lambda = func.GetChildren()[1]->Cast<BoundLambdaExpression>();
+			if (bind_data.lambda_expr) {
+				if (!CollectLambdaCapturesRefChildColumns(lambda, *bind_data.lambda_expr, target_index, out_columns)) {
+					return false;
+				}
+				if (func.GetChildren().size() == 3 &&
+				    !CollectRefChildColumns(*func.GetChildren()[2], target_index, {}, out_columns)) {
+					return false;
+				}
+				vector<ColumnIndex> list_needed;
+				// On failure, list_needed stays empty so the full list (not its parent struct) is required
+				CollectTransformListNeeded(func, bind_data, std::move(needed), list_needed);
+				return CollectRefChildColumns(*func.GetChildren()[0], target_index, std::move(list_needed),
+				                              out_columns);
+			}
+		}
+	}
+	bool can_prune = true;
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+		if (can_prune && !CollectRefChildColumns(child, target_index, {}, out_columns)) {
+			can_prune = false;
+		}
+	});
+	return can_prune;
+}
+
+void BaseColumnPruner::AddChildColumnBindings(unique_ptr<Expression> &col, vector<ColumnIndex> child_columns) {
+	D_ASSERT(!child_columns.empty());
+	auto entry = column_references.find(ColRefBinding(col));
+	if (entry == column_references.end()) {
+		ReferencedColumn column;
+		column.bindings.push_back(col);
+		column.child_columns = std::move(child_columns);
+		column.supports_pushdown_extract = PushdownExtractSupport::DISABLED;
+		column_references.emplace(ColRefBinding(col), std::move(column));
+	} else {
+		auto &column = entry->second;
+		column.bindings.push_back(col);
+		column.supports_pushdown_extract = PushdownExtractSupport::DISABLED;
+		for (auto &child : child_columns) {
+			MergeChildColumns(column.child_columns, child);
+		}
+	}
+}
+
+bool BaseColumnPruner::VisitWithChildColumns(unique_ptr<Expression> &expr, vector<ColumnIndex> needed_columns) {
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		if (needed_columns.empty()) {
+			return false;
+		}
+		AddChildColumnBindings(expr, std::move(needed_columns));
+		return true;
+	}
+	if (expr->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &func = expr->Cast<BoundFunctionExpression>();
+	if (IsStructExtractOnStruct(func)) {
+		auto field_idx = func.BindInfo()->Cast<StructExtractBindData>().index;
+		return VisitWithChildColumns(func.GetChildrenMutable()[0],
+		                             WrapChildColumns(field_idx, std::move(needed_columns)));
+	}
+	if (!needed_columns.empty() && IsListExtractOnList(func)) {
+		if (!VisitWithChildColumns(func.GetChildrenMutable()[0], WrapChildColumns(0, std::move(needed_columns)))) {
+			return false;
+		}
+		VisitExpression(&func.GetChildrenMutable()[1]);
+		return true;
+	}
+	if (!needed_columns.empty() && IsListFilter(func)) {
+		auto &bind_data = func.BindInfo()->Cast<ListLambdaBindData>();
+		vector<ColumnIndex> list_needed;
+		if (!CollectFilterListNeeded(bind_data, std::move(needed_columns), list_needed) ||
+		    !VisitWithChildColumns(func.GetChildrenMutable()[0], std::move(list_needed))) {
+			return false;
+		}
+		VisitExpression(&func.GetChildrenMutable()[1]);
+		return true;
+	}
+	if (IsListTransform(func) || IsListReduceWithInitial(func)) {
+		auto &bind_data = func.BindInfo()->Cast<ListLambdaBindData>();
+		vector<ColumnIndex> list_needed;
+		if (!CollectTransformListNeeded(func, bind_data, std::move(needed_columns), list_needed) ||
+		    !VisitWithChildColumns(func.GetChildrenMutable()[0], std::move(list_needed))) {
+			return false;
+		}
+		for (idx_t i = 1; i < func.GetChildrenMutable().size(); i++) {
+			VisitExpression(&func.GetChildrenMutable()[i]);
+		}
+		return true;
+	}
+	return false;
+}
+
 void BaseColumnPruner::VisitExpression(unique_ptr<Expression> *expression) {
 	//! Check if this is a struct extract wrapped in a cast
 	optional_ptr<unique_ptr<Expression>> cast_child;
@@ -2004,6 +2324,10 @@ void BaseColumnPruner::VisitExpression(unique_ptr<Expression> *expression) {
 	//! Check if this is a struct extract
 	if (HandleExtractExpression(expression)) {
 		// already handled
+		return;
+	}
+	//! Check if this accesses struct fields inside a list expression (lambda or list_extract)
+	if (VisitWithChildColumns(*expression, {})) {
 		return;
 	}
 	// recurse

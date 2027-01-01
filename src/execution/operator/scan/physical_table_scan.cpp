@@ -290,6 +290,11 @@ void AddProjectionNames(const ColumnIndex &index, const string &name, const Logi
 				AddProjectionNames(child_index, name + "." + child_index.GetFieldName(), field_type, result);
 			}
 		}
+	} else if (type.id() == LogicalTypeId::LIST) {
+		auto &child_type = ListType::GetChildType(type);
+		for (auto &child_index : index.GetChildIndexes()) {
+			AddProjectionNames(child_index, name + "[*]", child_type, result);
+		}
 	} else if (type.id() == LogicalTypeId::VARIANT) {
 		for (auto &child_index : index.GetChildIndexes()) {
 			D_ASSERT(!child_index.HasPrimaryIndex());

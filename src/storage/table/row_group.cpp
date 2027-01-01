@@ -345,7 +345,13 @@ void ColumnScanState::Initialize(Context &context_p, const LogicalType &type, co
 		for (idx_t i = 0; i < 2; i++) {
 			child_states.emplace_back(parent, context);
 		}
-		child_states[1].Initialize(context, ListType::GetChildType(type), options);
+		if (children.empty()) {
+			child_states[1].Initialize(context, ListType::GetChildType(type), options);
+		} else {
+			D_ASSERT(children.size() == 1);
+			D_ASSERT(children[0].GetPrimaryIndex() == 0);
+			child_states[1].Initialize(context, ListType::GetChildType(type), children[0], options);
+		}
 		child_states[0].scan_options = options;
 	} else if (type.InternalType() == PhysicalType::ARRAY) {
 		// validity + array child

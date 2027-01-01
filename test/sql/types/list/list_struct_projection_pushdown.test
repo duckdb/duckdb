@@ -1,0 +1,289 @@
+# name: test/sql/types/list/list_struct_projection_pushdown.test
+# description: Test correctness of struct field pruning inside LIST columns across storage, Parquet, and JSON
+# group: [list]
+
+require parquet
+
+require json
+
+load {TEST_DIR}/list_struct_projection_pushdown.db
+
+statement ok
+CREATE TABLE items_tbl(
+	id INT,
+	items STRUCT(a INT, b VARCHAR, c INT, arr INT[3], nested STRUCT(x INT, y VARCHAR))[]
+);
+
+statement ok
+INSERT INTO items_tbl VALUES
+	(1, [
+		{'a': 10, 'b': 'hello', 'c': 100, 'arr': [1, 2, 3], 'nested': {'x': 1, 'y': 'p'}},
+		{'a': 20, 'b': 'world', 'c': 200, 'arr': [4, 5, 6], 'nested': {'x': 2, 'y': 'q'}}
+	]),
+	(2, []),
+	(3, NULL),
+	(4, [
+		NULL,
+		{'a': NULL, 'b': 'only_b', 'c': 400, 'arr': NULL, 'nested': NULL}
+	]),
+	(5, [
+		{'a': 50, 'b': 'last', 'c': 500, 'arr': [7, 8, 9], 'nested': {'x': 5, 'y': 'z'}}
+	]);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+statement ok
+COPY items_tbl TO '{TEST_DIR}/items_tbl.parquet';
+
+statement ok
+COPY items_tbl TO '{TEST_DIR}/items_tbl.json';
+
+foreach source items_tbl read_parquet('{TEST_DIR}/items_tbl.parquet') read_json('{TEST_DIR}/items_tbl.json', columns={id: 'INT', items: 'STRUCT(a INT, b VARCHAR, c INT, arr INT[3], nested STRUCT(x INT, y VARCHAR))[]'})
+
+# Single field in list_transform
+query II
+SELECT id, list_transform(items, lambda x: x.a) FROM {source} ORDER BY id;
+----
+1	[10, 20]
+2	[]
+3	NULL
+4	[NULL, NULL]
+5	[50]
+
+# Multiple fields + index parameter
+query II
+SELECT id, list_transform(items, lambda x, i: x.a + x.c + i) FROM {source} ORDER BY id;
+----
+1	[111, 222]
+2	[]
+3	NULL
+4	[NULL, NULL]
+5	[551]
+
+# Nested struct field inside list element
+query II
+SELECT id, list_transform(items, lambda x: x.nested.x) FROM {source} ORDER BY id;
+----
+1	[1, 2]
+2	[]
+3	NULL
+4	[NULL, NULL]
+5	[5]
+
+# Whole nested struct selected while sibling fields are pruned
+query II
+SELECT id, list_transform(items, lambda x: x.nested) FROM {source} ORDER BY id;
+----
+1	[{'x': 1, 'y': p}, {'x': 2, 'y': q}]
+2	[]
+3	NULL
+4	[NULL, NULL]
+5	[{'x': 5, 'y': z}]
+
+# List comprehension with filter + captured outer column
+query II
+SELECT id, [x.a + id FOR x IN items IF x.c >= 200] FROM {source} ORDER BY id;
+----
+1	[21]
+2	[]
+3	NULL
+4	[NULL]
+5	[55]
+
+# list_reduce with initial value
+query II
+SELECT id, list_reduce(items, lambda acc, x: acc + coalesce(x.a, 0), 0) FROM {source} ORDER BY id;
+----
+1	30
+2	0
+3	NULL
+4	0
+5	50
+
+# list_reduce with initial value and index parameter
+query II
+SELECT id, list_reduce(items, lambda acc, x, i: acc + coalesce(x.a, 0) + i, 0) FROM {source} ORDER BY id;
+----
+1	33
+2	0
+3	NULL
+4	3
+5	51
+
+# list_extract / subscript followed by struct_extract
+query III
+SELECT id, items[1].a, items[1].nested.x FROM {source} ORDER BY id;
+----
+1	10	1
+2	NULL	NULL
+3	NULL	NULL
+4	NULL	NULL
+5	50	5
+
+# UNNEST followed by struct_extract (including cast)
+query II
+SELECT id, u.a::BIGINT FROM (SELECT id, unnest(items) AS u FROM {source}) ORDER BY id, u.a NULLS LAST;
+----
+1	10
+1	20
+4	NULL
+4	NULL
+5	50
+
+# Pass-through list_extract in subquery
+query II
+SELECT id, sub.elem.a FROM (SELECT id, items[1] AS elem FROM {source}) sub ORDER BY id;
+----
+1	10
+2	NULL
+3	NULL
+4	NULL
+5	50
+
+# Pass-through view / subquery with list_filter inside
+query II
+SELECT id, list_transform(filtered, lambda x: x.a)
+FROM (SELECT id, list_filter(items, lambda x: x.c >= 200) AS filtered FROM {source})
+ORDER BY id;
+----
+1	[20]
+2	[]
+3	NULL
+4	[NULL]
+5	[50]
+
+# Lambda not accessing element fields preserves list length and NULLs
+query II
+SELECT id, list_transform(items, lambda x: 1) FROM {source} ORDER BY id;
+----
+1	[1, 1]
+2	[]
+3	NULL
+4	[1, 1]
+5	[1]
+
+# Whole element NULL check must not prune
+query II
+SELECT id, list_transform(items, lambda x: x IS NULL) FROM {source} ORDER BY id;
+----
+1	[false, false]
+2	[]
+3	NULL
+4	[true, false]
+5	[false]
+
+# Late materialization / FetchRows path (ORDER BY + LIMIT)
+query II
+SELECT id, list_transform(items, lambda x: x.a) FROM {source} ORDER BY id DESC LIMIT 2;
+----
+5	[50]
+4	[NULL, NULL]
+
+endloop
+
+# Deeply nested structures: STRUCT<LIST<STRUCT>>, LIST<LIST<STRUCT>>, LIST<STRUCT<LIST<STRUCT>>>
+statement ok
+CREATE TABLE nested_tbl(
+	id INT,
+	s STRUCT(x INT, items STRUCT(a INT, b VARCHAR)[]),
+	ll STRUCT(a INT, b VARCHAR)[][],
+	orders STRUCT(oid INT, lines STRUCT(sku VARCHAR, qty INT, note VARCHAR)[], meta VARCHAR)[]
+);
+
+statement ok
+INSERT INTO nested_tbl VALUES
+	(1, {'x': 7, 'items': [{'a': 10, 'b': 'x'}, {'a': 20, 'b': 'y'}]},
+	    [[{'a': 1, 'b': 'a'}, {'a': 2, 'b': 'b'}], [], NULL],
+	    [{'oid': 100, 'lines': [{'sku': 'k1', 'qty': 3, 'note': 'n1'}, {'sku': 'k2', 'qty': 4, 'note': 'n2'}], 'meta': 'm1'}]),
+	(2, NULL, NULL, NULL),
+	(3, {'x': 9, 'items': NULL}, [NULL], [{'oid': 200, 'lines': NULL, 'meta': 'm2'}]);
+
+statement ok
+COPY nested_tbl TO '{TEST_DIR}/nested_tbl.parquet';
+
+foreach source nested_tbl read_parquet('{TEST_DIR}/nested_tbl.parquet')
+
+query III
+SELECT id, s.x, list_transform(s.items, lambda e: e.a) FROM {source} ORDER BY id;
+----
+1	7	[10, 20]
+2	NULL	NULL
+3	9	NULL
+
+query II
+SELECT id, list_transform(ll, lambda inner_list: list_transform(inner_list, lambda e: e.a)) FROM {source} ORDER BY id;
+----
+1	[[1, 2], [], NULL]
+2	NULL
+3	[NULL]
+
+query II
+SELECT id, list_transform(orders, lambda o: list_transform(o.lines, lambda l: l.qty + o.oid)) FROM {source} ORDER BY id;
+----
+1	[[103, 104]]
+2	NULL
+3	[NULL]
+
+# Late materialization / StructColumnData::FetchRows with partial struct + nested list
+query II
+SELECT id, list_transform(s.items, lambda e: e.a) FROM {source} ORDER BY id DESC LIMIT 2;
+----
+3	NULL
+2	NULL
+
+query III
+SELECT id, s.x, list_transform(s.items, lambda e: e.a) FROM {source} ORDER BY id ASC LIMIT 2;
+----
+1	7	[10, 20]
+2	NULL	NULL
+
+endloop
+
+# Multi-file Parquet with union_by_name where one file is missing the projected field or has reordered fields
+statement ok
+COPY (SELECT 1 AS id, [{'a': 10, 'b': 'f1'}, {'a': 20, 'b': 'f1'}] AS items) TO '{TEST_DIR}/mf_1.parquet';
+
+statement ok
+COPY (SELECT 2 AS id, [{'b': 'f2_only_b', 'c': 99}, {'b': 'f2_2', 'c': 100}] AS items) TO '{TEST_DIR}/mf_2.parquet';
+
+statement ok
+COPY (SELECT 3 AS id, [{'b': 'f3_reordered', 'a': 30}] AS items) TO '{TEST_DIR}/mf_3.parquet';
+
+query II
+SELECT id, list_transform(items, lambda x: x.a)
+FROM read_parquet(['{TEST_DIR}/mf_1.parquet', '{TEST_DIR}/mf_2.parquet', '{TEST_DIR}/mf_3.parquet'], union_by_name=true)
+ORDER BY id;
+----
+1	[10, 20]
+2	[NULL, NULL]
+3	[30]
+
+# Multi-chunk (> 2048 rows) test exercising VectorCache reset and Parquet ListColumnReader overflow
+statement ok
+CREATE TABLE big_list_tbl AS
+SELECT
+	i::INT AS id,
+	CASE
+		WHEN i % 3 = 0 THEN NULL
+		WHEN i % 3 = 1 THEN []::STRUCT(a BIGINT, b VARCHAR, arr BIGINT[3])[]
+		ELSE [
+			{'a': i::BIGINT, 'b': 'payload_' || i::VARCHAR, 'arr': [i::BIGINT, i + 1, i + 2]},
+			{'a': (i * 2)::BIGINT, 'b': 'extra', 'arr': [0::BIGINT, 0, 0]}
+		]
+	END AS items
+FROM range(5000) t(i);
+
+statement ok
+COPY big_list_tbl TO '{TEST_DIR}/big_list_tbl.parquet';
+
+foreach source big_list_tbl read_parquet('{TEST_DIR}/big_list_tbl.parquet')
+
+query I
+SELECT sum(list_sum(list_transform(items, lambda x: x.a))) FROM {source};
+----
+12492501
+
+endloop
