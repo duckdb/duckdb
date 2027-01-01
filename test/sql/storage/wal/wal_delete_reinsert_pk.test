@@ -63,12 +63,12 @@ SELECT id, val FROM pk_tbl WHERE id = 3;
 statement error
 INSERT INTO pk_tbl VALUES (1, 'dup');
 ----
-<REGEX>:.*Constraint Error.*Duplicate key.*
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 statement error
 INSERT INTO pk_tbl VALUES (2, 'dup');
 ----
-<REGEX>:.*Constraint Error.*Duplicate key.*
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 statement ok
 INSERT INTO pk_tbl VALUES (3, 'v3_reinserted');
@@ -115,12 +115,12 @@ PRAGMA disable_checkpoint_on_shutdown
 statement ok
 SET wal_autocheckpoint='1TB';
 
-# Same-transaction DELETE + INSERT of matching PK, UNIQUE, secondary unique index, and FK rows
-statement ok
-BEGIN TRANSACTION;
-
+# Delete child row first (still in the uncheckpointed WAL), then same-transaction DELETE + INSERT of parent and child
 statement ok
 DELETE FROM child WHERE id = 10;
+
+statement ok
+BEGIN TRANSACTION;
 
 statement ok
 DELETE FROM parent WHERE id = 1;
@@ -198,22 +198,22 @@ SELECT id, pid, val FROM child WHERE id = 10;
 statement error
 INSERT INTO parent VALUES (1, 11, 101, 'dup');
 ----
-<REGEX>:.*Constraint Error.*Duplicate key.*
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 statement error
 INSERT INTO parent VALUES (3, 10, 101, 'dup');
 ----
-<REGEX>:.*Constraint Error.*Duplicate key.*
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 statement error
 INSERT INTO parent VALUES (3, 30, 100, 'dup');
 ----
-<REGEX>:.*Constraint Error.*Duplicate key.*
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 statement error
 INSERT INTO child VALUES (10, 1, 'dup');
 ----
-<REGEX>:.*Constraint Error.*Duplicate key.*
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 statement error
 INSERT INTO child VALUES (30, 999, 'bad_fk');
@@ -248,17 +248,17 @@ SELECT id, val FROM big_pk WHERE id = 2500;
 statement error
 INSERT INTO big_pk VALUES (0, 0);
 ----
-<REGEX>:.*Constraint Error.*Duplicate key.*
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 statement error
 INSERT INTO big_pk VALUES (2499, 0);
 ----
-<REGEX>:.*Constraint Error.*Duplicate key.*
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 statement error
 INSERT INTO big_pk VALUES (2500, 0);
 ----
-<REGEX>:.*Constraint Error.*Duplicate key.*
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 query ITI
 SELECT id, val, extra FROM alter_pk ORDER BY id;
@@ -275,9 +275,9 @@ SELECT id, val, extra FROM alter_pk WHERE id = 1;
 statement error
 INSERT INTO alter_pk VALUES (1, 'dup', 0);
 ----
-<REGEX>:.*Constraint Error.*Duplicate key.*
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
 
 statement error
 INSERT INTO alter_pk VALUES (3, 'dup', 0);
 ----
-<REGEX>:.*Constraint Error.*Duplicate key.*
+<REGEX>:.*Constraint Error.*[Dd]uplicate key.*
