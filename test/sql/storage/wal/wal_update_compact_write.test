@@ -56,6 +56,12 @@ statement ok
 INSERT INTO t_collate VALUES (0, 'init_plain_0', 'init_nocase_0'), (1, 'init_plain_1', 'init_nocase_1');
 
 statement ok
+CREATE TABLE t_sparse (id INTEGER, v INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO t_sparse SELECT i, i, 'sparse_init_' || i::VARCHAR FROM range(2048) r(i);
+
+statement ok
 CHECKPOINT;
 
 # Step 1: Single-row updates on a fresh vector (count == root.N == 1), mixed types, NULLs, and repeated update
@@ -162,6 +168,28 @@ ROLLBACK;
 statement ok
 UPDATE t_collate SET s_plain = 'updated_plain_long_string_0', s_nocase = 'Updated_NoCase_Long_String_0' WHERE id = 0;
 
+# Step 6: Sparse updates on a large non-full root (root.N == 500 on data and validity)
+statement ok
+UPDATE t_sparse SET v = NULL WHERE id BETWEEN 100 AND 599;
+
+statement ok
+UPDATE t_sparse SET v = id + 1000, s = 'sparse_root500_' || id::VARCHAR WHERE id BETWEEN 100 AND 599;
+
+statement ok
+UPDATE t_sparse SET v = 10000, s = 'sparse_first_100' WHERE id = 100;
+
+statement ok
+UPDATE t_sparse SET v = 59900, s = 'sparse_last_599' WHERE id = 599;
+
+statement ok
+UPDATE t_sparse SET v = NULL, s = NULL WHERE id IN (350, 351);
+
+statement ok
+UPDATE t_sparse SET v = 35100, s = 'sparse_restored_351' WHERE id = 351;
+
+statement ok
+UPDATE t_sparse SET v = v + 7, s = 'sparse_run_' || id::VARCHAR WHERE id IN (200, 201, 202, 500);
+
 # Verify before restart
 query IIITTIT
 SELECT id, v_int, v_dec, v_bool, v_str, v_struct.a, v_struct.b
@@ -231,6 +259,28 @@ SELECT id, s_plain, s_nocase, (s_nocase = 'updated_nocase_long_string_0')::INTEG
 ----
 0	updated_plain_long_string_0	Updated_NoCase_Long_String_0	1
 1	init_plain_1	init_nocase_1	0
+
+query IIT
+SELECT id, v, s
+FROM t_sparse
+WHERE id IN (99, 100, 200, 201, 202, 350, 351, 500, 599, 600)
+ORDER BY id;
+----
+99	99	sparse_init_99
+100	10000	sparse_first_100
+200	1207	sparse_run_200
+201	1208	sparse_run_201
+202	1209	sparse_run_202
+350	NULL	NULL
+351	35100	sparse_restored_351
+500	1507	sparse_run_500
+599	59900	sparse_last_599
+600	600	sparse_init_600
+
+query III
+SELECT count(v), count(s), sum(v) FROM t_sparse;
+----
+2047	2047	2695756
 
 # Restart and replay the WAL
 restart
@@ -303,3 +353,25 @@ SELECT id, s_plain, s_nocase, (s_nocase = 'updated_nocase_long_string_0')::INTEG
 ----
 0	updated_plain_long_string_0	Updated_NoCase_Long_String_0	1
 1	init_plain_1	init_nocase_1	0
+
+query IIT
+SELECT id, v, s
+FROM t_sparse
+WHERE id IN (99, 100, 200, 201, 202, 350, 351, 500, 599, 600)
+ORDER BY id;
+----
+99	99	sparse_init_99
+100	10000	sparse_first_100
+200	1207	sparse_run_200
+201	1208	sparse_run_201
+202	1209	sparse_run_202
+350	NULL	NULL
+351	35100	sparse_restored_351
+500	1507	sparse_run_500
+599	59900	sparse_last_599
+600	600	sparse_init_600
+
+query III
+SELECT count(v), count(s), sum(v) FROM t_sparse;
+----
+2047	2047	2695756

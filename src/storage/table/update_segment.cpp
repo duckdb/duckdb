@@ -501,32 +501,49 @@ void UpdateSegment::ReleaseStringHeapIfUnused(const StorageLockKey &, UpdateInfo
 //===--------------------------------------------------------------------===//
 template <class T, class WRITE>
 static void FetchCommittedTuples(UpdateInfo &root, UpdateInfo &info, WRITE &&write) {
-	auto count = info.N;
-	D_ASSERT(count > 0 && count <= root.N);
+	idx_t count = info.N;
+	idx_t root_count = root.N;
+	D_ASSERT(count > 0 && count <= root_count);
 	auto root_data = root.GetData<T>();
 	auto root_tuples = root.GetTuples();
 	auto tuples = info.GetTuples();
-	if (count == root.N) {
+	if (count == root_count) {
 		for (idx_t i = 0; i < count; i++) {
 			D_ASSERT(tuples[i] == root_tuples[i]);
 			write(root_data[i]);
 		}
 		return;
 	}
-	if (root.N == STANDARD_VECTOR_SIZE) {
+	if (root_count == STANDARD_VECTOR_SIZE) {
 		for (idx_t i = 0; i < count; i++) {
 			D_ASSERT(tuples[i] < STANDARD_VECTOR_SIZE);
 			write(root_data[tuples[i]]);
 		}
 		return;
 	}
+	// Binary search the remaining suffix when info is sparse relative to root
+	static constexpr idx_t BINARY_SEARCH_RATIO = 32;
+	if (count * BINARY_SEARCH_RATIO < root_count) {
+		idx_t root_idx = 0;
+		for (idx_t i = 0; i < count; i++) {
+			auto tuple_idx = tuples[i];
+			if (root_idx < root_count && root_tuples[root_idx] < tuple_idx) {
+				auto it = std::lower_bound(root_tuples + root_idx + 1, root_tuples + root_count, tuple_idx);
+				root_idx = UnsafeNumericCast<idx_t>(it - root_tuples);
+			}
+			D_ASSERT(root_idx < root_count && root_tuples[root_idx] == tuple_idx);
+			write(root_data[root_idx]);
+			root_idx++;
+		}
+		return;
+	}
 	idx_t root_idx = 0;
 	for (idx_t i = 0; i < count; i++) {
 		auto tuple_idx = tuples[i];
-		while (root_idx < root.N && root_tuples[root_idx] < tuple_idx) {
+		while (root_idx < root_count && root_tuples[root_idx] < tuple_idx) {
 			root_idx++;
 		}
-		D_ASSERT(root_idx < root.N && root_tuples[root_idx] == tuple_idx);
+		D_ASSERT(root_idx < root_count && root_tuples[root_idx] == tuple_idx);
 		write(root_data[root_idx]);
 		root_idx++;
 	}
