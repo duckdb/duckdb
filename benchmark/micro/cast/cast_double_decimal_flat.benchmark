@@ -1,0 +1,15 @@
+# name: benchmark/micro/cast/cast_double_decimal_flat.benchmark
+# description: CAST DOUBLE -> DECIMAL(18,6) and DECIMAL(38,15) on flat input
+# group: [cast]
+
+name CAST DOUBLE -> DECIMAL (flat)
+group cast
+
+load
+CREATE TABLE doubles AS SELECT ((i % 1000003) * 1.25 - 500000)::DOUBLE AS d FROM range(0, 10000000) tbl(i);
+
+run
+SELECT sum(CAST(d AS DECIMAL(18,6))), sum(CAST(d AS DECIMAL(38,15))) FROM doubles
+
+result II
+1249993750506.250000	1249993750506.250000000352256

@@ -49,6 +49,13 @@ T RoundToNearestAwayFromZero(T value) {
 	return value < 0 ? truncated - static_cast<T>(1) : truncated + static_cast<T>(1);
 }
 
+//! Scales a value for a DECIMAL cast (multiplier = 10^scale) and rounds it half away from zero.
+//! Returns whether the rounded value fits the width (|rounded| < limit = 10^width); false for NaN and infinity.
+inline bool ScaleAndRoundToDecimal(double value, double multiplier, double limit, double &rounded) {
+	rounded = RoundToNearestAwayFromZero(value * multiplier);
+	return (rounded > -limit) & (rounded < limit);
+}
+
 template <class T>
 struct MakeSigned {
 	using type = typename std::make_signed<T>::type;
