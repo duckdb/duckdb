@@ -73,7 +73,7 @@ static bool TryCastWithOverflowCheck(SRC value, DST &result) {
 
 template <class SRC, class T>
 bool TryCastWithOverflowCheckFloat(SRC value, T &result, SRC min, SRC max) {
-	if (!Value::IsFinite<SRC>(value)) {
+	if (!std::isfinite(value)) {
 		return false;
 	}
 	// PG FLOAT => INT casts use statistical rounding, and it is the ROUNDED value that has to fit the
