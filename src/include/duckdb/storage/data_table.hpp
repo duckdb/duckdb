@@ -286,6 +286,9 @@ public:
 	//! Verify the NOT NULL and CHECK constraints of a chunk from the Update containing only the specified column_ids
 	void VerifyUpdateConstraints(ConstraintState &state, ClientContext &context, DataChunk &chunk,
 	                             const vector<PhysicalIndex> &column_ids);
+	//! Verify the foreign keys of the rows appended to the transaction-local storage in the given local row ranges
+	void VerifyAppendedForeignKeys(ClientContext &context, const vector<pair<idx_t, idx_t>> &ranges,
+	                               const vector<unique_ptr<BoundConstraint>> &bound_constraints);
 
 	shared_ptr<DataTableInfo> &GetDataTableInfo();
 
