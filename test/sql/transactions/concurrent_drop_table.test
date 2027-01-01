@@ -22,6 +22,17 @@ SELECT id FROM t WHERE id = 5
 5
 
 query I
+SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX'
+----
+0
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+INSERT INTO t VALUES (10)
+
+query I
 SELECT memory_usage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ART_INDEX'
 ----
 true
@@ -37,7 +48,7 @@ BEGIN
 query I con1
 SELECT COUNT(*) FROM t
 ----
-10
+11
 
 statement ok
 DROP TABLE t

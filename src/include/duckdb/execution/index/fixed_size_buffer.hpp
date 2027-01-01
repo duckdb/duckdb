@@ -8,6 +8,9 @@
 
 #pragma once
 
+#include <type_traits>
+
+#include "duckdb/common/assert.hpp"
 #include "duckdb/storage/block_packable.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
@@ -56,6 +59,10 @@ private:
 		if (!InMemory()) {
 			LoadFromDisk();
 		}
+		EnsureWritable(0);
+		if (retired_buffer_handle.IsValid() && readers == 0) {
+			retired_buffer_handle.Destroy();
+		}
 		if (dirty_p) {
 			dirty = dirty_p;
 		}
@@ -65,6 +72,12 @@ private:
 	//! Returns true, if the buffer is in-memory
 	bool InMemory() const {
 		return buffer_handle.IsValid();
+	}
+
+	//! Returns true, if the buffer is borrowing a read-only slice of its persistent block
+	bool IsBorrowed() const {
+		D_ASSERT(borrowed == (InMemory() && block_handle && block_handle->BlockId() < MAXIMUM_BLOCK));
+		return borrowed;
 	}
 
 	//! Returns true, if the block is on-disk
@@ -84,6 +97,8 @@ private:
 
 	//! Load a buffer from disk, if not in memory.
 	void LoadFromDisk();
+	//! Copy-on-write upgrade from a borrowed persistent block to a private writable buffer.
+	void EnsureWritable(idx_t caller_readers);
 	//! Reserves a free slot in the buffer and returns the corresponding offset, marks the buffer as modified.
 	uint32_t AllocateSegment(const idx_t bitmask_count, const idx_t available_segments);
 	//! Frees the slot at the given offset in the current buffer.
@@ -112,11 +127,17 @@ private:
 	bool vacuum;
 	//! True: has been loaded from disk.
 	bool loaded;
+	//! True: buffer_handle borrows a read-only slice of block_pointer's persistent block.
+	bool borrowed;
 
 	//! Partial block id and offset
 	BlockPointer block_pointer;
+	//! Cached base pointer for segment access (buffer_handle + block_pointer.offset when borrowed).
+	data_ptr_t data_ptr;
 	//! The buffer handle of the in-memory buffer
 	BufferHandle buffer_handle;
+	//! Previous borrowed persistent handle kept pinned until pre-CoW segment handles finish.
+	BufferHandle retired_buffer_handle;
 	//! The block handle of the on-disk buffer
 	shared_ptr<BlockHandle> block_handle;
 	//! The lock for this fixed size buffer handle
@@ -126,15 +147,12 @@ private:
 class SegmentHandle {
 public:
 	SegmentHandle() = delete;
-	SegmentHandle(FixedSizeBuffer &buffer_p, const idx_t offset);
+	SegmentHandle(FixedSizeBuffer &buffer_p, const idx_t offset, const idx_t size = 0);
 
 	~SegmentHandle() {
-		if (!buffer_ptr) {
-			return;
+		if (buffer_ptr) {
+			buffer_ptr->readers--;
 		}
-		buffer_ptr->readers--;
-		buffer_ptr = nullptr;
-		ptr = nullptr;
 
 		// FIXME: Enable unpinning buffers with zero readers while preventing oscillation.
 		// FIXME: loaded must be set to true.
@@ -143,20 +161,28 @@ public:
 	SegmentHandle(const SegmentHandle &) = delete;
 	SegmentHandle &operator=(const SegmentHandle &) = delete;
 
-	SegmentHandle(SegmentHandle &&other) noexcept : buffer_ptr(other.buffer_ptr), ptr(other.ptr) {
+	SegmentHandle(SegmentHandle &&other) noexcept : buffer_ptr(other.buffer_ptr), ptr(other.ptr), offset(other.offset) {
+#ifdef D_ASSERT_IS_ENABLED
+		is_borrowed = other.is_borrowed;
+		other.is_borrowed = false;
+#endif
 		other.buffer_ptr = nullptr;
 		other.ptr = nullptr;
+		other.offset = 0;
 	}
 	SegmentHandle &operator=(SegmentHandle &&other) noexcept {
 		if (this != &other) {
-			// Decrement reader count for existing handle if it exists
-			if (buffer_ptr) {
-				buffer_ptr->readers--;
-			}
+			Release();
 			buffer_ptr = other.buffer_ptr;
 			ptr = other.ptr;
+			offset = other.offset;
+#ifdef D_ASSERT_IS_ENABLED
+			is_borrowed = other.is_borrowed;
+			other.is_borrowed = false;
+#endif
 			other.buffer_ptr = nullptr;
 			other.ptr = nullptr;
+			other.offset = 0;
 		}
 		return *this;
 	}
@@ -164,32 +190,68 @@ public:
 public:
 	template <class T>
 	const T &GetRef() const {
+		D_ASSERT(buffer_ptr);
 		return *reinterpret_cast<const T *>(ptr);
 	}
 
 	template <class T>
 	T &GetRef() {
+		D_ASSERT(buffer_ptr);
+#ifdef D_ASSERT_IS_ENABLED
+		D_ASSERT(std::is_const<T>::value || !is_borrowed);
+#endif
 		return *reinterpret_cast<T *>(ptr);
 	}
 
 	template <class T = data_t>
 	T *GetPtr() {
+		D_ASSERT(buffer_ptr);
+#ifdef D_ASSERT_IS_ENABLED
+		D_ASSERT(std::is_const<T>::value || !is_borrowed);
+#endif
 		return reinterpret_cast<T *>(ptr);
 	}
 
 	template <class T = data_t>
 	const T *GetPtr() const {
+		D_ASSERT(buffer_ptr);
 		return reinterpret_cast<const T *>(ptr);
 	}
 
 	void MarkModified() {
+		D_ASSERT(buffer_ptr);
 		lock_guard<mutex> l(buffer_ptr->lock);
+		if (buffer_ptr->IsBorrowed()) {
+			buffer_ptr->EnsureWritable(1);
+		}
 		buffer_ptr->dirty = true;
+		ptr = buffer_ptr->data_ptr + offset;
+#ifdef D_ASSERT_IS_ENABLED
+		is_borrowed = false;
+#endif
+	}
+
+private:
+	void Release() noexcept {
+		if (!buffer_ptr) {
+			return;
+		}
+		buffer_ptr->readers--;
+		buffer_ptr = nullptr;
+		ptr = nullptr;
+		offset = 0;
+#ifdef D_ASSERT_IS_ENABLED
+		is_borrowed = false;
+#endif
 	}
 
 private:
 	optional_ptr<FixedSizeBuffer> buffer_ptr;
 	data_ptr_t ptr;
+	idx_t offset;
+#ifdef D_ASSERT_IS_ENABLED
+	bool is_borrowed = false;
+#endif
 };
 
 } // namespace duckdb

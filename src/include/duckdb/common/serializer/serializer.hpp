@@ -71,7 +71,7 @@ public:
 		void WriteElement(const T &value);
 
 		//! Serialize bytes
-		void WriteElement(data_ptr_t ptr, idx_t size);
+		void WriteElement(const_data_ptr_t ptr, idx_t size);
 
 		// Serialize an object
 		template <class FUNC>

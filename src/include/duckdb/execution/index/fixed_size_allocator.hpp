@@ -50,7 +50,7 @@ public:
 	inline SegmentHandle GetHandle(const IndexPointer ptr) {
 		auto &buffer = GetBuffer(ptr);
 		auto offset = ptr.GetOffset() * segment_size + bitmask_offset;
-		return SegmentHandle(buffer, offset);
+		return SegmentHandle(buffer, offset, segment_size);
 	}
 
 	//! Returns a pointer of type T to a segment. If dirty is false, then T must be a const class.

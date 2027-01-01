@@ -441,7 +441,7 @@ void SerializeIndex(AttachedDatabase &db, WriteAheadLogSerializer &serializer, T
 		auto &buffers = info->buffers[i];
 		for (auto &buffer_info : buffers) {
 			// Pin the buffer while writing it.
-			SegmentHandle handle(*buffer_info.buffer, 0);
+			const SegmentHandle handle(*buffer_info.buffer, 0, buffer_info.allocation_size);
 			list.WriteElement(handle.GetPtr(), buffer_info.allocation_size);
 		}
 	});

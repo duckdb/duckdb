@@ -27,7 +27,7 @@ void Serializer::WritePropertyWithDefault<Value>(const field_id_t field_id, cons
 	OnOptionalPropertyEnd(true);
 }
 
-void Serializer::List::WriteElement(data_ptr_t ptr, idx_t size) {
+void Serializer::List::WriteElement(const_data_ptr_t ptr, idx_t size) {
 	serializer.WriteDataPtr(ptr, size);
 }
 
