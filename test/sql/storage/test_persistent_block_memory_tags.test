@@ -66,6 +66,9 @@ true
 
 # Mutating the index triggers copy-on-write into an ART working buffer.
 statement ok
+SET checkpoint_threshold='1TB';
+
+statement ok
 INSERT INTO t VALUES (10000, 'new');
 
 query I
