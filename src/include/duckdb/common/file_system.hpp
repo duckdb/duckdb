@@ -82,7 +82,7 @@ public:
 	bool IsDuckDBExtensionName(const string &path) {
 		// match the canonical name case-insensitively: on the default macOS and Windows file systems a
 		// differently-cased name refers to the same file
-		auto name = StringUtil::Lower(PathFileSystem(path).ExtractName(CanonicalizePath(path)));
+		auto name = StringUtil::Lower(PathFileSystem(path).CanonicalFileName(GetContext(), path));
 		return StringUtil::EndsWith(name, ".duckdb_extension") || StringUtil::Contains(name, ".duckdb_extension.");
 	}
 

@@ -983,6 +983,10 @@ string BaseFileSystem::CanonicalizePath(Context &context, const string &path_p) 
 	return GenericCanonicalizePath(path_p);
 }
 
+string BaseFileSystem::CanonicalFileName(Context &context, const string &path) {
+	return ExtractName(CanonicalizePath(context, path));
+}
+
 string BaseFileSystem::GenericCanonicalizePath(const string &path_p) {
 	// TODO: @benfleis - integrate this properly with Path (needs additional work)
 	if (FileSystem::IsRemoteFile(path_p) || !Path::FromString(path_p).IsLocal()) {

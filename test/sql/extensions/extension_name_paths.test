@@ -1,0 +1,127 @@
+# name: test/sql/extensions/extension_name_paths.test
+# description: The reserved '.duckdb_extension' names are recognized however the path of a new file is written
+# group: [extensions]
+
+# the paths below are written for a POSIX file system
+require notwindows
+
+require parquet
+
+# a file that does not exist, in a directory that does not exist either
+statement error
+COPY (SELECT 42) TO '{TEMP_DIR}/no_such_dir/name.duckdb_extension';
+----
+reserved for DuckDB extensions
+
+# the reserved name is not the last component as written
+statement error
+COPY (SELECT 42) TO '{TEMP_DIR}/name.duckdb_extension/';
+----
+reserved for DuckDB extensions
+
+statement error
+COPY (SELECT 42) TO '{TEMP_DIR}/name.duckdb_extension/.';
+----
+reserved for DuckDB extensions
+
+statement error
+COPY (SELECT 42) TO '{TEMP_DIR}/name.duckdb_extension/no_such_dir/..';
+----
+reserved for DuckDB extensions
+
+# '.' and '..' and repeated separators on the way to the name
+statement error
+COPY (SELECT 42) TO '{TEMP_DIR}/no_such_dir/../name.duckdb_extension';
+----
+reserved for DuckDB extensions
+
+statement error
+COPY (SELECT 42) TO '{TEMP_DIR}/./name.Duckdb_Extension';
+----
+reserved for DuckDB extensions
+
+statement error
+COPY (SELECT 42) TO '{TEMP_DIR}//name.duckdb_extension.info';
+----
+reserved for DuckDB extensions
+
+statement error
+ATTACH '{TEMP_DIR}/no_such_dir/../db.duckdb_extension' AS reserved_db;
+----
+reserved for DuckDB extensions
+
+statement error
+ATTACH '{TEMP_DIR}/db.duckdb_extension/.' AS reserved_db;
+----
+reserved for DuckDB extensions
+
+# a path that leaves the reserved name again is not reserved, the directory it goes through does not exist
+statement error
+COPY (SELECT 42) TO '{TEMP_DIR}/name.duckdb_extension/../plain.csv' (FORMAT csv);
+----
+No such file or directory
+
+statement error
+COPY (SELECT 42) TO '{TEMP_DIR}/name.duckdb_extension/..';
+----
+No such file or directory
+
+# every file of a partitioned or per-thread write is checked
+statement error
+COPY (SELECT i % 3 AS k, i AS v FROM range(9) t(i)) TO '{TEMP_DIR}/reserved_files' (FORMAT csv, PARTITION_BY k, FILE_EXTENSION 'duckdb_extension');
+----
+reserved for DuckDB extensions
+
+statement error
+COPY (SELECT i AS v FROM range(9) t(i)) TO '{TEMP_DIR}/reserved_per_thread' (FORMAT csv, PER_THREAD_OUTPUT, FILE_EXTENSION 'duckdb_extension');
+----
+reserved for DuckDB extensions
+
+statement ok
+COPY (SELECT i % 3 AS k, i AS v FROM range(9) t(i)) TO '{TEMP_DIR}/plain_files' (FORMAT csv, PARTITION_BY k, FILE_EXTENSION 'duckdb_extensionz');
+
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/plain_files/*/*.duckdb_extensionz');
+----
+9
+
+# a directory with the marker does not reserve the files in it
+statement ok
+COPY (SELECT i % 3 AS k, i AS v FROM range(9) t(i)) TO '{TEMP_DIR}/dir.duckdb_extension' (FORMAT csv, PARTITION_BY k);
+
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/dir.duckdb_extension/*/*.csv');
+----
+9
+
+# a file that exists is checked like one that does not: new, then overwritten
+statement ok
+COPY (SELECT 42 AS v) TO '{TEMP_DIR}/dir.duckdb_extension/k=0/plain.csv' (FORMAT csv);
+
+statement ok
+COPY (SELECT 43 AS v) TO '{TEMP_DIR}/dir.duckdb_extension/k=0/plain.csv' (FORMAT csv);
+
+query I
+SELECT v FROM read_csv('{TEMP_DIR}/dir.duckdb_extension/k=0/plain.csv');
+----
+43
+
+# the directory exists now, its name stays reserved for a file
+statement error
+COPY (SELECT 42) TO '{TEMP_DIR}/dir.duckdb_extension';
+----
+reserved for DuckDB extensions
+
+statement error
+COPY (SELECT 42) TO '{TEMP_DIR}/dir.duckdb_extension/k=0/../../name.duckdb_extension';
+----
+reserved for DuckDB extensions
+
+# a write of many new files, each of them is checked
+statement ok
+COPY (SELECT i % 4000 AS k, i AS v FROM range(40000) t(i)) TO '{TEMP_DIR}/many_files' (FORMAT parquet, PARTITION_BY k);
+
+query II
+SELECT count(*), sum(v) FROM read_parquet('{TEMP_DIR}/many_files/*/*.parquet');
+----
+40000	799980000
