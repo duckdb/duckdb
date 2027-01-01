@@ -79,7 +79,7 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
          TableIOManager &table_io_manager, const vector<unique_ptr<Expression>> &unbound_expressions,
          AttachedDatabase &db, const shared_ptr<AllocatorArray> &allocators_ptr, const IndexStorageInfo &info)
     : BoundIndex(name, ART::TYPE_NAME, index_constraint_type, column_ids, table_io_manager, unbound_expressions, db),
-      allocators(allocators_ptr), owns_data(false) {
+      owns_data(!allocators_ptr), allocators(allocators_ptr) {
 	// FIXME: Use the new byte representation function to support nested types.
 	for (idx_t i = 0; i < types.size(); i++) {
 		switch (GetKeyPhysicalType(logical_types[i])) {
@@ -103,27 +103,9 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 		}
 	}
 
-	// Initialize the allocators.
+	// Configure allocator segment sizes; individual allocators are created lazily on first use.
 	SetPrefixCount(info);
-	if (!allocators) {
-		owns_data = true;
-		auto prefix_size = NumericCast<idx_t>(prefix_count) + NumericCast<idx_t>(PrefixHandle::METADATA_SIZE);
-		auto &block_manager = table_io_manager.GetIndexBlockManager();
-		const auto leaf256_size = GetNode256LeafSegmentSize(info, db.GetStorageManager().GetStorageVersion());
-
-		AllocatorArray allocator_array = {
-		    make_unsafe_uniq<FixedSizeAllocator>(prefix_size, block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Leaf), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node4), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node16), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node48), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node256), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node7Leaf), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node15Leaf), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(leaf256_size, block_manager),
-		};
-		allocators = make_shared_ptr<AllocatorArray>(std::move(allocator_array));
-	}
+	node256_leaf_segment_size = GetNode256LeafSegmentSize(info, db.GetStorageManager().GetStorageVersion());
 
 	if (!info.IsValid()) {
 		// We create a new ART.
@@ -162,9 +144,55 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 ART::ART(const ART &src, shared_ptr<AllocatorArray> allocators_ptr)
     : BoundIndex(src.name, ART::TYPE_NAME, src.index_constraint_type, src.column_ids, src.table_io_manager,
                  src.unbound_expressions, src.db),
-      root_ptr(src.root_ptr), allocators(std::move(allocators_ptr)), owns_data(true),
-      storage_version(src.storage_version), prefix_count(src.prefix_count) {
-	D_ASSERT(allocators);
+      root_ptr(src.root_ptr), owns_data(true), storage_version(src.storage_version),
+      allocators(std::move(allocators_ptr)), prefix_count(src.prefix_count),
+      node256_leaf_segment_size(src.node256_leaf_segment_size) {
+}
+
+idx_t ART::GetAllocatorSegmentSize(const idx_t allocator_idx) const {
+	switch (allocator_idx) {
+	case 0: // NType::PREFIX
+		return NumericCast<idx_t>(prefix_count) + NumericCast<idx_t>(PrefixHandle::METADATA_SIZE);
+	case 1: // NType::LEAF
+		return sizeof(Leaf);
+	case 2: // NType::NODE_4
+		return sizeof(Node4);
+	case 3: // NType::NODE_16
+		return sizeof(Node16);
+	case 4: // NType::NODE_48
+		return sizeof(Node48);
+	case 5: // NType::NODE_256
+		return sizeof(Node256);
+	case 6: // NType::NODE_7_LEAF
+		return sizeof(Node7Leaf);
+	case 7: // NType::NODE_15_LEAF
+		return sizeof(Node15Leaf);
+	case 8: // NType::NODE_256_LEAF
+		return node256_leaf_segment_size;
+	default:
+		throw InternalException("Invalid allocator index: %llu", allocator_idx);
+	}
+}
+
+FixedSizeAllocatorInfo ART::EmptyAllocatorInfo(const idx_t allocator_idx) const {
+	FixedSizeAllocatorInfo info;
+	info.segment_size = GetAllocatorSegmentSize(allocator_idx);
+	return info;
+}
+
+const shared_ptr<ART::AllocatorArray> &ART::GetSharedAllocators() {
+	if (!allocators) {
+		allocators = make_shared_ptr<AllocatorArray>();
+	}
+	return allocators;
+}
+
+FixedSizeAllocator &ART::CreateAllocator(const idx_t allocator_idx) {
+	auto &allocator = (*GetSharedAllocators())[allocator_idx];
+	D_ASSERT(!allocator);
+	allocator = make_unsafe_uniq<FixedSizeAllocator>(GetAllocatorSegmentSize(allocator_idx),
+	                                                 table_io_manager.GetIndexBlockManager());
+	return *allocator;
 }
 
 uint8_t ART::GetAllocatorCount(const ARTSerializationFormat format) {
@@ -822,18 +850,14 @@ void ART::VerifyAppend(DataChunk &chunk, IndexAppendInfo &info, optional_ptr<Con
 
 void ART::ResetStorage(IndexLock &index_lock) {
 	index_lock.AssertHeld(*this);
-	for (auto &allocator : *allocators) {
-		allocator->Reset();
-	}
+	ForEachAllocator([](FixedSizeAllocator &allocator) { allocator.Reset(); });
 	root_ptr.Clear();
 }
 
 void ART::DisownStorage(IndexLock &index_lock) {
 	index_lock.AssertHeld(*this);
 	D_ASSERT(owns_data);
-	for (auto &allocator : *allocators) {
-		allocator->DisownBuffers();
-	}
+	ForEachAllocator([](FixedSizeAllocator &allocator) { allocator.DisownBuffers(); });
 	root_ptr.Clear();
 }
 
@@ -1252,7 +1276,7 @@ string ART::GetConstraintViolationMessage(VerifyExistenceType verify_type, idx_t
 
 void ART::TransformToDeprecated() {
 	auto idx = NodePtr::GetAllocatorIdx(NType::PREFIX);
-	auto &block_manager = (*allocators)[idx]->block_manager;
+	auto &block_manager = table_io_manager.GetIndexBlockManager();
 	unsafe_unique_ptr<FixedSizeAllocator> deprecated_allocator = nullptr;
 	if (prefix_count != PrefixHandle::DEPRECATED_COUNT) {
 		auto prefix_size =
@@ -1273,9 +1297,15 @@ void ART::TransformToDeprecated() {
 		deprecated_allocator = state->TakeAllocator();
 		prefix_count = PrefixHandle::DEPRECATED_COUNT;
 
-		D_ASSERT((*allocators)[idx]->Empty());
-		(*allocators)[idx]->Reset();
-		(*allocators)[idx] = std::move(deprecated_allocator);
+		if (auto old_allocator = TryGetAllocator(idx)) {
+			D_ASSERT(old_allocator->Empty());
+			old_allocator->Reset();
+		}
+		if (!deprecated_allocator->Empty()) {
+			(*GetSharedAllocators())[idx] = std::move(deprecated_allocator);
+		} else if (allocators) {
+			(*allocators)[idx].reset();
+		}
 	}
 }
 
@@ -1316,10 +1346,16 @@ IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_forma
 
 #ifdef DEBUG
 	if (target_format == ARTSerializationFormat::V1_0_0) {
-		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::NODE_7_LEAF)]->Empty());
-		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::NODE_15_LEAF)]->Empty());
-		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::NODE_256_LEAF)]->Empty());
-		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::PREFIX)]->GetSegmentSize() ==
+		auto is_empty = [&](NType type) {
+			auto allocator = TryGetAllocator(NodePtr::GetAllocatorIdx(type));
+			return !allocator || allocator->Empty();
+		};
+		D_ASSERT(is_empty(NType::NODE_7_LEAF));
+		D_ASSERT(is_empty(NType::NODE_15_LEAF));
+		D_ASSERT(is_empty(NType::NODE_256_LEAF));
+		const auto prefix_idx = NodePtr::GetAllocatorIdx(NType::PREFIX);
+		auto prefix_allocator = TryGetAllocator(prefix_idx);
+		D_ASSERT((prefix_allocator ? prefix_allocator->GetSegmentSize() : GetAllocatorSegmentSize(prefix_idx)) ==
 		         PrefixHandle::DEPRECATED_COUNT + PrefixHandle::METADATA_SIZE);
 	}
 #endif
@@ -1340,21 +1376,25 @@ IndexCheckpointResult ART::Checkpoint(PartialBlockManager &partial_block_manager
 	// This may mutate the live ART into a deprecated representation, but we accept this to prevent double copying.
 	auto storage_info = PrepareSerialize(target_format);
 
-	const auto new_allocators = make_shared_ptr<AllocatorArray>();
+	shared_ptr<AllocatorArray> new_allocators;
 	const auto allocator_count = GetAllocatorCount(target_format);
 
-	// We allocate all allocators, but serialize in accordance with the target format.
-	for (idx_t i = 0; i < ALLOCATOR_COUNT; i++) {
-		auto &new_allocator = (*new_allocators)[i];
-
-		new_allocator = (*allocators)[i]->Persist(partial_block_manager);
-
-		if (i < allocator_count) {
+	// Persist populated allocators, and serialize metadata in accordance with the target format.
+	for (idx_t i = 0; i < allocator_count; i++) {
+		auto allocator = TryGetAllocator(i);
+		if (allocator && !allocator->Empty()) {
+			if (!new_allocators) {
+				new_allocators = make_shared_ptr<AllocatorArray>();
+			}
+			auto &new_allocator = (*new_allocators)[i];
+			new_allocator = allocator->Persist(partial_block_manager);
 			storage_info.allocator_infos.push_back(new_allocator->GetInfo());
+		} else {
+			storage_info.allocator_infos.push_back(EmptyAllocatorInfo(i));
 		}
 	}
 
-	auto shadow = unique_ptr<ART>(new ART(*this, new_allocators));
+	auto shadow = unique_ptr<ART>(new ART(*this, std::move(new_allocators)));
 	return {make_shared_ptr<IndexStorageInfo>(std::move(storage_info)), std::move(shadow)};
 }
 
@@ -1367,11 +1407,13 @@ IndexStorageInfo ART::SerializeToWAL(const StorageVersion target_version) {
 
 	// Set the correct allocation sizes and get the map containing all buffers.
 	for (idx_t i = 0; i < allocator_count; i++) {
-		info.buffers.push_back((*allocators)[i]->InitSerializationToWAL());
+		auto allocator = TryGetAllocator(i);
+		info.buffers.push_back(allocator ? allocator->InitSerializationToWAL() : vector<IndexBufferInfo>());
 	}
 
 	for (idx_t i = 0; i < allocator_count; i++) {
-		info.allocator_infos.push_back((*allocators)[i]->GetInfo());
+		auto allocator = TryGetAllocator(i);
+		info.allocator_infos.push_back(allocator ? allocator->GetInfo() : EmptyAllocatorInfo(i));
 		D_ASSERT(info.buffers[i].size() == info.allocator_infos[i].buffer_ids.size());
 	}
 
@@ -1380,7 +1422,10 @@ IndexStorageInfo ART::SerializeToWAL(const StorageVersion target_version) {
 
 void ART::InitAllocators(const IndexStorageInfo &info) {
 	for (idx_t i = 0; i < info.allocator_infos.size(); i++) {
-		(*allocators)[i]->Init(info.allocator_infos[i]);
+		if (info.allocator_infos[i].buffer_ids.empty() && info.allocator_infos[i].buffers_with_free_space.empty()) {
+			continue;
+		}
+		GetOrCreateAllocator(i).Init(info.allocator_infos[i]);
 	}
 }
 
@@ -1392,7 +1437,7 @@ void ART::Deserialize(const BlockPointer &pointer) {
 	root_ptr = reader.Read<NodePtr>();
 
 	for (idx_t i = 0; i < DEPRECATED_ALLOCATOR_COUNT; i++) {
-		(*allocators)[i]->Deserialize(metadata_manager, reader.Read<BlockPointer>());
+		GetOrCreateAllocator(i).Deserialize(metadata_manager, reader.Read<BlockPointer>());
 	}
 }
 
@@ -1432,9 +1477,7 @@ idx_t ART::GetInMemorySize(IndexLock &index_lock) const {
 	D_ASSERT(owns_data);
 
 	idx_t in_memory_size = 0;
-	for (const auto &allocator : *allocators) {
-		in_memory_size += allocator->GetInMemorySize();
-	}
+	ForEachAllocator([&](const FixedSizeAllocator &allocator) { in_memory_size += allocator.GetInMemorySize(); });
 	return in_memory_size;
 }
 
@@ -1456,8 +1499,11 @@ unique_ptr<BoundIndex> ART::CreateEmptyCopy(const IndexConstraintType constraint
 //===--------------------------------------------------------------------===//
 
 void ART::InitializeVacuum(unordered_set<uint8_t> &indexes) {
+	if (!allocators) {
+		return;
+	}
 	for (idx_t i = 0; i < allocators->size(); i++) {
-		if ((*allocators)[i]->InitializeVacuum()) {
+		if ((*allocators)[i] && (*allocators)[i]->InitializeVacuum()) {
 			indexes.insert(NumericCast<uint8_t>(i));
 		}
 	}
@@ -1478,7 +1524,9 @@ static bool PointerNeedsVacuum(const ART &art, const unordered_set<uint8_t> &ind
 	if (indexes.find(idx) == indexes.end()) {
 		return false;
 	}
-	return NodePtr::GetAllocator(art, type).NeedsVacuum(node_ptr);
+	auto allocator = NodePtr::TryGetAllocator(art, type);
+	D_ASSERT(allocator);
+	return allocator->NeedsVacuum(node_ptr);
 }
 
 static void VacuumPointer(ART &art, NodePtr &node_ptr) {
@@ -1495,9 +1543,7 @@ void ART::Vacuum(IndexLock &state) {
 	D_ASSERT(owns_data);
 
 	if (!root_ptr.HasMetadata()) {
-		for (auto &allocator : *allocators) {
-			allocator->Reset();
-		}
+		ForEachAllocator([](FixedSizeAllocator &allocator) { allocator.Reset(); });
 		return;
 	}
 	// True, if an allocator needs a vacuum, false otherwise.
@@ -1547,8 +1593,10 @@ void ART::Vacuum(IndexLock &state) {
 
 void ART::InitializeMergeUpperBounds(unsafe_vector<idx_t> &upper_bounds) {
 	D_ASSERT(owns_data);
-	for (auto &allocator : *allocators) {
-		upper_bounds.emplace_back(allocator->GetUpperBoundBufferId());
+	upper_bounds.reserve(ALLOCATOR_COUNT);
+	for (idx_t i = 0; i < ALLOCATOR_COUNT; i++) {
+		auto allocator = TryGetAllocator(i);
+		upper_bounds.emplace_back(allocator ? allocator->GetUpperBoundBufferId() : 0);
 	}
 }
 
@@ -1608,12 +1656,10 @@ bool ART::MergeIndexes(IndexLock &state, BoundIndex &source_index) {
 		if (prefix_count != other_art.prefix_count) {
 			throw InternalException("Failed to merge ARTs - prefix count does not match");
 		}
-		const auto target_size = NodePtr::GetAllocator(*this, NType::NODE_256_LEAF).GetSegmentSize();
-		const auto source_size = NodePtr::GetAllocator(other_art, NType::NODE_256_LEAF).GetSegmentSize();
-		if (target_size != source_size) {
+		if (node256_leaf_segment_size != other_art.node256_leaf_segment_size) {
 			throw InternalException(
-			    "Failed to merge ARTs - Node256Leaf segment sizes do not match (target %llu, source %llu)", target_size,
-			    source_size);
+			    "Failed to merge ARTs - Node256Leaf segment sizes do not match (target %llu, source %llu)",
+			    node256_leaf_segment_size, other_art.node256_leaf_segment_size);
 		}
 		if (root_ptr.HasMetadata()) {
 			// Fully deserialize other_index, and traverse it to increment its buffer IDs.
@@ -1623,8 +1669,20 @@ bool ART::MergeIndexes(IndexLock &state, BoundIndex &source_index) {
 		}
 
 		// Merge the node storage.
-		for (idx_t i = 0; i < allocators->size(); i++) {
-			(*allocators)[i]->Merge(*(*other_art.allocators)[i]);
+		if (other_art.allocators) {
+			for (idx_t i = 0; i < ALLOCATOR_COUNT; i++) {
+				auto &other_allocator = (*other_art.allocators)[i];
+				if (!other_allocator || other_allocator->Empty()) {
+					continue;
+				}
+				auto &allocator = (*GetSharedAllocators())[i];
+				// InitializeMergeUpperBounds uses upper bound 0 only when the slot is null.
+				if (!allocator) {
+					allocator = std::move(other_allocator);
+				} else {
+					allocator->Merge(*other_allocator);
+				}
+			}
 		}
 	}
 
@@ -1776,7 +1834,7 @@ void ART::VerifyAllocations(IndexLock &l) {
 void ART::VerifyAllocationsInternal() {
 #ifdef DEBUG
 	unordered_map<uint8_t, idx_t> node_counts;
-	for (idx_t i = 0; i < allocators->size(); i++) {
+	for (idx_t i = 0; i < ALLOCATOR_COUNT; i++) {
 		node_counts[NumericCast<uint8_t>(i)] = 0;
 	}
 
@@ -1784,8 +1842,9 @@ void ART::VerifyAllocationsInternal() {
 		root_ptr.VerifyAllocations(*this, node_counts);
 	}
 
-	for (idx_t i = 0; i < allocators->size(); i++) {
-		auto segment_count = (*allocators)[i]->GetSegmentCount();
+	for (idx_t i = 0; i < ALLOCATOR_COUNT; i++) {
+		auto allocator = TryGetAllocator(i);
+		auto segment_count = allocator ? allocator->GetSegmentCount() : 0;
 		D_ASSERT(segment_count == node_counts[NumericCast<uint8_t>(i)]);
 	}
 #endif
@@ -1793,9 +1852,7 @@ void ART::VerifyAllocationsInternal() {
 
 void ART::VerifyBuffers(IndexLock &l) {
 	l.AssertHeld(*this);
-	for (auto &allocator : *allocators) {
-		allocator->VerifyBuffers();
-	}
+	ForEachAllocator([](FixedSizeAllocator &allocator) { allocator.VerifyBuffers(); });
 }
 
 constexpr const char *ART::TYPE_NAME;

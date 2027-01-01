@@ -90,8 +90,6 @@ public:
 
 	//! Root of the tree.
 	NodePtr root_ptr = NodePtr();
-	//! Fixed-size allocators holding the ART nodes.
-	shared_ptr<AllocatorArray> allocators;
 	//! True, if the ART owns its data.
 	bool owns_data;
 	//! Storage version that the ART was created in, used for backwards compatible key generation
@@ -213,11 +211,48 @@ public:
 		return prefix_count;
 	}
 
+	//! Returns the fixed-size allocator for the given allocator index, creating it lazily if needed.
+	inline FixedSizeAllocator &GetOrCreateAllocator(const idx_t allocator_idx) {
+		if (auto allocator = TryGetAllocator(allocator_idx)) {
+			return *allocator;
+		}
+		return CreateAllocator(allocator_idx);
+	}
+	//! Returns the fixed-size allocator for the given allocator index, or nullptr if not yet created.
+	inline optional_ptr<FixedSizeAllocator> TryGetAllocator(const idx_t allocator_idx) const {
+		return allocators ? (*allocators)[allocator_idx].get() : nullptr;
+	}
+	//! Ensures the allocator array exists and returns it for sharing with a transient ART.
+	const shared_ptr<AllocatorArray> &GetSharedAllocators();
+
 private:
 	//! Constructor for creating a shadow index based on the source index.
 	ART(const ART &src, shared_ptr<AllocatorArray> allocators_ptr);
+	//! Fixed-size allocators holding the ART nodes (lazily created per slot).
+	shared_ptr<AllocatorArray> allocators;
 	//! The number of bytes fitting in the prefix.
 	uint8_t prefix_count;
+	//! The segment size of the Node256Leaf allocator (may use legacy layout for older storage versions).
+	idx_t node256_leaf_segment_size;
+
+	template <class FN>
+	void ForEachAllocator(FN &&fn) const {
+		if (!allocators) {
+			return;
+		}
+		for (const auto &allocator : *allocators) {
+			if (allocator) {
+				fn(*allocator);
+			}
+		}
+	}
+
+	//! Returns the segment size for an allocator slot.
+	idx_t GetAllocatorSegmentSize(idx_t allocator_idx) const;
+	//! Returns serialized metadata for an uninitialized/empty allocator slot.
+	FixedSizeAllocatorInfo EmptyAllocatorInfo(idx_t allocator_idx) const;
+	//! Lazily creates and stores the fixed-size allocator for the given slot.
+	FixedSizeAllocator &CreateAllocator(idx_t allocator_idx);
 
 	//! Returns how many allocators are used based on the target serialization format.
 	static uint8_t GetAllocatorCount(ARTSerializationFormat format);

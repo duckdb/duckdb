@@ -5,7 +5,7 @@
 
 namespace duckdb {
 
-void FixedSizeAllocator::ThrowInvalidPointer(const IndexPointer ptr) const {
+void FixedSizeAllocator::ThrowInvalidPointer(const IndexPointer ptr) {
 	throw DataCorruptionException("Index pointer to buffer %llu, segment %llu does not point to an allocated segment",
 	                              ptr.GetBufferId(), ptr.GetOffset());
 }
