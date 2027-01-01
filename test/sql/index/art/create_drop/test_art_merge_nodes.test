@@ -118,8 +118,11 @@ statement ok
 SET index_scan_percentage=1.0;
 
 statement ok
+SET index_scan_max_count=20000;
+
+statement ok
 CREATE TABLE merge_gate AS
-SELECT 42::INTEGER AS k FROM range(14000);
+SELECT CASE WHEN r = 14000 THEN 43 ELSE 42 END::INTEGER AS k FROM range(14001) t(r);
 
 statement ok
 CREATE INDEX idx_gate ON merge_gate(k);
