@@ -187,6 +187,8 @@ private:
 	void SetQuotesOfLaterFile(const CSVStateMachineOptions &first_file);
 	//! If the comment that was guessed for the first file takes rows or text of this file
 	bool FirstCommentTakesRows();
+	//! If that comment goes, and the given names stand behind the line that the scan then skips as the header
+	bool NamesBehindComment();
 	//! Runs the full sniffer for a file that the dialect of the first file does not fit, returns if a dialect fits
 	bool SniffLaterFile(const DialectOptions &first_file);
 

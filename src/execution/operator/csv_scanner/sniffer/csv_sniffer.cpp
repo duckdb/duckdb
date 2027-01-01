@@ -228,14 +228,11 @@ bool CSVSniffer::DialectFitsSetColumns() {
 		if (expect_header) {
 			// The scan skips the header without a check, but an empty line or a single value is none
 			single_header = row.number_of_columns == 1 && !single_column;
-			if (row_line > found_lines || (single_header && !null_padding)) {
-				return false;
-			}
-			if (!has_columns && i + 1 < rows.result_position) {
+			if (!has_columns && row_line == found_lines && i + 1 < rows.result_position) {
 				const idx_t next_line = skip_rows.GetValue() + 1 + rows[i + 1].empty_lines - row.empty_lines;
 				names_behind_header = CompareWithSetColumns(*state_machine, next_line) == SetColumnsRow::NAMES;
 			}
-			if (names_behind_header) {
+			if (names_behind_header || row_line > found_lines || (single_header && !null_padding)) {
 				return false;
 			}
 			expect_header = false;
@@ -496,6 +493,15 @@ bool CSVSniffer::FirstCommentTakesRows() {
 	return GuessedCommentTakesRows(scanner, start, options.dialect_options.header.GetValue());
 }
 
+bool CSVSniffer::NamesBehindComment() {
+	auto machine_options = options.dialect_options.state_machine_options;
+	machine_options.comment.Set('\0', false);
+	const CSVStateMachine plain_machine(options, machine_options, state_machine_cache);
+	const idx_t names_line = options.dialect_options.skip_rows.GetValue() + 1;
+	return options.dialect_options.header.GetValue() && !options.ignore_errors.GetValue() &&
+	       CompareWithSetColumns(plain_machine, names_line) == SetColumnsRow::NAMES && FirstCommentTakesRows();
+}
+
 bool CSVSniffer::ReadsSetColumns(const DialectOptions &dialect) const {
 	const bool ignore_errors = options.ignore_errors.GetValue();
 	const bool null_padding = options.null_padding.GetValue();
@@ -716,9 +722,11 @@ bool CSVSniffer::SniffLaterFile(const DialectOptions &first_file) {
 	}
 	const auto line_ends = options.dialect_options.state_machine_options.new_line;
 	bool found_dialect = true;
+	ErrorData sniffing_error;
 	try {
 		SniffCSV();
-	} catch (const InvalidInputException &) {
+	} catch (const InvalidInputException &ex) {
+		sniffing_error = ErrorData(ex);
 		if (names_behind_header) {
 			// The scan would read the names as a row
 			throw;
@@ -755,6 +763,10 @@ bool CSVSniffer::SniffLaterFile(const DialectOptions &first_file) {
 			buffer_manager->ResetBufferManager();
 		}
 		buffer_manager->sniffing = false;
+		if (sniffing_error.HasError() && NamesBehindComment()) {
+			// The scan would skip the comment line as the header, and read the names as a row
+			sniffing_error.Throw();
+		}
 	}
 	return found_dialect;
 }

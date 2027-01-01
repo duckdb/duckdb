@@ -27,3 +27,23 @@ query II
 FROM read_csv('{TEST_DIR}/header_error_later.csv', columns = {'name': 'VARCHAR', 'place': 'VARCHAR'}, comment = '#');
 ----
 ink	Bonn
+
+# the scan would skip the line above the given names as the header, and read the names as a row
+statement ok
+COPY (SELECT unnest(['name,place', 'pen,Rome'])) TO '{TEST_DIR}/header_error_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach line # Stock_in_May
+
+statement ok
+COPY (SELECT unnest(['{line}', 'name,place', 'ink,Apt #5'])) TO '{TEST_DIR}/header_error_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach first header_error_first header_error_names
+
+statement error
+FROM read_csv(['{TEST_DIR}/{first}.csv', '{TEST_DIR}/header_error_line.csv'], columns = {'name': 'VARCHAR', 'place': 'VARCHAR'}, maximum_sample_files = 1);
+----
+<REGEX>:.*Error when sniffing file.*header_error_line.csv.*
+
+endloop
+
+endloop
