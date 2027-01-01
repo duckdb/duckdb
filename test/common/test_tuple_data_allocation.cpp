@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb.hpp"
+#include "duckdb/common/radix_partitioning.hpp"
 #include "duckdb/common/types/row/integer_partitioned_tuple_data.hpp"
 #include "duckdb/common/types/row/tuple_data_collection.hpp"
 #include "duckdb/common/types/row/tuple_data_iterator.hpp"
@@ -357,6 +358,136 @@ TEST_CASE("Out-of-memory pin during append does not leave counted rows", "[tuple
 	REQUIRE_THROWS_WITH(exhaust_memory(), Catch::Contains("could not allocate block"));
 	REQUIRE_THROWS_WITH(collection.Append(chunk), Catch::Contains("failed to pin block"));
 	REQUIRE(collection.ChunkCount() == 1);
+}
+
+TEST_CASE("Tuple data and partition states lazily allocate scratch buffers", "[tuple_data_allocation]") {
+	if (STANDARD_VECTOR_SIZE < 2) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+
+	// Fresh TupleDataChunkState allocates no vector or selection buffers.
+	TupleDataChunkState empty_state;
+	REQUIRE_FALSE(empty_state.row_locations.GetBufferRef());
+	REQUIRE_FALSE(empty_state.heap_locations.GetBufferRef());
+	REQUIRE_FALSE(empty_state.heap_sizes.GetBufferRef());
+	REQUIRE(empty_state.utility.data() == nullptr);
+
+	// Fixed-width append allocates only row_locations.
+	{
+		vector<LogicalType> types {LogicalType::BIGINT};
+		auto layout = make_shared_ptr<TupleDataLayout>();
+		layout->Initialize(types, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+		TupleDataCollection collection(buffer_manager, layout, MemoryTag::HASH_TABLE, nullptr, *con.context);
+		TupleDataAppendState append_state;
+		collection.InitializeAppend(append_state);
+		DataChunk chunk;
+		chunk.Initialize(Allocator::DefaultAllocator(), types);
+		{
+			auto writer = FlatVector::Writer<int64_t>(chunk.data[0], 2);
+			writer.WriteValue(1);
+			writer.WriteValue(2);
+		}
+		chunk.CheckCardinality(2);
+		collection.Append(append_state, chunk);
+		REQUIRE(append_state.chunk_state.row_locations.GetBufferRef());
+		REQUIRE_FALSE(append_state.chunk_state.heap_locations.GetBufferRef());
+		REQUIRE_FALSE(append_state.chunk_state.heap_sizes.GetBufferRef());
+		REQUIRE(append_state.chunk_state.utility.data() == nullptr);
+	}
+
+	// Variable-width scan allocates only row_locations (no heap scratch or utility).
+	{
+		vector<LogicalType> types {LogicalType::VARCHAR};
+		auto layout = make_shared_ptr<TupleDataLayout>();
+		layout->Initialize(types, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+		TupleDataCollection collection(buffer_manager, layout, MemoryTag::HASH_TABLE, nullptr, *con.context);
+		DataChunk chunk;
+		chunk.Initialize(Allocator::DefaultAllocator(), types);
+		const string payload(32, 'x');
+		{
+			auto writer = FlatVector::Writer<string_t>(chunk.data[0], 1);
+			writer.WriteValue(string_t(payload));
+		}
+		chunk.CheckCardinality(1);
+		collection.Append(chunk);
+
+		TupleDataScanState scan_state;
+		collection.InitializeScan(scan_state);
+		DataChunk output;
+		output.Initialize(Allocator::DefaultAllocator(), types);
+		REQUIRE(collection.Scan(scan_state, output));
+		REQUIRE(scan_state.chunk_state.row_locations.GetBufferRef());
+		REQUIRE_FALSE(scan_state.chunk_state.heap_locations.GetBufferRef());
+		REQUIRE_FALSE(scan_state.chunk_state.heap_sizes.GetBufferRef());
+		REQUIRE(scan_state.chunk_state.utility.data() == nullptr);
+	}
+
+	// Single-partition radix append skips partition_indices and partition_sel; 0-row append allocates nothing.
+	{
+		vector<LogicalType> types {LogicalType::BIGINT, LogicalType::HASH};
+		auto layout = make_shared_ptr<TupleDataLayout>();
+		layout->Initialize(types, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+		RadixPartitionedTupleData single(buffer_manager, layout, MemoryTag::HASH_TABLE, 0, 1, *con.context);
+		PartitionedTupleDataAppendState pstate;
+		single.InitializeAppendState(pstate);
+
+		DataChunk chunk;
+		chunk.Initialize(Allocator::DefaultAllocator(), types);
+		single.Append(pstate, chunk);
+		REQUIRE_FALSE(pstate.partition_indices.GetBufferRef());
+		REQUIRE(pstate.partition_sel.data() == nullptr);
+		REQUIRE(pstate.reverse_partition_sel.data() == nullptr);
+		REQUIRE_FALSE(pstate.chunk_state.row_locations.GetBufferRef());
+
+		{
+			auto keys = FlatVector::Writer<int64_t>(chunk.data[0], 2);
+			auto hashes = FlatVector::Writer<hash_t>(chunk.data[1], 2);
+			keys.WriteValue(10);
+			keys.WriteValue(20);
+			hashes.WriteValue(0);
+			hashes.WriteValue(~hash_t(0));
+		}
+		chunk.CheckCardinality(2);
+		single.Append(pstate, chunk);
+		REQUIRE(pstate.chunk_state.row_locations.GetBufferRef());
+		REQUIRE_FALSE(pstate.partition_indices.GetBufferRef());
+		REQUIRE(pstate.partition_sel.data() == nullptr);
+		REQUIRE(pstate.reverse_partition_sel.data() == nullptr);
+
+		// Multi-partition radix append allocates partition_sel only once rows span multiple partitions.
+		RadixPartitionedTupleData multi(buffer_manager, layout, MemoryTag::HASH_TABLE, 2, 1, *con.context);
+		PartitionedTupleDataAppendState mstate;
+		multi.InitializeAppendState(mstate);
+		chunk.Reset();
+		{
+			auto keys = FlatVector::Writer<int64_t>(chunk.data[0], 2);
+			auto hashes = FlatVector::Writer<hash_t>(chunk.data[1], 2);
+			keys.WriteValue(10);
+			keys.WriteValue(20);
+			hashes.WriteValue(0);
+			hashes.WriteValue(0);
+		}
+		chunk.CheckCardinality(2);
+		multi.Append(mstate, chunk);
+		REQUIRE(mstate.partition_indices.GetBufferRef());
+		REQUIRE(mstate.partition_sel.data() == nullptr);
+
+		chunk.Reset();
+		{
+			auto keys = FlatVector::Writer<int64_t>(chunk.data[0], 2);
+			auto hashes = FlatVector::Writer<hash_t>(chunk.data[1], 2);
+			keys.WriteValue(10);
+			keys.WriteValue(20);
+			hashes.WriteValue(0);
+			hashes.WriteValue(~hash_t(0));
+		}
+		chunk.CheckCardinality(2);
+		multi.Append(mstate, chunk);
+		REQUIRE(mstate.partition_sel.data() != nullptr);
+	}
 }
 
 } // namespace duckdb

@@ -623,9 +623,9 @@ void TupleDataCollection::CopyRows(TupleDataChunkState &chunk_state, TupleDataCh
 void TupleDataCollection::FindHeapPointers(TupleDataChunkState &chunk_state, const idx_t chunk_count) const {
 	D_ASSERT(!layout.AllConstant());
 	const auto row_locations = FlatVector::GetData<data_ptr_t>(chunk_state.row_locations);
-	const auto heap_sizes = FlatVector::GetDataMutable<idx_t>(chunk_state.heap_sizes);
+	const auto heap_sizes = FlatVector::GetDataMutable<idx_t>(chunk_state.EnsureHeapSizes());
 
-	auto &not_found = chunk_state.utility;
+	auto &not_found = chunk_state.EnsureUtility();
 	idx_t not_found_count = 0;
 
 	const auto &heap_size_offset = layout.GetHeapSizeOffset();

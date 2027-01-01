@@ -40,7 +40,7 @@ CopyBatchSlicer::~CopyBatchSlicer() {
 
 const Vector &CopyBatchSlicer::ComputeRowSizes(DataChunk &chunk) {
 	D_ASSERT(row_bytes_state);
-	auto &row_sizes = row_bytes_state->heap_sizes;
+	auto &row_sizes = row_bytes_state->EnsureHeapSizes();
 	if (layout.AllConstant()) {
 		const auto row_count = chunk.size();
 		auto writer = FlatVector::Writer<idx_t>(row_sizes, row_count);

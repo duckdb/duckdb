@@ -79,8 +79,6 @@ protected:
 
 	//! Create a new shared allocator
 	void CreateAllocator();
-	//! Whether to use fixed size map or regular map
-	bool UseFixedSizeMap() const;
 	//! Appends a DataChunk to this PartitionedColumnData
 	template <bool fixed>
 	void AppendInternal(PartitionedColumnDataAppendState &state, DataChunk &input);

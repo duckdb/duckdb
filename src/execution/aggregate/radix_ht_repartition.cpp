@@ -108,7 +108,7 @@ vector<unique_ptr<AggregateData>> AggregateData::Repartition(ClientContext &cont
 				auto selected_rows = selection.GetSelection(child);
 				auto &append = *append_states[child];
 				if (!source.GetLayout().AllConstant()) {
-					VectorOperations::Copy(input.heap_sizes, append.chunk_state.heap_sizes, selected_rows,
+					VectorOperations::Copy(input.heap_sizes, append.chunk_state.EnsureHeapSizes(), selected_rows,
 					                       input.heap_sizes.size(), 0, 0, selected);
 				}
 				staging[child]->Build(append.pin_state, append.chunk_state, 0, selected);

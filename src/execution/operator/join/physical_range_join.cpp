@@ -514,7 +514,7 @@ void PhysicalRangeJoin::SliceSortedPayload(DataChunk &chunk, GlobalSortedTable &
                                            const idx_t chunk_idx, const unsafe_vector<idx_t> &result,
                                            SortedRunScanState &scan_state) {
 	auto &sorted = *table.sorted;
-	auto &sort_keys = chunk_state.row_locations;
+	auto &sort_keys = chunk_state.EnsureRowLocations();
 	const auto sort_key_type = table.GetSortKeyType();
 
 	switch (sort_key_type) {

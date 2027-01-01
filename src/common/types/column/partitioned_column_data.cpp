@@ -33,19 +33,24 @@ void PartitionedColumnData::InitializeAppendState(PartitionedColumnDataAppendSta
 	InitializeAppendStateInternal(state);
 }
 
-bool PartitionedColumnData::UseFixedSizeMap() const {
-	return MaxPartitionIndex() < PartitionSelectionState::MAP_THRESHOLD;
-}
-
 void PartitionedColumnData::Append(PartitionedColumnDataAppendState &state, DataChunk &input) {
+	if (input.size() == 0) {
+		return;
+	}
+	const auto max_partition_idx = MaxPartitionIndex();
+	const auto use_fixed_size_map = max_partition_idx < PartitionSelectionState::MAP_THRESHOLD;
+
 	// Compute partition indices and store them in state.partition_indices
-	ComputePartitionIndices(state, input);
+	if (max_partition_idx > 0) {
+		state.EnsurePartitionIndices();
+		ComputePartitionIndices(state, input);
+	}
 
 	// Build the selection vector for the partitions
-	state.Build(*FlatVector::IncrementalSelectionVector(), input.size(), MaxPartitionIndex());
+	state.Build(*FlatVector::IncrementalSelectionVector(), input.size(), max_partition_idx);
 
 	// Early out: check if everything belongs to a single partition
-	const auto partition_index = state.GetPartitionIndexIfSinglePartition(UseFixedSizeMap());
+	const auto partition_index = state.GetPartitionIndexIfSinglePartition(use_fixed_size_map);
 	if (partition_index.IsValid()) {
 		auto &partition = *partitions[partition_index.GetIndex()];
 		auto &partition_append_state = *state.partition_append_states[partition_index.GetIndex()];
@@ -53,7 +58,7 @@ void PartitionedColumnData::Append(PartitionedColumnDataAppendState &state, Data
 		return;
 	}
 
-	if (UseFixedSizeMap()) {
+	if (use_fixed_size_map) {
 		AppendInternal<true>(state, input);
 	} else {
 		AppendInternal<false>(state, input);

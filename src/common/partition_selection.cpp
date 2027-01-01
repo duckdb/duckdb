@@ -6,9 +6,6 @@
 namespace duckdb {
 
 void PartitionSelectionState::Initialize(idx_t max_partition_idx) {
-	if (!partition_sel.data()) {
-		partition_sel.Initialize();
-	}
 	if (max_partition_idx < MAP_THRESHOLD && fixed_partition_entries.GetCapacity() != max_partition_idx + 1) {
 		fixed_partition_entries.resize(max_partition_idx + 1);
 	}
@@ -80,16 +77,24 @@ void PartitionSelectionState::BuildInternal(const SelectionVector &append_sel, i
 	if (append_count == 0) {
 		return;
 	}
-	D_ASSERT(state.partition_indices.GetVectorType() == VectorType::FLAT_VECTOR ||
-	         state.partition_indices.GetVectorType() == VectorType::CONSTANT_VECTOR);
-	const bool is_constant = state.partition_indices.GetVectorType() == VectorType::CONSTANT_VECTOR;
-	const unsafe_array_ptr<const idx_t> partition_indices(FlatVector::GetData<idx_t>(state.partition_indices),
-	                                                      is_constant ? 1 : append_count);
-	if (max_partition_idx == 0 || is_constant) {
-		partition_entries[partition_indices[0]] = list_entry_t(0, append_count);
+	if (state.compute_reverse_partition_sel && !state.reverse_partition_sel.data()) {
+		state.reverse_partition_sel.Initialize();
+	}
+	if (max_partition_idx == 0) {
+		partition_entries[0] = list_entry_t(0, append_count);
 	} else {
-		for (idx_t i = 0; i < append_count; i++) {
-			AddPartitionEntry<FIXED>(state, partition_indices[i]);
+		D_ASSERT(state.partition_indices.GetBufferRef());
+		D_ASSERT(state.partition_indices.GetVectorType() == VectorType::FLAT_VECTOR ||
+		         state.partition_indices.GetVectorType() == VectorType::CONSTANT_VECTOR);
+		const bool is_constant = state.partition_indices.GetVectorType() == VectorType::CONSTANT_VECTOR;
+		const unsafe_array_ptr<const idx_t> partition_indices(FlatVector::GetData<idx_t>(state.partition_indices),
+		                                                      is_constant ? 1 : append_count);
+		if (is_constant) {
+			partition_entries[partition_indices[0]] = list_entry_t(0, append_count);
+		} else {
+			for (idx_t i = 0; i < append_count; i++) {
+				AddPartitionEntry<FIXED>(state, partition_indices[i]);
+			}
 		}
 	}
 
@@ -100,6 +105,10 @@ void PartitionSelectionState::BuildInternal(const SelectionVector &append_sel, i
 			}
 		}
 		return;
+	}
+
+	if (!state.partition_sel.data()) {
+		state.partition_sel.Initialize();
 	}
 
 	const bool bounded = FIXED || max_partition_idx != DConstants::INVALID_INDEX;

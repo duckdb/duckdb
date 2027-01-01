@@ -870,12 +870,17 @@ unique_ptr<SortedRun> SortedRunMergerLocalState::TemplatedMaterializePartition(S
 	const auto merged_partition_keys = reinterpret_cast<SORT_KEY *>(merged_partition.get()) + merged_partition_index;
 
 	TupleDataChunkState key_data_input;
-	const auto key_locations = FlatVector::GetDataMutable<data_ptr_t>(key_data_input.row_locations);
-	const auto key_heap_locations = FlatVector::GetDataMutable<data_ptr_t>(key_data_input.heap_locations);
-	const auto key_heap_sizes = FlatVector::GetDataMutable<idx_t>(key_data_input.heap_sizes);
+	const auto key_locations = FlatVector::GetDataMutable<data_ptr_t>(key_data_input.EnsureRowLocations());
+	const auto key_heap_locations = !SORT_KEY::CONSTANT_SIZE
+	                                    ? FlatVector::GetDataMutable<data_ptr_t>(key_data_input.EnsureHeapLocations())
+	                                    : nullptr;
+	const auto key_heap_sizes =
+	    !SORT_KEY::CONSTANT_SIZE ? FlatVector::GetDataMutable<idx_t>(key_data_input.EnsureHeapSizes()) : nullptr;
 
 	TupleDataChunkState payload_data_input;
-	const auto payload_locations = FlatVector::GetDataMutable<data_ptr_t>(payload_data_input.row_locations);
+	const auto payload_locations = SORT_KEY::HAS_PAYLOAD
+	                                   ? FlatVector::GetDataMutable<data_ptr_t>(payload_data_input.EnsureRowLocations())
+	                                   : nullptr;
 
 	auto sorted_run = gstate.merger.sorted_runs[0]->CreateRunForMaterialization();
 
@@ -896,8 +901,8 @@ unique_ptr<SortedRun> SortedRunMergerLocalState::TemplatedMaterializePartition(S
 		if (SORT_KEY::HAS_PAYLOAD) {
 			if (!sorted_run->payload_data->GetLayout().AllConstant()) {
 				sorted_run->payload_data->FindHeapPointers(payload_data_input, count);
+				sorted_run->payload_append_state.chunk_state.heap_sizes.Reference(payload_data_input.heap_sizes);
 			}
-			sorted_run->payload_append_state.chunk_state.heap_sizes.Reference(payload_data_input.heap_sizes);
 			sorted_run->payload_data->Build(sorted_run->payload_append_state.pin_state,
 			                                sorted_run->payload_append_state.chunk_state, 0, count);
 			sorted_run->payload_data->CopyRows(sorted_run->payload_append_state.chunk_state, payload_data_input,
@@ -911,7 +916,9 @@ unique_ptr<SortedRun> SortedRunMergerLocalState::TemplatedMaterializePartition(S
 			}
 		}
 
-		sorted_run->key_append_state.chunk_state.heap_sizes.Reference(key_data_input.heap_sizes);
+		if (!SORT_KEY::CONSTANT_SIZE) {
+			sorted_run->key_append_state.chunk_state.heap_sizes.Reference(key_data_input.heap_sizes);
+		}
 		sorted_run->key_data->Build(sorted_run->key_append_state.pin_state, sorted_run->key_append_state.chunk_state, 0,
 		                            count);
 		sorted_run->key_data->CopyRows(sorted_run->key_append_state.chunk_state, key_data_input,

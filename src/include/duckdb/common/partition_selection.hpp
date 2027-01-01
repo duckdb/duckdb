@@ -17,13 +17,13 @@ namespace duckdb {
 //! Reusable bookkeeping for grouping input rows by partition.
 struct PartitionSelectionState {
 public:
-	PartitionSelectionState() : partition_indices(LogicalType::UBIGINT) {
+	PartitionSelectionState() : partition_indices(LogicalType::UBIGINT, nullptr) {
 	}
 
 public:
 	bool compute_reverse_partition_sel = false;
 
-	//! Partition IDs in append order, before applying the grouped selection.
+	//! Lazily allocated partition IDs and selection vectors (see EnsurePartitionIndices / Build).
 	Vector partition_indices;
 	SelectionVector partition_sel;
 	SelectionVector reverse_partition_sel;
@@ -37,12 +37,15 @@ public:
 public:
 	//! INVALID_INDEX allows dynamically discovered partition IDs.
 	void Initialize(idx_t max_partition_idx);
+	Vector &EnsurePartitionIndices() {
+		if (!partition_indices.GetBufferRef()) {
+			partition_indices.Initialize();
+		}
+		return partition_indices;
+	}
 	//! append_sel maps positions in partition_indices back to input rows.
 	void Build(const SelectionVector &append_sel, idx_t append_count, idx_t max_partition_idx) {
 		D_ASSERT(append_count <= STANDARD_VECTOR_SIZE);
-		if (compute_reverse_partition_sel && !reverse_partition_sel.data()) {
-			reverse_partition_sel.Initialize();
-		}
 		if (max_partition_idx < MAP_THRESHOLD) {
 			BuildInternal<true>(append_sel, append_count, max_partition_idx);
 		} else {
