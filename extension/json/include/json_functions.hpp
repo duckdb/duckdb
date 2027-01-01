@@ -74,7 +74,7 @@ public:
 	static JSONFunctionLocalState &ResetAndGet(ExpressionState &state);
 
 public:
-	//! Holds what outlives a row, such as results: reset once per vector, and kept alive by the result vector
+	//! Holds what outlives a row, such as results. It is reset once per vector, and kept alive by the result vector
 	shared_ptr<JSONAllocator> json_allocator;
 	//! Holds the documents parsed through a JSONTransientParser, which are used only within their row
 	JSONAllocator document_allocator;
@@ -82,7 +82,7 @@ public:
 
 //! Parses documents that are used only within their row, such as to validate them or to extract a value from them.
 //! Frees the documents of earlier rows once their text adds up to RESET_SIZE, so it never holds a vector of large
-//! documents at once. Results must not point into the documents: copy them, or write them with another allocator
+//! documents at once. Results must not point into the documents. Copy them, or write them with another allocator
 class JSONTransientParser {
 public:
 	static constexpr idx_t RESET_SIZE = 65536;
@@ -92,7 +92,7 @@ public:
 		allocator.Reset();
 	}
 
-	//! Starts the next row: the documents of earlier rows may no longer be used. Without it, nothing is freed
+	//! Starts the next row. The documents of earlier rows may no longer be used. Without it, nothing is freed
 	void NextRow() {
 		if (DUCKDB_UNLIKELY(parsed_size > RESET_SIZE)) {
 			allocator.Reset();

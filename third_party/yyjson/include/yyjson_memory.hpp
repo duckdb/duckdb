@@ -80,7 +80,7 @@ public:
 	//! Gives back the unused end of the buffer that yyjson just wrote size bytes of text to (and a terminating NUL).
 	//! yyjson allocates it for the worst case, such as six bytes per character of a string, and the arena would
 	//! otherwise keep all of it. Does nothing if the allocator is not a JSONAllocator, or the buffer is not the latest
-	//! allocation of its arena. Short text is left alone: its buffer wastes little, and checking would cost more
+	//! allocation of its arena. Short text is left alone. Its buffer wastes little, and checking would cost more
 	static void ShrinkWritten(const yyjson_alc *alc, const char *data, idx_t size) {
 		static constexpr idx_t MIN_SHRINK_SIZE = 64;
 		if (size < MIN_SHRINK_SIZE || !data || alc->malloc != Allocate) {

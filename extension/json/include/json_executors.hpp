@@ -21,7 +21,7 @@
 
 namespace duckdb {
 
-//! Reads a value from a document that is freed after its row: results must be copied or written with the allocator
+//! Reads a value from a document that is freed after its row. Results must be copied or written with the allocator
 template <class T>
 using json_function_t = std::function<optional<T>(yyjson_val *, yyjson_alc *, Vector &)>;
 
