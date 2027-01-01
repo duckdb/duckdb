@@ -1,0 +1,28 @@
+# name: test/sql/prepared/prepared_current_query_id.test
+# description: current_query_id() identifies the execution of a prepared statement
+# group: [prepared]
+
+statement ok
+CREATE TEMP TABLE query_ids (id UBIGINT NOT NULL);
+
+statement ok
+PREPARE capture AS INSERT INTO query_ids SELECT current_query_id() FROM range(3);
+
+statement ok
+BEGIN;
+
+statement ok
+EXECUTE capture;
+
+statement ok
+EXECUTE capture;
+
+statement ok
+COMMIT;
+
+# Within one transaction, each execution has its own ID shared by all three rows.
+query I
+SELECT count(*) FROM query_ids GROUP BY id ORDER BY ALL;
+----
+3
+3
