@@ -50,6 +50,10 @@ void LogicalColumnDataGet::SetColumnIds(vector<column_t> column_ids_p) {
 			                             column_id, chunk_types.size());
 		}
 	}
+	if (column_ids_p.empty()) {
+		// keep a column like LogicalGet does, operators generally don't expect chunks without any columns
+		column_ids_p.push_back(0);
+	}
 	column_ids = std::move(column_ids_p);
 	ResolveTypes();
 }
