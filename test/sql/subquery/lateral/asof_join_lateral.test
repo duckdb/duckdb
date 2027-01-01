@@ -185,8 +185,8 @@ ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
 2	22	2	21
 2	22	2	21
 
-# STRUCT and ARRAY correlation keys use the row_number() path, as the ASOF nested loop join
-# cannot evaluate a predicate together with nested equality keys
+# STRUCT and ARRAY correlation keys stay on the delim path and use the sorted ASOF join when no join predicate
+# remains; an unpushable ON predicate fails fast with the plain ASOF error
 statement ok
 CREATE TABLE ts(k STRUCT(a INT), v INT);
 
@@ -207,11 +207,12 @@ SET asof_loop_join_threshold = {threshold};
 query IIII
 SELECT ts.k.a, ts.v, s.id, s.v FROM ts
 ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
-ON ts.k.a = s.id AND ts.v >= s.v AND ts.v > 15 ORDER BY ALL;
+ON ts.v >= s.v ORDER BY ALL;
 ----
-1	11	NULL	NULL
+1	11	1	11
 2	22	2	21
 
+# INNER pushes ts.v > 15 into the left side, leaving no join predicate for the ASOF join
 query IIII
 SELECT ts.k.a, ts.v, s.id, s.v FROM ts
 ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
@@ -222,28 +223,46 @@ ON ts.k.a = s.id AND ts.v >= s.v AND ts.v > 15 ORDER BY ALL;
 query IIII
 SELECT ta.a[1], ta.v, s.id, s.v FROM ta
 ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ta.a[1]) s
+ON ta.v >= s.v ORDER BY ALL;
+----
+1	11	1	11
+2	22	2	21
+
+statement error
+SELECT ts.k.a, ts.v, s.id, s.v FROM ts
+ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
+ON ts.k.a = s.id AND ts.v >= s.v AND ts.v > 15 ORDER BY ALL;
+----
+Not implemented Error: Unsupported ASOF JOIN: the join predicate cannot be evaluated together with these join conditions
+
+statement error
+SELECT ta.a[1], ta.v, s.id, s.v FROM ta
+ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ta.a[1]) s
 ON ta.a[1] = s.id AND ta.v >= s.v AND ta.v > 15 ORDER BY ALL;
 ----
-1	11	NULL	NULL
-2	22	2	21
+Not implemented Error: Unsupported ASOF JOIN: the join predicate cannot be evaluated together with these join conditions
+
+statement error
+SELECT ts.k.a, ts.v, s.id, s.v FROM ts
+ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
+ON ts.v >= s.v AND s.v <> ts.v ORDER BY ALL;
+----
+Not implemented Error: Unsupported ASOF JOIN: the join predicate cannot be evaluated together with these join conditions
 
 endloop
 
 statement ok
 RESET asof_loop_join_threshold;
 
-# without an ON predicate the nested correlation keys stay on the delim path, where the sorted ASOF join
-# compares them
-query IIII
-SELECT ts.k.a, ts.v, s.id, s.v FROM ts
+# pin that the no-predicate nested-key query stays on the delim path rather than falling back to row_number()
+query II
+EXPLAIN SELECT ts.k.a, ts.v, s.id, s.v FROM ts
 ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
-ON ts.v >= s.v ORDER BY ALL;
+ON ts.v >= s.v;
 ----
-1	11	1	11
-2	22	2	21
+physical_plan	<!REGEX>:.*row_number.*
 
-# nested correlation keys with a predicate that the join must evaluate keep ASOF semantics when the optimizer
-# is disabled as well
+# nested correlation keys with enclosing-query right-side ON predicates push the filter into the lateral input
 statement ok
 CREATE TABLE tk(ka INT[2], v INT);
 
@@ -254,7 +273,7 @@ statement ok
 CREATE TABLE uk(ka INT[2], v INT);
 
 statement ok
-INSERT INTO uk VALUES ([1, 2], 10), ([1, 2], 12), ([1, 3], 21);
+INSERT INTO uk VALUES ([1, 2], 10), ([1, 2], 11), ([1, 2], 12), ([1, 3], 20), ([1, 3], 21);
 
 statement ok
 CREATE TABLE tkl(kl INT[], v INT);
@@ -266,34 +285,173 @@ statement ok
 CREATE TABLE ukl(kl INT[], v INT);
 
 statement ok
-INSERT INTO ukl VALUES ([1, 2], 10), ([1, 2], 12), ([1, 3], 21);
+INSERT INTO ukl VALUES ([1, 2], 10), ([1, 2], 11), ([1, 2], 12), ([1, 3], 20), ([1, 3], 21);
 
+# enclosing-query ON conjuncts referencing the lateral side are pushed into the lateral input before decorrelation
+foreach threshold 0 32
+
+statement ok
+SET asof_loop_join_threshold = {threshold};
+
+query III
+SELECT o.x, q.v, q.sv FROM (VALUES (10), (20)) o(x), LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES (1, 11), (2, 22)) t(id, v)
+    ASOF JOIN LATERAL (SELECT * FROM (VALUES (1, 10), (1, 11), (2, 20), (2, 21)) u(id, v) WHERE u.id = t.id) s
+    ON t.v >= s.v AND s.v > o.x
+) q ORDER BY ALL;
+----
+10	11	11
+10	22	21
+20	22	21
+
+query III
+SELECT o.x, q.v, q.sv FROM (VALUES (10), (20)) o(x), LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES (1, 11), (2, 22)) t(id, v)
+    ASOF LEFT JOIN LATERAL (SELECT * FROM (VALUES (1, 10), (1, 11), (2, 20), (2, 21)) u(id, v) WHERE u.id = t.id) s
+    ON t.v >= s.v AND s.v > o.x
+) q ORDER BY ALL;
+----
+10	11	11
+10	22	21
+20	11	NULL
+20	22	21
+
+# left-side enclosing-query ON conjunct for INNER and LEFT
+query III
+SELECT o.x, q.v, q.sv FROM (VALUES (10), (20)) o(x), LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES (1, 11), (2, 22)) t(id, v)
+    ASOF JOIN LATERAL (SELECT * FROM (VALUES (1, 10), (1, 11), (2, 20), (2, 21)) u(id, v) WHERE u.id = t.id) s
+    ON t.v >= s.v AND t.v > o.x
+) q ORDER BY ALL;
+----
+10	11	11
+10	22	21
+20	22	21
+
+query III
+SELECT o.x, q.v, q.sv FROM (VALUES (10), (20)) o(x), LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES (1, 11), (2, 22)) t(id, v)
+    ASOF LEFT JOIN LATERAL (SELECT * FROM (VALUES (1, 10), (1, 11), (2, 20), (2, 21)) u(id, v) WHERE u.id = t.id) s
+    ON t.v >= s.v AND t.v > o.x
+) q ORDER BY ALL;
+----
+10	11	11
+10	22	21
+20	11	NULL
+20	22	21
+
+# right side already references the same outer column, and two-level outer nesting
+query III
+SELECT o.x, q.v, q.sv FROM (VALUES (10), (20)) o(x), LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES (1, 11), (2, 22)) t(id, v)
+    ASOF JOIN LATERAL (SELECT * FROM (VALUES (1, 10), (1, 11), (2, 20), (2, 21)) u(id, v) WHERE u.id = t.id AND u.v >= o.x) s
+    ON t.v >= s.v AND s.v > o.x
+) q ORDER BY ALL;
+----
+10	11	11
+10	22	21
+20	22	21
+
+query IIII
+SELECT o1.x, o2.y, q.v, q.sv FROM (VALUES (10), (20)) o1(x), LATERAL (
+    SELECT o1.x AS y
+) o2, LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES (1, 11), (2, 22)) t(id, v)
+    ASOF JOIN LATERAL (SELECT * FROM (VALUES (1, 10), (1, 11), (2, 20), (2, 21)) u(id, v) WHERE u.id = t.id) s
+    ON t.v >= s.v AND s.v > o1.x
+) q ORDER BY ALL;
+----
+10	10	11	11
+10	10	22	21
+20	20	22	21
+
+# STRUCT and ARRAY keys with an enclosing-query right-side ON predicate succeed without an arbitrary join predicate
+query III
+SELECT o.x, q.v, q.sv FROM (VALUES (10), (20)) o(x), LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES ({'a': 1}, 11), ({'a': 2}, 22)) t(k, v)
+    ASOF JOIN LATERAL (SELECT * FROM (VALUES ({'a': 1}, 10), ({'a': 1}, 11), ({'a': 2}, 20), ({'a': 2}, 21)) u(k, v) WHERE u.k = t.k) s
+    ON t.v >= s.v AND s.v <> o.x
+) q ORDER BY ALL;
+----
+10	11	11
+10	22	21
+20	11	11
+20	22	21
+
+query III
+SELECT o.x, q.v, q.sv FROM (VALUES (10), (20)) o(x), LATERAL (
+    SELECT tk.v, s.v AS sv FROM tk
+    ASOF LEFT JOIN LATERAL (SELECT * FROM uk WHERE uk.ka = tk.ka) s
+    ON tk.v >= s.v AND s.v <> o.x
+) q ORDER BY ALL;
+----
+10	11	11
+10	22	21
+20	11	11
+20	22	21
+
+endloop
+
+statement ok
+RESET asof_loop_join_threshold;
+
+# with the optimizer disabled, nested correlation keys without a remaining ON predicate still succeed while
+# an unpushable ON predicate fails fast with the plain ASOF error
 statement ok
 PRAGMA disable_optimizer;
 
 query IIII
 SELECT ts.k.a, ts.v, s.id, s.v FROM ts
 ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
-ON ts.k.a = s.id AND ts.v >= s.v AND ts.v > 15 ORDER BY ALL;
+ON ts.v >= s.v ORDER BY ALL;
 ----
-1	11	NULL	NULL
+1	11	1	11
 2	22	2	21
 
 query III
+SELECT o.x, q.v, q.sv FROM (VALUES (10), (20)) o(x), LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES ({'a': 1}, 11), ({'a': 2}, 22)) t(k, v)
+    ASOF JOIN LATERAL (SELECT * FROM (VALUES ({'a': 1}, 10), ({'a': 1}, 11), ({'a': 2}, 20), ({'a': 2}, 21)) u(k, v) WHERE u.k = t.k) s
+    ON t.v >= s.v AND s.v <> o.x
+) q ORDER BY ALL;
+----
+10	11	11
+10	22	21
+20	11	11
+20	22	21
+
+query III
+SELECT o.x, q.v, q.sv FROM (VALUES (10), (20)) o(x), LATERAL (
+    SELECT tkl.v, s.v AS sv FROM tkl
+    ASOF JOIN LATERAL (SELECT * FROM ukl WHERE ukl.kl = tkl.kl) s
+    ON tkl.v >= s.v AND s.v <> o.x
+) q ORDER BY ALL;
+----
+10	11	11
+10	22	21
+20	11	11
+20	22	21
+
+statement error
+SELECT ts.k.a, ts.v, s.id, s.v FROM ts
+ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
+ON ts.k.a = s.id AND ts.v >= s.v AND ts.v > 15 ORDER BY ALL;
+----
+Not implemented Error: Unsupported ASOF JOIN: the join predicate cannot be evaluated together with these join conditions
+
+statement error
 SELECT tk.ka, tk.v, s.v FROM tk
 ASOF LEFT JOIN LATERAL (SELECT * FROM uk WHERE uk.ka = tk.ka) s
 ON tk.v >= s.v AND tk.v > 15 ORDER BY ALL;
 ----
-[1, 2]	11	NULL
-[1, 3]	22	21
+Not implemented Error: Unsupported ASOF JOIN: the join predicate cannot be evaluated together with these join conditions
 
-query III
+statement error
 SELECT tkl.kl, tkl.v, s.v FROM tkl
 ASOF LEFT JOIN LATERAL (SELECT * FROM ukl WHERE ukl.kl = tkl.kl) s
 ON tkl.v >= s.v AND tkl.v > 15 ORDER BY ALL;
 ----
-[1, 2]	11	NULL
-[1, 3]	22	21
+Not implemented Error: Unsupported ASOF JOIN: the join predicate cannot be evaluated together with these join conditions
 
 statement ok
 PRAGMA enable_optimizer;
@@ -314,10 +472,7 @@ ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
 2	22	2	21
 3	33	NULL	NULL
 
-statement ok
-RESET delim_join_as_cte;
-
-# nested inside a correlated subquery
+# nested inside a correlated subquery, also covering whole-statement CTE rewriting with delim_join_as_cte=false
 query II
 SELECT o.k, q.n FROM (VALUES (1), (3)) o(k), LATERAL (
     SELECT count(*) AS n
@@ -328,6 +483,9 @@ SELECT o.k, q.n FROM (VALUES (1), (3)) o(k), LATERAL (
 ----
 1	3
 3	5
+
+statement ok
+RESET delim_join_as_cte;
 
 # invalid ASOF conditions are still reported at bind time
 statement error

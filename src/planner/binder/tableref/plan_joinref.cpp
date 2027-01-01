@@ -149,68 +149,30 @@ static bool IsComparisonExpression(const Expression &expr) {
 	}
 }
 
-//! Whether a comparison expression can be divided into a left and a right side of the join
-static int32_t JoinConditionDirection(Expression &expr, const unordered_set<TableIndex> &left_bindings,
-                                      const unordered_set<TableIndex> &right_bindings) {
+//! Create a JoinCondition from a comparison
+static bool CreateJoinCondition(Expression &expr, const unordered_set<TableIndex> &left_bindings,
+                                const unordered_set<TableIndex> &right_bindings, vector<JoinCondition> &conditions) {
+	// comparison
 	auto &comparison = expr.Cast<BoundFunctionExpression>();
-	auto left_side = JoinSide::GetJoinSide(BoundComparisonExpression::Left(comparison), left_bindings, right_bindings);
-	auto right_side =
-	    JoinSide::GetJoinSide(BoundComparisonExpression::Right(comparison), left_bindings, right_bindings);
+	auto &left_expr = BoundComparisonExpression::Left(comparison);
+	auto &right_expr = BoundComparisonExpression::Right(comparison);
+	auto left_side = JoinSide::GetJoinSide(left_expr, left_bindings, right_bindings);
+	auto right_side = JoinSide::GetJoinSide(right_expr, left_bindings, right_bindings);
 	const bool normal = (left_side == JoinSide::LEFT || left_side == JoinSide::NONE) &&
 	                    (right_side == JoinSide::RIGHT || right_side == JoinSide::NONE);
 	const bool reversed = (left_side == JoinSide::RIGHT || left_side == JoinSide::NONE) &&
 	                      (right_side == JoinSide::LEFT || right_side == JoinSide::NONE);
-	return normal ? 1 : reversed ? -1 : 0;
-}
-
-//! Create a JoinCondition from a comparison
-static bool CreateJoinCondition(Expression &expr, const unordered_set<TableIndex> &left_bindings,
-                                const unordered_set<TableIndex> &right_bindings, vector<JoinCondition> &conditions) {
-	auto direction = JoinConditionDirection(expr, left_bindings, right_bindings);
-	if (direction == 0) {
-		return false;
-	}
-	auto &comparison = expr.Cast<BoundFunctionExpression>();
-	auto comp_type = expr.GetExpressionType();
-	auto left = std::move(BoundComparisonExpression::LeftMutable(comparison));
-	auto right = std::move(BoundComparisonExpression::RightMutable(comparison));
-	if (direction < 0) {
-		// left = right, right = left, flip the comparison symbol and reverse sides
-		swap(left, right);
-		comp_type = FlipComparisonExpression(comp_type);
-	}
-	conditions.push_back(JoinCondition(std::move(left), std::move(right), comp_type));
-	return true;
-}
-
-//! Whether an ON condition leaves a predicate that the join itself has to evaluate, i.e. that becomes an arbitrary
-//! condition instead of being pushed into a child or used as a join condition
-bool LogicalComparisonJoin::HasArbitraryJoinPredicate(ClientContext &context, JoinType type, JoinRefType ref_type,
-                                                      LogicalOperator &left_child, LogicalOperator &right_child,
-                                                      const Expression &condition) {
-	vector<unique_ptr<Expression>> expressions;
-	expressions.push_back(condition.Copy());
-	LogicalFilter::SplitPredicates(expressions);
-	unordered_set<TableIndex> left_bindings, right_bindings;
-	LogicalJoin::GetTableReferences(left_child, left_bindings);
-	LogicalJoin::GetTableReferences(right_child, right_bindings);
-	for (auto &expr : expressions) {
-		auto side = JoinSide::GetJoinSide(*expr, left_bindings, right_bindings);
-		if (side == JoinSide::NONE && CanEliminate(context, type, expr)) {
-			continue;
+	if (normal || reversed) {
+		// join condition can be divided in a left/right side
+		auto comp_type = expr.GetExpressionType();
+		auto left = std::move(BoundComparisonExpression::LeftMutable(comparison));
+		auto right = std::move(BoundComparisonExpression::RightMutable(comparison));
+		if (!normal) {
+			// left = right, right = left, flip the comparison symbol and reverse sides
+			swap(left, right);
+			comp_type = FlipComparisonExpression(comp_type);
 		}
-		if (side == JoinSide::LEFT && CanPushToLeftChild(type, ref_type)) {
-			continue;
-		}
-		if (side == JoinSide::RIGHT && CanPushToRightChild(type, ref_type)) {
-			continue;
-		}
-		if ((side == JoinSide::BOTH || type == JoinType::MARK || type == JoinType::RIGHT_SEMI ||
-		     type == JoinType::RIGHT_ANTI) &&
-		    IsComparisonExpression(*expr) && IsJoinTypeCondition(ref_type, expr->GetExpressionType()) &&
-		    JoinConditionDirection(*expr, left_bindings, right_bindings) != 0) {
-			continue;
-		}
+		conditions.push_back(JoinCondition(std::move(left), std::move(right), comp_type));
 		return true;
 	}
 	return false;
@@ -405,12 +367,37 @@ static bool IsDependentCondition(const Expression &expr) {
 	return expr.HasSubquery() || HasCorrelatedColumns(expr);
 }
 
-//! Push the conjuncts of a non-inner join condition that reference a single side into that child
-//! Returns the remaining conjuncts, which have to be evaluated by the join
-static unique_ptr<Expression> PushSingleSideConjuncts(JoinType type, JoinRefType ref_type,
-                                                      unique_ptr<LogicalOperator> &left_child,
-                                                      unique_ptr<LogicalOperator> &right_child,
-                                                      unique_ptr<Expression> condition) {
+//! Rebase outer column references when pushing an ON conjunct into a lateral right child,
+//! which sits one binding level deeper than the join condition.
+static void RebaseRightLateralFilter(unique_ptr<Expression> &expr, CorrelatedColumns &correlated_columns) {
+	D_ASSERT(!expr->HasSubquery());
+	expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+	    std::move(expr), [&](const BoundColumnRefExpression &colref) -> unique_ptr<Expression> {
+		    if (colref.Depth() == 0) {
+			    return nullptr;
+		    }
+		    auto rebased = colref.WithDepth(colref.Depth() + 1);
+		    CorrelatedColumnInfo info(rebased->Cast<BoundColumnRefExpression>());
+		    bool found = false;
+		    for (const auto &existing : correlated_columns) {
+			    if (existing == info) {
+				    found = true;
+				    break;
+			    }
+		    }
+		    if (!found) {
+			    correlated_columns.AddColumn(std::move(info));
+		    }
+		    return rebased;
+	    });
+}
+
+//! Push conjuncts of a join condition that reference a single side into that child.
+//! Returns the remaining conjuncts that still have to be evaluated by the join.
+static unique_ptr<Expression>
+PushSingleSideConjuncts(JoinType type, JoinRefType ref_type, unique_ptr<LogicalOperator> &left_child,
+                        unique_ptr<LogicalOperator> &right_child, unique_ptr<Expression> condition,
+                        optional_ptr<CorrelatedColumns> lateral_correlated_columns = nullptr) {
 	unordered_set<TableIndex> left_bindings, right_bindings;
 	LogicalJoin::GetTableReferences(*left_child, left_bindings);
 	LogicalJoin::GetTableReferences(*right_child, right_bindings);
@@ -424,6 +411,9 @@ static unique_ptr<Expression> PushSingleSideConjuncts(JoinType type, JoinRefType
 		if (side == JoinSide::LEFT && CanPushToLeftChild(type, ref_type)) {
 			PushFilterToChild(left_child, expr);
 		} else if (side == JoinSide::RIGHT && CanPushToRightChild(type, ref_type)) {
+			if (lateral_correlated_columns) {
+				RebaseRightLateralFilter(expr, *lateral_correlated_columns);
+			}
 			PushFilterToChild(right_child, expr);
 		} else {
 			remaining.push_back(std::move(expr));
@@ -490,6 +480,12 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundJoinRef &ref) {
 	if (ref.lateral) {
 		if (ref.type == JoinType::MARK) {
 			throw NotImplementedException("Unsupported explicit MARK join conditions");
+		}
+		if (ref.ref_type == JoinRefType::ASOF && ref.condition && !ref.condition->HasSubquery()) {
+			// Push single-side ON conjuncts into the inputs before decorrelation can attach enclosing-query
+			// columns to the left side and turn a right-side filter into an extra ASOF condition or predicate.
+			ref.condition = PushSingleSideConjuncts(ref.type, ref.ref_type, left, right, std::move(ref.condition),
+			                                        ref.correlated_columns);
 		}
 		auto new_plan = PlanLateralJoin(std::move(left), std::move(right), ref.correlated_columns, ref.type,
 		                                std::move(ref.condition), ref.ref_type);

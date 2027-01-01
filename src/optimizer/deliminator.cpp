@@ -86,8 +86,8 @@ unique_ptr<LogicalOperator> Deliminator::Optimize(unique_ptr<LogicalOperator> op
 
 		// Change type if there are no more duplicate-eliminated columns
 		if (candidate.joins.size() == candidate.delim_get_count && all_removed) {
-			// ASOF delim joins never get here: they are always rewritten to CTEs, as the Deliminator cannot preserve
-			// ASOF matching (see FlattenDependentJoins::DecorrelateIndependent)
+			// ASOF delim joins are always rewritten to CTEs because the Deliminator cannot preserve ASOF matching.
+			// See FlattenDependentJoins::DecorrelateIndependent.
 			D_ASSERT(!delim_join.delim_asof);
 			delim_join.type = LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
 			delim_join.duplicate_eliminated_columns.clear();

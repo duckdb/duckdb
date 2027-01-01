@@ -817,8 +817,8 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::FinalizeDependentJo
 	}
 
 	if (op.ref_type == JoinRefType::ASOF) {
-		// ASOF delims are turned into ASOF joins once their domain is de-duplicated, so verify the conditions now:
-		// the physical planner can no longer turn this into a binder error
+		// ASOF delims become ASOF joins once their domain is de-duplicated.
+		// Validate the conditions here so invalid ones still raise a binder error.
 		LogicalComparisonJoin::ValidateAsOfConditions(conditions);
 	}
 
