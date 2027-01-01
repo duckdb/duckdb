@@ -21,23 +21,93 @@
 
 namespace test_capi_v2 {
 
+TEST_CASE("V2: UTF-8 display width counts terminal columns per grapheme cluster", "[capi_v2][vector_write]") {
+	auto width = [](std::string_view text) {
+		idx_t result = 1000;
+		REQUIRE(duckdb_v2_utf8_render_width(text.data(), text.size(), false, &result, nullptr) == DUCKDB_V2_ERROR_NONE);
+		// text that is known to be valid measures the same without the check
+		idx_t unchecked = 2000;
+		REQUIRE(duckdb_v2_utf8_render_width(text.data(), text.size(), true, &unchecked, nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+		REQUIRE(unchecked == result);
+		return result;
+	};
+	REQUIRE(width({nullptr, 0}) == 0);
+	REQUIRE(width("") == 0);
+	REQUIRE(width("duck") == 4);
+	// a wide character takes two columns
+	REQUIRE(width("🦆") == 2);
+	REQUIRE(width("a🦆b") == 4);
+	// a combining mark takes none: "e" followed by U+0301
+	REQUIRE(width("e\xCC\x81") == 1);
+	REQUIRE(width("\xC3\xA9") == 1);
+
+	duckdb_v2_error_info_handle error = nullptr;
+	idx_t result = 0;
+	REQUIRE(duckdb_v2_utf8_render_width("\xFF", 1, false, &result, &error) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(error != nullptr);
+	duckdb_v2_error_info_destroy(&error);
+	REQUIRE(duckdb_v2_utf8_render_width(nullptr, 1, false, &result, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_render_width(nullptr, 1, true, &result, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_render_width("a", 1, false, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+}
+
+TEST_CASE("V2: UTF-8 text is walked one grapheme cluster at a time", "[capi_v2][vector_write]") {
+	// "a", "e" with a combining acute accent, a duck, "b"
+	const std::string text = "ae\xCC\x81🦆b";
+	std::vector<std::pair<idx_t, idx_t>> clusters;
+	idx_t position = 0;
+	idx_t total_width = 0;
+	while (position < text.size()) {
+		idx_t next = 0;
+		idx_t width = 0;
+		REQUIRE(duckdb_v2_utf8_next_grapheme_cluster(text.data(), text.size(), position, &next, &width, nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+		REQUIRE(next > position);
+		clusters.emplace_back(next - position, width);
+		total_width += width;
+		position = next;
+	}
+	REQUIRE(position == text.size());
+	REQUIRE(clusters == std::vector<std::pair<idx_t, idx_t>> {{1, 1}, {3, 1}, {4, 2}, {1, 1}});
+
+	// the widths of the clusters add up to the width of the text
+	idx_t whole = 0;
+	REQUIRE(duckdb_v2_utf8_render_width(text.data(), text.size(), false, &whole, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(whole == total_width);
+
+	idx_t next = 0;
+	idx_t width = 0;
+	duckdb_v2_error_info_handle error = nullptr;
+	REQUIRE(duckdb_v2_utf8_next_grapheme_cluster(text.data(), text.size(), text.size(), &next, &width, &error) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(error != nullptr);
+	duckdb_v2_error_info_destroy(&error);
+	REQUIRE(duckdb_v2_utf8_next_grapheme_cluster(nullptr, 1, 0, &next, &width, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_next_grapheme_cluster(text.data(), text.size(), 0, nullptr, &width, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_next_grapheme_cluster(text.data(), text.size(), 0, &next, nullptr, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+}
+
 TEST_CASE("V2: UTF-8 validation reports input errors", "[capi_v2][vector_write]") {
 	duckdb_v2_error_info_handle error = nullptr;
 	std::string_view text_str = {nullptr, 0};
-	REQUIRE(duckdb_v2_validate_utf8(text_str.data(), text_str.size(), &error) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_utf8_validate(text_str.data(), text_str.size(), &error) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(error == nullptr);
 	std::string_view text_str2 = "🦆";
-	REQUIRE(duckdb_v2_validate_utf8(text_str2.data(), text_str2.size(), &error) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_utf8_validate(text_str2.data(), text_str2.size(), &error) == DUCKDB_V2_ERROR_NONE);
 	const std::string embedded_nul("a\0b", 3);
 	auto embedded_nul_str = std::string_view(embedded_nul);
-	REQUIRE(duckdb_v2_validate_utf8(embedded_nul_str.data(), embedded_nul_str.size(), &error) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_utf8_validate(embedded_nul_str.data(), embedded_nul_str.size(), &error) == DUCKDB_V2_ERROR_NONE);
 	std::string_view text_str3 = "\xFF";
-	REQUIRE(duckdb_v2_validate_utf8(text_str3.data(), text_str3.size(), &error) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_validate(text_str3.data(), text_str3.size(), &error) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(error != nullptr);
 	duckdb_v2_error_info_destroy(&error);
-	REQUIRE(duckdb_v2_validate_utf8(nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_validate_utf8(nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_validate_utf8(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_utf8_validate(nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_validate(nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_validate(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_NONE);
 }
 
 // These tests almost always assume a vector is 2048 rows to write into, so only run them if that is the case
