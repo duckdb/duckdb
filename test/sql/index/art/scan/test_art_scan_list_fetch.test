@@ -62,6 +62,14 @@ statement ok
 SET index_scan_max_count=5000;
 
 statement ok
+SET dynamic_or_filter_threshold=1000;
+
+query II
+EXPLAIN ANALYZE SELECT * FROM tbl WHERE id IN (SELECT id FROM lookup);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+statement ok
 CREATE TABLE actual AS FROM tbl WHERE id IN (SELECT id FROM lookup);
 
 statement ok
