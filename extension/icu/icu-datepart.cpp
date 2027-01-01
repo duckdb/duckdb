@@ -1,5 +1,4 @@
 #include "icu-datefunc.hpp"
-#include "grego.hpp"
 
 namespace duckdb_icu {
 
@@ -203,17 +202,25 @@ struct ICUDatePart : public ICUDateFunc {
 	}
 
 	static date_t MakeLastDay(Calendar *calendar, const uint64_t micros) {
-		// Count the days left in the month, because midnight on its last day may not exist in the time zone
-		const auto julian_day = ExtractField(calendar, CAL_JULIAN_DAY);
-		const auto day = ExtractField(calendar, CAL_DATE);
-		const auto last_day = calendar->GetActualMaximum(CAL_DATE);
+		// Set the calendar to midnight on the last day of the month
+		calendar->Set(CAL_MILLISECOND, 0);
+		calendar->Set(CAL_SECOND, 0);
+		calendar->Set(CAL_MINUTE, 0);
+		calendar->Set(CAL_HOUR_OF_DAY, 0);
+
+		const auto dd = calendar->GetActualMaximum(CAL_DATE);
 		if (calendar->HasFailed()) {
-			throw ConversionException("Unable to extract calendar part");
+			throw InternalException("Unable to extract last day.");
 		}
 
-		date_t result;
-		result.days = julian_day - datetime::JULIAN_1970_CE + last_day - day;
-		return result;
+		calendar->Set(CAL_DATE, dd);
+
+		//	Offset to UTC
+		auto millis = calendar->GetTime();
+		millis += ExtractField(calendar, CAL_ZONE_OFFSET);
+		millis += ExtractField(calendar, CAL_DST_OFFSET);
+
+		return Date::EpochToDate(millis / Interval::MSECS_PER_SEC);
 	}
 
 	static const char *MonthName(Calendar *calendar, const uint64_t micros) {

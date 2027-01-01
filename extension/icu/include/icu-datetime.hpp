@@ -339,6 +339,17 @@ struct Date {
 		year = static_cast<int32_t>(yoe + era * 400 + (month <= 2));
 	}
 
+	static date_t EpochToDate(int64_t epoch) {
+		// Round down, so a time after midnight before 1970 stays on its day
+		auto days = epoch / Interval::SECS_PER_DAY;
+		if (epoch % Interval::SECS_PER_DAY < 0) {
+			days--;
+		}
+		date_t result;
+		result.days = static_cast<int32_t>(days);
+		return result;
+	}
+
 	//! The text of a date, as the engine writes it
 	static string ToString(date_t date);
 };

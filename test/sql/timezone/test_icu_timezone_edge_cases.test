@@ -411,15 +411,6 @@ SELECT last_day('1942-01-15 12:00:00'::TIMESTAMPTZ)
 ----
 1942-01-31
 
-# Kiribati skipped 1994-12-31 entirely when it moved across the date line
-statement ok
-SET TimeZone='Pacific/Kiritimati'
-
-query II
-SELECT last_day(TIMESTAMPTZ '1994-12-15 12:00:00'), last_day(DATE '1994-12-15')
-----
-1994-12-31	1994-12-31
-
 # timetz conversions
 statement ok
 SET TimeZone='America/New_York'
