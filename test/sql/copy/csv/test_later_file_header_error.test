@@ -53,3 +53,15 @@ FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_lin
 <REGEX>:.*Error when sniffing file.*header_error_line.csv.*
 
 endloop
+
+# the first row of the first file can be both, the later file has a dialect of its own
+statement ok
+COPY (SELECT unnest(['007,pen', '8,ink'])) TO '{TEST_DIR}/header_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# note', '9;cup', '10;jar'])) TO '{TEST_DIR}/header_own_last.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/header_rows.csv', '{TEST_DIR}/header_own_last.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
+----
+The first row of the first file can be the header or data

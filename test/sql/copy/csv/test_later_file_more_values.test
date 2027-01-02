@@ -309,3 +309,30 @@ FROM read_csv(['{TEST_DIR}/more_first.csv', '{TEST_DIR}/more_later.csv'], column
 2
 3
 4
+
+# a row of the later file in the place of a line that was found in the first one is not skipped
+statement ok
+COPY (SELECT unnest(['', '# a,b,c', '1,', '2,'])) TO '{TEST_DIR}/line_on_top.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['11,red', '12,red', '13,"red', '130"', '14,red'])) TO '{TEST_DIR}/no_line_on_top.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+SELECT n FROM read_csv(['{TEST_DIR}/line_on_top.csv', '{TEST_DIR}/no_line_on_top.csv'], columns = {'n': 'INTEGER'}, delim = ',', column_count_mismatch = 'truncate', maximum_sample_files = 1);
+----
+Error when converting column "n"
+
+# lines inside a quoted value behind the only column are no rows
+statement ok
+COPY (SELECT unnest(['# a,b,c', 'id,', '1,', '2,'])) TO '{TEST_DIR}/one_value.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# a,b,c', 'id,note', '3,"red', '4,', '5,blue"', '6,ink'])) TO '{TEST_DIR}/more_values.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+SELECT id FROM read_csv(['{TEST_DIR}/one_value.csv', '{TEST_DIR}/more_values.csv'], columns = {'id': 'INTEGER'}, delim = ',', column_count_mismatch = 'truncate', maximum_sample_files = 1) ORDER BY id
+----
+1
+2
+3
+6

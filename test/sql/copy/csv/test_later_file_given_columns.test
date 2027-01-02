@@ -639,3 +639,31 @@ ink	2
 jar	3
 
 endloop
+
+# a title with other line ends than the rows below it cannot be skipped
+statement ok
+COPY (SELECT 'title\x0A# note\x0Aa;b\x0Ax;1\x0A'::BLOB) TO '{TEST_DIR}/later_first_title.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT 'title\x0D\x0Aa;b\x0Ay;2\x0A'::BLOB) TO '{TEST_DIR}/later_title.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first_title.csv', '{TEST_DIR}/later_title.csv'], columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, header = true, skip = 1, maximum_sample_files = 1);
+----
+The CSV Parser state machine reached an invalid state
+
+# an empty line in the place of the header, where the rows of the first file end with a delimiter
+statement ok
+COPY (SELECT unnest(['# a,b,c', 'item,', 'pen,', 'ink,'])) TO '{TEST_DIR}/single_header.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['', 'cup', 'jar', 'map'])) TO '{TEST_DIR}/single_empty_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+SELECT item FROM read_csv(['{TEST_DIR}/single_header.csv', '{TEST_DIR}/single_empty_line.csv'], columns = {'item': 'VARCHAR'}, delim = ',') ORDER BY item
+----
+cup
+ink
+jar
+map
+pen
