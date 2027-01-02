@@ -37,16 +37,25 @@ WALWriteState::WALWriteState(DuckTransaction &transaction_p, WriteAheadLog &log,
 }
 
 WALWriteState::~WALWriteState() {
-	D_ASSERT(Exception::UncaughtException() || !delete_chunk || delete_chunk->size() == 0);
+	D_ASSERT(Exception::UncaughtException() || pending_tables.empty());
 }
 
-void WALWriteState::SwitchTable(DuckTableEntry &table_entry, UndoFlags new_op) {
+void WALWriteState::SwitchTable(DuckTableEntry &table_entry) {
 	if (current_table_entry.get() != &table_entry) {
-		Flush();
 		// write the current table to the log
 		log.WriteSetTable(QualifiedName(table_entry.schema.GetSchemaPath(), table_entry.name));
 		current_table_entry = table_entry;
 	}
+}
+
+WALWriteState::PendingTableWrites &WALWriteState::GetOrCreateTableWrites(DuckTableEntry &table_entry) {
+	for (auto &entry : pending_tables) {
+		if (&entry.table.get() == &table_entry) {
+			return entry;
+		}
+	}
+	pending_tables.emplace_back(table_entry);
+	return pending_tables.back();
 }
 
 void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
@@ -196,30 +205,87 @@ void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
 	}
 }
 
-void WALWriteState::Flush() {
-	if (!delete_chunk || delete_chunk->size() == 0) {
+static bool MatchesColumnPath(const ColumnData &column_data, idx_t top_col, const vector<column_t> &path) {
+	D_ASSERT(!path.empty());
+	if (path[0] != top_col) {
+		return false;
+	}
+	if (!column_data.HasParent()) {
+		return path.size() == 1;
+	}
+	idx_t idx = path.size();
+	reference<const ColumnData> current = column_data;
+	while (current.get().HasParent()) {
+		if (idx <= 1) {
+			return false;
+		}
+		--idx;
+		if (path[idx] != current.get().column_index) {
+			return false;
+		}
+		current = current.get().Parent();
+	}
+	return idx == 1;
+}
+
+static vector<column_t> BuildColumnPath(const ColumnData &column_data, idx_t top_col) {
+	vector<column_t> column_indexes;
+	reference<const ColumnData> current = column_data;
+	while (current.get().HasParent()) {
+		column_indexes.push_back(current.get().column_index);
+		current = current.get().Parent();
+	}
+	column_indexes.push_back(top_col);
+	std::reverse(column_indexes.begin(), column_indexes.end());
+	return column_indexes;
+}
+
+void WALWriteState::FlushUpdate(DuckTableEntry &table_entry, PendingUpdate &pending_update) {
+	if (pending_update.chunk->size() == 0) {
 		return;
 	}
-	log.WriteDelete(*delete_chunk);
-	delete_chunk->Reset();
+	SwitchTable(table_entry);
+	log.WriteUpdate(*pending_update.chunk, pending_update.column_path);
+	pending_update.chunk->Reset();
+}
+
+void WALWriteState::FlushTable(PendingTableWrites &table_writes) {
+	// Flush updates on this table first so an update to a row always precedes its delete.
+	for (auto &pending_update : table_writes.updates) {
+		FlushUpdate(table_writes.table.get(), pending_update);
+	}
+	if (table_writes.delete_chunk && table_writes.delete_chunk->size() > 0) {
+		SwitchTable(table_writes.table.get());
+		log.WriteDelete(*table_writes.delete_chunk);
+		table_writes.delete_chunk->Reset();
+	}
+}
+
+void WALWriteState::Flush() {
+	for (auto &table_writes : pending_tables) {
+		FlushTable(table_writes);
+	}
+	pending_tables.clear();
 }
 
 void WALWriteState::WriteDelete(DeleteInfo &info) {
 	D_ASSERT(info.count > 0 && info.count <= STANDARD_VECTOR_SIZE);
-	// switch to the current table, if necessary
-	SwitchTable(*info.table, UndoFlags::DELETE_TUPLE);
-
-	if (!delete_chunk) {
-		delete_chunk = make_uniq<DataChunk>();
+	auto &table_writes = GetOrCreateTableWrites(*info.table);
+	if (!table_writes.delete_chunk) {
+		table_writes.delete_chunk = make_uniq<DataChunk>();
 		vector<LogicalType> delete_types = {LogicalType::ROW_TYPE};
-		delete_chunk->Initialize(Allocator::DefaultAllocator(), delete_types);
+		table_writes.delete_chunk->Initialize(Allocator::DefaultAllocator(), delete_types,
+		                                      UpdateInfo::GetCompactCapacity(info.count));
 	}
-	auto offset = delete_chunk->size();
+	auto &delete_chunk = *table_writes.delete_chunk;
+	auto offset = delete_chunk.size();
 	if (offset + info.count > STANDARD_VECTOR_SIZE) {
-		Flush();
+		FlushTable(table_writes);
 		offset = 0;
 	}
-	auto writer = FlatVector::Writer<row_t>(delete_chunk->data[0], info.count, offset);
+	auto new_size = offset + info.count;
+	delete_chunk.data[0].Reserve(new_size);
+	auto writer = FlatVector::Writer<row_t>(delete_chunk.data[0], info.count, offset);
 	if (info.is_consecutive) {
 		for (idx_t i = 0; i < info.count; i++) {
 			writer.WriteValue(UnsafeNumericCast<row_t>(info.base_row + i));
@@ -233,52 +299,52 @@ void WALWriteState::WriteDelete(DeleteInfo &info) {
 }
 
 void WALWriteState::WriteUpdate(UpdateInfo &info) {
-	// switch to the current table, if necessary
+	D_ASSERT(info.N > 0 && info.N <= STANDARD_VECTOR_SIZE);
 	auto &column_data = info.segment->column_data;
-
-	SwitchTable(*info.table, UndoFlags::UPDATE_TUPLE);
-
-	// reuse or initialize a compact update chunk sized for this update
 	const LogicalType validity_type(LogicalType::BOOLEAN);
 	const auto &update_type = column_data.type.id() == LogicalTypeId::VALIDITY ? validity_type : column_data.type;
-	if (update_chunk && update_chunk->GetCapacity() >= info.N &&
-	    update_chunk->data[0].GetType().EqualsIncludingCollation(update_type)) {
-		update_chunk->Reset();
-	} else {
-		if (!update_chunk) {
-			update_chunk = make_uniq<DataChunk>();
-		} else {
-			update_chunk->Destroy();
+
+	auto &table_writes = GetOrCreateTableWrites(*info.table);
+	optional_ptr<PendingUpdate> pending_update;
+	for (auto &candidate : table_writes.updates) {
+		if (MatchesColumnPath(column_data, info.column_index, candidate.column_path)) {
+			pending_update = candidate;
+			break;
 		}
+	}
+	if (!pending_update) {
+		auto chunk = make_uniq<DataChunk>();
 		vector<LogicalType> update_types = {update_type, LogicalType::ROW_TYPE};
-		update_chunk->Initialize(Allocator::DefaultAllocator(), update_types, UpdateInfo::GetCompactCapacity(info.N));
+		chunk->Initialize(Allocator::DefaultAllocator(), update_types, UpdateInfo::GetCompactCapacity(info.N));
+		table_writes.updates.emplace_back(BuildColumnPath(column_data, info.column_index), std::move(chunk));
+		pending_update = table_writes.updates.back();
 	}
 
+	auto &chunk = *pending_update->chunk;
+	D_ASSERT(chunk.data[0].GetType().EqualsIncludingCollation(update_type));
+
+	auto offset = chunk.size();
+	if (offset + info.N > STANDARD_VECTOR_SIZE) {
+		FlushUpdate(*info.table, *pending_update);
+		offset = 0;
+	}
+	auto new_size = offset + info.N;
+	chunk.data[0].Reserve(new_size);
+	chunk.data[1].Reserve(new_size);
+
 	// fetch only this transaction's updated values densely into the chunk
-	info.segment->FetchCommitted(info, update_chunk->data[0]);
+	info.segment->FetchCommitted(info, chunk.data[0], offset);
 
 	// write the dense row ids into the chunk
 	{
 		auto tuples = info.GetTuples();
-		auto row_id_writer = FlatVector::Writer<row_t>(update_chunk->data[1], info.N);
+		auto row_id_writer = FlatVector::Writer<row_t>(chunk.data[1], info.N, offset);
 		idx_t start = info.row_group_start + info.vector_index * STANDARD_VECTOR_SIZE;
 		for (idx_t i = 0; i < info.N; i++) {
 			row_id_writer.WriteValue(UnsafeNumericCast<row_t>(start + tuples[i]));
 		}
 	}
-	update_chunk->CheckCardinality(info.N);
-
-	// construct the column index path
-	vector<column_t> column_indexes;
-	reference<const ColumnData> current_column_data = column_data;
-	while (current_column_data.get().HasParent()) {
-		column_indexes.push_back(current_column_data.get().column_index);
-		current_column_data = current_column_data.get().Parent();
-	}
-	column_indexes.push_back(info.column_index);
-	std::reverse(column_indexes.begin(), column_indexes.end());
-
-	log.WriteUpdate(*update_chunk, column_indexes);
+	chunk.CheckCardinality(new_size);
 }
 
 //! Whether the sequence was dropped by a committed transaction or by this one, so the WAL holds its DROP and
@@ -292,11 +358,10 @@ static bool SequenceIsDropped(const DuckTransaction &transaction, SequenceCatalo
 }
 
 void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
-	if (type != UndoFlags::DELETE_TUPLE) {
-		Flush();
-	}
 	switch (type) {
 	case UndoFlags::CATALOG_ENTRY: {
+		Flush();
+		current_table_entry = nullptr;
 		// set the commit timestamp of the catalog entry to the given id
 		auto catalog_entry = Load<CatalogEntry *>(data);
 		D_ASSERT(catalog_entry->HasParent());
@@ -308,6 +373,8 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 		// append:
 		auto info = reinterpret_cast<AppendInfo *>(data);
 		if (!info->table->GetStorage().IsTemporary()) {
+			Flush();
+			current_table_entry = nullptr;
 			info->table->GetStorage().WriteToLog(log, info->start_row, info->count, commit_state.get());
 		}
 		break;
@@ -335,6 +402,7 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 	case UndoFlags::SEQUENCE_VALUE: {
 		auto info = Load<SequenceValue *>(data);
 		if (!SequenceIsDropped(transaction, *info->entry)) {
+			Flush();
 			log.WriteSequenceValue(*info);
 		}
 		break;

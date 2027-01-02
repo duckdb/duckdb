@@ -1,0 +1,208 @@
+# name: test/sql/storage/wal/wal_batched_writes_entries.test
+# description: Verify cross-table batching and multi-row update coalescing emit minimal WAL entry counts
+# group: [wal]
+
+require vector_size 2048
+
+require noforcestorage
+
+require skip_reload
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+ATTACH '{TEST_DIR}/wal_batched_writes_entries.db' AS batched_wal_db;
+
+statement ok
+CREATE TABLE batched_wal_db.t_del (id INTEGER);
+
+statement ok
+CREATE TABLE batched_wal_db.t_u1 (id INTEGER, v INTEGER);
+
+statement ok
+CREATE TABLE batched_wal_db.t_u2 (id INTEGER, a INTEGER, b VARCHAR);
+
+statement ok
+CREATE TABLE batched_wal_db.t_stock (id INTEGER, c1 INTEGER, c2 INTEGER, c3 INTEGER, c4 INTEGER);
+
+statement ok
+CREATE TABLE batched_wal_db.probe (x INTEGER);
+
+statement ok
+INSERT INTO batched_wal_db.t_del SELECT i FROM range(20480) r(i);
+
+statement ok
+INSERT INTO batched_wal_db.t_u1 SELECT i, NULL FROM range(20480) r(i);
+
+statement ok
+INSERT INTO batched_wal_db.t_u2 SELECT i, i, 'init_' || i::VARCHAR FROM range(20480) r(i);
+
+statement ok
+INSERT INTO batched_wal_db.t_stock SELECT i, i, i, i, i FROM range(20480) r(i);
+
+statement ok
+CHECKPOINT batched_wal_db;
+
+# Case 1: Interleaved 3-table DELETE + UPDATE across 10 vectors (Delivery pattern)
+# Writes: USE_TABLE(t_del) + 1 DELETE_TUPLE
+#       + USE_TABLE(t_u1)  + 2 UPDATE_TUPLE (v data + v validity)
+#       + USE_TABLE(t_u2)  + 2 UPDATE_TUPLE (a + b)
+#       + WAL_FLUSH = 9 entries (threshold 10 proves <= 9 entries).
+statement ok
+SET wal_autocheckpoint_entries=10;
+
+statement ok
+BEGIN TRANSACTION;
+
+loop d 0 10
+
+statement ok
+DELETE FROM batched_wal_db.t_del WHERE id = {d} * 2048 + 5;
+
+statement ok
+UPDATE batched_wal_db.t_u1 SET v = {d} + 100 WHERE id = {d} * 2048 + 5;
+
+statement ok
+UPDATE batched_wal_db.t_u2 SET a = a + 1, b = 'updated_long_payload_' || id::VARCHAR WHERE id = {d} * 2048 + 5;
+
+endloop
+
+statement ok
+COMMIT;
+
+statement ok
+INSERT INTO batched_wal_db.probe VALUES (1);
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = 'batched_wal_db';
+----
+true
+
+statement ok
+INSERT INTO batched_wal_db.probe VALUES (2);
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'batched_wal_db';
+----
+0 bytes
+
+# Case 2: 10 separate 4-column UPDATE statements on one table across 10 vectors (New-Order stock pattern)
+# Writes: USE_TABLE(t_stock) + 4 UPDATE_TUPLE + WAL_FLUSH = 6 entries (threshold 7 proves <= 6 entries).
+statement ok
+SET wal_autocheckpoint_entries=7;
+
+statement ok
+BEGIN TRANSACTION;
+
+loop d 0 10
+
+statement ok
+UPDATE batched_wal_db.t_stock
+SET c1 = c1 + 1, c2 = c2 + 2, c3 = c3 + 3, c4 = c4 + 4
+WHERE id = {d} * 2048 + 3;
+
+endloop
+
+statement ok
+COMMIT;
+
+statement ok
+INSERT INTO batched_wal_db.probe VALUES (3);
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = 'batched_wal_db';
+----
+true
+
+statement ok
+INSERT INTO batched_wal_db.probe VALUES (4);
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'batched_wal_db';
+----
+0 bytes
+
+# Case 3: Single-statement sparse UPDATE across 10 vectors
+# Writes: USE_TABLE(t_u2) + 1 UPDATE_TUPLE + WAL_FLUSH = 3 entries (threshold 4 proves <= 3 entries).
+statement ok
+SET wal_autocheckpoint_entries=4;
+
+statement ok
+UPDATE batched_wal_db.t_u2 SET a = a + 10 WHERE id % 2048 = 9;
+
+statement ok
+INSERT INTO batched_wal_db.probe VALUES (5);
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = 'batched_wal_db';
+----
+true
+
+statement ok
+INSERT INTO batched_wal_db.probe VALUES (6);
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'batched_wal_db';
+----
+0 bytes
+
+# Case 4: Same-table interleaved UPDATE and DELETE statements
+# Writes: USE_TABLE(t_u2) + 1 UPDATE_TUPLE + 1 DELETE_TUPLE + WAL_FLUSH = 4 entries (threshold 5 proves <= 4 entries).
+statement ok
+SET wal_autocheckpoint_entries=5;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM batched_wal_db.t_u2 WHERE id IN (11, 2059);
+
+statement ok
+UPDATE batched_wal_db.t_u2 SET a = a + 100 WHERE id IN (12, 2060);
+
+statement ok
+DELETE FROM batched_wal_db.t_u2 WHERE id IN (4107, 6155);
+
+statement ok
+UPDATE batched_wal_db.t_u2 SET a = a + 200 WHERE id IN (4108, 6156);
+
+statement ok
+COMMIT;
+
+statement ok
+INSERT INTO batched_wal_db.probe VALUES (7);
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = 'batched_wal_db';
+----
+true
+
+statement ok
+INSERT INTO batched_wal_db.probe VALUES (8);
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'batched_wal_db';
+----
+0 bytes
+
+query IIIII
+SELECT
+	(SELECT count(*) FROM batched_wal_db.t_del),
+	(SELECT count(v) FROM batched_wal_db.t_u1),
+	(SELECT sum(v) FROM batched_wal_db.t_u1),
+	(SELECT count(*) FROM batched_wal_db.t_u2),
+	(SELECT sum(a) FROM batched_wal_db.t_u2);
+----
+20470	10	1045	20476	209693338
+
+query IIII
+SELECT sum(c1), sum(c2), sum(c3), sum(c4) FROM batched_wal_db.t_stock;
+----
+209704970	209704980	209704990	209705000
+
+statement ok
+DETACH batched_wal_db;

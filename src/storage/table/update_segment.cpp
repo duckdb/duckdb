@@ -532,9 +532,9 @@ static void FetchCommittedTuples(UpdateInfo &root, UpdateInfo &info, WRITE &&wri
 	}
 }
 
-static void FetchCommittedValidity(UpdateInfo &root, UpdateInfo &info, Vector &result) {
+static void FetchCommittedValidity(UpdateInfo &root, UpdateInfo &info, Vector &result, idx_t result_offset) {
 	// Zero-initialize the boolean payload, validity carries the actual bits.
-	auto writer = FlatVector::Writer<bool>(result, info.N);
+	auto writer = FlatVector::Writer<bool>(result, info.N, result_offset);
 	FetchCommittedTuples<bool>(root, info, [&](bool valid) {
 		if (valid) {
 			writer.WriteValue(false);
@@ -545,7 +545,7 @@ static void FetchCommittedValidity(UpdateInfo &root, UpdateInfo &info, Vector &r
 }
 
 template <class T>
-static void TemplatedFetchCommitted(UpdateInfo &root, UpdateInfo &info, Vector &result) {
+static void TemplatedFetchCommitted(UpdateInfo &root, UpdateInfo &info, Vector &result, idx_t result_offset) {
 	auto count = info.N;
 	if (count == root.N) {
 #ifdef DEBUG
@@ -555,13 +555,13 @@ static void TemplatedFetchCommitted(UpdateInfo &root, UpdateInfo &info, Vector &
 			D_ASSERT(tuples[i] == root_tuples[i]);
 		}
 #endif
-		result.CheckCapacity(count);
+		result.CheckCapacity(result_offset + count);
 		auto result_data = FlatVector::GetDataMutable<T>(result);
-		memcpy(result_data, root.GetData<T>(), sizeof(T) * count);
-		FlatVector::SetSize(result, count);
+		memcpy(result_data + result_offset, root.GetData<T>(), sizeof(T) * count);
+		FlatVector::SetSize(result, result_offset + count);
 		return;
 	}
-	auto writer = FlatVector::Writer<T>(result, count);
+	auto writer = FlatVector::Writer<T>(result, count, result_offset);
 	FetchCommittedTuples<T>(root, info, [&](const T &value) {
 		if constexpr (std::is_same_v<T, string_t>) {
 			writer.WriteStringRef(value);
@@ -609,7 +609,7 @@ static UpdateSegment::fetch_committed_function_t GetFetchCommittedFunction(Physi
 	}
 }
 
-void UpdateSegment::FetchCommitted(UpdateInfo &info, Vector &result) {
+void UpdateSegment::FetchCommitted(UpdateInfo &info, Vector &result, idx_t result_offset) {
 	D_ASSERT(info.segment == this);
 	D_ASSERT(info.N > 0);
 	auto lock_handle = lock.GetSharedLock();
@@ -619,7 +619,7 @@ void UpdateSegment::FetchCommitted(UpdateInfo &info, Vector &result) {
 	}
 	D_ASSERT(result.GetVectorType() == VectorType::FLAT_VECTOR);
 	auto pin = node.Pin();
-	fetch_committed_function(UpdateInfo::Get(pin), info, result);
+	fetch_committed_function(UpdateInfo::Get(pin), info, result, result_offset);
 	AddStringHeapReference(lock_handle, info.vector_index, result);
 }
 
