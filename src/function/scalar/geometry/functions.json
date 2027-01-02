@@ -51,7 +51,7 @@
           {"name": "geom2", "type": "GEOGRAPHY"}
         ],
         "description": "Returns `true` if the bounding boxes of `geom1` and `geom2` intersect.",
-        "examples": ["'POINT(5 5)'::GEOGRAPHY && 'LINESTRING(0 0, 10 20)'::GEOGRAPHY", "st_intersects_extent('POINT(5 5)'::GEOGRAPHY, 'LINESTRING(0 0, 10 20)'::GEOGRAPHY)"],
+        "examples": ["st_geogfromwkb(st_aswkb('POINT(5 5)'::GEOMETRY)) && st_geogfromwkb(st_aswkb('LINESTRING(0 0, 10 20)'::GEOMETRY))", "st_intersects_extent(st_geogfromwkb(st_aswkb('POINT(5 5)'::GEOMETRY)), st_geogfromwkb(st_aswkb('LINESTRING(0 0, 10 20)'::GEOMETRY)))"],
         "categories": ["geometry"]
       }
     ],

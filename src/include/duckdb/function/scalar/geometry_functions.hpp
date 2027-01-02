@@ -72,7 +72,7 @@ struct StIntersectsExtentFun {
 	static constexpr const char *Name = "st_intersects_extent";
 	static constexpr const char *Parameters = "geom1::GEOMETRY,geom2::GEOMETRY\001geom1::GEOGRAPHY,geom2::GEOGRAPHY";
 	static constexpr const char *Description = "Returns `true` if the bounding boxes of `geom1` and `geom2` intersect.\001Returns `true` if the bounding boxes of `geom1` and `geom2` intersect.";
-	static constexpr const char *Example = "'POINT(5 5)'::GEOMETRY && 'LINESTRING(0 0, 10 20)'::GEOMETRY\002st_intersects_extent('POINT(5 5)'::GEOMETRY, 'LINESTRING(0 0, 10 20)'::GEOMETRY)\001'POINT(5 5)'::GEOGRAPHY && 'LINESTRING(0 0, 10 20)'::GEOGRAPHY\002st_intersects_extent('POINT(5 5)'::GEOGRAPHY, 'LINESTRING(0 0, 10 20)'::GEOGRAPHY)";
+	static constexpr const char *Example = "'POINT(5 5)'::GEOMETRY && 'LINESTRING(0 0, 10 20)'::GEOMETRY\002st_intersects_extent('POINT(5 5)'::GEOMETRY, 'LINESTRING(0 0, 10 20)'::GEOMETRY)\001st_geogfromwkb(st_aswkb('POINT(5 5)'::GEOMETRY)) && st_geogfromwkb(st_aswkb('LINESTRING(0 0, 10 20)'::GEOMETRY))\002st_intersects_extent(st_geogfromwkb(st_aswkb('POINT(5 5)'::GEOMETRY)), st_geogfromwkb(st_aswkb('LINESTRING(0 0, 10 20)'::GEOMETRY)))";
 	static constexpr const char *Categories = "geometry\001geometry";
 
 	static ScalarFunctionSet GetFunctions();
