@@ -183,46 +183,4 @@ void ARTScanPreorderLazy(ART &art, NodePtr &root_ptr, NEEDS_UPDATE &&needs_updat
 	}
 }
 
-//===--------------------------------------------------------------------===//
-// ARTScanPostorder
-//===--------------------------------------------------------------------===//
-
-struct ARTPostOrderScanEntry {
-	ARTPostOrderScanEntry(NodePtr node_ptr, bool children_visited_p)
-	    : node_ptr(node_ptr), children_visited(children_visited_p) {
-	}
-
-	NodePtr node_ptr;
-	bool children_visited;
-};
-
-//! Post-order scanner: each node is visited twice via the children_visited flag in ARTPostOrderScanEntry.
-//! On the first visit, child_handler runs on each child slot (under the parent's pin) and returns
-//! the NodePtr value to push, or an empty OptionalNodePtr.
-//! On the second visit, after all descendants have been processed, post_handler runs with no scanner-owned handles
-//! held. The caller may still hold a pin protecting the root slot.
-template <class CHILD_HANDLER, class POST_HANDLER>
-void ARTScanPostorder(ART &art, NodePtr &root_ptr, CHILD_HANDLER &&child_handler, POST_HANDLER &&post_handler) {
-	vector<ARTPostOrderScanEntry> stack;
-	auto push = [&stack](const NodePtr node_ptr) {
-		stack.push_back(ARTPostOrderScanEntry {node_ptr, false});
-	};
-
-	D_ASSERT(root_ptr.HasMetadata());
-	stack.push_back(ARTPostOrderScanEntry {root_ptr, false});
-
-	while (!stack.empty()) {
-		if (stack.back().children_visited) {
-			auto current_ptr = stack.back().node_ptr;
-			post_handler(current_ptr);
-			stack.pop_back();
-			continue;
-		}
-
-		auto current_ptr = stack.back().node_ptr;
-		stack.back().children_visited = true;
-		ARTScanChildren<NodeHandle, PrefixHandle>(art, current_ptr, child_handler, push);
-	}
-}
-
 } // namespace duckdb

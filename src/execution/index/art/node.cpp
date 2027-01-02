@@ -61,13 +61,25 @@ void NodePtr::FreeTree(ART &art, NodePtr &subtree_root_ptr) {
 	if (!subtree_root_ptr.HasMetadata()) {
 		return;
 	}
-	// All nodes should be pushed onto the stack.
-	auto child_handler = [](NodePtr &child_ptr) -> OptionalNodePtr {
+	if (subtree_root_ptr.GetType() == NType::LEAF_INLINED) {
+		subtree_root_ptr.Clear();
+		return;
+	}
+
+	vector<NodePtr> stack;
+	auto push = [&stack](const NodePtr node_ptr) {
+		stack.push_back(node_ptr);
+	};
+	auto child_handler = [](const NodePtr &child_ptr) -> OptionalNodePtr {
 		D_ASSERT(child_ptr.HasMetadata());
+		if (child_ptr.GetType() == NType::LEAF_INLINED) {
+			return OptionalNodePtr();
+		}
 		return child_ptr;
 	};
-	// We freed the subtree pointed to by the current node. Free the node.
-	auto post_handler = [&](NodePtr current_ptr) {
+
+	auto current_ptr = subtree_root_ptr;
+	while (true) {
 		D_ASSERT(current_ptr.HasMetadata());
 		auto type = current_ptr.GetType();
 		switch (type) {
@@ -79,18 +91,40 @@ void NodePtr::FreeTree(ART &art, NodePtr &subtree_root_ptr) {
 		case NType::NODE_7_LEAF:
 		case NType::NODE_15_LEAF:
 		case NType::NODE_256_LEAF:
-		case NType::PREFIX:
+			FreeNode(art, current_ptr);
+			break;
+		case NType::PREFIX: {
+			NodePtr next_ptr;
+			{
+				ConstPrefixHandle handle(art, current_ptr);
+				next_ptr = handle.Child(art);
+			}
+			FreeNode(art, current_ptr);
+			D_ASSERT(next_ptr.HasMetadata());
+			if (next_ptr.HasMetadata()) {
+				current_ptr = next_ptr;
+				continue;
+			}
+			break;
+		}
 		case NType::NODE_4:
 		case NType::NODE_16:
 		case NType::NODE_48:
 		case NType::NODE_256:
+			// Read children under a read-only pin, then free the node once the pin is released.
+			ARTScanChildren<ConstNodeHandle, ConstPrefixHandle>(art, current_ptr, child_handler, push);
 			FreeNode(art, current_ptr);
 			break;
 		default:
 			throw InternalException("invalid node type for FreeTree: %d", type);
 		}
-	};
-	ARTScanPostorder(art, subtree_root_ptr, child_handler, post_handler);
+
+		if (stack.empty()) {
+			break;
+		}
+		current_ptr = stack.back();
+		stack.pop_back();
+	}
 	subtree_root_ptr.Clear();
 }
 
