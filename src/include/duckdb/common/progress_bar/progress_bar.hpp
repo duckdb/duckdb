@@ -8,10 +8,10 @@
 
 #pragma once
 
-#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/profiler.hpp"
 #include "duckdb/common/progress_bar/progress_bar_display.hpp"
+#include "duckdb/common/progress_bar/query_progress.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 
 #include <functional>
@@ -21,25 +21,6 @@ namespace duckdb {
 struct ClientConfig;
 class Executor;
 typedef std::function<unique_ptr<ProgressBarDisplay>()> progress_bar_display_create_func_t;
-
-struct QueryProgress {
-	friend class ProgressBar;
-
-public:
-	QueryProgress();
-	void Initialize();
-	void Restart();
-	double GetPercentage();
-	uint64_t GetRowsProcessed();
-	uint64_t GetTotalRowsToProcess();
-	QueryProgress &operator=(const QueryProgress &other);
-	QueryProgress(const QueryProgress &other);
-
-private:
-	atomic<double> percentage;
-	atomic<uint64_t> rows_processed;
-	atomic<uint64_t> total_rows_to_process;
-};
 
 class ProgressBar {
 public:

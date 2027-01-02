@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/progress_bar/query_progress.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/enums/query_result_state.hpp"
@@ -22,7 +23,6 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/winapi.hpp"
 #include "duckdb/logging/logging.hpp"
-#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/client_properties.hpp"
 #include "duckdb/main/external_dependencies.hpp"
@@ -32,6 +32,8 @@
 #include "duckdb/main/query_parameters.hpp"
 
 namespace duckdb {
+
+class Executor;
 class Logger;
 class QueryResult;
 class BaseQueryResult;

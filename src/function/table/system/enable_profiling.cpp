@@ -1,4 +1,5 @@
 #include "duckdb/function/table_function_input.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/main/client_context.hpp"

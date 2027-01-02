@@ -7,11 +7,13 @@ else:
 
 
 class TestClientContextHeaderDependencies(HeaderDependencyTestCase):
-    def test_client_context_excludes_catalog_and_result_implementations(self):
+    def test_client_context_excludes_implementation_headers(self):
         dependencies = self.dependencies('#include "duckdb/main/client_context.hpp"\n')
         for header in [
             'duckdb/catalog/catalog_entry/schema_catalog_entry.hpp',
             'duckdb/catalog/catalog_set.hpp',
+            'duckdb/common/progress_bar/progress_bar.hpp',
+            'duckdb/main/client_config.hpp',
             'duckdb/main/query_result.hpp',
             'duckdb/main/table_description.hpp',
         ]:
