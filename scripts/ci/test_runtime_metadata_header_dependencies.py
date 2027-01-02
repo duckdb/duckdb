@@ -29,6 +29,12 @@ class TestHeaderDependencies(HeaderDependencyTestCase):
             with self.subTest(header=header):
                 self.assert_header_excluded(header, dependencies)
 
+    def test_vector_buffer_excludes_string_heap(self):
+        dependencies = self.dependencies('#include "duckdb/common/types/vector_buffer.hpp"\n')
+        for header in ['duckdb/common/types/string_heap.hpp', 'duckdb/storage/arena_allocator.hpp']:
+            with self.subTest(header=header):
+                self.assert_header_excluded(header, dependencies)
+
     def test_builder_and_storage_types_remain_available(self):
         self.dependencies(
             '#include "duckdb/function/aggregate_state_layout.hpp"\n'

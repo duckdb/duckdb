@@ -12,6 +12,8 @@
 
 namespace duckdb {
 
+class StringHeap;
+
 class BufferManager;
 class BlockHandle;
 class ClientContext;

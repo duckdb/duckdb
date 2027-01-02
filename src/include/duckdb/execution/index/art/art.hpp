@@ -14,6 +14,7 @@
 #include "duckdb/execution/index/art/node.hpp"
 
 namespace duckdb {
+class ArenaAllocator;
 
 enum class VerifyExistenceType : uint8_t { APPEND = 0, APPEND_FK = 1, DELETE_FK = 2 };
 enum class ARTConflictType : uint8_t { NO_CONFLICT = 0, CONSTRAINT = 1 };

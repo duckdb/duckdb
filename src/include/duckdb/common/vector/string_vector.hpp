@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 
 namespace duckdb {

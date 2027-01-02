@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/arena_containers/arena_vector.hpp"
+#include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/function/create_sort_key.hpp"
