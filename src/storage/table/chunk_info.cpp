@@ -91,7 +91,7 @@ ChunkVectorInfo::ChunkVectorInfo(FixedSizeAllocator &allocator_p, idx_t start, t
     : start(start), allocator(allocator_p), constant_insert_id(insert_id_p), constant_delete_id(delete_id_p) {
 }
 
-idx_t ChunkVectorInfo::GetRowCount(ScanOptions options, idx_t max_count) {
+idx_t ChunkVectorInfo::GetRowCount(ScanOptions options, idx_t max_count) const {
 	return GetSelVector(options, nullptr, max_count);
 }
 
@@ -281,7 +281,7 @@ transaction_t ChunkVectorInfo::GetDeleteId(idx_t row) const {
 	return delete_state == DeleteIdState::MASKED && deleted_mask.RowIsValid(row) ? mask_delete_id : constant_delete_id;
 }
 
-bool ChunkVectorInfo::Fetch(TransactionData transaction, row_t row) {
+bool ChunkVectorInfo::Fetch(TransactionData transaction, row_t row) const {
 	transaction_t fetch_insert_id;
 	if (HasConstantInsertionId()) {
 		fetch_insert_id = ConstantInsertId();

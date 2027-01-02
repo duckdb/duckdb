@@ -322,7 +322,7 @@ unsafe_unique_ptr<FixedSizeAllocator> FixedSizeAllocator::Persist(PartialBlockMa
 			continue;
 		}
 
-		D_ASSERT(buffer->readers == 0);
+		buffer->AssertNoReaders();
 		if (buffer->RequiresPersist()) {
 			result->buffers[buffer_id] =
 			    buffer->Persist(partial_block_manager, available_segments_per_buffer, segment_size, bitmask_offset);

@@ -16,8 +16,9 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, idx_t segment_count, idx_t allocation_size)
-    : block_manager(block_manager), readers(0), segment_count(segment_count), allocation_size(allocation_size),
-      first_free_word_hint(0), dirty(false), vacuum(false), loaded(false), block_pointer(), block_handle(nullptr) {
+    : block_manager(block_manager), segment_count(segment_count), allocation_size(allocation_size),
+      first_free_word_hint(0), dirty(false), vacuum(false), loaded(false), block_pointer(), in_memory_ptr(nullptr),
+      block_handle(nullptr) {
 }
 
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, MemoryTag memory_tag)
@@ -28,23 +29,27 @@ FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, MemoryTag memory_t
 
 	// Zero-initialize the buffer as it might get serialized to storage.
 	auto block_size = block_manager.GetBlockSize();
-	memset(buffer_handle.GetDataMutable(), 0, block_size);
+	auto data_ptr = buffer_handle.GetDataMutable();
+	memset(data_ptr, 0, block_size);
+	in_memory_ptr.store(data_ptr, std::memory_order_release);
 }
 
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
                                  shared_ptr<BlockHandle> block_handle_p)
-    : block_manager(block_manager), readers(0), segment_count(segment_count), allocation_size(allocation_size),
-      first_free_word_hint(0), dirty(false), vacuum(false), loaded(false), block_pointer(),
+    : block_manager(block_manager), segment_count(segment_count), allocation_size(allocation_size),
+      first_free_word_hint(0), dirty(false), vacuum(false), loaded(false), block_pointer(), in_memory_ptr(nullptr),
       block_handle(std::move(block_handle_p)) {
 	D_ASSERT(block_handle);
 	buffer_handle = block_manager.buffer_manager.Pin(block_handle);
 	D_ASSERT(buffer_handle.IsValid());
+	in_memory_ptr.store(buffer_handle.GetDataMutable(), std::memory_order_release);
 }
 
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
                                  const BlockPointer &block_pointer)
-    : block_manager(block_manager), readers(0), segment_count(segment_count), allocation_size(allocation_size),
-      first_free_word_hint(0), dirty(false), vacuum(false), loaded(false), block_pointer(block_pointer) {
+    : block_manager(block_manager), segment_count(segment_count), allocation_size(allocation_size),
+      first_free_word_hint(0), dirty(false), vacuum(false), loaded(false), block_pointer(block_pointer),
+      in_memory_ptr(nullptr) {
 	D_ASSERT(block_pointer.IsValid());
 	block_handle = block_manager.RegisterBlock(block_pointer.block_id, MemoryTag::BASE_TABLE);
 	D_ASSERT(block_handle->BlockId() < MAXIMUM_BLOCK);
@@ -52,11 +57,12 @@ FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segmen
 
 FixedSizeBuffer::~FixedSizeBuffer() {
 	lock_guard<mutex> l(lock);
-	D_ASSERT(readers == 0);
+	AssertNoReaders();
 
 	if (InMemory()) {
 		// we can have multiple readers on a pinned block, and unpinning the buffer handle
 		// decrements the reader count on the underlying block handle (Destroy() unpins)
+		in_memory_ptr.store(nullptr, std::memory_order_relaxed);
 		buffer_handle.Destroy();
 	}
 	if (OnDisk()) {
@@ -75,7 +81,7 @@ void FixedSizeBuffer::DisownBlock() {
 }
 
 void FixedSizeBuffer::Finalize(shared_ptr<BlockHandle> block_handle_p, uint32_t offset) {
-	D_ASSERT(readers == 0);
+	AssertNoReaders();
 	D_ASSERT(!buffer_handle.IsValid());
 	D_ASSERT(block_handle_p);
 	D_ASSERT(block_handle_p->BlockId() < MAXIMUM_BLOCK);
@@ -90,7 +96,7 @@ void FixedSizeBuffer::Finalize(shared_ptr<BlockHandle> block_handle_p, uint32_t 
 shared_ptr<FixedSizeBuffer> FixedSizeBuffer::Persist(PartialBlockManager &partial_block_manager,
                                                      const idx_t available_segments, const idx_t segment_size,
                                                      const idx_t bitmask_offset) {
-	D_ASSERT(readers == 0);
+	AssertNoReaders();
 	D_ASSERT(RequiresPersist());
 	D_ASSERT(segment_count != 0);
 	D_ASSERT(&partial_block_manager.GetBlockManager() == &block_manager);
@@ -137,11 +143,13 @@ void FixedSizeBuffer::LoadFromDisk() {
 	shared_ptr<BlockHandle> new_block_handle;
 	auto new_buffer_handle = buffer_manager.Allocate(MemoryTag::ART_INDEX, &block_manager, false);
 	new_block_handle = new_buffer_handle.GetBlockHandle();
-	memcpy(new_buffer_handle.GetDataMutable(), pinned_buffer_handle.Ptr() + block_pointer.offset, allocation_size);
-	memset(new_buffer_handle.GetDataMutable() + allocation_size, 0, block_size - allocation_size);
+	auto data_ptr = new_buffer_handle.GetDataMutable();
+	memcpy(data_ptr, pinned_buffer_handle.Ptr() + block_pointer.offset, allocation_size);
+	memset(data_ptr + allocation_size, 0, block_size - allocation_size);
 
 	buffer_handle = std::move(new_buffer_handle);
 	block_handle = std::move(new_block_handle);
+	in_memory_ptr.store(data_ptr, std::memory_order_release);
 }
 
 uint32_t FixedSizeBuffer::AllocateSegment(const idx_t bitmask_count, const idx_t available_segments) {
@@ -219,18 +227,20 @@ idx_t FixedSizeBuffer::GetNewAllocationSize(const idx_t available_segments, cons
 	return max_offset * segment_size + bitmask_offset;
 }
 
-SegmentHandle::SegmentHandle(FixedSizeBuffer &buffer_p, const idx_t offset) : buffer_ptr(buffer_p) {
+void SegmentHandle::InitSlow(const idx_t offset) {
 	lock_guard<mutex> l(buffer_ptr->lock);
 
 	if (!buffer_ptr->InMemory() && !buffer_ptr->loaded) {
 		buffer_ptr->LoadFromDisk();
 	}
 	if (!buffer_ptr->InMemory() && buffer_ptr->loaded) {
-		buffer_ptr->block_manager.buffer_manager.Pin(buffer_ptr->block_handle);
+		buffer_ptr->buffer_handle = buffer_ptr->block_manager.buffer_manager.Pin(buffer_ptr->block_handle);
+		buffer_ptr->in_memory_ptr.store(buffer_ptr->buffer_handle.GetDataMutable(), std::memory_order_release);
 	}
 
+	D_ASSERT(buffer_ptr->InMemory());
 	ptr = buffer_ptr->buffer_handle.GetDataMutable() + offset;
-	buffer_ptr->readers++;
+	buffer_ptr->IncrementReaders();
 }
 
 } // namespace duckdb

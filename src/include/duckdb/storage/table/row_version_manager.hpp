@@ -9,7 +9,7 @@
 #pragma once
 
 #include "duckdb/storage/table/chunk_info.hpp"
-#include "duckdb/common/mutex.hpp"
+#include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/execution/index/fixed_size_allocator.hpp"
 #include "duckdb/storage/checkpoint/row_group_writer.hpp"
 
@@ -25,13 +25,14 @@ public:
 	explicit RowVersionManager(BufferManager &buffer_manager) noexcept;
 
 	//! Returns the number of non-deleted rows in this segment
-	idx_t GetRowCount(ScanOptions options, idx_t count);
+	idx_t GetRowCount(ScanOptions options, idx_t count) const;
 	//! Count visible rows starting at a vector boundary, including a partial final vector
-	idx_t GetRowCount(ScanOptions options, idx_t start_vector, idx_t count);
+	idx_t GetRowCount(ScanOptions options, idx_t start_vector, idx_t count) const;
 
-	idx_t GetSelVector(ScanOptions options, idx_t vector_idx, SelectionVector &sel_vector, idx_t max_count);
+	idx_t GetSelVector(ScanOptions options, idx_t vector_idx, SelectionVector &sel_vector, idx_t max_count) const;
 	//! Bulk visibility check. Returns the number of visible rows.
-	idx_t GetVisibleRows(TransactionData transaction, const idx_t *offsets, idx_t count, SelectionVector &visible_sel);
+	idx_t GetVisibleRows(TransactionData transaction, const idx_t *offsets, idx_t count,
+	                     SelectionVector &visible_sel) const;
 
 	void AppendVersionInfo(TransactionData transaction, idx_t count, idx_t row_group_start, idx_t row_group_end);
 	void CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count);
@@ -57,30 +58,30 @@ public:
 	vector<MetaBlockPointer> Checkpoint(RowGroupWriter &writer, idx_t row_count);
 	static shared_ptr<RowVersionManager> Deserialize(MetaBlockPointer delete_pointer, MetadataManager &manager);
 
-	bool HasUnserializedChanges(VisibilityBound bound);
-	bool HasDeletes();
-	vector<MetaBlockPointer> GetStoragePointers();
+	bool HasUnserializedChanges(VisibilityBound bound) const;
+	bool HasDeletes() const;
+	vector<MetaBlockPointer> GetStoragePointers() const;
 
 private:
-	mutex version_lock;
-	FixedSizeAllocator allocator;
-	vector<unique_ptr<ChunkVectorInfo>> vector_info;
+	mutable StorageLock version_lock;
+	FixedSizeAllocator allocator DUCKDB_GUARDED_BY(version_lock);
+	vector<unique_ptr<ChunkVectorInfo>> vector_info DUCKDB_GUARDED_BY(version_lock);
 	//! The newest and the oldest delete commit that has not been written by a checkpoint yet
-	optional_idx newest_uncheckpointed_delete_commit;
-	optional_idx oldest_uncheckpointed_delete_commit;
-	vector<MetaBlockPointer> storage_pointers;
+	optional_idx newest_uncheckpointed_delete_commit DUCKDB_GUARDED_BY(version_lock);
+	optional_idx oldest_uncheckpointed_delete_commit DUCKDB_GUARDED_BY(version_lock);
+	vector<MetaBlockPointer> storage_pointers DUCKDB_GUARDED_BY(version_lock);
 	//! Whether a compression pass may achieve anything: set when version ids are modified, cleared when a
 	//! pass finds no ids that could still compress. For deserialized version info this is derived from the
 	//! deserialized content (with the current storage format checkpointed ids are always settled).
-	bool needs_compression_check = false;
+	bool needs_compression_check DUCKDB_GUARDED_BY(version_lock) = false;
 
 private:
-	FixedSizeAllocator &GetAllocator() {
+	FixedSizeAllocator &GetAllocator() DUCKDB_REQUIRES(version_lock) {
 		return allocator;
 	}
-	optional_ptr<ChunkVectorInfo> GetChunkInfo(idx_t vector_idx);
-	ChunkVectorInfo &GetVectorInfo(idx_t vector_idx);
-	void FillVectorInfo(idx_t vector_idx);
+	optional_ptr<const ChunkVectorInfo> GetChunkInfo(idx_t vector_idx) const DUCKDB_REQUIRES_SHARED(version_lock);
+	ChunkVectorInfo &GetVectorInfo(idx_t vector_idx) DUCKDB_REQUIRES(version_lock);
+	void FillVectorInfo(idx_t vector_idx) DUCKDB_REQUIRES(version_lock);
 };
 
 } // namespace duckdb

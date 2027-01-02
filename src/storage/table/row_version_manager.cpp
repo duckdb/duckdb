@@ -13,12 +13,12 @@ RowVersionManager::RowVersionManager(BufferManager &buffer_manager_p) noexcept
                 MemoryTag::BASE_TABLE) {
 }
 
-idx_t RowVersionManager::GetRowCount(ScanOptions options, idx_t count) {
+idx_t RowVersionManager::GetRowCount(ScanOptions options, idx_t count) const {
 	return GetRowCount(options, 0, count);
 }
 
-idx_t RowVersionManager::GetRowCount(ScanOptions options, idx_t start_vector, idx_t count) {
-	lock_guard<mutex> l(version_lock);
+idx_t RowVersionManager::GetRowCount(ScanOptions options, idx_t start_vector, idx_t count) const {
+	annotated_shared_lock<StorageLock> l(version_lock);
 	idx_t total_count = 0;
 	// Only visit version vectors belonging to this scan assignment.
 	for (idx_t r = 0, i = start_vector; r < count; r += STANDARD_VECTOR_SIZE, i++) {
@@ -37,7 +37,7 @@ idx_t RowVersionManager::GetRowCount(ScanOptions options, idx_t start_vector, id
 	return total_count;
 }
 
-optional_ptr<ChunkVectorInfo> RowVersionManager::GetChunkInfo(idx_t vector_idx) {
+optional_ptr<const ChunkVectorInfo> RowVersionManager::GetChunkInfo(idx_t vector_idx) const {
 	if (vector_idx >= vector_info.size()) {
 		return nullptr;
 	}
@@ -45,8 +45,8 @@ optional_ptr<ChunkVectorInfo> RowVersionManager::GetChunkInfo(idx_t vector_idx) 
 }
 
 idx_t RowVersionManager::GetSelVector(ScanOptions options, idx_t vector_idx, SelectionVector &sel_vector,
-                                      idx_t max_count) {
-	lock_guard<mutex> l(version_lock);
+                                      idx_t max_count) const {
+	annotated_shared_lock<StorageLock> l(version_lock);
 	auto chunk_info = GetChunkInfo(vector_idx);
 	if (!chunk_info) {
 		return max_count;
@@ -56,11 +56,11 @@ idx_t RowVersionManager::GetSelVector(ScanOptions options, idx_t vector_idx, Sel
 }
 
 idx_t RowVersionManager::GetVisibleRows(TransactionData transaction, const idx_t *offsets, idx_t count,
-                                        SelectionVector &visible_sel) {
+                                        SelectionVector &visible_sel) const {
 	if (count == 0) {
 		return 0;
 	}
-	const lock_guard<mutex> lock(version_lock);
+	const annotated_shared_lock<StorageLock> lock(version_lock);
 	idx_t visible_count = 0;
 	idx_t idx = 0;
 	while (idx < count) {
@@ -103,7 +103,7 @@ void RowVersionManager::FillVectorInfo(idx_t vector_idx) {
 
 void RowVersionManager::AppendVersionInfo(TransactionData transaction, idx_t count, idx_t row_group_start,
                                           idx_t row_group_end) {
-	lock_guard<mutex> lock(version_lock);
+	annotated_lock_guard<StorageLock> lock(version_lock);
 	needs_compression_check = true;
 	idx_t start_vector_idx = row_group_start / STANDARD_VECTOR_SIZE;
 	idx_t end_vector_idx = (row_group_end - 1) / STANDARD_VECTOR_SIZE;
@@ -138,7 +138,7 @@ void RowVersionManager::CommitAppend(transaction_t commit_id, idx_t row_group_st
 	}
 	idx_t row_group_end = row_group_start + count;
 
-	lock_guard<mutex> lock(version_lock);
+	annotated_lock_guard<StorageLock> lock(version_lock);
 	idx_t start_vector_idx = row_group_start / STANDARD_VECTOR_SIZE;
 	idx_t end_vector_idx = (row_group_end - 1) / STANDARD_VECTOR_SIZE;
 	for (idx_t vector_idx = start_vector_idx; vector_idx <= end_vector_idx; vector_idx++) {
@@ -156,7 +156,7 @@ void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, i
 	}
 	idx_t row_group_end = row_group_start + count;
 
-	lock_guard<mutex> lock(version_lock);
+	annotated_lock_guard<StorageLock> lock(version_lock);
 	idx_t start_vector_idx = row_group_start / STANDARD_VECTOR_SIZE;
 	idx_t end_vector_idx = (row_group_end - 1) / STANDARD_VECTOR_SIZE;
 	for (idx_t vector_idx = start_vector_idx; vector_idx <= end_vector_idx; vector_idx++) {
@@ -180,7 +180,7 @@ void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, i
 }
 
 void RowVersionManager::RevertAppend(idx_t new_count) {
-	lock_guard<mutex> lock(version_lock);
+	annotated_lock_guard<StorageLock> lock(version_lock);
 	idx_t start_vector_idx = (new_count + (STANDARD_VECTOR_SIZE - 1)) / STANDARD_VECTOR_SIZE;
 	for (idx_t vector_idx = start_vector_idx; vector_idx < vector_info.size(); vector_idx++) {
 		vector_info[vector_idx].reset();
@@ -199,14 +199,14 @@ ChunkVectorInfo &RowVersionManager::GetVectorInfo(idx_t vector_idx) {
 
 void RowVersionManager::WriteRows(idx_t vector_idx, TransactionData transaction, const row_t ids[], idx_t count,
                                   row_t offset, bool is_update, WrittenRows &written) {
-	lock_guard<mutex> lock(version_lock);
+	annotated_lock_guard<StorageLock> lock(version_lock);
 	needs_compression_check = true;
 	GetVectorInfo(vector_idx).WriteRows(transaction, ids, count, offset, is_update, written);
 }
 
 void RowVersionManager::CommitWrite(transaction_t old_id, transaction_t new_id, const DeleteInfo &info,
                                     bool is_delete) {
-	lock_guard<mutex> lock(version_lock);
+	annotated_lock_guard<StorageLock> lock(version_lock);
 	needs_compression_check = true;
 	if (is_delete && IsCommitted(new_id)) {
 		// a reverted commit (new_id is the transaction id again) changes nothing a checkpoint writes
@@ -222,7 +222,7 @@ void RowVersionManager::CommitWrite(transaction_t old_id, transaction_t new_id, 
 
 void RowVersionManager::RollbackWrite(idx_t vector_idx, const uint16_t rows[], idx_t count,
                                       const transaction_t previous_ids[], idx_t previous_id_count) {
-	lock_guard<mutex> lock(version_lock);
+	annotated_lock_guard<StorageLock> lock(version_lock);
 	needs_compression_check = true;
 	GetVectorInfo(vector_idx).RollbackWrite(rows, count, previous_ids, previous_id_count);
 }
@@ -233,7 +233,7 @@ static idx_t VectorRowCount(idx_t vector_idx, idx_t row_count) {
 }
 
 void RowVersionManager::CompressVersionIds(VisibilityBound lowest_visibility_bound, idx_t row_count) {
-	lock_guard<mutex> lock(version_lock);
+	annotated_lock_guard<StorageLock> lock(version_lock);
 	if (!needs_compression_check) {
 		// no version ids were modified since the last pass, and the last pass left nothing
 		// that could still become compressible - nothing to do
@@ -265,7 +265,7 @@ void RowVersionManager::CompressVersionIds(VisibilityBound lowest_visibility_bou
 }
 
 vector<MetaBlockPointer> RowVersionManager::Checkpoint(RowGroupWriter &writer, idx_t row_count) {
-	lock_guard<mutex> lock(version_lock);
+	annotated_lock_guard<StorageLock> lock(version_lock);
 	auto &manager = *writer.GetMetadataManager();
 	auto options = writer.GetCheckpointOptions();
 	if (!options.force_full_metadata_write &&
@@ -326,39 +326,43 @@ shared_ptr<RowVersionManager> RowVersionManager::Deserialize(MetaBlockPointer de
 		return nullptr;
 	}
 	auto version_info = make_shared_ptr<RowVersionManager>(manager.GetBufferManager());
-	MetadataReader source(manager, delete_pointer, &version_info->storage_pointers);
-	auto chunk_count = source.Read<idx_t>();
-	D_ASSERT(chunk_count > 0);
-	for (idx_t i = 0; i < chunk_count; i++) {
-		idx_t vector_index = source.Read<idx_t>();
-		if (vector_index * STANDARD_VECTOR_SIZE >= Storage::MAX_ROW_GROUP_SIZE) {
-			throw IOException("In DeserializeDeletes, vector_index %llu is out of range for the max row group size of "
-			                  "%llu. Corrupted file?",
-			                  vector_index, Storage::MAX_ROW_GROUP_SIZE);
-		}
+	{
+		annotated_lock_guard<StorageLock> lock(version_info->version_lock);
+		MetadataReader source(manager, delete_pointer, &version_info->storage_pointers);
+		auto chunk_count = source.Read<idx_t>();
+		D_ASSERT(chunk_count > 0);
+		for (idx_t i = 0; i < chunk_count; i++) {
+			idx_t vector_index = source.Read<idx_t>();
+			if (vector_index * STANDARD_VECTOR_SIZE >= Storage::MAX_ROW_GROUP_SIZE) {
+				throw IOException(
+				    "In DeserializeDeletes, vector_index %llu is out of range for the max row group size of "
+				    "%llu. Corrupted file?",
+				    vector_index, Storage::MAX_ROW_GROUP_SIZE);
+			}
 
-		version_info->FillVectorInfo(vector_index);
-		auto info = ChunkVectorInfo::Read(version_info->GetAllocator(), source);
-		if (info && info->RecheckCompression()) {
-			// with the current storage format deserialized ids are always settled, but Read
-			// derives this from the deserialized content - follow its verdict
-			version_info->needs_compression_check = true;
+			version_info->FillVectorInfo(vector_index);
+			auto info = ChunkVectorInfo::Read(version_info->GetAllocator(), source);
+			if (info && info->RecheckCompression()) {
+				// with the current storage format deserialized ids are always settled, but Read
+				// derives this from the deserialized content - follow its verdict
+				version_info->needs_compression_check = true;
+			}
+			version_info->vector_info[vector_index] = std::move(info);
 		}
-		version_info->vector_info[vector_index] = std::move(info);
+		version_info->newest_uncheckpointed_delete_commit = optional_idx();
+		version_info->oldest_uncheckpointed_delete_commit = optional_idx();
 	}
-	version_info->newest_uncheckpointed_delete_commit = optional_idx();
-	version_info->oldest_uncheckpointed_delete_commit = optional_idx();
 	return version_info;
 }
 
-bool RowVersionManager::HasUnserializedChanges(VisibilityBound bound) {
-	lock_guard<mutex> lock(version_lock);
+bool RowVersionManager::HasUnserializedChanges(VisibilityBound bound) const {
+	annotated_shared_lock<StorageLock> lock(version_lock);
 	return oldest_uncheckpointed_delete_commit.IsValid() && oldest_uncheckpointed_delete_commit.GetIndex() < bound;
 }
 
-bool RowVersionManager::HasDeletes() {
-	lock_guard<mutex> lock(version_lock);
-	for (auto &info : vector_info) {
+bool RowVersionManager::HasDeletes() const {
+	annotated_shared_lock<StorageLock> lock(version_lock);
+	for (const auto &info : vector_info) {
 		if (info && info->AnyDeleted()) {
 			return true;
 		}
@@ -366,8 +370,8 @@ bool RowVersionManager::HasDeletes() {
 	return false;
 }
 
-vector<MetaBlockPointer> RowVersionManager::GetStoragePointers() {
-	lock_guard<mutex> lock(version_lock);
+vector<MetaBlockPointer> RowVersionManager::GetStoragePointers() const {
+	annotated_shared_lock<StorageLock> lock(version_lock);
 	D_ASSERT(!newest_uncheckpointed_delete_commit.IsValid());
 	return storage_pointers;
 }
