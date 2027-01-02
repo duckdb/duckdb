@@ -376,6 +376,42 @@ SELECT o.x, q.v, q.sv FROM (VALUES (0), (1)) o(x), LATERAL (
 0	11	11
 1	11	10
 
+# reversed comparison and equality with enclosing columns inside right ON operands
+query III
+SELECT o.x, q.v, q.sv FROM (VALUES (0), (1)) o(x), LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES ({'a': 1}, 2, 22)) t(k, id, v)
+    ASOF JOIN LATERAL (SELECT * FROM (VALUES (1, 20), (1, 22), (2, 21), (2, 22)) u(id, v) WHERE u.id >= t.k.a) s
+    ON s.id + o.x = t.id AND s.v + o.x <= t.v
+) q ORDER BY ALL;
+----
+0	22	22
+1	22	20
+
+# <> and IS DISTINCT FROM skip right-operand hoisting so nested outer keys are not added to the lateral side
+query III
+SELECT o.st.a, q.v, q.sv FROM (VALUES ({'a': 1}), ({'a': 2})) o(st), LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES (1, 11), (2, 22)) t(id, v)
+    ASOF JOIN LATERAL (SELECT * FROM (VALUES (1, 10), (1, 11), (2, 20), (2, 21)) u(id, v) WHERE u.id = t.id) s
+    ON t.v >= s.v AND t.v <> s.v + o.st.a
+) q ORDER BY ALL;
+----
+1	11	11
+1	22	20
+2	11	11
+2	22	21
+
+query III
+SELECT o.st.a, q.v, q.sv FROM (VALUES ({'a': 1}), ({'a': 2})) o(st), LATERAL (
+    SELECT t.v, s.v AS sv FROM (VALUES (1, 11), (2, 22)) t(id, v)
+    ASOF JOIN LATERAL (SELECT * FROM (VALUES (1, 10), (1, 11), (2, 20), (2, 21)) u(id, v) WHERE u.id = t.id) s
+    ON t.v >= s.v AND t.v IS DISTINCT FROM s.v + o.st.a
+) q ORDER BY ALL;
+----
+1	11	11
+1	22	20
+2	11	11
+2	22	21
+
 query III
 SELECT o.x, q.v, q.sv FROM (VALUES (0), (1)) o(x), LATERAL (
     SELECT t.v, s.v AS sv FROM (VALUES (1, 11), (2, 5)) t(id, v)
