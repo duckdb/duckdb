@@ -24,9 +24,13 @@ struct UndoBufferProperties;
 //! CleanupInfo collects transactions awaiting cleanup.
 //! This ensures we can clean up after releasing the transaction lock.
 struct DuckCleanupInfo {
+	~DuckCleanupInfo();
+
 	//! All transactions in a cleanup info share the same lowest_visibility_bound.
 	VisibilityBound lowest_visibility_bound;
 	vector<unique_ptr<DuckTransaction>> transactions;
+	//! Links finished cleanup infos so they can be destroyed outside cleanup_lock without allocating.
+	unique_ptr<DuckCleanupInfo> next;
 
 	void Cleanup();
 	bool ScheduleCleanup() noexcept;
@@ -109,8 +113,11 @@ private:
 	//! Generates a new commit timestamp
 	transaction_t GetCommitTimestamp();
 	//! Remove the given transaction from the list of active transactions and return any cleanup work.
+	//! Transactions that need neither storage nor cleanup are moved into removed_transaction to be destroyed
+	//! outside transaction_lock.
 	//! Reserves all required space before mutating the transaction lists so allocation failures leave them intact.
-	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction);
+	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction,
+	                                              unique_ptr<DuckTransaction> &removed_transaction);
 	//! Move the committed transactions below the cleanup info's lowest visibility bound into it.
 	//! Caller holds the transaction lock; must not allocate
 	void SweepCommittedTransactions(DuckCleanupInfo &cleanup_info) noexcept;

@@ -1,0 +1,139 @@
+# name: test/sql/transactions/test_cleanup_rollback_unlocked_destruction.test
+# description: Test unlocked transaction destruction after cleanup and rollback bypassing cleanup_queue
+# group: [transactions]
+
+require skip_reload
+
+load {TEST_DIR}/cleanup_rollback_unlocked_destruction.db
+
+statement ok
+SET checkpoint_threshold = '1TB';
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO t SELECT range, range FROM range(100);
+
+# 1. Explicit rollback of write transaction as the oldest active transaction still sweeps
+#    recently committed updates/deletes and releases checkpoint/vacuum locks for CHECKPOINT.
+statement ok con1
+BEGIN TRANSACTION;
+
+query I con1
+SELECT sum(v) FROM t;
+----
+4950
+
+statement ok con2
+UPDATE t SET v = v + 10 WHERE id < 10;
+
+statement ok con2
+DELETE FROM t WHERE id >= 90;
+
+statement ok con1
+INSERT INTO t VALUES (1000, 1000);
+
+statement ok con1
+UPDATE t SET v = 999 WHERE id = 50;
+
+statement ok con1
+ROLLBACK;
+
+# Non-force CHECKPOINT requires all checkpoint and vacuum locks to be released.
+statement ok
+CHECKPOINT;
+
+query II
+SELECT count(*), sum(v) FROM t;
+----
+90	4105
+
+# 2. Failed commit rolls back without entering cleanup_queue and releases locks for CHECKPOINT.
+statement ok con1
+SET debug_force_commit_failure = true;
+
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con1
+INSERT INTO t VALUES (2000, 2000);
+
+statement ok con1
+UPDATE t SET v = -1 WHERE id = 0;
+
+statement error con1
+COMMIT;
+----
+Forced commit failure
+
+statement ok con1
+SET debug_force_commit_failure = false;
+
+statement ok
+CHECKPOINT;
+
+query II
+SELECT count(*), sum(v) FROM t;
+----
+90	4105
+
+# 3. Committed no-op write statements acquire storage locks with ChangesMade() == false
+#    and release them via removed_transaction outside transaction_lock.
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t SET v = 0 WHERE id < 0;
+
+statement ok
+DELETE FROM t WHERE id < 0;
+
+statement ok
+COMMIT;
+
+statement ok
+CHECKPOINT;
+
+# 4. Concurrent commits, rollbacks, and read-only queries followed by non-force CHECKPOINT.
+statement ok
+CREATE TABLE log_tbl (k INTEGER PRIMARY KEY, val INTEGER);
+
+concurrentloop i 0 4
+
+loop r 0 5
+
+statement ok
+INSERT INTO log_tbl VALUES ({i} * 100 + {r}, {r});
+
+statement ok
+UPDATE log_tbl SET val = val + 1 WHERE k = {i} * 100 + {r};
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO log_tbl VALUES (10000 + {i} * 100 + {r}, -1);
+
+statement ok
+UPDATE log_tbl SET val = -1 WHERE k = {i} * 100 + {r};
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT val = {r} + 1 FROM log_tbl WHERE k = {i} * 100 + {r};
+----
+true
+
+endloop
+
+endloop
+
+statement ok
+CHECKPOINT;
+
+query II
+SELECT count(*), sum(val) FROM log_tbl;
+----
+20	60
