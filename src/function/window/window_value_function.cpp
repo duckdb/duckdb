@@ -1946,6 +1946,12 @@ public:
 
 	//! Cursor for the secondary sort values
 	unique_ptr<WindowCursor> order_cursor;
+	//! Cached interpolation state across contiguous non-secondary-sort rows
+	idx_t prev_partition = DConstants::INVALID_INDEX;
+	idx_t prev_valid = DConstants::INVALID_INDEX;
+	idx_t next_valid = DConstants::INVALID_INDEX;
+	bool next_valid_computed = false;
+	idx_t expected_row_idx = DConstants::INVALID_INDEX;
 };
 
 void WindowFillLocalState::Finalizer(ExecutionContext &context, CollectionPtr collection, OperatorSinkInput &sink) {
@@ -1998,6 +2004,7 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 	//	If all are valid, we are done
 	auto validity = result.Validity();
 	if (!validity.CanHaveNull()) {
+		lfstate.expected_row_idx = DConstants::INVALID_INDEX;
 		return;
 	}
 
@@ -2136,16 +2143,28 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 
 	auto valid_begin = FlatVector::GetData<const idx_t>(bounds.data[VALID_BEGIN]);
 	auto valid_end = FlatVector::GetData<const idx_t>(bounds.data[VALID_END]);
-	idx_t prev_partition = DConstants::INVALID_INDEX;
 	auto slope_func = GetFillSlopeFunction(wexpr.OrderBy()[0].expression->GetReturnType());
 	auto order_value_func = GetFillValueFunction(wexpr.OrderBy()[0].expression->GetReturnType());
 
+	if (lfstate.expected_row_idx != row_idx) {
+		lfstate.prev_partition = DConstants::INVALID_INDEX;
+		lfstate.prev_valid = DConstants::INVALID_INDEX;
+		lfstate.next_valid = DConstants::INVALID_INDEX;
+		lfstate.next_valid_computed = false;
+	}
+
+	auto &cached_prev_partition = lfstate.prev_partition;
+	auto &cached_prev_valid = lfstate.prev_valid;
+	auto &cached_next_valid = lfstate.next_valid;
+	auto &cached_next_valid_computed = lfstate.next_valid_computed;
+
 	for (idx_t i = 0; i < count; ++i, ++row_idx) {
 		//	Did we change partitions?
-		if (prev_partition != partition_begin[i]) {
-			prev_partition = partition_begin[i];
-			prev_valid = DConstants::INVALID_INDEX;
-			next_valid = DConstants::INVALID_INDEX;
+		if (cached_prev_partition != partition_begin[i]) {
+			cached_prev_partition = partition_begin[i];
+			cached_prev_valid = DConstants::INVALID_INDEX;
+			cached_next_valid = DConstants::INVALID_INDEX;
+			cached_next_valid_computed = false;
 		}
 
 		//	If we are outside the validity range of the sort column, we can't fix this value.
@@ -2157,7 +2176,11 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 		if (validity.IsValid(i)) {
 			//	If it is usable, track it for the next gap.
 			if (value_func(row_idx, cursor)) {
-				prev_valid = row_idx;
+				if (cached_prev_valid != row_idx) {
+					cached_prev_valid = row_idx;
+					cached_next_valid = DConstants::INVALID_INDEX;
+					cached_next_valid_computed = false;
+				}
 			}
 			continue;
 		}
@@ -2165,80 +2188,85 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 		//	Missing value, so look for interpolation values
 
 		//	Find the previous valid value, scanning backwards from the current row
-		if (prev_valid == DConstants::INVALID_INDEX) {
+		if (cached_prev_valid == DConstants::INVALID_INDEX) {
 			for (idx_t j = row_idx; j-- > valid_begin[i];) {
 				if (!order_value_func(j, order_cursor)) {
 					break;
 				}
 				if (value_func(j, cursor)) {
-					prev_valid = j;
+					cached_prev_valid = j;
 					break;
 				}
 			}
 		}
 
 		//	If there is nothing behind us (missing early value) then scan forward
-		if (prev_valid == DConstants::INVALID_INDEX) {
+		if (cached_prev_valid == DConstants::INVALID_INDEX) {
 			for (idx_t j = row_idx + 1; j < valid_end[i]; ++j) {
 				if (!order_value_func(j, order_cursor)) {
 					break;
 				}
 				if (value_func(j, cursor)) {
-					prev_valid = j;
+					cached_prev_valid = j;
 					break;
 				}
 			}
 		}
 
 		//	No valid values!
-		if (prev_valid == DConstants::INVALID_INDEX) {
+		if (cached_prev_valid == DConstants::INVALID_INDEX) {
 			//	Skip to the next partition
 			i += partition_end[i] - row_idx - 1;
 			if (i >= count) {
-				break;
+				lfstate.expected_row_idx = DConstants::INVALID_INDEX;
+				return;
 			}
 			row_idx = partition_end[i] - 1;
 			continue;
 		}
 
-		//	Find the next valid value after the previous
-		next_valid = DConstants::INVALID_INDEX;
-		for (idx_t j = prev_valid + 1; j < valid_end[i]; ++j) {
-			if (!order_value_func(j, order_cursor)) {
-				break;
-			}
-			if (value_func(j, cursor)) {
-				next_valid = j;
-				break;
-			}
-		}
-
-		//	Nothing after, so scan backwards
-		if (next_valid == DConstants::INVALID_INDEX) {
-			for (idx_t j = prev_valid; j-- > valid_begin[i];) {
+		//	Find the next valid value after the previous (cached across consecutive gaps)
+		if (!cached_next_valid_computed) {
+			cached_next_valid = DConstants::INVALID_INDEX;
+			for (idx_t j = cached_prev_valid + 1; j < valid_end[i]; ++j) {
 				if (!order_value_func(j, order_cursor)) {
 					break;
 				}
 				if (value_func(j, cursor)) {
-					next_valid = j;
-					//	Restore ordering
-					std::swap(prev_valid, next_valid);
+					cached_next_valid = j;
 					break;
 				}
 			}
+
+			//	Nothing after, so scan backwards
+			if (cached_next_valid == DConstants::INVALID_INDEX) {
+				for (idx_t j = cached_prev_valid; j-- > valid_begin[i];) {
+					if (!order_value_func(j, order_cursor)) {
+						break;
+					}
+					if (value_func(j, cursor)) {
+						cached_next_valid = j;
+						//	Restore ordering
+						std::swap(cached_prev_valid, cached_next_valid);
+						break;
+					}
+				}
+			}
+			cached_next_valid_computed = true;
 		}
 
 		//	If we only have one value, then just copy it
-		if (next_valid == DConstants::INVALID_INDEX) {
-			cursor.CopyCell(0, prev_valid, result, i);
+		if (cached_next_valid == DConstants::INVALID_INDEX) {
+			cursor.CopyCell(0, cached_prev_valid, result, i);
 			continue;
 		}
 
 		//	Two values, so interpolate
 		//	y = y0 + (y1 - y0) / (x1 - x0) * (x - x0)
-		const auto slope = slope_func(order_cursor, row_idx, prev_valid, next_valid);
-		interpolate(i, prev_valid, next_valid, slope);
+		const auto slope = slope_func(order_cursor, row_idx, cached_prev_valid, cached_next_valid);
+		interpolate(i, cached_prev_valid, cached_next_valid, slope);
 	}
+	lfstate.expected_row_idx = row_idx;
 }
 
 } // namespace duckdb
