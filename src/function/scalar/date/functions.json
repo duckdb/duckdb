@@ -2,7 +2,7 @@
     {
         "name": "strftime",
         "parameters": "data,format",
-        "description": "Converts a `date` to a string according to the format string.",
+        "description": "Converts `data`, a `DATE` or a timestamp value, to a string formatted according to the format string `format`. The two arguments can also be given in the order (`format`, `data`). When the ICU extension is loaded and the arguments are in the order (`data`, `format`), a `TIMESTAMP WITH TIME ZONE` or `TIMESTAMPTZ_NS` value is formatted in the time zone of the `TimeZone` setting.",
         "example": "strftime(date '1992-01-01', '%a, %-d %B %Y')",
         "type": "scalar_function_set",
         "struct": "StrfTimeFun"
@@ -15,7 +15,7 @@
                     {"name": "text", "type": "VARCHAR"},
                     {"name": "format", "type": "VARCHAR"}
                 ],
-                "description": "Converts the `string` text to timestamp according to the format string. Throws an error on failure. To return `NULL` on failure, use try_strptime.",
+                "description": "Converts `text` to a timestamp according to the format string `format`. The result is a `TIMESTAMP WITH TIME ZONE` if `format` contains `%z` or `%Z`, and a `TIMESTAMP` otherwise. Throws an error when `text` does not match `format`. To return `NULL` on failure, use `try_strptime`.",
                 "example": "strptime('Wed, 1 January 1992 - 08:38:40 PM', '%a, %-d %B %Y - %I:%M:%S %p')"
             },
             {
@@ -23,7 +23,7 @@
                     {"name": "text", "type": "VARCHAR"},
                     {"name": "format-list", "type": "VARCHAR[]"}
                 ],
-                "description": "Converts the `string` text to timestamp applying the format strings in the list until one succeeds. Throws an error on failure. To return `NULL` on failure, use try_strptime.",
+                "description": "Converts `text` to a timestamp using the format strings in `format-list`. The format strings are tried in order, and the first one that matches is used. The result is a `TIMESTAMP WITH TIME ZONE` if any format string in `format-list` contains `%z` or `%Z`, and a `TIMESTAMP` otherwise. If any format string in `format-list` contains `%z` or `%Z`, the result is a `TIMESTAMP WITH TIME ZONE` also when the format string that matches contains neither. Throws an error when no format string matches. To return `NULL` on failure, use `try_strptime`.",
                 "example": "strptime('4/15/2023 10:56:00', ['%d/%m/%Y %H:%M:%S', '%m/%d/%Y %H:%M:%S'])"
             }
         ],
@@ -33,7 +33,7 @@
     {
         "name": "try_strptime",
         "parameters": "text,format",
-        "description": "Converts the `string` text to timestamp according to the format string. Returns `NULL` on failure.",
+        "description": "Converts the string `text` to a `TIMESTAMP` according to the format string `format`. With a list of format strings `format-list`, applies them in order and returns the result of the first one that succeeds. Returns `NULL` when parsing fails. Returns a `TIMESTAMP WITH TIME ZONE` when a format string contains `%z`. An invalid format string raises an error. The format must be a constant.",
         "example": "try_strptime('Wed, 1 January 1992 - 08:38:40 PM', '%a, %-d %B %Y - %I:%M:%S %p')",
         "type": "scalar_function_set",
         "struct": "TryStrpTimeFun"

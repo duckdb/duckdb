@@ -18,7 +18,7 @@ namespace duckdb {
 struct StructInsertFun {
 	static constexpr const char *Name = "struct_insert";
 	static constexpr const char *Parameters = "struct,any";
-	static constexpr const char *Description = "Adds field(s)/value(s) to an existing STRUCT with the argument values. The entry name(s) will be the bound variable name(s)";
+	static constexpr const char *Description = "Adds field(s)/value(s) to an existing `STRUCT` with the argument values. The entry name(s) will be the bound variable name(s).";
 	static constexpr const char *Example = "struct_insert({'a': 1}, b := 2)";
 	static constexpr const char *Categories = "";
 
@@ -28,7 +28,7 @@ struct StructInsertFun {
 struct StructUpdateFun {
 	static constexpr const char *Name = "struct_update";
 	static constexpr const char *Parameters = "struct,any";
-	static constexpr const char *Description = "Changes field(s)/value(s) to an existing STRUCT with the argument values. The entry name(s) will be the bound variable name(s)";
+	static constexpr const char *Description = "Returns `struct` with fields changed or added by the named arguments. The name of each argument is the field name. An argument that names an existing field replaces its value in place, and can change its type. Other arguments add new fields after the existing ones, in argument order.";
 	static constexpr const char *Example = "struct_update({'a': 1}, a := 2)";
 	static constexpr const char *Categories = "";
 
@@ -38,7 +38,7 @@ struct StructUpdateFun {
 struct StructKeysFun {
 	static constexpr const char *Name = "struct_keys";
 	static constexpr const char *Parameters = "struct";
-	static constexpr const char *Description = "Returns the field names of a STRUCT as a list";
+	static constexpr const char *Description = "Returns the field names of a `STRUCT` as a list.";
 	static constexpr const char *Example = "struct_keys({'a': 1, 'b': 2})";
 	static constexpr const char *Categories = "";
 
@@ -48,7 +48,7 @@ struct StructKeysFun {
 struct StructValuesFun {
 	static constexpr const char *Name = "struct_values";
 	static constexpr const char *Parameters = "struct";
-	static constexpr const char *Description = "Returns the field values of a STRUCT as an UnnamedStruct";
+	static constexpr const char *Description = "Returns the field values of a `STRUCT` as an UnnamedStruct.";
 	static constexpr const char *Example = "struct_values({'a': 1, 'b': 'world'})";
 	static constexpr const char *Categories = "";
 

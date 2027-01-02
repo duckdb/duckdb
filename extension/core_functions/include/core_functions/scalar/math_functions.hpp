@@ -19,8 +19,8 @@ namespace duckdb {
 struct AbsOperatorFun {
 	static constexpr const char *Name = "@";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Absolute value";
-	static constexpr const char *Example = "abs(-17.4)";
+	static constexpr const char *Description = "Returns the absolute value of `x`.";
+	static constexpr const char *Example = "@(-17.4)\002abs(-17.4)";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunctionSet GetFunctions();
@@ -35,7 +35,7 @@ struct AbsFun {
 struct PowOperatorFun {
 	static constexpr const char *Name = "**";
 	static constexpr const char *Parameters = "x,y";
-	static constexpr const char *Description = "Computes x to the power of y";
+	static constexpr const char *Description = "Computes `x` to the power of `y`.";
 	static constexpr const char *Example = "pow(2, 3)\002power(2, 3)\0022 ** 3\0022 ^ 3";
 	static constexpr const char *Categories = "";
 
@@ -63,7 +63,7 @@ struct PowOperatorFunAlias {
 struct FactorialOperatorFun {
 	static constexpr const char *Name = "!__postfix";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Factorial of x. Computes the product of the current integer and all integers below it";
+	static constexpr const char *Description = "Factorial of `x`. Computes the product of the current integer and all integers below it.";
 	static constexpr const char *Example = "4!";
 	static constexpr const char *Categories = "";
 
@@ -79,7 +79,7 @@ struct FactorialFun {
 struct AcosFun {
 	static constexpr const char *Name = "acos";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the arccosine of x";
+	static constexpr const char *Description = "Computes the arccosine of `x`.";
 	static constexpr const char *Example = "acos(0.5)";
 	static constexpr const char *Categories = "";
 
@@ -89,7 +89,7 @@ struct AcosFun {
 struct AsinFun {
 	static constexpr const char *Name = "asin";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the arcsine of x";
+	static constexpr const char *Description = "Computes the arcsine of `x`.";
 	static constexpr const char *Example = "asin(0.5)";
 	static constexpr const char *Categories = "";
 
@@ -99,7 +99,7 @@ struct AsinFun {
 struct AtanFun {
 	static constexpr const char *Name = "atan";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the arctangent of x";
+	static constexpr const char *Description = "Computes the arctangent of `x`.";
 	static constexpr const char *Example = "atan(0.5)";
 	static constexpr const char *Categories = "";
 
@@ -109,7 +109,7 @@ struct AtanFun {
 struct Atan2Fun {
 	static constexpr const char *Name = "atan2";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Computes the arctangent (y, x)";
+	static constexpr const char *Description = "Computes the arctangent (`y`, `x`).";
 	static constexpr const char *Example = "atan2(1.0, 0.0)";
 	static constexpr const char *Categories = "";
 
@@ -119,7 +119,7 @@ struct Atan2Fun {
 struct BinomFun {
 	static constexpr const char *Name = "binom";
 	static constexpr const char *Parameters = "n,k";
-	static constexpr const char *Description = "Returns binom(n,k)";
+	static constexpr const char *Description = "Returns the binomial coefficient of `n` and `k`: the number of ways to choose `k` elements from a set of `n` elements.";
 	static constexpr const char *Example = "binom(5,2)";
 	static constexpr const char *Categories = "";
 
@@ -129,7 +129,7 @@ struct BinomFun {
 struct BitCountFun {
 	static constexpr const char *Name = "bit_count";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the number of bits that are set";
+	static constexpr const char *Description = "Returns the number of bits that are set.";
 	static constexpr const char *Example = "bit_count(31)";
 	static constexpr const char *Categories = "";
 
@@ -139,7 +139,7 @@ struct BitCountFun {
 struct CbrtFun {
 	static constexpr const char *Name = "cbrt";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the cube root of x";
+	static constexpr const char *Description = "Returns the cube root of `x`.";
 	static constexpr const char *Example = "cbrt(8)";
 	static constexpr const char *Categories = "";
 
@@ -149,7 +149,7 @@ struct CbrtFun {
 struct CeilFun {
 	static constexpr const char *Name = "ceil";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Rounds the number up";
+	static constexpr const char *Description = "Rounds the number up.";
 	static constexpr const char *Example = "ceil(17.4)";
 	static constexpr const char *Categories = "";
 
@@ -165,7 +165,7 @@ struct CeilingFun {
 struct CosFun {
 	static constexpr const char *Name = "cos";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the cos of x";
+	static constexpr const char *Description = "Computes the cos of `x`.";
 	static constexpr const char *Example = "cos(90)";
 	static constexpr const char *Categories = "";
 
@@ -175,7 +175,7 @@ struct CosFun {
 struct CotFun {
 	static constexpr const char *Name = "cot";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the cotangent of x";
+	static constexpr const char *Description = "Computes the cotangent of `x`.";
 	static constexpr const char *Example = "cot(0.5)";
 	static constexpr const char *Categories = "";
 
@@ -185,7 +185,7 @@ struct CotFun {
 struct DegreesFun {
 	static constexpr const char *Name = "degrees";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Converts radians to degrees";
+	static constexpr const char *Description = "Converts radians to degrees.";
 	static constexpr const char *Example = "degrees(pi())";
 	static constexpr const char *Categories = "";
 
@@ -195,7 +195,7 @@ struct DegreesFun {
 struct EvenFun {
 	static constexpr const char *Name = "even";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Rounds x to next even number by rounding away from zero";
+	static constexpr const char *Description = "Rounds `x` to next even number by rounding away from zero.";
 	static constexpr const char *Example = "even(2.9)";
 	static constexpr const char *Categories = "";
 
@@ -205,7 +205,7 @@ struct EvenFun {
 struct ExpFun {
 	static constexpr const char *Name = "exp";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes e to the power of x";
+	static constexpr const char *Description = "Computes e to the power of `x`.";
 	static constexpr const char *Example = "exp(1)";
 	static constexpr const char *Categories = "";
 
@@ -215,7 +215,7 @@ struct ExpFun {
 struct FloorFun {
 	static constexpr const char *Name = "floor";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Rounds the number down";
+	static constexpr const char *Description = "Rounds the number down.";
 	static constexpr const char *Example = "floor(17.4)";
 	static constexpr const char *Categories = "";
 
@@ -225,7 +225,7 @@ struct FloorFun {
 struct IsFiniteFun {
 	static constexpr const char *Name = "isfinite";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns true if the floating point value is finite, false otherwise";
+	static constexpr const char *Description = "Returns `true` if `x` is finite, and `false` if `x` is positive or negative infinity or `NaN`. Returns `NULL` for a `NULL` input.";
 	static constexpr const char *Example = "isfinite(5.5)";
 	static constexpr const char *Categories = "";
 
@@ -235,7 +235,7 @@ struct IsFiniteFun {
 struct IsInfiniteFun {
 	static constexpr const char *Name = "isinf";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns true if the floating point value is infinite, false otherwise";
+	static constexpr const char *Description = "Returns `true` if `x` is positive or negative infinity, and `false` if `x` is finite or `NaN`.";
 	static constexpr const char *Example = "isinf('Infinity'::float)";
 	static constexpr const char *Categories = "";
 
@@ -245,7 +245,7 @@ struct IsInfiniteFun {
 struct IsNanFun {
 	static constexpr const char *Name = "isnan";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns true if the floating point value is not a number, false otherwise";
+	static constexpr const char *Description = "Returns `true` if the floating point value is not a number, `false` otherwise.";
 	static constexpr const char *Example = "isnan('NaN'::FLOAT)";
 	static constexpr const char *Categories = "";
 
@@ -255,7 +255,7 @@ struct IsNanFun {
 struct GammaFun {
 	static constexpr const char *Name = "gamma";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Interpolation of (x-1) factorial (so decimal inputs are allowed)";
+	static constexpr const char *Description = "Interpolation of (x-1) factorial (so decimal inputs are allowed).";
 	static constexpr const char *Example = "gamma(5.5)";
 	static constexpr const char *Categories = "";
 
@@ -265,7 +265,7 @@ struct GammaFun {
 struct GreatestCommonDivisorFun {
 	static constexpr const char *Name = "greatest_common_divisor";
 	static constexpr const char *Parameters = "x,y";
-	static constexpr const char *Description = "Computes the greatest common divisor of x and y";
+	static constexpr const char *Description = "Computes the greatest common divisor of `x` and `y`.";
 	static constexpr const char *Example = "greatest_common_divisor(42, 57)";
 	static constexpr const char *Categories = "";
 
@@ -281,7 +281,7 @@ struct GcdFun {
 struct LeastCommonMultipleFun {
 	static constexpr const char *Name = "least_common_multiple";
 	static constexpr const char *Parameters = "x,y";
-	static constexpr const char *Description = "Computes the least common multiple of x and y";
+	static constexpr const char *Description = "Computes the least common multiple of `x` and `y`.";
 	static constexpr const char *Example = "least_common_multiple(42, 57)";
 	static constexpr const char *Categories = "";
 
@@ -297,7 +297,7 @@ struct LcmFun {
 struct LogGammaFun {
 	static constexpr const char *Name = "lgamma";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the log of the gamma function";
+	static constexpr const char *Description = "Computes the log of the gamma function.";
 	static constexpr const char *Example = "lgamma(2)";
 	static constexpr const char *Categories = "";
 
@@ -307,7 +307,7 @@ struct LogGammaFun {
 struct LnFun {
 	static constexpr const char *Name = "ln";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the natural logarithm of x";
+	static constexpr const char *Description = "Computes the natural logarithm of `x`.";
 	static constexpr const char *Example = "ln(2)";
 	static constexpr const char *Categories = "";
 
@@ -317,7 +317,7 @@ struct LnFun {
 struct Log2Fun {
 	static constexpr const char *Name = "log2";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the 2-log of x";
+	static constexpr const char *Description = "Computes the 2-log of `x`.";
 	static constexpr const char *Example = "log2(8)";
 	static constexpr const char *Categories = "";
 
@@ -327,7 +327,7 @@ struct Log2Fun {
 struct Log10Fun {
 	static constexpr const char *Name = "log10";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the 10-log of x";
+	static constexpr const char *Description = "Computes the 10-log of `x`.";
 	static constexpr const char *Example = "log10(1000)";
 	static constexpr const char *Categories = "";
 
@@ -347,7 +347,7 @@ struct LogFun {
 struct NextAfterFun {
 	static constexpr const char *Name = "nextafter";
 	static constexpr const char *Parameters = "x,y";
-	static constexpr const char *Description = "Returns the next floating point value after x in the direction of y";
+	static constexpr const char *Description = "Returns the next floating point value after `x` in the direction of `y`.";
 	static constexpr const char *Example = "nextafter(1::float, 2::float)";
 	static constexpr const char *Categories = "";
 
@@ -357,7 +357,7 @@ struct NextAfterFun {
 struct PiFun {
 	static constexpr const char *Name = "pi";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "Returns the value of pi";
+	static constexpr const char *Description = "Returns the value of pi.";
 	static constexpr const char *Example = "pi()";
 	static constexpr const char *Categories = "";
 
@@ -367,7 +367,7 @@ struct PiFun {
 struct RadiansFun {
 	static constexpr const char *Name = "radians";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Converts degrees to radians";
+	static constexpr const char *Description = "Converts degrees to radians.";
 	static constexpr const char *Example = "radians(90)";
 	static constexpr const char *Categories = "";
 
@@ -377,7 +377,7 @@ struct RadiansFun {
 struct RoundFun {
 	static constexpr const char *Name = "round";
 	static constexpr const char *Parameters = "x\001x,precision";
-	static constexpr const char *Description = "Rounds `x` to the nearest whole number.\001Rounds `x` to `precision` decimal places. A negative `precision` rounds to the left of the decimal point.";
+	static constexpr const char *Description = "Rounds `x` to the nearest whole number. Halfway cases are rounded away from zero.\001Rounds `x` to `precision` decimal places. Halfway cases are rounded away from zero. A negative `precision` rounds to the left of the decimal point.";
 	static constexpr const char *Example = "round(42.4332)\001round(42.4332, 2)\002round(1234.5, -2)";
 	static constexpr const char *Categories = "\001";
 
@@ -387,7 +387,7 @@ struct RoundFun {
 struct RoundEvenFun {
 	static constexpr const char *Name = "round_even";
 	static constexpr const char *Parameters = "x,precision";
-	static constexpr const char *Description = "Rounds x to s decimal places, rounding halfway cases to the nearest even digit";
+	static constexpr const char *Description = "Rounds `x` to `precision` decimal places, rounding halfway cases to the nearest even digit. A negative `precision` rounds to the left of the decimal point. A `DOUBLE` `x` is rounded by its exact binary value.";
 	static constexpr const char *Example = "round_even(24.5, 0)";
 	static constexpr const char *Categories = "";
 
@@ -403,7 +403,7 @@ struct RoundbankersFun {
 struct SignFun {
 	static constexpr const char *Name = "sign";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the sign of x as -1, 0 or 1";
+	static constexpr const char *Description = "Returns the sign of `x` as `-1`, `0` or `1`.";
 	static constexpr const char *Example = "sign(-349)";
 	static constexpr const char *Categories = "";
 
@@ -413,7 +413,7 @@ struct SignFun {
 struct SignBitFun {
 	static constexpr const char *Name = "signbit";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns whether the signbit is set or not";
+	static constexpr const char *Description = "Returns whether the signbit is set or not.";
 	static constexpr const char *Example = "signbit(-0.0)";
 	static constexpr const char *Categories = "";
 
@@ -423,7 +423,7 @@ struct SignBitFun {
 struct SinFun {
 	static constexpr const char *Name = "sin";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the sin of x";
+	static constexpr const char *Description = "Computes the sin of `x`.";
 	static constexpr const char *Example = "sin(90)";
 	static constexpr const char *Categories = "";
 
@@ -433,7 +433,7 @@ struct SinFun {
 struct SqrtFun {
 	static constexpr const char *Name = "sqrt";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the square root of x";
+	static constexpr const char *Description = "Returns the square root of `x`.";
 	static constexpr const char *Example = "sqrt(4)";
 	static constexpr const char *Categories = "";
 
@@ -443,7 +443,7 @@ struct SqrtFun {
 struct TanFun {
 	static constexpr const char *Name = "tan";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the tan of x";
+	static constexpr const char *Description = "Computes the tan of `x`.";
 	static constexpr const char *Example = "tan(90)";
 	static constexpr const char *Categories = "";
 
@@ -463,7 +463,7 @@ struct TruncFun {
 struct CoshFun {
 	static constexpr const char *Name = "cosh";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the hyperbolic cos of x";
+	static constexpr const char *Description = "Computes the hyperbolic cos of `x`.";
 	static constexpr const char *Example = "cosh(1)";
 	static constexpr const char *Categories = "";
 
@@ -473,7 +473,7 @@ struct CoshFun {
 struct SinhFun {
 	static constexpr const char *Name = "sinh";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the hyperbolic sin of x";
+	static constexpr const char *Description = "Computes the hyperbolic sin of `x`.";
 	static constexpr const char *Example = "sinh(1)";
 	static constexpr const char *Categories = "";
 
@@ -483,7 +483,7 @@ struct SinhFun {
 struct TanhFun {
 	static constexpr const char *Name = "tanh";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the hyperbolic tan of x";
+	static constexpr const char *Description = "Computes the hyperbolic tan of `x`.";
 	static constexpr const char *Example = "tanh(1)";
 	static constexpr const char *Categories = "";
 
@@ -493,7 +493,7 @@ struct TanhFun {
 struct AcoshFun {
 	static constexpr const char *Name = "acosh";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the inverse hyperbolic cos of x";
+	static constexpr const char *Description = "Computes the inverse hyperbolic cos of `x`.";
 	static constexpr const char *Example = "acosh(2.3)";
 	static constexpr const char *Categories = "";
 
@@ -503,7 +503,7 @@ struct AcoshFun {
 struct AsinhFun {
 	static constexpr const char *Name = "asinh";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the inverse hyperbolic sin of x";
+	static constexpr const char *Description = "Computes the inverse hyperbolic sin of `x`.";
 	static constexpr const char *Example = "asinh(0.5)";
 	static constexpr const char *Categories = "";
 
@@ -513,7 +513,7 @@ struct AsinhFun {
 struct AtanhFun {
 	static constexpr const char *Name = "atanh";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Computes the inverse hyperbolic tan of x";
+	static constexpr const char *Description = "Computes the inverse hyperbolic tan of `x`.";
 	static constexpr const char *Example = "atanh(0.5)";
 	static constexpr const char *Categories = "";
 

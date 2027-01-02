@@ -18,7 +18,7 @@ namespace duckdb {
 struct FirstValueFun {
 	static constexpr const char *Name = "first_value";
 	static constexpr const char *Parameters = "expr";
-	static constexpr const char *Description = "The first value of expr in the frame. Can IGNORE or RESPECT NULLS.";
+	static constexpr const char *Description = "Returns the value of `expr` at the first row of the window frame. With `IGNORE NULLS`, rows where `expr` is `NULL` are skipped. If every value of `expr` in the frame is `NULL`, the result is `NULL`. `RESPECT NULLS` is the default. With an `ORDER BY` argument, the first row is determined by that ordering within the frame. The result has the type of `expr`.";
 	static constexpr const char *Example = "first_value(c_name) OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)";
 	static constexpr const char *Categories = "";
 
@@ -28,7 +28,7 @@ struct FirstValueFun {
 struct LastValueFun {
 	static constexpr const char *Name = "last_value";
 	static constexpr const char *Parameters = "expr";
-	static constexpr const char *Description = "The last value of expr in the frame. Can IGNORE or RESPECT NULLS.";
+	static constexpr const char *Description = "Returns the value of `expr` at the last row of the window frame. `IGNORE NULLS` skips rows where `expr` is `NULL`. `RESPECT NULLS` is the default. With an `ORDER BY` argument, the last row is taken in the order of that argument within the frame. The result has the same type as `expr`.";
 	static constexpr const char *Example = "last_value(c_name) OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
 	static constexpr const char *Categories = "";
 
@@ -38,7 +38,7 @@ struct LastValueFun {
 struct NthValueFun {
 	static constexpr const char *Name = "nth_value";
 	static constexpr const char *Parameters = "expr,n";
-	static constexpr const char *Description = "The nth value of expr in the frame. Can IGNORE or RESPECT NULLS.";
+	static constexpr const char *Description = "Returns the value of `expr` at row `n` of the frame, counting from `1`. With `IGNORE NULLS`, only rows where `expr` is non-`NULL` are counted. `RESPECT NULLS` is the default and counts every row. With an `ORDER BY` argument, rows are counted in the order of that argument. The result is `NULL` when `n` is `0` or exceeds the number of counted rows. The result has the type of `expr`.";
 	static constexpr const char *Example = "nth_value(c_name, 2) OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
 	static constexpr const char *Categories = "";
 
@@ -48,7 +48,7 @@ struct NthValueFun {
 struct LeadFun {
 	static constexpr const char *Name = "lead";
 	static constexpr const char *Parameters = "col,offset,default";
-	static constexpr const char *Description = "The value of expr n rows after the current row, or the default. Can IGNORE or RESPECT NULLS.";
+	static constexpr const char *Description = "Returns the value of `col` at the row `offset` rows after the current row in the partition. Returns `default` when that row falls outside the partition. `offset` defaults to `1` and `default` to `NULL`. Both are evaluated for each row. `default` is cast to the type of `col`. With `IGNORE NULLS`, `offset` counts only the rows where `col` has a value. `RESPECT NULLS` is the default. With an `ORDER BY` argument, `lead` uses the rows of the frame instead of the partition, ordered by that argument.";
 	static constexpr const char *Example = "lead(o_totalprice, 1, 0) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)";
 	static constexpr const char *Categories = "";
 
@@ -59,7 +59,7 @@ struct LeadFun {
 struct LagFun {
 	static constexpr const char *Name = "lag";
 	static constexpr const char *Parameters = "col,offset,default";
-	static constexpr const char *Description = "The value of expr n rows after the current row, or the default. Can IGNORE or RESPECT NULLS.";
+	static constexpr const char *Description = "Returns the value of `col` at the row `offset` rows before the current row, or `default` if that row lies outside the partition. `offset` defaults to `1` and `default` to `NULL`. Both are evaluated for each row. `default` is cast to the type of `col`. With `IGNORE NULLS`, rows where `col` is `NULL` are skipped. `RESPECT NULLS` is the default. Rows are taken in the order of the window's `ORDER BY`, and the window frame is ignored. With an `ORDER BY` argument, rows are taken in the order of that argument, and only the rows of the frame count. If the row lies outside the frame, `default` is returned.";
 	static constexpr const char *Example = "lag(o_totalprice, 1, 0) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)";
 	static constexpr const char *Categories = "";
 
@@ -69,7 +69,7 @@ struct LagFun {
 struct FillFun {
 	static constexpr const char *Name = "fill";
 	static constexpr const char *Parameters = "expr";
-	static constexpr const char *Description = "Fill in missing values using linear interpolation with ORDER BY as the X-axis.";
+	static constexpr const char *Description = "Fills in `NULL` values of `expr` by linear interpolation between the closest non-`NULL` values, with the ordering key as the X-axis. The ordering key is the `ORDER BY` argument if given, otherwise the window's `ORDER BY`. There must be exactly one ordering key. `expr` and the ordering key must support subtraction. `NULL` values before the first or after the last non-`NULL` value are extrapolated linearly. With a single non-`NULL` value in the partition, every row gets that value. A value stays `NULL` when its partition has no non-`NULL` value or its ordering key is `NULL`. The result has the type of `expr`.";
 	static constexpr const char *Example = "fill(CASE WHEN o_orderpriority <> '1-URGENT' THEN o_totalprice END) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)";
 	static constexpr const char *Categories = "";
 

@@ -19,7 +19,7 @@ namespace duckdb {
 struct StructExtractFun {
 	static constexpr const char *Name = "struct_extract";
 	static constexpr const char *Parameters = "struct,entry";
-	static constexpr const char *Description = "Extract the named entry from the STRUCT.";
+	static constexpr const char *Description = "Extract the entry named `entry` from the `STRUCT` `struct`, or the entry at position `index` from the unnamed `STRUCT` `tuple`. Positions start at 1. A name works only on a named `STRUCT`, and a position only on an unnamed `STRUCT`.";
 	static constexpr const char *Example = "struct_extract({'i': 3, 'v2': 3, 'v3': 0}, 'i')";
 	static constexpr const char *Categories = "";
 
@@ -29,7 +29,7 @@ struct StructExtractFun {
 struct StructExtractAtFun {
 	static constexpr const char *Name = "struct_extract_at";
 	static constexpr const char *Parameters = "struct,index";
-	static constexpr const char *Description = "Extract the entry from the STRUCT by position (starts at 1!).";
+	static constexpr const char *Description = "Extract the entry at position `index` from `struct`, a named or unnamed `STRUCT`. Positions start at 1.";
 	static constexpr const char *Example = "struct_extract_at({'i': 3, 'v2': 3, 'v3': 0}, 2)";
 	static constexpr const char *Categories = "";
 
@@ -40,7 +40,7 @@ struct StructExtractAtFun {
 struct StructPackFun {
 	static constexpr const char *Name = "struct_pack";
 	static constexpr const char *Parameters = "name:=any,...";
-	static constexpr const char *Description = "Create a STRUCT containing the argument values. The entry name will be the bound variable name.";
+	static constexpr const char *Description = "Create a `STRUCT` containing the argument values. The entry name will be the bound variable name.";
 	static constexpr const char *Example = "struct_pack(i := 4, s := 'string')";
 	static constexpr const char *Categories = "";
 
@@ -50,7 +50,7 @@ struct StructPackFun {
 struct RowFun {
 	static constexpr const char *Name = "row";
 	static constexpr const char *Parameters = "any,...";
-	static constexpr const char *Description = "Create an unnamed STRUCT (tuple) containing the argument values.";
+	static constexpr const char *Description = "Create an unnamed `STRUCT` (tuple) containing the argument values.";
 	static constexpr const char *Example = "row(1, 'a', 2.5)";
 	static constexpr const char *Categories = "";
 
@@ -60,7 +60,7 @@ struct RowFun {
 struct RemapStructFun {
 	static constexpr const char *Name = "remap_struct";
 	static constexpr const char *Parameters = "input,target_type,mapping,defaults";
-	static constexpr const char *Description = "Map a struct to another struct type, potentially re-ordering, renaming and casting members and filling in defaults for missing values";
+	static constexpr const char *Description = "Maps `input`, a `STRUCT`, `LIST` or `MAP` value, to the type of `target_type`. It can reorder, rename and cast fields, and fills in defaults for target fields without a source field. Only the type of `target_type` is used, so a typed `NULL` declares the target type. `mapping` is a `STRUCT` whose field names are target fields and whose values are the names of their source fields. For a nested `STRUCT` field, the value is a `ROW` of the source field name and the mapping of its inner fields. The child of a `LIST` has the key `'list'`. The key and value of a `MAP` have the keys `'key'` and `'value'`. `defaults` is a `STRUCT` of constant values for the remaining target fields, nested in the same way. Each target field is in exactly one of `mapping` and `defaults`.";
 	static constexpr const char *Example = "remap_struct({'i': 1, 'j': 2}, NULL::ROW(v1 INT, v2 INT, v3 INT), {'v1': 'j', 'v3': 'i'}, {'v2': NULL::INTEGER})";
 	static constexpr const char *Categories = "";
 
@@ -70,7 +70,7 @@ struct RemapStructFun {
 struct StructConcatFun {
 	static constexpr const char *Name = "struct_concat";
 	static constexpr const char *Parameters = "struct,struct,...";
-	static constexpr const char *Description = "Merge the multiple STRUCTs into a single STRUCT.";
+	static constexpr const char *Description = "Merge the multiple `STRUCT` values into a single `STRUCT`.";
 	static constexpr const char *Example = "struct_concat(struct_pack(i := 4), struct_pack(s := 'string'))";
 	static constexpr const char *Categories = "";
 
@@ -80,7 +80,7 @@ struct StructConcatFun {
 struct StructContainsFun {
 	static constexpr const char *Name = "struct_contains";
 	static constexpr const char *Parameters = "struct,entry";
-	static constexpr const char *Description = "Check if an unnamed STRUCT contains the value.";
+	static constexpr const char *Description = "Check if an unnamed `STRUCT` contains the value.";
 	static constexpr const char *Example = "struct_contains(ROW(3, 3, 0), 3)";
 	static constexpr const char *Categories = "";
 
@@ -96,7 +96,7 @@ struct StructHasFun {
 struct StructPositionFun {
 	static constexpr const char *Name = "struct_position";
 	static constexpr const char *Parameters = "struct,entry";
-	static constexpr const char *Description = "Get the position of the entry in an unnamed STRUCT, starting at 1.";
+	static constexpr const char *Description = "Get the position of the first member of an unnamed `STRUCT` that equals `entry`, starting at 1. A `NULL` `entry` matches a `NULL` member. Returns `NULL` when no member matches or when `struct` is `NULL`.";
 	static constexpr const char *Example = "struct_position(ROW(3, 3, 0), 3)";
 	static constexpr const char *Categories = "";
 

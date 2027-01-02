@@ -3,7 +3,7 @@
         "name": "^@",
         "parameters": "string,search_string",
         "description": "Returns `true` if `string` begins with `search_string`.",
-        "example": "starts_with('abc', 'a')",
+        "examples": ["'abc' ^@ 'a'", "starts_with('abc', 'a')"],
         "categories": ["string"],
         "type": "scalar_function",
         "struct": "StartsWithOperatorFun",
@@ -27,7 +27,7 @@
                     {"name": "min"},
                     {"name": "max"}
                 ],
-                "description": "Draws a band whose width is proportional to (`x - min`), 80 characters wide when `x` = `max`.",
+                "description": "Draws a band whose width is proportional to (`x - min`), `80` characters wide when `x` = `max`.",
                 "example": "bar(5, 0, 20)",
                 "categories": ["string"]
             },
@@ -91,7 +91,7 @@
     {
         "name": "format_bytes",
         "parameters": "integer",
-        "description": "Converts `integer` to a human-readable representation using units based on powers of 2 (KiB, MiB, GiB, etc.).",
+        "description": "Converts `integer` to a human-readable representation using units based on powers of `2` (KiB, MiB, GiB, etc.).",
         "example": "format_bytes(16_000)",
         "categories": ["string", "numeric"],
         "type": "scalar_function",
@@ -100,7 +100,7 @@
     {
         "name": "parse_formatted_bytes",
         "parameters": "string",
-        "description": "Parses a human-readable representation of a size in bytes into an integer.",
+        "description": "Parses a human-readable size into a number of bytes. `KB` is 1000 bytes and `KiB` is 1024 bytes. A `string` without a number or without a unit raises an error.",
         "example": "parse_formatted_bytes('16 KiB')",
         "categories": ["string", "numeric"],
         "type": "scalar_function"
@@ -108,7 +108,7 @@
     {
         "name": "formatReadableDecimalSize",
         "parameters": "integer",
-        "description": "Converts `integer` to a human-readable representation using units based on powers of 10 (KB, MB, GB, etc.).",
+        "description": "Converts `integer` to a human-readable representation using units based on powers of `10` (KB, MB, GB, etc.).",
         "example": "formatReadableDecimalSize(16_000)",
         "categories": ["string", "numeric"],
         "type": "scalar_function"
@@ -156,7 +156,7 @@
     {
         "name": "instr",
         "parameters": "string,search_string",
-        "description": "Returns location of first occurrence of `search_string` in `string`, counting from 1. Returns 0 if no match found.",
+        "description": "Returns location of first occurrence of `search_string` in `string`, counting from `1`. Returns `0` if no match found.",
         "examples": ["instr('test test', 'es')", "position('b' IN 'abc')"],
         "categories": ["string"],
         "type": "scalar_function",
@@ -165,7 +165,7 @@
     {
         "name": "jaccard",
         "parameters": "s1,s2",
-        "description": "The Jaccard similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1.",
+        "description": "The Jaccard similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between `0` and `1`.",
         "example": "jaccard('duck', 'luck')",
         "categories": ["text_similarity"],
         "type": "scalar_function"
@@ -178,7 +178,7 @@
                     {"name": "s1"},
                     {"name": "s2"}
                 ],
-                "description": "The Jaro similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1.",
+                "description": "The Jaro similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between `0` and `1`.",
                 "example": "jaro_similarity('duck', 'duckdb')",
                 "categories": ["text_similarity"]
             },
@@ -188,7 +188,7 @@
                     {"name": "s2"},
                     {"name": "score_cutoff"}
                 ],
-                "description": "The Jaro similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1; for a similarity below `score_cutoff`, 0 is returned instead.",
+                "description": "The Jaro similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between `0` and `1`; for a similarity below `score_cutoff`, `0` is returned instead.",
                 "example": "jaro_similarity('duck', 'duckdb', 0.9)",
                 "categories": ["text_similarity"]
             }
@@ -203,7 +203,7 @@
                     {"name": "s1"},
                     {"name": "s2"}
                 ],
-                "description": "The Jaro-Winkler similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1.",
+                "description": "The Jaro-Winkler similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between `0` and `1`.",
                 "example": "jaro_winkler_similarity('duck', 'duckdb')",
                 "categories": ["text_similarity"]
             },
@@ -213,7 +213,7 @@
                     {"name": "s2"},
                     {"name": "score_cutoff"}
                 ],
-                "description": "The Jaro-Winkler similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1; for a similarity below `score_cutoff`, 0 is returned instead.",
+                "description": "The Jaro-Winkler similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between `0` and `1`; for a similarity below `score_cutoff`, `0` is returned instead.",
                 "example": "jaro_winkler_similarity('duck', 'duckdb', 0.95)",
                 "categories": ["text_similarity"]
             }
@@ -260,7 +260,7 @@
                 "parameters": [
                     {"name": "string"}
                 ],
-                "description": "Removes spaces from the left side of the `string`.",
+                "description": "Removes the Unicode space separators (category Zs, such as U+0020 and U+00A0) from the left side of the `string`, and keeps tab and newline characters.",
                 "example": "ltrim('    test  ')",
                 "categories": ["string"]
             },
@@ -407,16 +407,16 @@
                     {"name": "string", "type": "VARCHAR"},
                     {"name": "count", "type": "BIGINT"}
                 ],
-                "description": "Repeats the `string` `count` number of times.",
+                "description": "Repeats the `string` `count` number of times. Returns an empty string when `count` is zero or negative.",
                 "example": "repeat('A', 5)",
                 "categories": ["string"]
             },
             {
                 "parameters": [
-                    {"name": "list", "type": "ANY[]"},
+                    {"name": "list", "type": "ANY"},
                     {"name": "count", "type": "BIGINT"}
                 ],
-                "description": "Repeats the `list` `count` number of times.",
+                "description": "Repeats the `list` `count` number of times and returns the elements in one list. Returns an empty list when `count` is zero or negative.",
                 "example": "repeat([1, 2, 3], 5)",
                 "categories": ["list"]
             },
@@ -425,7 +425,7 @@
                     {"name": "blob", "type": "BLOB"},
                     {"name": "count", "type": "BIGINT"}
                 ],
-                "description": "Repeats the `blob` `count` number of times.",
+                "description": "Repeats the `blob` `count` number of times. Returns an empty `BLOB` when `count` is zero or negative.",
                 "example": "repeat('\\xAA\\xBB'::BLOB, 5)",
                 "categories": ["blob"]
             }
@@ -479,7 +479,7 @@
                 "parameters": [
                     {"name": "string"}
                 ],
-                "description": "Removes spaces from the right side of the `string`.",
+                "description": "Removes the Unicode space separators (category Zs, such as U+0020 and U+00A0) from the right side of the `string`, and keeps tab and newline characters.",
                 "example": "rtrim('    test  ')",
                 "categories": ["string"]
             },
@@ -510,7 +510,7 @@
                 "parameters": [
                     {"name": "string"}
                 ],
-                "description": "Removes spaces from either side of the `string`.",
+                "description": "Removes the Unicode space separators (category Zs, such as U+0020 and U+00A0) from either side of the `string`, and keeps tab and newline characters.",
                 "example": "trim('    test  ')",
                 "categories": ["string"]
             },

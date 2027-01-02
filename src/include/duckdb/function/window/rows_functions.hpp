@@ -18,7 +18,7 @@ namespace duckdb {
 struct RowNumberFun {
 	static constexpr const char *Name = "row_number";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "The row number in a window partition";
+	static constexpr const char *Description = "The number of the current row within its partition, counting from `1`. With an `ORDER BY` argument, the position of the current row among the rows of the frame, in the order of that argument.";
 	static constexpr const char *Example = "row_number() OVER (PARTITION BY o_custkey ORDER BY o_orderdate)";
 	static constexpr const char *Categories = "";
 
@@ -28,7 +28,7 @@ struct RowNumberFun {
 struct NtileFun {
 	static constexpr const char *Name = "ntile";
 	static constexpr const char *Parameters = "num_buckets";
-	static constexpr const char *Description = "The row bucket in a window partition for a given bucket count";
+	static constexpr const char *Description = "The bucket number of the current row, from `1` to `num_buckets`. The rows of the partition are divided into `num_buckets` buckets as equally as possible, in the window order. Bucket sizes differ by at most one, and the larger buckets come first. With an `ORDER BY` argument, the rows of the frame are divided instead, in the order of that argument.";
 	static constexpr const char *Example = "ntile(4) OVER (ORDER BY c_acctbal)";
 	static constexpr const char *Categories = "";
 

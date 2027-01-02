@@ -23,14 +23,14 @@
     {
         "name": "century",
         "parameters": "ts",
-        "description": "Extract the century component from a date or timestamp",
+        "description": "Extract the century component from a date or timestamp.",
         "example": "century(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
     {
         "name": "date_diff",
         "parameters": "part,startdate,enddate",
-        "description": "The number of partition boundaries between the timestamps",
+        "description": "Returns the number of `part` boundaries between `startdate` and `enddate`. The count includes a boundary at the later value and excludes a boundary at the earlier value. Swapping `startdate` and `enddate` negates the result. For `'week'`, the result is the number of days between the calendar dates of the two values, divided by 7 and truncated toward zero, regardless of the time of day. For `TIME` values, `'week'` raises an error. For `TIMESTAMP WITH TIME ZONE` values, boundaries and calendar dates follow the `TimeZone` setting.",
         "example": "date_diff('hour', TIMESTAMPTZ '1992-09-30 23:59:59', TIMESTAMPTZ '1992-10-01 01:58:00')",
         "type": "scalar_function_set",
         "aliases": ["datediff"]
@@ -38,7 +38,7 @@
     {
         "name": "date_part",
         "parameters": "part,ts",
-        "description": "Get subfield (equivalent to extract)",
+        "description": "Returns the subfield `part` of `ts`. When `part` is not a constant, the result is a `DOUBLE`. With a list of subfield names in `part_list`, returns a `STRUCT` with one field per listed subfield, in list order. `part_list` must be a constant list.",
         "example": "date_part('minute', TIMESTAMP '1992-09-20 20:38:40')",
         "type": "scalar_function_set",
         "aliases": ["datepart"]
@@ -46,7 +46,7 @@
     {
         "name": "date_sub",
         "parameters": "part,startdate,enddate",
-        "description": "The number of complete partitions between the timestamps",
+        "description": "Returns the number of complete `part` intervals between `startdate` and `enddate`. Swapping `startdate` and `enddate` negates the result.",
         "example": "date_sub('hour', TIMESTAMPTZ '1992-09-30 23:59:59', TIMESTAMPTZ '1992-10-01 01:58:00')",
         "type": "scalar_function_set",
         "aliases": ["datesub"]
@@ -54,7 +54,7 @@
     {
         "name": "date_trunc",
         "parameters": "part,timestamp",
-        "description": "Truncate to specified precision",
+        "description": "Truncates `timestamp` to the precision given by `part`. A `DATE` gives a `TIMESTAMP`. A `TIMESTAMP WITH TIME ZONE` is truncated in the session time zone (the `TimeZone` setting). Truncating a date or timestamp to `'week'` gives midnight on the Monday of that week.",
         "example": "date_trunc('hour', TIMESTAMPTZ '1992-09-20 20:38:40')",
         "type": "scalar_function_set",
         "aliases": ["datetrunc"]
@@ -62,7 +62,7 @@
     {
         "name": "day",
         "parameters": "ts",
-        "description": "Extract the day component from a date or timestamp",
+        "description": "Extract the day component from a date or timestamp.",
         "example": "day(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -70,7 +70,7 @@
         "struct": "DayNameFun",
         "name": "dayname",
         "parameters": "ts",
-        "description": "The (English) name of the weekday",
+        "description": "The (English) name of the weekday.",
         "example": "dayname(TIMESTAMP '1992-03-22')",
         "type": "scalar_function_set"
     },
@@ -78,7 +78,7 @@
         "struct": "DayOfMonthFun",
         "name": "dayofmonth",
         "parameters": "ts",
-        "description": "Extract the dayofmonth component from a date or timestamp",
+        "description": "Extracts the day of the month from a date or timestamp. For an `INTERVAL`, returns only its days part: months and hours are not converted into days.",
         "example": "dayofmonth(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -86,7 +86,7 @@
         "struct": "DayOfWeekFun",
         "name": "dayofweek",
         "parameters": "ts",
-        "description": "Extract the dayofweek component from a date or timestamp",
+        "description": "Extracts the day of the week from `ts`, a date or timestamp, as a number from `0` for Sunday to `6` for Saturday. An `INTERVAL` argument raises an error.",
         "example": "dayofweek(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -94,55 +94,55 @@
         "struct": "DayOfYearFun",
         "name": "dayofyear",
         "parameters": "ts",
-        "description": "Extract the dayofyear component from a date or timestamp",
+        "description": "Extracts the day of the year from a date or timestamp, starting at `1` for January 1.",
         "example": "dayofyear(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
     {
         "name": "decade",
         "parameters": "ts",
-        "description": "Extract the decade component from a date or timestamp",
+        "description": "Extracts the decade from a date, timestamp or interval `ts`: the year of `ts` divided by 10, rounded toward zero. Returns `NULL` for infinite dates and timestamps.",
         "example": "decade(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
     {
         "name": "epoch",
         "parameters": "temporal",
-        "description": "Extract the epoch component from a temporal type",
+        "description": "Returns the number of seconds since `1970-01-01 00:00:00` for a `DATE` or `TIMESTAMP` `temporal`, with the microseconds as the fractional part. Values before 1970 give negative numbers. For a `TIMESTAMP WITH TIME ZONE`, the count starts at `1970-01-01 00:00:00+00`, whatever the `TimeZone` setting. For a `TIME`, returns the number of seconds since midnight. The offset of a `TIME WITH TIME ZONE` has no effect. For an `INTERVAL`, returns its total number of seconds, counting each full 12 months as 365.25 days and each remaining month as 30 days. For `TIMESTAMP_NS`, `TIMESTAMPTZ_NS` and `TIME_NS`, the result drops the digits below one microsecond. Infinite values return `NULL`.",
         "example": "epoch(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
     {
         "name": "epoch_ms",
         "parameters": "temporal",
-        "description": "Extract the epoch component in milliseconds from a temporal type",
+        "description": "Extract the epoch component in milliseconds from a temporal type.",
         "example": "epoch_ms(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
     {
         "name": "epoch_us",
         "parameters": "temporal",
-        "description": "Extract the epoch component in microseconds from a temporal type",
+        "description": "Extract the epoch component in microseconds from a temporal type.",
         "example": "epoch_us(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
     {
         "name": "epoch_ns",
         "parameters": "temporal",
-        "description": "Extract the epoch component in nanoseconds from a temporal type",
+        "description": "Extract the epoch component in nanoseconds from a temporal type.",
         "example": "epoch_ns(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
     {
         "name": "era",
         "parameters": "ts",
-        "description": "Extract the era component from a date or timestamp",
+        "description": "Extract the era component from a date or timestamp.",
         "example": "era(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
     {
         "name": "get_current_timestamp",
-        "description": "Returns the current timestamp",
+        "description": "Returns the current timestamp. The value is the start time of the current transaction, so every call within one transaction returns the same value.",
         "example": "get_current_timestamp()",
         "type": "scalar_function",
         "aliases": ["now", "transaction_timestamp"]
@@ -151,7 +151,7 @@
         "struct": "HoursFun",
         "name": "hour",
         "parameters": "ts",
-        "description": "Extract the hour component from a date or timestamp",
+        "description": "Extract the hour component from a date or timestamp.",
         "example": "hour(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -159,7 +159,7 @@
         "struct": "ISODayOfWeekFun",
         "name": "isodow",
         "parameters": "ts",
-        "description": "Extract the isodow component from a date or timestamp",
+        "description": "Extracts the ISO 8601 day of the week from a date or timestamp, from `1` for Monday to `7` for Sunday.",
         "example": "isodow(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -167,7 +167,7 @@
         "struct": "ISOYearFun",
         "name": "isoyear",
         "parameters": "ts",
-        "description": "Extract the isoyear component from a date or timestamp",
+        "description": "Extracts the ISO 8601 week-numbering year from `ts`. The ISO year starts on the Monday of the week that contains January 4. The first days of January can belong to the previous ISO year. The last days of December can belong to the next ISO year.",
         "example": "isoyear(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -175,14 +175,14 @@
         "struct": "JulianDayFun",
         "name": "julian",
         "parameters": "ts",
-        "description": "Extract the Julian Day number from a date or timestamp",
+        "description": "Extracts the Julian Day number from the date or timestamp `ts`. The fractional part is the fraction of the day elapsed since midnight. For a `TIMESTAMP WITH TIME ZONE`, midnight is taken in the time zone of the `TimeZone` setting.",
         "example": "julian(timestamp '2006-01-01 12:00')",
         "type": "scalar_function_set"
     },
     {
         "name": "last_day",
         "parameters": "ts",
-        "description": "Returns the last day of the month",
+        "description": "Returns the last day of the month.",
         "example": "last_day(TIMESTAMP '1992-03-22 01:02:03.1234')",
         "type": "scalar_function_set"
     },
@@ -204,6 +204,13 @@
                 ],
                 "description": "The date for the given struct.",
                 "example": "make_date({'year': 2024, 'month': 11, 'day': 14})"
+            },
+            {
+                "parameters": [
+                    {"name": "days", "type": "INTEGER"}
+                ],
+                "description": "Returns the date that is `days` days after `1970-01-01`.",
+                "example": "make_date(19000)"
             }
         ],
         "type": "scalar_function_set"
@@ -211,7 +218,7 @@
     {
         "name": "make_time",
         "parameters": "hour,minute,seconds",
-        "description": "The time for the given parts",
+        "description": "The time for the given parts.",
         "example": "make_time(13, 34, 27.123456)",
         "type": "scalar_function"
     },
@@ -222,7 +229,7 @@
                 "parameters": [
                     {"name": "micros"}
                 ],
-                "description": "Returns the TIMESTAMP value that is `micros` microseconds after 1970-01-01 00:00:00.",
+                "description": "Returns the `TIMESTAMP` value that is `micros` microseconds after `1970-01-01 00:00:00`.",
                 "example": "make_timestamp(1667810584123456)"
             },
             {
@@ -234,7 +241,7 @@
                     {"name": "minute"},
                     {"name": "seconds"}
                 ],
-                "description": "Returns the TIMESTAMP value for the given parts.",
+                "description": "Returns the `TIMESTAMP` value for the given parts.",
                 "example": "make_timestamp(1992, 9, 20, 13, 34, 27.123456)"
             }
         ],
@@ -243,14 +250,14 @@
     {
         "name": "make_timestamp_ms",
         "parameters": "nanos",
-        "description": "The timestamp for the given microseconds since the epoch",
-        "example": "make_timestamp_ms(1732117793000000)",
+        "description": "Returns the timestamp that is `nanos` milliseconds after `1970-01-01 00:00:00`. A negative `nanos` gives a timestamp before `1970-01-01 00:00:00`.",
+        "example": "make_timestamp_ms(1732117793000)",
         "type": "scalar_function_set"
     },
     {
         "name": "make_timestamp_ns",
         "parameters": "nanos",
-        "description": "The timestamp for the given nanoseconds since epoch",
+        "description": "The timestamp for the given nanoseconds since epoch.",
         "example": "make_timestamp_ns(1732117793000000000)",
         "type": "scalar_function_set"
     },
@@ -258,14 +265,14 @@
         "struct": "MicrosecondsFun",
         "name": "microsecond",
         "parameters": "ts",
-        "description": "Extract the microsecond component from a date or timestamp",
+        "description": "Extracts the microseconds within the minute from `ts`: the seconds and their fraction, in microseconds. A `DATE` gives `0`. For an `INTERVAL`, only the time part counts, and a negative time part gives a negative or zero result.",
         "example": "microsecond(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
     {
         "name": "millennium",
         "parameters": "ts",
-        "description": "Extract the millennium component from a date or timestamp",
+        "description": "Extract the millennium component from a date or timestamp.",
         "example": "millennium(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -273,7 +280,7 @@
         "struct": "MillisecondsFun",
         "name": "millisecond",
         "parameters": "ts",
-        "description": "Extract the millisecond component from a date or timestamp",
+        "description": "Extracts the milliseconds within the minute from `ts`: the seconds and their fraction, in whole milliseconds. The result drops digits below the millisecond. A `DATE` value for `ts` gives `0`.",
         "example": "millisecond(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -281,14 +288,14 @@
         "struct": "MinutesFun",
         "name": "minute",
         "parameters": "ts",
-        "description": "Extract the minute component from a date or timestamp",
+        "description": "Extract the minute component from a date or timestamp.",
         "example": "minute(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
     {
         "name": "month",
         "parameters": "ts",
-        "description": "Extract the month component from a date or timestamp",
+        "description": "Extract the month component from a date or timestamp.",
         "example": "month(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -296,7 +303,7 @@
         "struct": "MonthNameFun",
         "name": "monthname",
         "parameters": "ts",
-        "description": "The (English) name of the month",
+        "description": "The (English) name of the month.",
         "example": "monthname(TIMESTAMP '1992-09-20')",
         "type": "scalar_function_set"
     },
@@ -304,7 +311,7 @@
         "struct": "NanosecondsFun",
         "name": "nanosecond",
         "parameters": "tsns",
-        "description": "Extract the nanosecond component from a date or timestamp",
+        "description": "Extract the nanosecond component from a date or timestamp.",
         "example": "nanosecond(timestamp_ns '2021-08-03 11:59:44.123456789')",
         "type": "scalar_function_set"
     },
@@ -312,14 +319,14 @@
         "struct": "NormalizedIntervalFun",
         "name": "normalized_interval",
         "parameters": "interval",
-        "description": "Normalizes an INTERVAL to an equivalent interval",
+        "description": "Normalizes an `INTERVAL` to an equivalent interval. Every 24 hours of `interval` carry over into a day, and every 30 days into a month. A negative day or time part borrows from the next larger unit.",
         "example": "normalized_interval(INTERVAL '30 days')",
         "type": "scalar_function"
     },
     {
         "name": "quarter",
         "parameters": "ts",
-        "description": "Extract the quarter component from a date or timestamp",
+        "description": "Extract the quarter component from a date or timestamp.",
         "example": "quarter(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -327,7 +334,7 @@
         "struct": "SecondsFun",
         "name": "second",
         "parameters": "ts",
-        "description": "Extract the second component from a date or timestamp",
+        "description": "Extract the second component from a date or timestamp.",
         "example": "second(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -339,7 +346,7 @@
                     {"name": "bucket_width"},
                     {"name": "timestamp"}
                 ],
-                "description": "Truncates `timestamp` to the start of its bucket of width `bucket_width`. Buckets are aligned to 2000-01-03 00:00:00+00 for buckets that do not include a month or year interval, and to 2000-01-01 00:00:00+00 for month and year buckets.",
+                "description": "Truncates `timestamp` to the start of its bucket of width `bucket_width`. Buckets are aligned to `2000-01-01 00:00:00+00` when `bucket_width` is in months or years, and to `2000-01-03 00:00:00+00` otherwise. `2000-01-03` is a Monday, so buckets of whole weeks start on a Monday. For a `TIMESTAMP WITH TIME ZONE`, the buckets are computed in UTC.",
                 "example": "time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00')"
             },
             {
@@ -348,7 +355,7 @@
                     {"name": "timestamp"},
                     {"name": "origin"}
                 ],
-                "description": "Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to `origin`.",
+                "description": "Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to `origin`. For month and year buckets of a `DATE` or `TIMESTAMP`, only the year and month of `origin` count, so the buckets start on the first day of a month. For a `TIMESTAMP WITH TIME ZONE`, the year and month count in UTC, so the buckets start on the first day of a month in UTC.",
                 "example": "time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00', TIMESTAMP '1992-04-01 00:00:00')"
             },
             {
@@ -357,7 +364,7 @@
                     {"name": "timestamp"},
                     {"name": "offset", "type": "INTERVAL"}
                 ],
-                "description": "Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to the default origin shifted by `offset`. The default origin is 2000-01-03 00:00:00+00 for buckets that do not include a month or year interval, and 2000-01-01 00:00:00+00 for month and year buckets.",
+                "description": "Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to the default origin shifted by `offset`. The default origin is `2000-01-01 00:00:00+00` when `bucket_width` is in months or years, and `2000-01-03 00:00:00+00` otherwise. `2000-01-03` is a Monday.",
                 "example": "time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00', INTERVAL '1 day')"
             },
             {
@@ -366,7 +373,7 @@
                     {"name": "timestamp"},
                     {"name": "timezone", "type": "VARCHAR"}
                 ],
-                "description": "Truncates the TIMESTAMP WITH TIME ZONE `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned in the time zone `timezone`.",
+                "description": "Truncates `timestamp` to the start of its bucket of width `bucket_width`. The buckets are aligned to the default origin as a local time in the time zone `timezone`: `2000-01-01 00:00:00` when `bucket_width` is in months or years, and `2000-01-03 00:00:00` otherwise.",
                 "example": "time_bucket(INTERVAL '1 day', TIMESTAMPTZ '1992-04-20 15:26:00+00', 'America/Los_Angeles')"
             }
         ],
@@ -379,7 +386,7 @@
                 "parameters": [
                     {"name": "ts"}
                 ],
-                "description": "Extracts the time zone offset of `ts`, in seconds: for a TIMESTAMP WITH TIME ZONE in the current `TimeZone` setting, for a TIME WITH TIME ZONE its own offset, 0 for a TIMESTAMP or TIME. Not implemented for DATE and INTERVAL.",
+                "description": "Extracts the time zone offset of `ts`, in seconds: for a `TIMESTAMP WITH TIME ZONE` in the current `TimeZone` setting, for a `TIME WITH TIME ZONE` its own offset, `0` for a `TIMESTAMP` or `TIME`. Not implemented for `DATE` and `INTERVAL`.",
                 "examples": [
                     "timezone(TIMESTAMPTZ '2021-08-03 11:59:44.123456+02')",
                     "timezone(TIMESTAMP '2021-08-03 11:59:44.123456')"
@@ -390,7 +397,7 @@
                     {"name": "timezone", "type": "VARCHAR"},
                     {"name": "timestamp"}
                 ],
-                "description": "Converts between local time in the time zone `timezone` and TIMESTAMP WITH TIME ZONE: a TIMESTAMP `timestamp` is read as local time in `timezone`, a TIMESTAMP WITH TIME ZONE `timestamp` is returned as local time in `timezone`.",
+                "description": "Converts between local time in the time zone `timezone` and `TIMESTAMP WITH TIME ZONE`: a `TIMESTAMP` `timestamp` is read as local time in `timezone`, a `TIMESTAMP WITH TIME ZONE` `timestamp` is returned as local time in `timezone`.",
                 "examples": [
                     "timezone('America/Denver', TIMESTAMP '2021-08-03 11:59:44')",
                     "timezone('America/Denver', TIMESTAMPTZ '2021-08-03 11:59:44+00')"
@@ -401,7 +408,7 @@
                     {"name": "timezone", "type": "VARCHAR"},
                     {"name": "timestamp", "type": "TIME WITH TIME ZONE"}
                 ],
-                "description": "Converts the TIME WITH TIME ZONE `timestamp` to the current offset of the time zone `timezone`.",
+                "description": "Converts the `TIME WITH TIME ZONE` `timestamp` to the current offset of the time zone `timezone`.",
                 "example": "timezone('America/Denver', TIMETZ '11:59:44+00')"
             },
             {
@@ -409,7 +416,7 @@
                     {"name": "timezone", "type": "VARCHAR"},
                     {"name": "date", "type": "DATE"}
                 ],
-                "description": "Reads `date` at midnight local time in the time zone `timezone` and returns it as a TIMESTAMP WITH TIME ZONE.",
+                "description": "Reads `date` at midnight local time in the time zone `timezone` and returns it as a `TIMESTAMP WITH TIME ZONE`.",
                 "example": "timezone('America/Denver', DATE '2021-08-03')"
             },
             {
@@ -417,7 +424,7 @@
                     {"name": "offset", "type": "INTERVAL"},
                     {"name": "time_tz"}
                 ],
-                "description": "Converts the TIME WITH TIME ZONE `time_tz` to the time zone offset `offset`.",
+                "description": "Converts the `TIME WITH TIME ZONE` `time_tz` to the time zone offset `offset`.",
                 "example": "timezone(INTERVAL '2 hours', TIMETZ '11:59:44+00')"
             }
         ],
@@ -426,14 +433,14 @@
     {
         "name": "timezone_hour",
         "parameters": "ts",
-        "description": "Extract the timezone_hour component from a date or timestamp",
+        "description": "Extracts the hour part of the time zone offset of `ts`. For a `TIMESTAMP WITH TIME ZONE`, this is the offset of the current `TimeZone` setting at that instant. For a `TIME WITH TIME ZONE`, it is the value's own offset. For a `TIMESTAMP` or `TIME`, the result is `0`. The result has the sign of the offset, so an offset of `-03:30` gives `-3`. A `DATE` or `INTERVAL` argument raises an error.",
         "example": "timezone_hour(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
     {
         "name": "timezone_minute",
         "parameters": "ts",
-        "description": "Extract the timezone_minute component from a date or timestamp",
+        "description": "Extracts the minute part of the time zone offset of `ts`. For a `TIMESTAMP WITH TIME ZONE`, the offset is that of the current `TimeZone` setting at that instant. For a `TIME WITH TIME ZONE`, the offset is the value's own offset. For a `TIMESTAMP` or `TIME`, the result is `0`. The result has the sign of the offset. A `DATE` or `INTERVAL` argument raises a `Not implemented` error.",
         "example": "timezone_minute(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -441,112 +448,112 @@
         "struct": "TimeTZSortKeyFun",
         "name": "timetz_byte_comparable",
         "parameters": "time_tz",
-        "description": "Converts a TIME WITH TIME ZONE to an integer sort key",
+        "description": "Converts `time_tz` to a sort key. The keys sort in the same order as the `TIME WITH TIME ZONE` values.",
         "example": "timetz_byte_comparable('18:18:16.21-07:00'::TIMETZ)",
         "type": "scalar_function"
     },
     {
         "name": "to_centuries",
         "parameters": "integer",
-        "description": "Construct a century interval",
+        "description": "Construct a century interval.",
         "example": "to_centuries(5)",
         "type": "scalar_function_set"
     },
     {
         "name": "to_days",
         "parameters": "integer",
-        "description": "Construct a day interval",
+        "description": "Construct a day interval.",
         "example": "to_days(5)",
         "type": "scalar_function_set"
     },
     {
         "name": "to_decades",
         "parameters": "integer",
-        "description": "Construct a decade interval",
+        "description": "Construct a decade interval.",
         "example": "to_decades(5)",
         "type": "scalar_function_set"
     },
     {
         "name": "to_hours",
         "parameters": "integer",
-        "description": "Construct a hour interval",
+        "description": "Construct a hour interval.",
         "example": "to_hours(5)",
         "type": "scalar_function"
     },
     {
         "name": "to_microseconds",
         "parameters": "integer",
-        "description": "Construct a microsecond interval",
+        "description": "Construct a microsecond interval.",
         "example": "to_microseconds(5)",
         "type": "scalar_function"
     },
     {
         "name": "to_millennia",
         "parameters": "integer",
-        "description": "Construct a millenium interval",
+        "description": "Construct a millenium interval.",
         "example": "to_millennia(1)",
         "type": "scalar_function_set"
     },
     {
         "name": "to_milliseconds",
         "parameters": "double",
-        "description": "Construct a millisecond interval",
+        "description": "Construct a millisecond interval.",
         "example": "to_milliseconds(5.5)",
         "type": "scalar_function"
     },
     {
         "name": "to_minutes",
         "parameters": "integer",
-        "description": "Construct a minute interval",
+        "description": "Construct a minute interval.",
         "example": "to_minutes(5)",
         "type": "scalar_function"
     },
     {
         "name": "to_months",
         "parameters": "integer",
-        "description": "Construct a month interval",
+        "description": "Construct a month interval.",
         "example": "to_months(5)",
         "type": "scalar_function_set"
     },
     {
         "name": "to_quarters",
         "parameters": "integer",
-        "description": "Construct a quarter interval",
+        "description": "Construct a quarter interval.",
         "example": "to_quarters(5)",
         "type": "scalar_function_set"
     },
     {
         "name": "to_seconds",
         "parameters": "double",
-        "description": "Construct a second interval",
+        "description": "Construct a second interval.",
         "example": "to_seconds(5.5)",
         "type": "scalar_function"
     },
     {
         "name": "to_timestamp",
         "parameters": "sec",
-        "description": "Converts secs since epoch to a timestamp with time zone",
+        "description": "Converts secs since epoch to a timestamp with time zone.",
         "example": "to_timestamp(1284352323.5)",
         "type": "scalar_function"
     },
     {
         "name": "to_weeks",
         "parameters": "integer",
-        "description": "Construct a week interval",
+        "description": "Construct a week interval.",
         "example": "to_weeks(5)",
         "type": "scalar_function_set"
     },
     {
         "name": "to_years",
         "parameters": "integer",
-        "description": "Construct a year interval",
+        "description": "Construct a year interval.",
         "example": "to_years(5)",
         "type": "scalar_function_set"
     },
     {
         "name": "week",
         "parameters": "ts",
-        "description": "Extract the week component from a date or timestamp",
+        "description": "Extracts the ISO 8601 week number from `ts`, a date or timestamp. Weeks start on Monday, and week 1 is the week that contains January 4. A date in early January can fall in the last week of the previous year. A date in late December can fall in week 1 of the next year. `isoyear` returns the year that the week belongs to.",
         "example": "week(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -554,7 +561,7 @@
         "struct": "WeekDayFun",
         "name": "weekday",
         "parameters": "ts",
-        "description": "Extract the weekday component from a date or timestamp",
+        "description": "Extracts the day of the week from a date or timestamp, from `0` for Sunday to `6` for Saturday.",
         "example": "weekday(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -562,14 +569,14 @@
         "struct": "WeekOfYearFun",
         "name": "weekofyear",
         "parameters": "ts",
-        "description": "Extract the weekofyear component from a date or timestamp",
+        "description": "Extracts the ISO 8601 week number from the date or timestamp `ts`. ISO weeks start on Monday, so a date near January 1 can fall in the last week of the previous year or in week 1 of the next year.",
         "example": "weekofyear(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
     {
         "name": "year",
         "parameters": "ts",
-        "description": "Extract the year component from a date or timestamp",
+        "description": "Extract the year component from a date or timestamp.",
         "example": "year(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     },
@@ -577,7 +584,7 @@
         "struct": "YearWeekFun",
         "name": "yearweek",
         "parameters": "ts",
-        "description": "Extract the yearweek component from a date or timestamp",
+        "description": "Extracts the ISO year and ISO week number from a date or timestamp `ts` as one number: `isoyear(ts) * 100 + week(ts)`. For ISO year `0` and earlier, the week is subtracted instead: `isoyear(ts) * 100 - week(ts)`. A non-`NULL` `INTERVAL` argument raises an error.",
         "example": "yearweek(timestamp '2021-08-03 11:59:44.123456')",
         "type": "scalar_function_set"
     }

@@ -18,7 +18,7 @@ namespace duckdb {
 struct VariantGroupObjectFun {
 	static constexpr const char *Name = "variant_group_object";
 	static constexpr const char *Parameters = "key,value";
-	static constexpr const char *Description = "Returns a VARIANT object containing all key, value pairs in the aggregation.";
+	static constexpr const char *Description = "Returns a `VARIANT` object containing all `key`, `value` pairs in the group, with one field per row. Each field has `key` as its name and `value` as its value. A `NULL` `value` gives a field that holds `NULL`. A `NULL` `key` or a duplicate `key` raises an error. With `DISTINCT`, identical `key`, `value` pairs count once. A duplicate `key` with a different `value` still raises an error. An empty group returns `NULL`.";
 	static constexpr const char *Example = "variant_group_object(r_name, r_regionkey::VARIANT)";
 	static constexpr const char *Categories = "variant";
 

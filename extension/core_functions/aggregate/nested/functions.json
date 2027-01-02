@@ -6,7 +6,7 @@
                 "parameters": [
                     {"name": "arg"}
                 ],
-                "description": "Returns a MAP with each distinct value of `arg` and the number of times it occurs.",
+                "description": "Returns a `MAP` with each distinct value of `arg` and the number of times it occurs.",
                 "example": "histogram(l_shipmode)"
             },
             {
@@ -14,7 +14,7 @@
                     {"name": "arg"},
                     {"name": "bins"}
                 ],
-                "description": "Returns a MAP with the number of values of `arg` per bin: each value is counted in the smallest of the `bins` it does not exceed; values above every bin are counted in an extra bin if the type has one (see `is_histogram_other_bin`).",
+                "description": "Returns a `MAP` with the number of values of `arg` per bin. Each value is counted in the smallest of the `bins` that is greater than or equal to it. Every bin appears in the result, also with a count of 0. Values greater than every bin are counted in an extra bin if the type of `arg` has one. The extra bin is present only when values greater than every bin occur. For types without an extra bin, such as `BOOLEAN` and `INTERVAL`, values greater than every bin are left out.",
                 "example": "histogram(p_size, [10, 20, 30, 40])"
             }
         ],
@@ -24,14 +24,14 @@
     {
         "name": "histogram_exact",
         "parameters": "arg,bins",
-        "description": "Returns a LIST of STRUCTs with the fields bucket and count matching the buckets exactly.",
+        "description": "Returns a `MAP` with the number of times each of the `bins` occurs in `arg`. Bins with no matching values have count `0`. All other values of `arg` are counted in one extra entry, present only when such values occur. Its key is a type-specific value, such as the maximum `INTEGER` for `INTEGER` input or the empty string for `VARCHAR`, which `is_histogram_other_bin` recognizes. Types without such a value, such as `BOOLEAN`, drop the other values. A bin equal to this key raises an error when the extra entry has values. `NULL` values are ignored.",
         "example": "histogram_exact(l_returnflag, ['A', 'N', 'R'])",
         "type": "aggregate_function"
     },
     {
         "name": "list",
         "parameters": "arg",
-        "description": "Returns a LIST containing all the values of a column.",
+        "description": "Returns a `LIST` containing all the values of a column.",
         "example": "list(n_name)",
         "type": "aggregate_function",
         "aliases": ["array_agg"]

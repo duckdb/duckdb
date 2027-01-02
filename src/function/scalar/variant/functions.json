@@ -66,7 +66,7 @@
 						"type": "VARIANT"
 					}
 				],
-				"description": "Returns whether the needle is contained in the haystack, recursively checking nested arrays and objects.",
+				"description": "Returns whether `variant_needle` is contained in `variant_haystack`, recursively checking nested arrays and objects. An object contains another object when it has every field of it, in any key order. An array contains another array when it has every element of it, in any order. `variant_needle` matches values at any depth of `variant_haystack`. A `VARCHAR` `variant_needle` matches string values, not object keys. Integer and `DECIMAL` numbers of equal value match, and so do `FLOAT` and `DOUBLE` numbers. An integer and a floating-point number of equal value do not match. Returns `NULL` when either argument is `NULL`.",
 				"example": "variant_contains({'a': {'b': 42}}::VARIANT, {'b': 42}::VARIANT)",
 				"categories": [
 					"variant"
@@ -132,7 +132,7 @@
 				"categories": [
 					"variant"
 				],
-				"description": "Returns the `field` from the `input_variant` if it's an OBJECT.",
+				"description": "Returns the `field` from the `input_variant` if it's an `OBJECT`.",
 				"example": "variant_extract({'a': 42, 'b': [1, 2, 3]}::VARIANT, 'b')"
 			},
 			{
@@ -149,7 +149,7 @@
 				"categories": [
 					"variant"
 				],
-				"description": "Returns the entry at `index` from the `input_variant` if it's an ARRAY.",
+				"description": "Returns the entry at the 1-based `index` from the `input_variant` if it's an `ARRAY`. It returns `NULL` when the `input_variant` is not an `ARRAY` or `index` is past the last entry. An `index` of `0` raises an error. `index` must be a constant.",
 				"example": "variant_extract([1, 2, 3]::VARIANT, 1)"
 			}
 		],
@@ -189,7 +189,7 @@
             "categories": [
               "variant"
             ],
-            "description": "Returns the stringified representation for each `path` from the `input_variant`.",
+            "description": "Returns a list with the value at each path in `path` from the `input_variant`, in the same order as `path`. An object or an array is rendered as JSON text. A missing path, or a field that holds `NULL`, gives a `NULL` element.",
             "example": "variant_extract_string({'a': 42, 'b': [1, 2, 3]}::VARIANT, ['a', 'b'])"
           }
         ],
@@ -198,7 +198,7 @@
 	{
 		"name": "variant_normalize",
 		"parameters": "input_variant",
-		"description": "Normalizes the `input_variant` to a canonical representation.",
+		"description": "Normalizes the `input_variant` to a canonical representation. The result compares equal to the `input_variant`, also for types such as `TIME_NS`, `TIMESTAMPTZ_NS` and `BIGNUM`.",
 		"example": "variant_normalize({'b': [1, 2, 3], 'a': 42}::VARIANT)",
 		"categories": [
 			"variant"
@@ -218,7 +218,7 @@
 	{
 		"name": "variant_comparator",
 		"parameters": "input_variant",
-		"description": "Returns a binary sort key that orders `input_variant` according to the logical ordering of VARIANT values (used internally for comparison and ordering).",
+		"description": "Returns a binary sort key that orders `input_variant` according to the logical ordering of `VARIANT` values. The order of object keys does not matter. Integer and decimal values of equal value have equal keys. `FLOAT` and `DOUBLE` values of equal value also have equal keys. Integer and floating-point values of equal value have different keys. Integer and decimal keys sort before all floating-point keys. A `NULL` input returns `NULL`.",
 		"example": "variant_comparator({'a': 1, 'b': 2}::VARIANT)",
 		"categories": [
 			"variant"
@@ -269,7 +269,7 @@
 						"type": "VARCHAR[]"
 					}
 				],
-				"description": "Returns a list of types for the values at each specified path.",
+				"description": "Returns a list of types for the values at each path in `path`, in the same order. A field that holds `NULL` has the type `VARIANT_NULL`. A path that is missing from `input_variant` gives a `NULL` element.",
 				"example": "variant_type({'a': { 'a': 1, 'b': 2}, 'b': {'c': 3}}::VARIANT, ['a', 'b'])",
 				"categories": [
 					"variant"
@@ -281,7 +281,7 @@
 	{
 		"name": "variant_typeof",
 		"parameters": "input_variant",
-		"description": "Returns the internal type of the `input_variant`.",
+		"description": "Returns the internal type of the `input_variant`. For an object, the type lists its keys in sorted order, e.g., `OBJECT(a, b, c)`. For an array, the type includes the number of elements, e.g., `ARRAY(3)`. The type covers only the top level of the value. For a primitive value, the type is the stored type, e.g., `INT32`, `VARCHAR` or `DECIMAL(18, 6)`. A `NULL` `input_variant` and a `NULL` field both have the type `VARIANT_NULL`.",
 		"example": "variant_typeof({'a': 42, 'b': [1, 2, 3]}::VARIANT)",
 		"categories": [
 			"variant"
@@ -302,7 +302,7 @@
 						"type": "VARCHAR"
 					}
 				],
-				"description": "Returns the scalar value at `path` in the `input_variant`, or `NULL` if it is an OBJECT, ARRAY or null.",
+				"description": "Returns the scalar value at `path` in the `input_variant`, or `NULL` if it is an `OBJECT`, `ARRAY` or null.",
 				"example": "variant_value({'a': 42, 'b': [1, 2, 3]}::VARIANT, 'a')",
 				"categories": [
 					"variant"
@@ -319,7 +319,7 @@
 						"type": "VARCHAR[]"
 					}
 				],
-				"description": "Returns the scalar value at each `path` in the `input_variant`, or `NULL` where it is an OBJECT, ARRAY or null.",
+				"description": "Returns the scalar value at each `path` in the `input_variant`, or `NULL` where it is an `OBJECT`, `ARRAY` or null.",
 				"example": "variant_value({'a': 42, 'b': [1, 2, 3]}::VARIANT, ['a', 'b'])",
 				"categories": [
 					"variant"
@@ -336,7 +336,7 @@
 						"type": "BIGINT"
 					}
 				],
-				"description": "Returns the scalar element at the 0-based `index` of the `input_variant` if it's an ARRAY, negative indexes count from the end.",
+				"description": "Returns the scalar element at the 0-based `index` of the `input_variant` if it's an `ARRAY`, negative indexes count from the end.",
 				"example": "variant_value([1, 2, 3]::VARIANT, -1)",
 				"categories": [
 					"variant"
@@ -389,7 +389,7 @@
 						"type": "VARCHAR[]"
 					}
 				],
-				"description": "Returns a list of keys present at the level of each specified path.",
+				"description": "Returns a list of keys present at the level of each path in `path`, in the order of `path`. The keys of each object are in sorted order. An empty string selects the root object. An array, a primitive value or a `NULL` value at a path gives an empty list. A path that is missing from `input_variant` gives a `NULL` element.",
 				"example": "variant_keys({'a': { 'a': 1, 'b': 2}, 'b': {'c': 3}}::VARIANT, ['a', 'b'])",
 				"categories": [
 					"variant"

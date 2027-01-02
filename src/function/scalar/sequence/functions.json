@@ -30,7 +30,7 @@
                     {"name": "value"},
                     {"name": "is_called"}
                 ],
-                "description": "Sets the current value of the sequence `sequence_name` to `value`. If `is_called` is false, the next `nextval` returns `value` itself; if it is true, the value after it.",
+                "description": "Sets the current value of the sequence `sequence_name` to `value`. If `is_called` is `false`, the next `nextval` returns `value` itself; if it is `true`, the value after it.",
                 "example": "setval('my_sequence_name', 100, false)"
             }
         ],

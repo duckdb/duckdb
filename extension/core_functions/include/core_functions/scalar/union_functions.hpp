@@ -18,7 +18,7 @@ namespace duckdb {
 struct UnionExtractFun {
 	static constexpr const char *Name = "union_extract";
 	static constexpr const char *Parameters = "union,tag";
-	static constexpr const char *Description = "Extract the value with the named tags from the union. NULL if the tag is not currently selected";
+	static constexpr const char *Description = "Returns the value of the member named `tag` if it is the selected member of `union`, and `NULL` otherwise. The name is matched case-insensitively. A `tag` that names no member of the `UNION` type raises an error.";
 	static constexpr const char *Example = "union_extract(union_value(k := 42), 'k')";
 	static constexpr const char *Categories = "";
 
@@ -28,7 +28,7 @@ struct UnionExtractFun {
 struct UnionTagFun {
 	static constexpr const char *Name = "union_tag";
 	static constexpr const char *Parameters = "union";
-	static constexpr const char *Description = "Retrieve the currently selected tag of the union as an ENUM";
+	static constexpr const char *Description = "Returns the tag of the selected member of `union`. The result is an `ENUM` whose values are the tags of the `UNION` type, in the order they are declared. If `union` is `NULL`, the result is `NULL`.";
 	static constexpr const char *Example = "union_tag(union_value(k := 'foo'))";
 	static constexpr const char *Categories = "";
 
@@ -38,7 +38,7 @@ struct UnionTagFun {
 struct UnionValueFun {
 	static constexpr const char *Name = "union_value";
 	static constexpr const char *Parameters = "tag";
-	static constexpr const char *Description = "Create a single member UNION containing the argument value. The tag of the value will be the bound variable name";
+	static constexpr const char *Description = "Creates a `UNION` value with a single member. The tag of the member is the name of the argument. The value and type of the member are those of the argument. `union_value` takes exactly one named argument. If the argument is `NULL`, the result is not `NULL`: it is a `UNION` value with the tag selected and a `NULL` value.";
 	static constexpr const char *Example = "union_value(k := 'hello')";
 	static constexpr const char *Categories = "";
 

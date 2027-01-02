@@ -19,7 +19,7 @@ namespace duckdb {
 struct StGeomfromwkbFun {
 	static constexpr const char *Name = "st_geomfromwkb";
 	static constexpr const char *Parameters = "wkb";
-	static constexpr const char *Description = "Creates a geometry from Well-Known Binary (WKB) representation";
+	static constexpr const char *Description = "Creates a geometry from Well-Known Binary (WKB) representation.";
 	static constexpr const char *Example = "ST_GeomFromWKB(X'0101000000000000000000F03F0000000000000040')";
 	static constexpr const char *Categories = "geometry";
 
@@ -29,7 +29,7 @@ struct StGeomfromwkbFun {
 struct StGeogfromwkbFun {
 	static constexpr const char *Name = "st_geogfromwkb";
 	static constexpr const char *Parameters = "wkb";
-	static constexpr const char *Description = "Creates a geography from Well-Known Binary (WKB) representation, validating the canonical coordinate ranges";
+	static constexpr const char *Description = "Creates a geography from Well-Known Binary (WKB) representation, validating the canonical coordinate ranges.";
 	static constexpr const char *Example = "ST_GeogFromWKB(X'0101000000000000000000F03F0000000000000040')";
 	static constexpr const char *Categories = "geometry";
 
@@ -39,7 +39,7 @@ struct StGeogfromwkbFun {
 struct StAswkbFun {
 	static constexpr const char *Name = "st_aswkb";
 	static constexpr const char *Parameters = "geom";
-	static constexpr const char *Description = "Returns the Well-Known Binary (WKB) representation of the geometry";
+	static constexpr const char *Description = "Returns the Well-Known Binary (WKB) representation of the geometry.";
 	static constexpr const char *Example = "st_aswkb('POINT(1 2)'::GEOMETRY)";
 	static constexpr const char *Categories = "geometry";
 
@@ -55,7 +55,7 @@ struct StAsbinaryFun {
 struct StAstextFun {
 	static constexpr const char *Name = "st_astext";
 	static constexpr const char *Parameters = "geom";
-	static constexpr const char *Description = "Returns the Well-Known Text (WKT) representation of the geometry";
+	static constexpr const char *Description = "Returns the Well-Known Text (WKT) representation of the geometry.";
 	static constexpr const char *Example = "ST_AsText('POINT(1 2)'::GEOMETRY)";
 	static constexpr const char *Categories = "geometry";
 
@@ -70,10 +70,10 @@ struct StAswktFun {
 
 struct StIntersectsExtentFun {
 	static constexpr const char *Name = "st_intersects_extent";
-	static constexpr const char *Parameters = "geom1,geom2";
-	static constexpr const char *Description = "Returns true if the geometries bounding boxes intersect";
-	static constexpr const char *Example = "'POINT(5 5)'::GEOMETRY && 'LINESTRING(0 0, 10 20)'::GEOMETRY;";
-	static constexpr const char *Categories = "geometry";
+	static constexpr const char *Parameters = "geom1::GEOMETRY,geom2::GEOMETRY\001geom1::GEOGRAPHY,geom2::GEOGRAPHY";
+	static constexpr const char *Description = "Returns `true` if the bounding boxes of `geom1` and `geom2` intersect.\001Returns `true` if the bounding boxes of `geom1` and `geom2` intersect.";
+	static constexpr const char *Example = "'POINT(5 5)'::GEOMETRY && 'LINESTRING(0 0, 10 20)'::GEOMETRY\002st_intersects_extent('POINT(5 5)'::GEOMETRY, 'LINESTRING(0 0, 10 20)'::GEOMETRY)\001st_geogfromwkb(st_aswkb('POINT(5 5)'::GEOMETRY)) && st_geogfromwkb(st_aswkb('LINESTRING(0 0, 10 20)'::GEOMETRY))\002st_intersects_extent(st_geogfromwkb(st_aswkb('POINT(5 5)'::GEOMETRY)), st_geogfromwkb(st_aswkb('LINESTRING(0 0, 10 20)'::GEOMETRY)))";
+	static constexpr const char *Categories = "geometry\001geometry";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -87,7 +87,7 @@ struct StIntersectsExtentFunAlias {
 struct StCrsFun {
 	static constexpr const char *Name = "st_crs";
 	static constexpr const char *Parameters = "geom";
-	static constexpr const char *Description = "Returns the Coordinate Reference System (CRS) identifier of the geometry";
+	static constexpr const char *Description = "Returns the Coordinate Reference System (CRS) identifier of the geometry.";
 	static constexpr const char *Example = "st_crs('POINT(0 1)'::GEOMETRY('OGC:CRS84'))";
 	static constexpr const char *Categories = "geometry";
 
@@ -97,7 +97,7 @@ struct StCrsFun {
 struct StSetcrsFun {
 	static constexpr const char *Name = "st_setcrs";
 	static constexpr const char *Parameters = "geom,crs";
-	static constexpr const char *Description = "Sets the Coordinate Reference System (CRS) identifier of the geometry";
+	static constexpr const char *Description = "Sets the Coordinate Reference System (CRS) identifier of the geometry.";
 	static constexpr const char *Example = "st_setcrs('POINT(0 1)'::GEOMETRY, 'OGC:CRS84')";
 	static constexpr const char *Categories = "geometry";
 
@@ -107,7 +107,7 @@ struct StSetcrsFun {
 struct VertexExtractFun {
 	static constexpr const char *Name = "vertex_extract";
 	static constexpr const char *Parameters = "geom,coordinate";
-	static constexpr const char *Description = "Extracts the specified coordinate (X, Y, Z, M) from a point geometry";
+	static constexpr const char *Description = "Extracts the specified `coordinate` (X, Y, Z, M) from a point geometry.";
 	static constexpr const char *Example = "vertex_extract('POINT Z(1 2 3)', 'Z')";
 	static constexpr const char *Categories = "geometry";
 

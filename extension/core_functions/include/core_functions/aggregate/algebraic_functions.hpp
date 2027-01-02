@@ -19,7 +19,7 @@ namespace duckdb {
 struct AvgFun {
 	static constexpr const char *Name = "avg";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Calculates the average value for all tuples in x.";
+	static constexpr const char *Description = "Calculates the average of the non-`NULL` values of `x`. Returns `NULL` if there are none.";
 	static constexpr const char *Example = "avg(c_acctbal)";
 	static constexpr const char *Categories = "";
 
@@ -35,7 +35,7 @@ struct MeanFun {
 struct CorrFun {
 	static constexpr const char *Name = "corr";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the correlation coefficient for non-NULL pairs in a group.";
+	static constexpr const char *Description = "Returns the correlation coefficient for non-`NULL` pairs in a group.";
 	static constexpr const char *Example = "corr(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -45,7 +45,7 @@ struct CorrFun {
 struct CovarPopFun {
 	static constexpr const char *Name = "covar_pop";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the population covariance of input values.";
+	static constexpr const char *Description = "Returns the population covariance of `y` and `x` for non-`NULL` pairs in a group. It divides by the number of pairs.";
 	static constexpr const char *Example = "covar_pop(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -55,7 +55,7 @@ struct CovarPopFun {
 struct CovarSampFun {
 	static constexpr const char *Name = "covar_samp";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the sample covariance for non-NULL pairs in a group.";
+	static constexpr const char *Description = "Returns the sample covariance for non-`NULL` pairs in a group, with Bessel's bias correction.";
 	static constexpr const char *Example = "covar_samp(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -65,7 +65,7 @@ struct CovarSampFun {
 struct FAvgFun {
 	static constexpr const char *Name = "favg";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Calculates the average using a more accurate floating point summation (Kahan Sum)";
+	static constexpr const char *Description = "Calculates the average using a more accurate floating point summation (Kahan Sum).";
 	static constexpr const char *Example = "favg(c_acctbal)";
 	static constexpr const char *Categories = "";
 
@@ -75,7 +75,7 @@ struct FAvgFun {
 struct StandardErrorOfTheMeanFun {
 	static constexpr const char *Name = "sem";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the standard error of the mean";
+	static constexpr const char *Description = "Returns the standard error of the mean.";
 	static constexpr const char *Example = "sem(c_acctbal)";
 	static constexpr const char *Categories = "";
 
@@ -95,7 +95,7 @@ struct StdDevPopFun {
 struct StdDevSampFun {
 	static constexpr const char *Name = "stddev_samp";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the sample standard deviation";
+	static constexpr const char *Description = "Returns the sample standard deviation.";
 	static constexpr const char *Example = "stddev_samp(c_acctbal)";
 	static constexpr const char *Categories = "";
 
@@ -111,7 +111,7 @@ struct StddevFun {
 struct VarPopFun {
 	static constexpr const char *Name = "var_pop";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the population variance.";
+	static constexpr const char *Description = "Returns the population variance of the non-`NULL` values of `x`. For a single value, it returns `0.0`. For no non-`NULL` values, it returns `NULL`.";
 	static constexpr const char *Example = "var_pop(c_acctbal)";
 	static constexpr const char *Categories = "";
 
@@ -121,7 +121,7 @@ struct VarPopFun {
 struct VarSampFun {
 	static constexpr const char *Name = "var_samp";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the sample variance of all input values.";
+	static constexpr const char *Description = "Returns the sample variance of the non-`NULL` values of `x`, with Bessel's bias correction. Returns `NULL` when `x` has fewer than two non-`NULL` values.";
 	static constexpr const char *Example = "var_samp(c_acctbal)";
 	static constexpr const char *Categories = "";
 

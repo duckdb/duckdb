@@ -2,7 +2,7 @@
   {
     "name": "variant_group_object",
     "parameters": "key,value",
-    "description": "Returns a VARIANT object containing all key, value pairs in the aggregation.",
+    "description": "Returns a `VARIANT` object containing all `key`, `value` pairs in the group, with one field per row. Each field has `key` as its name and `value` as its value. A `NULL` `value` gives a field that holds `NULL`. A `NULL` `key` or a duplicate `key` raises an error. With `DISTINCT`, identical `key`, `value` pairs count once. A duplicate `key` with a different `value` still raises an error. An empty group returns `NULL`.",
     "example": "variant_group_object(r_name, r_regionkey::VARIANT)",
     "categories": ["variant"],
     "type": "aggregate_function"

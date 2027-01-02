@@ -18,7 +18,7 @@ namespace duckdb {
 struct VectorTypeFun {
 	static constexpr const char *Name = "vector_type";
 	static constexpr const char *Parameters = "col";
-	static constexpr const char *Description = "Returns the VectorType of a given column";
+	static constexpr const char *Description = "Returns the vector type of `col`, such as `CONSTANT_VECTOR` or `FLAT_VECTOR`.";
 	static constexpr const char *Example = "vector_type(42)";
 	static constexpr const char *Categories = "";
 
@@ -28,7 +28,7 @@ struct VectorTypeFun {
 struct SleepMsFun {
 	static constexpr const char *Name = "sleep_ms";
 	static constexpr const char *Parameters = "milliseconds";
-	static constexpr const char *Description = "Sleeps for the specified number of milliseconds and returns NULL";
+	static constexpr const char *Description = "Sleeps for `milliseconds` milliseconds and returns `NULL`.";
 	static constexpr const char *Example = "sleep_ms(100)";
 	static constexpr const char *Categories = "";
 
@@ -38,7 +38,7 @@ struct SleepMsFun {
 struct IndexKeyFun {
 	static constexpr const char *Name = "index_key";
 	static constexpr const char *Parameters = "path,...";
-	static constexpr const char *Description = "Generate index keys from key column arguments. The path struct requires a 'table' field, optional 'catalog'/'schema' fields, and either an 'index' field naming a user-defined index, or a 'constraint' field ('primary', 'unique' or 'foreign') selecting a constraint index. A 'columns' list selects the constraint by its key columns; it is only required when the table has multiple constraints of the given type. Currently only supports ART indexes.";
+	static constexpr const char *Description = "Generate index keys from key column arguments. The `path` struct requires a `'table'` field, optional `'catalog'`/`'schema'` fields, and either an `'index'` field naming a user-defined index, or a `'constraint'` field (`'primary'`, `'unique'` or `'foreign'`) selecting a constraint index. A `'columns'` list selects the constraint by its key columns; it is only required when the table has multiple constraints of the given type. Currently only supports ART indexes.";
 	static constexpr const char *Example = "index_key({'schema': 'main', 'table': 'tbl3', 'index': 'tbl3_idx'}, key1, key2, key3)";
 	static constexpr const char *Categories = "";
 

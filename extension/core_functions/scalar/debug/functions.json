@@ -2,21 +2,21 @@
     {
         "name": "vector_type",
         "parameters": "col",
-        "description": "Returns the VectorType of a given column",
+        "description": "Returns the vector type of `col`, such as `CONSTANT_VECTOR` or `FLAT_VECTOR`.",
         "example": "vector_type(42)",
         "type": "scalar_function"
     },
     {
         "name": "sleep_ms",
         "parameters": "milliseconds",
-        "description": "Sleeps for the specified number of milliseconds and returns NULL",
+        "description": "Sleeps for `milliseconds` milliseconds and returns `NULL`.",
         "example": "sleep_ms(100)",
         "type": "scalar_function"
     },
     {
         "name": "index_key",
         "parameters": "path,...",
-        "description": "Generate index keys from key column arguments. The path struct requires a 'table' field, optional 'catalog'/'schema' fields, and either an 'index' field naming a user-defined index, or a 'constraint' field ('primary', 'unique' or 'foreign') selecting a constraint index. A 'columns' list selects the constraint by its key columns; it is only required when the table has multiple constraints of the given type. Currently only supports ART indexes.",
+        "description": "Generate index keys from key column arguments. The `path` struct requires a `'table'` field, optional `'catalog'`/`'schema'` fields, and either an `'index'` field naming a user-defined index, or a `'constraint'` field (`'primary'`, `'unique'` or `'foreign'`) selecting a constraint index. A `'columns'` list selects the constraint by its key columns; it is only required when the table has multiple constraints of the given type. Currently only supports ART indexes.",
         "example": "index_key({'schema': 'main', 'table': 'tbl3', 'index': 'tbl3_idx'}, key1, key2, key3)",
         "type": "scalar_function",
         "struct": "IndexKeyFun"

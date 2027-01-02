@@ -14,7 +14,7 @@
                     {"name": "arg"},
                     {"name": "val"}
                 ],
-                "description": "Finds the row with the minimum `val`. Calculates the non-NULL `arg` expression at that row.",
+                "description": "Finds the row with the minimum `val` among the rows where neither `arg` nor `val` is `NULL`. Calculates the `arg` expression at that row. Returns `NULL` if there is no such row.",
                 "example": "arg_min(ps_suppkey, ps_supplycost)"
             },
             {
@@ -23,7 +23,7 @@
                     {"name": "val"},
                     {"name": "N"}
                 ],
-                "description": "Finds the `N` rows with the minimum `val`. Calculates the non-NULL `arg` expression at those rows and returns them as a list, starting with the minimum.",
+                "description": "Finds the `N` rows with the minimum `val` among the rows where neither `arg` nor `val` is `NULL`. Calculates the `arg` expression at those rows and returns them as a list, starting with the minimum. The list has fewer than `N` elements when fewer rows qualify. Returns `NULL` if there is no such row.",
                 "example": "arg_min(ps_suppkey, ps_supplycost, 3)"
             }
         ],
@@ -33,7 +33,7 @@
     {
         "name": "arg_min_null",
         "parameters": "arg,val",
-        "description": "Finds the row with the minimum val. Calculates the arg expression at that row.",
+        "description": "Finds the row with the minimum `val`. Rows where `val` is `NULL` are ignored. Calculates the `arg` expression at that row. The result is `NULL` when `arg` is `NULL` at that row. Returns `NULL` when `val` is `NULL` in every row.",
         "example": "arg_min_null(ps_suppkey, ps_supplycost)",
         "type": "aggregate_function_set"
     },
@@ -45,7 +45,7 @@
                     {"name": "arg"},
                     {"name": "val"}
                 ],
-                "description": "Finds the row with the minimum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at that row, including NULL.",
+                "description": "Finds the row with the minimum `val`, with `NULL` values of `val` sorted last. A row where `val` is `NULL` is selected only when `val` is `NULL` in every row. Calculates the `arg` expression at that row, including `NULL`.",
                 "example": "arg_min_nulls_last(ps_suppkey, ps_supplycost)"
             },
             {
@@ -54,7 +54,7 @@
                     {"name": "val"},
                     {"name": "N"}
                 ],
-                "description": "Finds the `N` rows with the minimum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at those rows, including NULLs, and returns them as a list.",
+                "description": "Finds the `N` rows with the minimum `val`, with `NULL` values of `val` sorted last. Calculates the `arg` expression at those rows, including `NULL` values, and returns them as a `LIST` ordered by `val` ascending. When there are fewer than `N` rows, the `LIST` holds all of them.",
                 "example": "arg_min_nulls_last(ps_suppkey, ps_supplycost, 3)"
             }
         ],
@@ -68,7 +68,7 @@
                     {"name": "arg"},
                     {"name": "val"}
                 ],
-                "description": "Finds the row with the maximum `val`. Calculates the non-NULL `arg` expression at that row.",
+                "description": "Finds the row with the maximum `val` among the rows where neither `arg` nor `val` is `NULL`. Calculates the `arg` expression at that row. Returns `NULL` if there is no such row.",
                 "example": "arg_max(ps_suppkey, ps_supplycost)"
             },
             {
@@ -77,7 +77,7 @@
                     {"name": "val"},
                     {"name": "N"}
                 ],
-                "description": "Finds the `N` rows with the maximum `val`. Calculates the non-NULL `arg` expression at those rows and returns them as a list, starting with the maximum.",
+                "description": "Finds the `N` rows with the maximum `val` among the rows where neither `arg` nor `val` is `NULL`. Calculates the `arg` expression at those rows and returns them as a list, starting with the maximum. The list has fewer than `N` elements when fewer such rows exist. Returns `NULL` if there is no such row.",
                 "example": "arg_max(ps_suppkey, ps_supplycost, 3)"
             }
         ],
@@ -87,7 +87,7 @@
     {
         "name": "arg_max_null",
         "parameters": "arg,val",
-        "description": "Finds the row with the maximum val. Calculates the arg expression at that row.",
+        "description": "Finds the row with the maximum `val`, ignoring rows where `val` is `NULL`. Calculates the `arg` expression at that row. The result can be `NULL`. Returns `NULL` if `val` is `NULL` in every row.",
         "example": "arg_max_null(ps_suppkey, ps_supplycost)",
         "type": "aggregate_function_set"
     },
@@ -99,7 +99,7 @@
                     {"name": "arg"},
                     {"name": "val"}
                 ],
-                "description": "Finds the row with the maximum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at that row, including NULL.",
+                "description": "Finds the row with the maximum `val`, with `NULL` values of `val` sorted last. A row where `val` is `NULL` is selected only when `val` is `NULL` in every row. Calculates the `arg` expression at that row, and returns `NULL` when `arg` is `NULL` there.",
                 "example": "arg_max_nulls_last(ps_suppkey, ps_supplycost)"
             },
             {
@@ -108,7 +108,7 @@
                     {"name": "val"},
                     {"name": "N"}
                 ],
-                "description": "Finds the `N` rows with the maximum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at those rows, including NULLs, and returns them as a list.",
+                "description": "Finds the `N` rows with the maximum `val`, with `NULL` values of `val` sorted last. Calculates the `arg` expression at those rows, including `NULL` values, and returns them as a `LIST` ordered by `val` descending. When there are fewer than `N` rows, the list holds all of them.",
                 "example": "arg_max_nulls_last(ps_suppkey, ps_supplycost, 3)"
             }
         ],
@@ -117,21 +117,21 @@
     {
         "name": "bit_and",
         "parameters": "arg",
-        "description": "Returns the bitwise AND of all bits in a given expression.",
+        "description": "Returns the bitwise AND of all values of `arg`. For `BIT` values, all values must have the same length. Values of different lengths raise an error.",
         "example": "bit_and(1 << n_regionkey)",
         "type": "aggregate_function_set"
     },
     {
         "name": "bit_or",
         "parameters": "arg",
-        "description": "Returns the bitwise OR of all bits in a given expression.",
+        "description": "Returns the bitwise `OR` of all values of `arg`. For `BIT` values, all values must have the same length.",
         "example": "bit_or(1 << n_regionkey)",
         "type": "aggregate_function_set"
     },
     {
         "name": "bit_xor",
         "parameters": "arg",
-        "description": "Returns the bitwise XOR of all bits in a given expression.",
+        "description": "Returns the bitwise XOR of all values of `arg`. For `BIT` values, all values must have the same length.",
         "example": "bit_xor(o_orderkey)",
         "type": "aggregate_function_set"
     },
@@ -142,7 +142,7 @@
                 "parameters": [
                     {"name": "arg"}
                 ],
-                "description": "Returns a bitstring with a bit for each value between the bounds in the column statistics of `arg`, set for the values that occur. Raises an error if there are no such statistics.",
+                "description": "Returns a bitstring with a bit for each value between the bounds in the column statistics of `arg`, set for the values that occur. The leftmost bit is for the lower bound, the rightmost bit for the upper bound. `NULL` values are ignored. Raises an error if `arg` has no column statistics.",
                 "example": "bitstring_agg(n_regionkey)"
             },
             {
@@ -151,7 +151,7 @@
                     {"name": "min"},
                     {"name": "max"}
                 ],
-                "description": "Returns a bitstring with a bit for each value from `min` to `max`, set for the values of `arg` that occur.",
+                "description": "Returns a bitstring with a bit for each value from `min` to `max`, set for the values of `arg` that occur. The leftmost bit stands for `min`. Raises an error if a value of `arg` is less than `min` or greater than `max`.",
                 "example": "bitstring_agg(n_regionkey, 0, 9)"
             }
         ],
@@ -160,21 +160,21 @@
     {
         "name": "bool_and",
         "parameters": "arg",
-        "description": "Returns TRUE if every input value is TRUE, otherwise FALSE.",
+        "description": "Returns `true` if every input value is `true`, otherwise `false`.",
         "example": "bool_and(l_commitdate < l_receiptdate)",
         "type": "aggregate_function"
     },
     {
         "name": "bool_or",
         "parameters": "arg",
-        "description": "Returns TRUE if any input value is TRUE, otherwise FALSE.",
+        "description": "Returns `true` if any input value is `true`, otherwise `false`.",
         "example": "bool_or(l_commitdate < l_receiptdate)",
         "type": "aggregate_function"
     },
     {
         "name": "count_if",
         "parameters": "arg",
-        "description": "Counts the total number of TRUE values for a boolean column",
+        "description": "Counts the total number of `true` values for a boolean column.",
         "example": "count_if(l_commitdate < l_receiptdate)",
         "type": "aggregate_function",
         "aliases": ["countif"]
@@ -197,21 +197,21 @@
     {
         "name": "kurtosis",
         "parameters": "x",
-        "description": "Returns the excess kurtosis (Fisher’s definition) of all input values, with a bias correction according to the sample size",
+        "description": "Returns the excess kurtosis (Fisher’s definition) of all input values, with a bias correction according to the sample size.",
         "example": "kurtosis(c_acctbal)",
         "type": "aggregate_function"
     },
     {
         "name": "kurtosis_pop",
         "parameters": "x",
-        "description": "Returns the excess kurtosis (Fisher’s definition) of all input values, without bias correction",
+        "description": "Returns the excess kurtosis (Fisher’s definition) of all input values, without bias correction.",
         "example": "kurtosis_pop(c_acctbal)",
         "type": "aggregate_function"
     },
     {
         "name": "product",
         "parameters": "arg",
-        "description": "Calculates the product of all tuples in arg.",
+        "description": "Calculates the product of the non-`NULL` values of `arg`. Returns `NULL` if `arg` has no non-`NULL` values.",
         "example": "product(r_regionkey + 1)",
         "type": "aggregate_function"
     },
@@ -229,7 +229,7 @@
                 "parameters": [
                     {"name": "str"}
                 ],
-                "description": "Concatenates the string values of `str`, separated by commas.",
+                "description": "Concatenates the string values of `str`, separated by a comma (`,`).",
                 "example": "string_agg(r_name)"
             },
             {
@@ -247,14 +247,14 @@
     {
         "name": "sum",
         "parameters": "arg",
-        "description": "Calculates the sum value for all tuples in arg.",
+        "description": "Calculates the sum of the non-`NULL` values of `arg`. For a `BOOLEAN` `arg`, counts the `true` values. Returns `NULL` if there are no non-`NULL` values.",
         "example": "sum(l_quantity)",
         "type": "aggregate_function_set"
     },
     {
         "name": "sum_no_overflow",
         "parameters": "arg",
-        "description": "Internal only. Calculates the sum value for all tuples in arg without overflow checks.",
+        "description": "Internal only. Calculates the sum value for all tuples in `arg` without overflow checks.",
         "example": "sum_no_overflow(l_quantity)",
         "type": "aggregate_function_set"
     }

@@ -19,7 +19,7 @@ namespace duckdb {
 struct CountStarFun {
 	static constexpr const char *Name = "count_star";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "Returns the number of rows in a group, including rows with NULL values. Same as `count(*)`.";
+	static constexpr const char *Description = "Returns the number of rows in a group, including rows with `NULL` values. Same as `count(*)`.";
 	static constexpr const char *Example = "count_star()";
 	static constexpr const char *Categories = "";
 
@@ -29,7 +29,7 @@ struct CountStarFun {
 struct CountFun {
 	static constexpr const char *Name = "count";
 	static constexpr const char *Parameters = "\001arg";
-	static constexpr const char *Description = "Returns the number of rows in a group, same as `count(*)`.\001Returns the number of non-NULL values in `arg`.";
+	static constexpr const char *Description = "Returns the number of rows in a group, same as `count(*)`.\001Returns the number of non-`NULL` values in `arg`.";
 	static constexpr const char *Example = "count()\002count(*)\001count(o_orderkey)";
 	static constexpr const char *Categories = "\001";
 
@@ -39,7 +39,7 @@ struct CountFun {
 struct FirstFun {
 	static constexpr const char *Name = "first";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Returns the first value (NULL or non-NULL) from arg. This function is affected by ordering.";
+	static constexpr const char *Description = "Returns the first value (`NULL` or non-`NULL`) from `arg`. This function is affected by ordering.";
 	static constexpr const char *Example = "first(n_name)";
 	static constexpr const char *Categories = "";
 
@@ -65,7 +65,7 @@ struct LastFun {
 struct AnyValueFun {
 	static constexpr const char *Name = "any_value";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Returns the first non-NULL value from arg. This function is affected by ordering.";
+	static constexpr const char *Description = "Returns the first non-`NULL` value from `arg`. This function is affected by ordering.";
 	static constexpr const char *Example = "any_value(n_name)";
 	static constexpr const char *Categories = "";
 
@@ -95,7 +95,7 @@ struct MaxFun {
 struct DecimalAverageFun {
 	static constexpr const char *Name = "decimal_average";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Computes the average of a DECIMAL column using exact integer arithmetic with banker's rounding. Returns a DECIMAL with the same width and scale as the input.";
+	static constexpr const char *Description = "Computes the average of the non-`NULL` values of a `DECIMAL` column using exact integer arithmetic with banker's rounding. Returns a `DECIMAL` with the same width and scale as the input.";
 	static constexpr const char *Example = "decimal_average(c_acctbal)";
 	static constexpr const char *Categories = "";
 
@@ -105,7 +105,7 @@ struct DecimalAverageFun {
 struct CombineAggrFun {
 	static constexpr const char *Name = "combine_aggr";
 	static constexpr const char *Parameters = "arg,multiplicities";
-	static constexpr const char *Description = "Combines exported aggregate states";
+	static constexpr const char *Description = "Combines exported aggregate states.";
 	static constexpr const char *Example = "combine_aggr(state_column)";
 	static constexpr const char *Categories = "";
 

@@ -2,8 +2,8 @@
     {
         "name": "cardinality",
         "parameters": "map",
-        "description": "Returns the size of the map (or the number of entries in the map)",
-        "example": "cardinality( map([4, 2], ['a', 'b']) );",
+        "description": "Returns the number of entries in `map`. Returns `NULL` if `map` is `NULL`.",
+        "example": "cardinality(map([4, 2], ['a', 'b']))",
         "type": "scalar_function"
     },
     {
@@ -11,7 +11,7 @@
         "variants": [
             {
                 "parameters": [],
-                "description": "Creates an empty MAP value.",
+                "description": "Creates an empty `MAP` value.",
                 "example": "map()"
             },
             {
@@ -19,7 +19,7 @@
                     {"name": "keys"},
                     {"name": "values"}
                 ],
-                "description": "Creates a MAP value from the LIST `keys` and the LIST `values`.",
+                "description": "Creates a `MAP` value from the `LIST` `keys` and the `LIST` `values`. Each key gets the value at the same position. An error is raised when `keys` and `values` differ in length, or when a key is `NULL` or occurs more than once. If `keys` or `values` is `NULL`, the result is `NULL`.",
                 "example": "map(['key1', 'key2'], ['val1', 'val2'])"
             }
         ],
@@ -28,14 +28,14 @@
     {
         "name": "map_entries",
         "parameters": "map",
-        "description": "Returns the map entries as a list of keys/values",
+        "description": "Returns the entries of `map` as a list. Each entry has the fields `key` and `value`.",
         "example": "map_entries(map(['key'], ['val']))",
         "type": "scalar_function"
     },
     {
         "name": "map_extract",
         "parameters": "map,key",
-        "description": "Returns a list containing the value for a given key or an empty list if the key is not contained in the map. The type of the key provided in the second parameter must match the type of the map’s keys else an error is returned",
+        "description": "Returns a `LIST` with the value for `key` as its only element, or an empty `LIST` if `map` has no entry for `key`. The type of `key` must be compatible with the key type of `map`. Otherwise, an error is raised.",
         "example": "map_extract(map(['key'], ['val']), 'key')",
         "type": "scalar_function",
         "aliases": ["element_at"]
@@ -43,35 +43,35 @@
     {
         "name": "map_extract_value",
         "parameters": "map,key",
-        "description": "Returns the value for a given key or NULL if the key is not contained in the map. The type of the key provided in the second parameter must match the type of the map’s keys else an error is returned",
+        "description": "Returns the value for a given `key` or `NULL` if the `key` is not contained in the `map`. The type of the `key` provided in the second parameter must match the type of the `map`’s keys else an error is returned.",
         "example": "map_extract_value(map(['key'], ['val']), 'key')",
         "type": "scalar_function"
     },
     {
         "name": "map_from_entries",
         "parameters": "map",
-        "description": "Returns a map created from the entries of the array",
-        "example": "map_from_entries([{k: 5, v: 'val1'}, {k: 3, v: 'val2'}]);",
+        "description": "Returns a `MAP` created from the `LIST` of entries `map`. Each entry is a `STRUCT` with two fields: the first is the key and the second is the value, whatever the field names. An error is raised if a key is `NULL` or occurs more than once. A `NULL` entry raises the same error as a `NULL` key. Returns `NULL` if `map` is `NULL`.",
+        "example": "map_from_entries([{k: 5, v: 'val1'}, {k: 3, v: 'val2'}])",
         "type": "scalar_function"
     },
     {
         "name": "map_concat",
         "parameters": "any,...",
-        "description": "Returns a map created from merging the input maps, on key collision the value is taken from the last map with that key",
-        "example": "map_concat(map([1, 2], ['a', 'b']), map([2, 3], ['c', 'd']));",
+        "description": "Returns a `MAP` created from merging two or more input maps. On key collision, the value is taken from the last map with that key. `NULL` arguments are skipped. The result is `NULL` if all arguments are `NULL`.",
+        "example": "map_concat(map([1, 2], ['a', 'b']), map([2, 3], ['c', 'd']))",
         "type": "scalar_function"
     },
     {
         "name": "map_keys",
         "parameters": "map",
-        "description": "Returns the keys of a map as a list",
+        "description": "Returns the keys of `map` as a list.",
         "example": "map_keys(map(['key'], ['val']))",
         "type": "scalar_function"
     },
     {
         "name": "map_values",
         "parameters": "map",
-        "description": "Returns the values of a map as a list",
+        "description": "Returns the values of `map` as a list.",
         "example": "map_values(map(['key'], ['val']))",
         "type": "scalar_function"
     },
@@ -82,7 +82,7 @@
                 "parameters": [
                     {"name": "map"}
                 ],
-                "description": "Returns the value of the first entry of `map` whose key is true, similar to `CASE WHEN ... THEN ... END`; NULL if no key is true.",
+                "description": "Returns the value of the first entry of `map` whose key is `true`. Returns `NULL` if no key is `true`. `map` must be a constant `MAP` with at least one entry.",
                 "example": "switch(MAP {2 > 3: 'a', 2 < 3: 'b'})"
             },
             {
@@ -90,7 +90,7 @@
                     {"name": "key"},
                     {"name": "map"}
                 ],
-                "description": "With `key` and `map`: returns the value for `key` in `map`, or NULL if `map` has no such key. With `map` and `value`: returns the value of the first entry of `map` whose key is true, or `value` if no key is true.",
+                "description": "With `key` and `map`: returns the value for `key` in `map`. Returns `NULL` if `map` has no such key or `key` is `NULL`. With `map` and `value`: returns the value of the first entry of `map` whose key is `true`, or `value` if no key is `true`. `map` must be a constant `MAP` with at least one entry.",
                 "examples": [
                     "switch(2, MAP {1: 'a', 2: 'b'})",
                     "switch(MAP {2 > 3: 'a'}, 'c')"
@@ -102,7 +102,7 @@
                     {"name": "map"},
                     {"name": "value"}
                 ],
-                "description": "Returns the value for `key` in `map`, similar to `CASE key WHEN ... THEN ... ELSE value END`; `value` if `map` has no such key.",
+                "description": "Returns the value for `key` in `map`. Returns `value` if `map` has no such key or `key` is `NULL`. `map` must be a constant `MAP` with at least one entry.",
                 "example": "switch(3, MAP {1: 'a', 2: 'b'}, 'c')"
             }
         ],

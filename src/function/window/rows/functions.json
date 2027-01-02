@@ -2,7 +2,7 @@
     {
         "name": "row_number",
         "parameters": "",
-        "description": "The row number in a window partition",
+        "description": "The number of the current row within its partition, counting from `1`. With an `ORDER BY` argument, the position of the current row among the rows of the frame, in the order of that argument.",
         "example": "row_number() OVER (PARTITION BY o_custkey ORDER BY o_orderdate)",
         "categories": "",
 
@@ -11,7 +11,7 @@
     {
         "name": "ntile",
         "parameters": "num_buckets",
-        "description": "The row bucket in a window partition for a given bucket count",
+        "description": "The bucket number of the current row, from `1` to `num_buckets`. The rows of the partition are divided into `num_buckets` buckets as equally as possible, in the window order. Bucket sizes differ by at most one, and the larger buckets come first. With an `ORDER BY` argument, the rows of the frame are divided instead, in the order of that argument.",
         "example": "ntile(4) OVER (ORDER BY c_acctbal)",
         "categories": "",
 

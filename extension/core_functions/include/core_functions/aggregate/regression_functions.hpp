@@ -18,7 +18,7 @@ namespace duckdb {
 struct RegrAvgxFun {
 	static constexpr const char *Name = "regr_avgx";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the average of the independent variable for non-NULL pairs in a group, where x is the independent variable and y is the dependent variable.";
+	static constexpr const char *Description = "Returns the average of the independent variable for non-`NULL` pairs in a group, where `x` is the independent variable and `y` is the dependent variable.";
 	static constexpr const char *Example = "regr_avgx(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -28,7 +28,7 @@ struct RegrAvgxFun {
 struct RegrAvgyFun {
 	static constexpr const char *Name = "regr_avgy";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the average of the dependent variable for non-NULL pairs in a group, where x is the independent variable and y is the dependent variable.";
+	static constexpr const char *Description = "Returns the average of the dependent variable for non-`NULL` pairs in a group, where `x` is the independent variable and `y` is the dependent variable.";
 	static constexpr const char *Example = "regr_avgy(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -38,7 +38,7 @@ struct RegrAvgyFun {
 struct RegrCountFun {
 	static constexpr const char *Name = "regr_count";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the number of non-NULL number pairs in a group.";
+	static constexpr const char *Description = "Returns the number of non-`NULL` number pairs in a group.";
 	static constexpr const char *Example = "regr_count(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -48,7 +48,7 @@ struct RegrCountFun {
 struct RegrInterceptFun {
 	static constexpr const char *Name = "regr_intercept";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the intercept of the univariate linear regression line for non-NULL pairs in a group.";
+	static constexpr const char *Description = "Returns the intercept of the univariate linear regression line for non-`NULL` pairs in a group. `y` is the dependent variable and `x` is the independent variable.";
 	static constexpr const char *Example = "regr_intercept(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -58,7 +58,7 @@ struct RegrInterceptFun {
 struct RegrR2Fun {
 	static constexpr const char *Name = "regr_r2";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the coefficient of determination for non-NULL pairs in a group.";
+	static constexpr const char *Description = "Returns the coefficient of determination for non-`NULL` pairs in a group. `x` is the independent variable and `y` is the dependent variable. The result is `NULL` when `x` is constant, and `1` when only `y` is constant.";
 	static constexpr const char *Example = "regr_r2(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -68,7 +68,7 @@ struct RegrR2Fun {
 struct RegrSlopeFun {
 	static constexpr const char *Name = "regr_slope";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the slope of the linear regression line for non-NULL pairs in a group.";
+	static constexpr const char *Description = "Returns the slope of the linear regression line for the non-`NULL` pairs in a group. `y` is the dependent variable and `x` is the independent variable.";
 	static constexpr const char *Example = "regr_slope(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -78,7 +78,7 @@ struct RegrSlopeFun {
 struct RegrSXXFun {
 	static constexpr const char *Name = "regr_sxx";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the sum of squared deviations from the mean of the independent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * var_pop(x)` over those pairs, where x is the independent variable and y is the dependent variable.";
+	static constexpr const char *Description = "Returns the sum of squared deviations from the mean of the independent variable for non-`NULL` pairs in a group, equal to `regr_count(y, x) * var_pop(x)` over those pairs, where `x` is the independent variable and `y` is the dependent variable.";
 	static constexpr const char *Example = "regr_sxx(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -88,7 +88,7 @@ struct RegrSXXFun {
 struct RegrSXYFun {
 	static constexpr const char *Name = "regr_sxy";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the sum of products of the deviations from the mean of the independent and the dependent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * covar_pop(y, x)`, where x is the independent variable and y is the dependent variable.";
+	static constexpr const char *Description = "Returns the sum of products of the deviations from the mean of the independent and the dependent variable for non-`NULL` pairs in a group, equal to `regr_count(y, x) * covar_pop(y, x)`, where `x` is the independent variable and `y` is the dependent variable.";
 	static constexpr const char *Example = "regr_sxy(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -98,7 +98,7 @@ struct RegrSXYFun {
 struct RegrSYYFun {
 	static constexpr const char *Name = "regr_syy";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the sum of squared deviations from the mean of the dependent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * var_pop(y)` over those pairs, where x is the independent variable and y is the dependent variable.";
+	static constexpr const char *Description = "Returns the sum of squared deviations from the mean of the dependent variable for non-`NULL` pairs in a group, equal to `regr_count(y, x) * var_pop(y)` over those pairs, where `x` is the independent variable and `y` is the dependent variable.";
 	static constexpr const char *Example = "regr_syy(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 

@@ -2,8 +2,8 @@
     {
         "name": "@",
         "parameters": "x",
-        "description": "Absolute value",
-        "example": "abs(-17.4)",
+        "description": "Returns the absolute value of `x`.",
+        "examples": ["@(-17.4)", "abs(-17.4)"],
         "type": "scalar_function_set",
         "struct": "AbsOperatorFun",
         "aliases": ["abs"]
@@ -11,7 +11,7 @@
     {
         "name": "**",
         "parameters": "x,y",
-        "description": "Computes x to the power of y",
+        "description": "Computes `x` to the power of `y`.",
         "examples": ["pow(2, 3)", "power(2, 3)", "2 ** 3", "2 ^ 3"],
         "type": "scalar_function",
         "struct": "PowOperatorFun",
@@ -20,7 +20,7 @@
     {
         "name": "!__postfix",
         "parameters": "x",
-        "description": "Factorial of x. Computes the product of the current integer and all integers below it",
+        "description": "Factorial of `x`. Computes the product of the current integer and all integers below it.",
         "example": "4!",
         "type": "scalar_function",
         "struct": "FactorialOperatorFun",
@@ -29,56 +29,56 @@
     {
         "name": "acos",
         "parameters": "x",
-        "description": "Computes the arccosine of x",
+        "description": "Computes the arccosine of `x`.",
         "example": "acos(0.5)",
         "type": "scalar_function"
     },
     {
         "name": "asin",
         "parameters": "x",
-        "description": "Computes the arcsine of x",
+        "description": "Computes the arcsine of `x`.",
         "example": "asin(0.5)",
         "type": "scalar_function"
     },
     {
         "name": "atan",
         "parameters": "x",
-        "description": "Computes the arctangent of x",
+        "description": "Computes the arctangent of `x`.",
         "example": "atan(0.5)",
         "type": "scalar_function"
     },
     {
         "name": "atan2",
         "parameters": "y,x",
-        "description": "Computes the arctangent (y, x)",
+        "description": "Computes the arctangent (`y`, `x`).",
         "example": "atan2(1.0, 0.0)",
         "type": "scalar_function"
     },
     {
         "name": "binom",
         "parameters": "n,k",
-        "description": "Returns binom(n,k)",
+        "description": "Returns the binomial coefficient of `n` and `k`: the number of ways to choose `k` elements from a set of `n` elements.",
         "example": "binom(5,2)",
         "type": "scalar_function"
     },
     {
         "name": "bit_count",
         "parameters": "x",
-        "description": "Returns the number of bits that are set",
+        "description": "Returns the number of bits that are set.",
         "example": "bit_count(31)",
         "type": "scalar_function_set"
     },
     {
         "name": "cbrt",
         "parameters": "x",
-        "description": "Returns the cube root of x",
+        "description": "Returns the cube root of `x`.",
         "example": "cbrt(8)",
         "type": "scalar_function"
     },
     {
         "name": "ceil",
         "parameters": "x",
-        "description": "Rounds the number up",
+        "description": "Rounds the number up.",
         "example": "ceil(17.4)",
         "type": "scalar_function_set",
         "aliases": ["ceiling"]
@@ -86,49 +86,49 @@
     {
         "name": "cos",
         "parameters": "x",
-        "description": "Computes the cos of x",
+        "description": "Computes the cos of `x`.",
         "example": "cos(90)",
         "type": "scalar_function"
     },
     {
         "name": "cot",
         "parameters": "x",
-        "description": "Computes the cotangent of x",
+        "description": "Computes the cotangent of `x`.",
         "example": "cot(0.5)",
         "type": "scalar_function"
     },
     {
         "name": "degrees",
         "parameters": "x",
-        "description": "Converts radians to degrees",
+        "description": "Converts radians to degrees.",
         "example": "degrees(pi())",
         "type": "scalar_function"
     },
     {
         "name": "even",
         "parameters": "x",
-        "description": "Rounds x to next even number by rounding away from zero",
+        "description": "Rounds `x` to next even number by rounding away from zero.",
         "example": "even(2.9)",
         "type": "scalar_function"
     },
     {
         "name": "exp",
         "parameters": "x",
-        "description": "Computes e to the power of x",
+        "description": "Computes e to the power of `x`.",
         "example": "exp(1)",
         "type": "scalar_function"
     },
     {
         "name": "floor",
         "parameters": "x",
-        "description": "Rounds the number down",
+        "description": "Rounds the number down.",
         "example": "floor(17.4)",
         "type": "scalar_function_set"
     },
     {
         "name": "isfinite",
         "parameters": "x",
-        "description": "Returns true if the floating point value is finite, false otherwise",
+        "description": "Returns `true` if `x` is finite, and `false` if `x` is positive or negative infinity or `NaN`. Returns `NULL` for a `NULL` input.",
         "example": "isfinite(5.5)",
         "type": "scalar_function_set",
         "struct": "IsFiniteFun"
@@ -136,7 +136,7 @@
     {
         "name": "isinf",
         "parameters": "x",
-        "description": "Returns true if the floating point value is infinite, false otherwise",
+        "description": "Returns `true` if `x` is positive or negative infinity, and `false` if `x` is finite or `NaN`.",
         "example": "isinf('Infinity'::float)",
         "type": "scalar_function_set",
         "struct": "IsInfiniteFun"
@@ -144,7 +144,7 @@
     {
         "name": "isnan",
         "parameters": "x",
-        "description": "Returns true if the floating point value is not a number, false otherwise",
+        "description": "Returns `true` if the floating point value is not a number, `false` otherwise.",
         "example": "isnan('NaN'::FLOAT)",
         "type": "scalar_function_set",
         "struct": "IsNanFun"
@@ -152,14 +152,14 @@
     {
         "name": "gamma",
         "parameters": "x",
-        "description": "Interpolation of (x-1) factorial (so decimal inputs are allowed)",
+        "description": "Interpolation of (x-1) factorial (so decimal inputs are allowed).",
         "example": "gamma(5.5)",
         "type": "scalar_function"
     },
     {
         "name": "greatest_common_divisor",
         "parameters": "x,y",
-        "description": "Computes the greatest common divisor of x and y",
+        "description": "Computes the greatest common divisor of `x` and `y`.",
         "example": "greatest_common_divisor(42, 57)",
         "type": "scalar_function_set",
         "aliases": ["gcd"]
@@ -167,7 +167,7 @@
     {
         "name": "least_common_multiple",
         "parameters": "x,y",
-        "description": "Computes the least common multiple of x and y",
+        "description": "Computes the least common multiple of `x` and `y`.",
         "example": "least_common_multiple(42, 57)",
         "type": "scalar_function_set",
         "aliases": ["lcm"]
@@ -175,7 +175,7 @@
     {
         "name": "lgamma",
         "parameters": "x",
-        "description": "Computes the log of the gamma function",
+        "description": "Computes the log of the gamma function.",
         "example": "lgamma(2)",
         "type": "scalar_function",
         "struct": "LogGammaFun"
@@ -183,21 +183,21 @@
     {
         "name": "ln",
         "parameters": "x",
-        "description": "Computes the natural logarithm of x",
+        "description": "Computes the natural logarithm of `x`.",
         "example": "ln(2)",
         "type": "scalar_function"
     },
     {
         "name": "log2",
         "parameters": "x",
-        "description": "Computes the 2-log of x",
+        "description": "Computes the 2-log of `x`.",
         "example": "log2(8)",
         "type": "scalar_function"
     },
     {
         "name": "log10",
         "parameters": "x",
-        "description": "Computes the 10-log of x",
+        "description": "Computes the 10-log of `x`.",
         "example": "log10(1000)",
         "type": "scalar_function"
     },
@@ -225,21 +225,21 @@
     {
         "name": "nextafter",
         "parameters": "x,y",
-        "description": "Returns the next floating point value after x in the direction of y",
+        "description": "Returns the next floating point value after `x` in the direction of `y`.",
         "example": "nextafter(1::float, 2::float)",
         "type": "scalar_function_set",
         "struct": "NextAfterFun"
     },
     {
         "name": "pi",
-        "description": "Returns the value of pi",
+        "description": "Returns the value of pi.",
         "example": "pi()",
         "type": "scalar_function"
     },
     {
         "name": "radians",
         "parameters": "x",
-        "description": "Converts degrees to radians",
+        "description": "Converts degrees to radians.",
         "example": "radians(90)",
         "type": "scalar_function"
     },
@@ -250,7 +250,7 @@
                 "parameters": [
                     {"name": "x"}
                 ],
-                "description": "Rounds `x` to the nearest whole number.",
+                "description": "Rounds `x` to the nearest whole number. Halfway cases are rounded away from zero.",
                 "example": "round(42.4332)"
             },
             {
@@ -258,7 +258,7 @@
                     {"name": "x"},
                     {"name": "precision"}
                 ],
-                "description": "Rounds `x` to `precision` decimal places. A negative `precision` rounds to the left of the decimal point.",
+                "description": "Rounds `x` to `precision` decimal places. Halfway cases are rounded away from zero. A negative `precision` rounds to the left of the decimal point.",
                 "examples": [
                     "round(42.4332, 2)",
                     "round(1234.5, -2)"
@@ -270,7 +270,7 @@
     {
         "name": "round_even",
         "parameters": "x,precision",
-        "description": "Rounds x to s decimal places, rounding halfway cases to the nearest even digit",
+        "description": "Rounds `x` to `precision` decimal places, rounding halfway cases to the nearest even digit. A negative `precision` rounds to the left of the decimal point. A `DOUBLE` `x` is rounded by its exact binary value.",
         "example": "round_even(24.5, 0)",
         "type": "scalar_function_set",
         "aliases": ["roundbankers"]
@@ -278,14 +278,14 @@
     {
         "name": "sign",
         "parameters": "x",
-        "description": "Returns the sign of x as -1, 0 or 1",
+        "description": "Returns the sign of `x` as `-1`, `0` or `1`.",
         "example": "sign(-349)",
         "type": "scalar_function_set"
     },
     {
         "name": "signbit",
         "parameters": "x",
-        "description": "Returns whether the signbit is set or not",
+        "description": "Returns whether the signbit is set or not.",
         "example": "signbit(-0.0)",
         "type": "scalar_function_set",
         "struct": "SignBitFun"
@@ -293,21 +293,21 @@
     {
         "name": "sin",
         "parameters": "x",
-        "description": "Computes the sin of x",
+        "description": "Computes the sin of `x`.",
         "example": "sin(90)",
         "type": "scalar_function"
     },
     {
         "name": "sqrt",
         "parameters": "x",
-        "description": "Returns the square root of x",
+        "description": "Returns the square root of `x`.",
         "example": "sqrt(4)",
         "type": "scalar_function"
     },
     {
         "name": "tan",
         "parameters": "x",
-        "description": "Computes the tan of x",
+        "description": "Computes the tan of `x`.",
         "example": "tan(90)",
         "type": "scalar_function"
     },
@@ -338,42 +338,42 @@
     {
         "name": "cosh",
         "parameters": "x",
-        "description": "Computes the hyperbolic cos of x",
+        "description": "Computes the hyperbolic cos of `x`.",
         "example": "cosh(1)",
         "type": "scalar_function"
     },
     {
         "name": "sinh",
         "parameters": "x",
-        "description": "Computes the hyperbolic sin of x",
+        "description": "Computes the hyperbolic sin of `x`.",
         "example": "sinh(1)",
         "type": "scalar_function"
     },
     {
         "name": "tanh",
         "parameters": "x",
-        "description": "Computes the hyperbolic tan of x",
+        "description": "Computes the hyperbolic tan of `x`.",
         "example": "tanh(1)",
         "type": "scalar_function"
     },
     {
         "name": "acosh",
         "parameters": "x",
-        "description": "Computes the inverse hyperbolic cos of x",
+        "description": "Computes the inverse hyperbolic cos of `x`.",
         "example": "acosh(2.3)",
         "type": "scalar_function"
     },
     {
         "name": "asinh",
         "parameters": "x",
-        "description": "Computes the inverse hyperbolic sin of x",
+        "description": "Computes the inverse hyperbolic sin of `x`.",
         "example": "asinh(0.5)",
         "type": "scalar_function"
     },
     {
         "name": "atanh",
         "parameters": "x",
-        "description": "Computes the inverse hyperbolic tan of x",
+        "description": "Computes the inverse hyperbolic tan of `x`.",
         "example": "atanh(0.5)",
         "type": "scalar_function"
 	}
