@@ -155,8 +155,7 @@ public:
 	//! Verify that every previous public output binding is still reachable at the rewritten output boundary.
 	static void ValidateOutput(const vector<ColumnBinding> &old_output, const vector<ColumnBinding> &new_output,
 	                           const BindingReplacementGraph &replacements);
-
-private:
+	//! Preserve the selected child bindings across a layout change, failing if any selected binding is lost.
 	static void RemapProjectionMapStrict(vector<ProjectionIndex> &projection_map,
 	                                     const vector<ColumnBinding> &child_bindings_before,
 	                                     const vector<ColumnBinding> &child_bindings_after);
