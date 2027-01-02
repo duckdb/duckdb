@@ -882,31 +882,33 @@ static pair<JSONFormat, JSONRecordType> DetectFormatAndRecordType(char *const bu
 	idx_t buffer_offset = 0;
 	SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
 	auto remaining = buffer_size - buffer_offset;
+	const bool is_array = remaining != 0 && buffer_ptr[buffer_offset] == '[';
 
-	// First we do the easy check whether it's NEWLINE_DELIMITED
-	auto line_end = NextNewline(buffer_ptr, buffer_size);
-	idx_t line_size = 0;
-	if (line_end != nullptr) {
-		line_size = line_end - buffer_ptr;
-		SkipWhitespace(buffer_ptr, line_size, buffer_size);
+	// Find where a top-level array ends, and where the next value starts. This scans the text rather than parsing it:
+	// the array is often most of the buffer, and parsing it would allocate several times its size only to look at its
+	// first element. An array that is cut off by the end of the buffer has no next value
+	idx_t array_end = buffer_offset;
+	idx_t next_value = buffer_size;
+	// The scan does not match bracket types, and an array closed by '}' is malformed rather than followed by more
+	if (is_array && SkipJSONValue(buffer_ptr, buffer_size, array_end) && buffer_ptr[array_end - 1] == ']') {
+		next_value = array_end;
+		SkipWhitespace(buffer_ptr, next_value, buffer_size);
 	}
-	// A line that is the whole buffer and starts with '[' can only be ARRAY, which is checked below without parsing
-	const bool one_line_array = line_size == buffer_size && remaining != 0 && buffer_ptr[buffer_offset] == '[';
-	if (line_end != nullptr && !one_line_array) {
-		yyjson_read_err error;
-		auto doc = JSONCommon::ReadDocumentUnsafe(buffer_ptr, line_size, JSONCommon::READ_FLAG, alc, &error);
-		if (error.code == YYJSON_READ_SUCCESS) { // We successfully read the line
-			if (yyjson_is_arr(doc->root) && line_size == buffer_size) {
-				// It's just one array, let's actually assume ARRAY, not NEWLINE_DELIMITED
-				if (yyjson_arr_size(doc->root) == 0 || yyjson_is_obj(yyjson_arr_get(doc->root, 0))) {
-					// Either an empty array (assume records), or an array of objects
-					return make_pair(JSONFormat::ARRAY, JSONRecordType::RECORDS);
-				} else {
-					return make_pair(JSONFormat::ARRAY, JSONRecordType::VALUES);
+	const bool has_next_value = next_value != buffer_size;
+
+	// First we do the easy check whether it's NEWLINE_DELIMITED. An array can only be that if it ends on the first line
+	// and the next value starts on a later one
+	auto line_end = NextNewline(buffer_ptr, buffer_size);
+	if (line_end != nullptr) {
+		idx_t line_size = line_end - buffer_ptr;
+		if (!is_array || (has_next_value && array_end <= line_size && line_size < next_value)) {
+			SkipWhitespace(buffer_ptr, line_size, buffer_size);
+			yyjson_read_err error;
+			auto doc = JSONCommon::ReadDocumentUnsafe(buffer_ptr, line_size, JSONCommon::READ_FLAG, alc, &error);
+			if (error.code == YYJSON_READ_SUCCESS) { // We successfully read the line
+				if (yyjson_is_obj(doc->root)) {
+					return make_pair(JSONFormat::NEWLINE_DELIMITED, JSONRecordType::RECORDS);
 				}
-			} else if (yyjson_is_obj(doc->root)) {
-				return make_pair(JSONFormat::NEWLINE_DELIMITED, JSONRecordType::RECORDS);
-			} else {
 				return make_pair(JSONFormat::NEWLINE_DELIMITED, JSONRecordType::VALUES);
 			}
 		}
@@ -918,21 +920,9 @@ static pair<JSONFormat, JSONRecordType> DetectFormatAndRecordType(char *const bu
 		return make_pair(JSONFormat::UNSTRUCTURED, JSONRecordType::RECORDS);
 	}
 
-	// We know it's not top-level records, if it's not '[', it's not ARRAY either
-	if (buffer_ptr[buffer_offset] != '[') {
+	// We know it's not top-level records, if it's not '[', or there's more after the array, it's not ARRAY either
+	if (!is_array || has_next_value) {
 		return make_pair(JSONFormat::UNSTRUCTURED, JSONRecordType::VALUES);
-	}
-
-	// It's definitely an ARRAY, but now we have to figure out if there's more than one top-level array. This scans the
-	// text rather than parsing it: the array is often most of the buffer, and parsing it would allocate several times
-	// its size only to look at its first element
-	idx_t array_end = buffer_offset;
-	// The scan does not match bracket types, and an array closed by '}' is malformed rather than followed by more
-	if (SkipJSONValue(buffer_ptr, buffer_size, array_end) && buffer_ptr[array_end - 1] == ']') {
-		SkipWhitespace(buffer_ptr, array_end, buffer_size);
-		if (array_end != buffer_size) { // There's more
-			return make_pair(JSONFormat::UNSTRUCTURED, JSONRecordType::VALUES);
-		}
 	}
 
 	// Just one array, or one larger than our buffer size: skip over '[' and check what's in there

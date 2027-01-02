@@ -4,9 +4,14 @@
 
 require json
 
-# A 20 MB array of 1.5 million small objects: parsing it to detect records needed a 300 MB memory limit
+# A 40 MB array of 3 million small objects, which the 32 MB read buffer cuts off: parsing it to detect records needed a
+# 600 MB memory limit
 statement ok
-COPY (SELECT '[' || string_agg('{"a":' || i || '}', ',' ORDER BY i) || ']' FROM range(1500000) t(i)) TO '{TEST_DIR}/large_array.json' (FORMAT csv, HEADER false, QUOTE '')
+COPY (SELECT '[' || string_agg('{"a":' || i || '}', ',' ORDER BY i) || ']' FROM range(3000000) t(i)) TO '{TEST_DIR}/large_array.json' (FORMAT csv, HEADER false, QUOTE '')
+
+# A 20 MB array that fits the read buffer, with its closing bracket on a second line
+statement ok
+COPY (SELECT '[' || string_agg('{"a":' || i || '}', ',' ORDER BY i) || chr(10) || ']' FROM range(1500000) t(i)) TO '{TEST_DIR}/two_line_array.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|')
 
 statement ok
 SET threads=1
@@ -16,5 +21,10 @@ SET memory_limit='150MB'
 
 query II
 SELECT count(*), sum(a) FROM read_json('{TEST_DIR}/large_array.json')
+----
+3000000	4499998500000
+
+query II
+SELECT count(*), sum(a) FROM read_json('{TEST_DIR}/two_line_array.json')
 ----
 1500000	1124999250000
