@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -127,6 +128,32 @@ TEST_CASE("Scans and fetches skip a reverted append", "[storage]") {
 	scan.ReleasePins();
 	CHECK(segment.expired() == detached);
 	reader.Commit();
+}
+
+TEST_CASE("Registered casts stay above the scan of a struct field", "[storage]") {
+	const bool nested = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	const string source = nested ? "[42::SMALLINT]" : "42::SMALLINT";
+	const string target = nested ? "VARCHAR[]" : "VARCHAR";
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT {'a': " + source + "} AS s"));
+	auto cast = [](Vector &, Vector &result, idx_t count, CastParameters &) {
+		result.Reference(Value("custom"), count_t(count));
+		return true;
+	};
+	CastFunctionSet::Get(*con.context)
+	    .RegisterCastFunction(LogicalType::SMALLINT, LogicalType::VARCHAR, BoundCastInfo(cast));
+	const string sql = "SELECT CAST(s.a AS " + target + ") FROM t";
+	auto plan = con.Query("EXPLAIN " + sql);
+	REQUIRE_NO_FAIL(*plan);
+	CHECK_THAT(plan->ToString(), Catch::Contains("Projections: s.a"));
+	CHECK_THAT(plan->ToString(), Catch::Contains("CAST(s AS " + target + ")"));
+	auto result = con.Query(sql);
+	if (nested) {
+		CHECK(CHECK_COLUMN(result, 0, {Value::LIST(LogicalType::VARCHAR, {Value("custom")})}));
+	} else {
+		CHECK(CHECK_COLUMN(result, 0, {Value("custom")}));
+	}
 }
 
 TEST_CASE("Test that reverting an append to a row in a gap of the column segment tree reports corruption",
