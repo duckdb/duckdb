@@ -80,6 +80,9 @@ public:
 	//! instead, for lookups that can skip it.
 	static Identifier GetDefaultDatabase(ClientContext &context);
 	static Identifier TryGetDefaultDatabase(ClientContext &context);
+	//! Get the default attached database for the connection, or nullptr if none is available (requires an active
+	//! transaction).
+	optional_ptr<AttachedDatabase> TryGetDefaultAttachedDatabase(ClientContext &context);
 	//! The default database new connections start with; empty when none is set.
 	Identifier GetDefaultDatabase();
 	//! Sets the default database for new connections, which must be attached; the empty identifier clears it. Set to
@@ -105,6 +108,10 @@ public:
 	//! Returns the number of remote catalogs currently attached.
 	idx_t GetRemoteCatalogCount() const {
 		return remote_catalog_count.load();
+	}
+	//! Returns whether any live catalog currently has a default table.
+	bool HasDefaultTableCatalogs() const {
+		return default_table_catalog_count.load(std::memory_order_acquire) > 0;
 	}
 	//! Removes all databases from the catalog set. This is necessary for the database instance's destructor,
 	//! as the database manager has to be alive when destroying the catalog set objects.
@@ -165,10 +172,20 @@ private:
 	vector<unique_ptr<ResourceDeleter>> pending_teardowns;
 	//! Fast-path flag tracking !pending_teardowns.empty() (updated under pending_teardowns_lock)
 	atomic<bool> has_pending_teardowns;
+	//! Count of live catalogs with a default table; used to skip default table lookups when zero
+	atomic<idx_t> default_table_catalog_count;
 	//! Manager for ensuring we never open the same database file twice in the same program
 	shared_ptr<DatabaseFilePathManager> path_manager;
 
 private:
+	void IncrementDefaultTableCatalogCount() noexcept {
+		default_table_catalog_count.fetch_add(1, std::memory_order_release);
+	}
+	void DecrementDefaultTableCatalogCount() noexcept {
+		auto prev = default_table_catalog_count.fetch_sub(1, std::memory_order_acq_rel);
+		D_ASSERT(prev > 0);
+		(void)prev;
+	}
 	//! Rename an existing database
 	void RenameDatabase(ClientContext &context, const Identifier &old_name, const Identifier &new_name,
 	                    OnEntryNotFound if_not_found);

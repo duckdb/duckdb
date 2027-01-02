@@ -103,3 +103,98 @@ Catalog Error: Ambiguity detected for 'ddb': this could either refer to the 'Vie
 # view can be dropped using only the name because the default table is a table not a view
 statement ok
 DROP VIEW ddb;
+
+# A transaction that already referenced ddb can still query its default table after DETACH
+statement ok con1
+BEGIN
+
+query I con1
+FROM ddb
+----
+1337
+
+statement ok
+DETACH ddb
+
+query I con1
+FROM ddb
+----
+1337
+
+statement ok con1
+COMMIT
+
+statement error
+FROM ddb
+----
+Catalog Error: Table with name ddb does not exist!
+
+# ATTACH IF NOT EXISTS setting a default_table on an already-attached database
+statement ok
+ATTACH ':memory:' AS ddb2
+
+statement ok
+CREATE TABLE ddb2.t1 AS SELECT 99 AS value
+
+statement error
+FROM ddb2
+----
+Catalog Error: Table with name ddb2 does not exist!
+
+statement ok
+ATTACH IF NOT EXISTS ':memory:' AS ddb2 (DEFAULT_TABLE 't1')
+
+query I
+FROM ddb2
+----
+99
+
+# ATTACH OR REPLACE with a different path replaces the catalog and updates the default-table count
+statement ok
+ATTACH OR REPLACE '{TEST_DIR}/test_replace.db' AS ddb2
+
+statement ok
+CREATE TABLE ddb2.t2 AS SELECT 123 AS value
+
+statement error
+FROM ddb2
+----
+Catalog Error: Table with name ddb2 does not exist!
+
+statement ok
+ATTACH OR REPLACE '{TEST_DIR}/test_replace.db' AS ddb2 (DEFAULT_TABLE 't2')
+
+query I
+FROM ddb2
+----
+123
+
+# ATTACH OR REPLACE switching path while both old and new catalogs have a default table
+statement ok
+ATTACH OR REPLACE '{TEST_DIR}/test_replace2.db' AS ddb2 (DEFAULT_TABLE 't3')
+
+statement ok
+CREATE TABLE ddb2.t3 AS SELECT 456 AS value
+
+query I
+FROM ddb2
+----
+456
+
+statement ok
+DETACH ddb2
+
+# Rolled-back ATTACH with a default table does not leave a stale count
+statement ok
+BEGIN
+
+statement ok
+ATTACH ':memory:' AS ddb3 (DEFAULT_TABLE 't1')
+
+statement ok
+ROLLBACK
+
+statement error
+FROM ddb3
+----
+Catalog Error: Table with name ddb3 does not exist!

@@ -57,6 +57,11 @@ Catalog::Catalog(AttachedDatabase &db) : db(db) {
 }
 
 Catalog::~Catalog() {
+	if (!default_table.empty()) {
+		if (auto db_manager = db.GetDatabase().TryGetDatabaseManager()) {
+			db_manager->DecrementDefaultTableCatalogCount();
+		}
+	}
 }
 
 DatabaseInstance &Catalog::GetDatabase() {
@@ -83,11 +88,6 @@ Catalog &Catalog::GetSystemCatalog(ClientContext &context) {
 	return Catalog::GetSystemCatalog(*context.db);
 }
 
-//! The default catalog for lookups; empty when no database is attached, in which case the lookup finds nothing there.
-Identifier GetDefaultCatalog(CatalogEntryRetriever &retriever) {
-	return DatabaseManager::TryGetDefaultDatabase(retriever.GetContext());
-}
-
 optional_ptr<Catalog> Catalog::GetCatalogEntry(CatalogEntryRetriever &retriever, const Identifier &catalog_name) {
 	auto &context = retriever.GetContext();
 	auto &db_manager = DatabaseManager::Get(context);
@@ -100,8 +100,8 @@ optional_ptr<Catalog> Catalog::GetCatalogEntry(CatalogEntryRetriever &retriever,
 	if (catalog_name == SYSTEM_CATALOG) {
 		return &GetSystemCatalog(context);
 	}
-	auto entry =
-	    db_manager.GetDatabase(context, IsInvalidCatalog(catalog_name) ? GetDefaultCatalog(retriever) : catalog_name);
+	auto entry = IsInvalidCatalog(catalog_name) ? db_manager.TryGetDefaultAttachedDatabase(context)
+	                                            : db_manager.GetDatabase(context, catalog_name);
 	if (!entry) {
 		return nullptr;
 	}
@@ -1120,7 +1120,7 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 	}
 	// Check if the default database is actually attached. CreateMissingEntryException will throw binder exception
 	// otherwise.
-	if (!GetCatalogEntry(context, Identifier(GetDefaultCatalog(retriever)))) {
+	if (!GetCatalogEntry(retriever, Identifier::InvalidCatalog())) {
 		auto except = CatalogException("%s with name %s does not exist!",
 		                               CatalogTypeToString(lookup_info.GetCatalogType()), lookup_info.GetEntryName());
 		return {nullptr, nullptr, ErrorData(except)};
@@ -1250,7 +1250,8 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 
 	// Special case for tables: we do a second lookup searching for catalogs with default tables that also match this
 	// lookup
-	if (lookup_info.GetCatalogType() == CatalogType::TABLE_ENTRY && allow_default_lookup) {
+	if (lookup_info.GetCatalogType() == CatalogType::TABLE_ENTRY && allow_default_lookup &&
+	    DatabaseManager::Get(context).HasDefaultTableCatalogs()) {
 		if (!result.Found()) {
 			result = TryLookupDefaultTable(retriever, lookup_info, false);
 			if (result.error.HasError()) {
@@ -1316,7 +1317,7 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 
 	// Check if the default database is actually attached. CreateMissingEntryException will throw binder exception
 	// otherwise.
-	if (!GetCatalogEntry(context, Identifier(GetDefaultCatalog(retriever)))) {
+	if (!GetCatalogEntry(retriever, Identifier::InvalidCatalog())) {
 		auto except = CatalogException("%s with name %s does not exist!",
 		                               CatalogTypeToString(lookup_info.GetCatalogType()), lookup_info.GetEntryName());
 		return {nullptr, nullptr, ErrorData(except)};
@@ -1750,9 +1751,21 @@ bool Catalog::HasDefaultTable() const {
 }
 
 void Catalog::SetDefaultTable(const Identifier &schema, const Identifier &name) {
+	auto new_table = name;
+	auto new_schema = schema;
+	auto &db_manager = DatabaseManager::Get(db);
 	lock_guard<mutex> guard(default_table_lock);
-	default_table = name;
-	default_table_schema = schema;
+	const bool had_default_table = !default_table.empty();
+	const bool has_default_table = !new_table.empty();
+	default_table = std::move(new_table);
+	default_table_schema = std::move(new_schema);
+	if (had_default_table != has_default_table) {
+		if (has_default_table) {
+			db_manager.IncrementDefaultTableCatalogCount();
+		} else {
+			db_manager.DecrementDefaultTableCatalogCount();
+		}
+	}
 }
 
 Identifier Catalog::GetDefaultTable() const {
