@@ -162,10 +162,13 @@ CREATE TABLE counted AS
     SELECT i, i % 7 AS part, i % 3 = 0 AS keep, (i * 37) % 101 < 50 AS scattered
     FROM range(0, 500) t(i);
 
+# COUNT(x) over an x without NULLs is turned into COUNT(*), so it has to give the same answers
+foreach arg * 1 i
+
 # a frame that grows a row at a time crosses every boundary there is
 query I
 SELECT count(*) FROM (
-    SELECT count(*) FILTER (WHERE keep) OVER w AS counted,
+    SELECT count({arg}) FILTER (WHERE keep) OVER w AS counted,
            sum(CASE WHEN keep THEN 1 ELSE 0 END) OVER w AS summed
     FROM counted WINDOW w AS (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 ) WHERE counted IS DISTINCT FROM summed
@@ -175,7 +178,7 @@ SELECT count(*) FROM (
 # and one that shrinks a row at a time crosses them from the other side
 query I
 SELECT count(*) FROM (
-    SELECT count(*) FILTER (WHERE scattered) OVER w AS counted,
+    SELECT count({arg}) FILTER (WHERE scattered) OVER w AS counted,
            sum(CASE WHEN scattered THEN 1 ELSE 0 END) OVER w AS summed
     FROM counted WINDOW w AS (ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
 ) WHERE counted IS DISTINCT FROM summed
@@ -187,7 +190,7 @@ foreach width 1 2 63 64 65 127 200
 
 query I
 SELECT count(*) FROM (
-    SELECT count(*) FILTER (WHERE scattered) OVER w AS counted,
+    SELECT count({arg}) FILTER (WHERE scattered) OVER w AS counted,
            sum(CASE WHEN scattered THEN 1 ELSE 0 END) OVER w AS summed
     FROM counted WINDOW w AS (ORDER BY i ROWS BETWEEN {width} PRECEDING AND CURRENT ROW)
 ) WHERE counted IS DISTINCT FROM summed
@@ -199,9 +202,9 @@ endloop
 # EXCLUDE splits the frame into several, so a row counts the pieces either side of what it leaves out
 query I
 SELECT count(*) FROM (
-    SELECT count(*) FILTER (WHERE keep) OVER wc AS c_cur, sum(CASE WHEN keep THEN 1 ELSE 0 END) OVER wc AS s_cur,
-           count(*) FILTER (WHERE keep) OVER wg AS c_grp, sum(CASE WHEN keep THEN 1 ELSE 0 END) OVER wg AS s_grp,
-           count(*) FILTER (WHERE keep) OVER wt AS c_tie, sum(CASE WHEN keep THEN 1 ELSE 0 END) OVER wt AS s_tie
+    SELECT count({arg}) FILTER (WHERE keep) OVER wc AS c_cur, sum(CASE WHEN keep THEN 1 ELSE 0 END) OVER wc AS s_cur,
+           count({arg}) FILTER (WHERE keep) OVER wg AS c_grp, sum(CASE WHEN keep THEN 1 ELSE 0 END) OVER wg AS s_grp,
+           count({arg}) FILTER (WHERE keep) OVER wt AS c_tie, sum(CASE WHEN keep THEN 1 ELSE 0 END) OVER wt AS s_tie
     FROM counted
     WINDOW wc AS (PARTITION BY part ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
                   EXCLUDE CURRENT ROW),
@@ -216,8 +219,8 @@ SELECT count(*) FROM (
 # a filter nothing passes, and one everything passes
 query II
 SELECT DISTINCT
-    count(*) FILTER (WHERE false) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
-    count(*) FILTER (WHERE true) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+    count({arg}) FILTER (WHERE false) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
+    count({arg}) FILTER (WHERE true) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
 FROM counted
 ----
 0	500
@@ -225,8 +228,8 @@ FROM counted
 # an empty frame counts nothing whether or not a filter is there to leave rows out
 query II
 SELECT DISTINCT
-    count(*) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND 3 PRECEDING),
-    count(*) FILTER (WHERE keep) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND 3 PRECEDING)
+    count({arg}) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND 3 PRECEDING),
+    count({arg}) FILTER (WHERE keep) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND 3 PRECEDING)
 FROM counted
 ----
 0	0
@@ -234,10 +237,45 @@ FROM counted
 # partitions that end part way through an entry of the mask
 query I
 SELECT count(*) FROM (
-    SELECT count(*) FILTER (WHERE keep) OVER w AS counted,
+    SELECT count({arg}) FILTER (WHERE keep) OVER w AS counted,
            sum(CASE WHEN keep THEN 1 ELSE 0 END) OVER w AS summed
     FROM counted
     WINDOW w AS (PARTITION BY part ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 ) WHERE counted IS DISTINCT FROM summed
 ----
 0
+
+# a running count that does not need the window to be sorted
+query I
+SELECT count(*) FROM (
+    SELECT count({arg}) FILTER (WHERE scattered) OVER w AS counted,
+           sum(CASE WHEN scattered THEN 1 ELSE 0 END) OVER w AS summed
+    FROM counted WINDOW w AS (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+) WHERE counted IS DISTINCT FROM summed
+----
+0
+
+endloop
+
+# which count the plan has for an x without NULLs
+foreach arg 1 i part
+
+# a filter needs an argument to build a segment tree over, but not the values of x
+query II
+EXPLAIN SELECT count({arg}) FILTER (WHERE keep) OVER (ORDER BY scattered) FROM counted
+----
+physical_plan	<REGEX>:.*count\(true\).*
+
+# without a filter the size of the frame is the answer
+query II
+EXPLAIN SELECT count({arg}) OVER (ORDER BY scattered) FROM counted
+----
+physical_plan	<REGEX>:.*count_star\(\).*
+
+# and a running count that does not need the window to be sorted is kept without an argument
+query II
+EXPLAIN SELECT count({arg}) FILTER (WHERE keep) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM counted
+----
+physical_plan	<REGEX>:.*Streaming Window.*count_star\(\).*
+
+endloop
