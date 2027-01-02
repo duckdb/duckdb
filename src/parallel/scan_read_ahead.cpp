@@ -96,10 +96,11 @@ public:
 	}
 
 	void ExecuteTask() override {
-		RunningRead running(completion->read_ahead);
+		shared_ptr<RunningRead> running;
 		try {
-			// Does the actual IO
-			task->Execute();
+			running = make_shared_ptr<RunningRead>(executor, std::move(completion));
+			// Does the actual IO, or leaves a reference with the tasks that are already reading the blocks
+			task->ExecuteWithCompletion(running);
 		} catch (std::exception &ex) {
 			executor.PushTaskError(ex);
 		} catch (...) {
@@ -113,31 +114,45 @@ public:
 	}
 
 private:
-	//! Affinity waiters need a scan-progress wake-up before the executor counts this read as complete.
-	class RunningRead {
+	//! Ends with its last reference, on any thread, and wakes affinity scans before the executor counts it as complete
+	class RunningRead : public AsyncTaskCompletion {
 	public:
-		explicit RunningRead(optional_ptr<ScanReadAhead> read_ahead) : read_ahead(read_ahead) {
+		RunningRead(TaskExecutor &executor, shared_ptr<ReadAheadJobCompletion> completion_p)
+		    : executor(executor), completion(std::move(completion_p)), read_ahead(completion->read_ahead) {
+			executor.AddExternalTask();
 			if (read_ahead) {
 				++read_ahead->running_reads;
 			}
 		}
-		~RunningRead() {
+		~RunningRead() override {
+			try {
+				completion->FinishIOTask();
+			} catch (std::exception &ex) {
+				executor.PushTaskError(ex);
+			} catch (...) {
+				executor.PushTaskError("Unknown exception while finishing read-ahead I/O");
+			}
 			if (read_ahead && read_ahead->running_reads.fetch_sub(1) == 1) {
 				// Wake every parked scan, since a resumed task may stop without fetching again
 				read_ahead->SignalProgress(true);
 			}
+			completion.reset();
+			// The scan can be destroyed from here on
+			executor.FinishTask();
 		}
 
 	private:
+		TaskExecutor &executor;
+		shared_ptr<ReadAheadJobCompletion> completion;
 		optional_ptr<ScanReadAhead> read_ahead;
 	};
 
 	void Finish() {
+		// Publish before returning to executor completion accounting, including cancellation.
+		task.reset();
 		if (!completion) {
 			return;
 		}
-		// Publish before returning to executor completion accounting, including cancellation.
-		task.reset();
 		auto finished = std::move(completion);
 		finished->FinishIOTask();
 	}

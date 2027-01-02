@@ -59,13 +59,12 @@
 namespace duckdb {
 
 //! A pre-claimed scan assignment whose I/O is scheduled on the async pool ahead of decoding
-struct TableScanJobState {
+struct TableScanJob final : public ScanReadAheadJob {
 	//! Rows of the assignment, counted as scanned by the progress once a thread decodes the job
 	idx_t rows = 0;
-	//! The scan state the job's I/O and decoding operate on
+	//! The scan state for decoding, the reads do not use it, so a job can be destroyed while they run
 	unique_ptr<TableScanState> scan_state;
 };
-using TableScanJob = ScanReadAheadJobWrapper<TableScanJobState>;
 
 //! Tracks how many rows of a scan assignment have been consumed, for reporting progress
 struct ScanAssignmentProgress {

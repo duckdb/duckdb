@@ -114,7 +114,9 @@ public:
 private:
 	//! Work on tasks until all tasks are finished
 	void DrainTasks();
-	//! Label a task as finished - called by the wrapper the executor puts around every scheduled task
+	//! Count work of a running task that can outlast it, a drain waits until FinishTask is called for it
+	void AddExternalTask();
+	//! Label a task as finished - called for every scheduled task and for work added with AddExternalTask
 	void FinishTask();
 	//! The query whose driver thread may run the tasks of this executor. The first task scheduled from a task of a
 	//! query attaches the executor to it, a join detaches it again.
@@ -123,6 +125,7 @@ private:
 
 private:
 	friend class Executor;
+	friend class ReadAheadIOTask;
 	friend class TaskExecutorTask;
 
 	TaskScheduler &scheduler;

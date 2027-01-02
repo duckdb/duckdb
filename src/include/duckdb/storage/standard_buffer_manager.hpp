@@ -173,6 +173,8 @@ protected:
 	//! Synchronously executes every run in the plan through BatchRead
 	void ExecutePrefetch(Context &context, vector<PrefetchRun> &plan);
 	void BatchRead(Context &context, PrefetchRun &run);
+	//! Reads one run ahead of the scan, blocks are shared with the other prefetches that are running
+	class PrefetchTask;
 
 	bool EncryptTemporaryFiles();
 

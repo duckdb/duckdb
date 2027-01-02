@@ -16,7 +16,7 @@
 #include "duckdb/main/settings/debug.hpp"
 #include "duckdb/main/settings/storage.hpp"
 #include "duckdb/main/settings/memory.hpp"
-#include "duckdb/parallel/callback_async_task.hpp"
+#include "duckdb/parallel/async_result.hpp"
 #include "duckdb/storage/metadata/metadata_manager.hpp"
 
 namespace duckdb {
@@ -358,16 +358,89 @@ void StandardBufferManager::Prefetch(Context &context, vector<shared_ptr<BlockHa
 	ExecutePrefetch(context, plan);
 }
 
+class StandardBufferManager::PrefetchTask : public AsyncTask {
+public:
+	PrefetchTask(StandardBufferManager &buffer_manager, Context &context, PrefetchRun run_p)
+	    : buffer_manager(buffer_manager), context(context), run(std::move(run_p)),
+	      io_size(run.handles.size() * run.handles[0]->GetBlockAllocSize()) {
+	}
+	~PrefetchTask() override {
+		ReleaseBlocks();
+	}
+
+	void Execute() override {
+		// without a completion nothing can wait for other reads, so this reads the whole run
+		buffer_manager.BatchRead(context, run);
+	}
+
+	void ExecuteWithCompletion(const shared_ptr<AsyncTaskCompletion> &completion) override {
+		// claimed here and not when the run is planned, so that others only wait for a read that is running
+		ClaimBlocks(completion);
+		if (!run.handles.empty()) {
+			buffer_manager.BatchRead(context, run);
+		}
+		ReleaseBlocks();
+	}
+
+	idx_t GetIOSize() const override {
+		return io_size;
+	}
+
+private:
+	//! Drops blocks at both ends that are loaded or being read, and leaves the completion with the running reads
+	void ClaimBlocks(const shared_ptr<AsyncTaskCompletion> &completion) {
+		auto &handles = run.handles;
+		// a claimed block must always be recorded, or it is never released
+		claimed.reserve(handles.size());
+		idx_t begin = 0;
+		idx_t end = handles.size();
+		while (begin < end && !TryClaim(handles[begin], completion)) {
+			begin++;
+		}
+		while (begin + 1 < end && !TryClaim(handles[end - 1], completion)) {
+			end--;
+		}
+		// the blocks in between are always read, that is cheaper than splitting the run
+		for (idx_t i = begin + 1; i + 1 < end; i++) {
+			TryClaim(handles[i], nullptr);
+		}
+		handles.resize(end);
+		handles.erase(handles.begin(), handles.begin() + NumericCast<int64_t>(begin));
+		run.first_block += NumericCast<block_id_t>(begin);
+	}
+
+	bool TryClaim(const shared_ptr<BlockHandle> &handle, const shared_ptr<AsyncTaskCompletion> &waiter) {
+		if (!handle->GetMemory().TryStartPrefetch(waiter)) {
+			return false;
+		}
+		claimed.push_back(handle);
+		return true;
+	}
+
+	void ReleaseBlocks() {
+		for (auto &handle : claimed) {
+			handle->GetMemory().FinishPrefetch();
+		}
+		claimed.clear();
+	}
+
+private:
+	StandardBufferManager &buffer_manager;
+	Context &context;
+	PrefetchRun run;
+	//! The number of bytes of the run when it was planned
+	const idx_t io_size;
+	//! The blocks this task has claimed, other prefetches wait for them
+	vector<shared_ptr<BlockHandle>> claimed;
+};
+
 vector<unique_ptr<AsyncTask>> StandardBufferManager::CreatePrefetchTasks(Context &context,
                                                                          vector<shared_ptr<BlockHandle>> &handles) {
 	auto plan = RegisterPrefetch(handles);
 	vector<unique_ptr<AsyncTask>> tasks;
 	tasks.reserve(plan.size());
 	for (auto &run : plan) {
-		// the io size is the number of bytes this run will read
-		auto io_size = run.handles.size() * run.handles[0]->GetBlockAllocSize();
-		tasks.push_back(make_uniq<CallbackAsyncTask>(
-		    [this, context = &context, run = std::move(run)]() mutable { BatchRead(*context, run); }, io_size));
+		tasks.push_back(make_uniq<PrefetchTask>(*this, context, std::move(run)));
 	}
 	return tasks;
 }

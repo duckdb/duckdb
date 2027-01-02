@@ -124,14 +124,14 @@ TEST_CASE("Automatic read-ahead grows its backlog within the memory budget", "[a
 
 	auto read_ahead = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::ORDERED);
 	REQUIRE(read_ahead);
-	struct JobState {};
+	struct TestJob final : public ScanReadAheadJob {};
 	const idx_t job_count = 32;
 	idx_t produced = 0;
 	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		if (produced == job_count) {
 			return nullptr;
 		}
-		auto job = make_uniq<ScanReadAheadJobWrapper<JobState>>();
+		auto job = make_uniq<TestJob>();
 		job->batch_index = produced++;
 		return std::move(job);
 	};
@@ -176,14 +176,14 @@ TEST_CASE("An exhausted read-ahead scan returns its memory reservation", "[api]"
 	auto policy = use_affinity ? ScanReadAheadPolicy::AFFINITY : ScanReadAheadPolicy::ORDERED;
 	auto read_ahead = ScanReadAhead::Create(*con.context, policy, true, 2, 8);
 	REQUIRE(read_ahead);
-	struct JobState {};
+	struct TestJob final : public ScanReadAheadJob {};
 	const idx_t job_count = 8;
 	idx_t produced = 0;
 	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		if (produced == job_count) {
 			return nullptr;
 		}
-		auto job = make_uniq<ScanReadAheadJobWrapper<JobState>>();
+		auto job = make_uniq<TestJob>();
 		job->batch_index = produced++;
 		return std::move(job);
 	};

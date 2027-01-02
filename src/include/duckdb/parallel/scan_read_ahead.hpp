@@ -105,14 +105,6 @@ private:
 	idx_t producer_shard = 0;
 };
 
-//! Wraps job-specific state so in-flight I/O is settled before that state is destroyed
-template <class JOB_STATE>
-struct ScanReadAheadJobWrapper final : public ScanReadAheadJob, public JOB_STATE {
-	~ScanReadAheadJobWrapper() override {
-		SettleIO();
-	}
-};
-
 //! Pool of scan states handed back by finished jobs, recycled so learned scan state carries over to later jobs
 template <class STATE>
 class ScanStatePool {
