@@ -163,13 +163,6 @@ public:
 		total_value_count += vector_size;
 	}
 
-	// Using the metadata, we can avoid loading any of the data if we don't care about the vector at all
-	void SkipVector() {
-		D_ASSERT(total_value_count < count);
-		idx_t vector_size = MinValue((idx_t)AlpConstants::ALP_VECTOR_SIZE, count - total_value_count);
-		total_value_count += vector_size;
-	}
-
 	template <bool SKIP = false>
 	void LoadVector(T *value_buffer) {
 		vector_state.Reset();
@@ -243,22 +236,23 @@ public:
 	void Skip(ColumnSegment &col_segment, idx_t skip_count) {
 		D_ASSERT(total_value_count <= count);
 		D_ASSERT(skip_count <= count - total_value_count);
+
 		if (total_value_count != 0 && !VectorFinished()) {
 			// Finish skipping the current vector
 			idx_t to_skip = MinValue<idx_t>(skip_count, LeftInVector());
 			ScanVector<T, true>(nullptr, to_skip);
 			skip_count -= to_skip;
 		}
-		// Figure out how many entire vectors we can skip
-		// For these vectors, we don't even need to process the metadata or values
-		idx_t vectors_to_skip = skip_count / AlpConstants::ALP_VECTOR_SIZE;
-		for (idx_t i = 0; i < vectors_to_skip; i++) {
-			SkipVector();
-		}
-		skip_count -= AlpConstants::ALP_VECTOR_SIZE * vectors_to_skip;
+
+		// Complete vectors can be skipped without reading their metadata or values.
+		const idx_t vectors_to_skip = skip_count / AlpConstants::ALP_VECTOR_SIZE;
+		const idx_t values_to_skip = vectors_to_skip * AlpConstants::ALP_VECTOR_SIZE;
+		total_value_count += values_to_skip;
+		skip_count -= values_to_skip;
 		if (skip_count == 0) {
 			return;
 		}
+
 		// For the last vector that this skip (partially) touches, we do need to
 		// load the metadata and values into the vector_state because
 		// we don't know exactly how many they are

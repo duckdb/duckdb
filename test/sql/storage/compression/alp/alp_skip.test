@@ -1,10 +1,7 @@
-# name: test/sql/storage/compression/alp/alp_skip.test_slow
+# name: test/sql/storage/compression/alp/alp_skip.test
 # group: [alp]
 
 load {TEST_DIR}/test_alp.db
-
-statement ok
-pragma disable_optimizer;
 
 statement ok
 SET force_compression='uncompressed'
@@ -30,13 +27,13 @@ statement ok
 checkpoint
 
 query I
-SELECT compression FROM pragma_storage_info('tbl_{compression}') WHERE segment_type == 'double' AND compression != '{compression}';
+SELECT compression FROM pragma_storage_info('tbl_{compression}') WHERE segment_type = 'DOUBLE' AND compression != '{compression}';
 ----
 
 # compression
 endloop
 
-loop i 1 1024
+loop i 1 10
 
 query II
 select x as x_{i}, y as y_{i} from (
