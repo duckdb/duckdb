@@ -726,6 +726,17 @@ FilterPushdownResult FilterCombiner::TryPushdownGenericExpression(LogicalGet &ge
 	return FilterPushdownResult::PUSHED_DOWN_FULLY;
 }
 
+void FilterCombiner::PushdownPruningFilter(LogicalGet &get, const Expression &expr) {
+	D_ASSERT(!expr.CanThrow());
+	auto filter = get.BindPushdownExpression(context, expr);
+	if (!filter || filter->GetColumnIndexes().size() != 1) {
+		return;
+	}
+	auto column = filter->GetColumnIndexes()[0];
+	auto &type = get.GetColumnType(get.GetColumnIndex(column));
+	get.table_filters.PushFilter(column, CreateOptionalExpressionFilter(std::move(filter->expr), type));
+}
+
 FilterPushdownResult FilterCombiner::TryPushdownPrefixFilter(TableFilterSet &table_filters,
                                                              const vector<ColumnIndex> &column_ids, Expression &expr) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {

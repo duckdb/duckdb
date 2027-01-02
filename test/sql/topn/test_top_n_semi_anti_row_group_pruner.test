@@ -1,0 +1,120 @@
+# name: test/sql/topn/test_top_n_semi_anti_row_group_pruner.test
+# description: Order row groups for Top N through joins that only filter or mark their left child
+# group: [topn]
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+ATTACH '{TEST_DIR}/topn_semi_anti.duckdb' AS db (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE db.t AS SELECT i AS id, i % 100 AS k FROM range(20480) r(i);
+
+statement ok
+CREATE TABLE db.keys AS SELECT range * 2 AS k FROM range(50);
+
+# NOT IN
+query II
+EXPLAIN ANALYZE SELECT id FROM db.t WHERE k NOT IN (75, 76, 77, 78, 79, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115) ORDER BY id DESC LIMIT 3
+----
+analyzed_plan	<REGEX>:.*HASH_JOIN.*Row Groups Scanned: 1 / 10.*
+
+query I
+SELECT id FROM db.t WHERE k NOT IN (75, 76, 77, 78, 79, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115) ORDER BY id DESC LIMIT 3
+----
+20474
+20473
+20472
+
+# IN
+query II
+EXPLAIN ANALYZE SELECT id FROM db.t WHERE k IN (1, 3, 5, 7, 9, 11) ORDER BY id DESC LIMIT 3
+----
+analyzed_plan	<REGEX>:.*HASH_JOIN.*Row Groups Scanned: 1 / 10.*
+
+query I
+SELECT id FROM db.t WHERE k IN (1, 3, 5, 7, 9, 11) ORDER BY id DESC LIMIT 3
+----
+20411
+20409
+20407
+
+# an IN that stays a mark join
+query II
+EXPLAIN ANALYZE SELECT id FROM db.t WHERE k IN (1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41) OR k > 97 ORDER BY id DESC LIMIT 3
+----
+analyzed_plan	<REGEX>:.*HASH_JOIN.*Row Groups Scanned: 1 / 10.*
+
+query I
+SELECT id FROM db.t WHERE k IN (1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41) OR k > 97 ORDER BY id DESC LIMIT 3
+----
+20441
+20439
+20437
+
+# subqueries
+query II
+EXPLAIN ANALYZE SELECT id FROM db.t WHERE EXISTS (FROM db.keys WHERE keys.k = t.k) ORDER BY id DESC LIMIT 3
+----
+analyzed_plan	<REGEX>:.*HASH_JOIN.*Row Groups Scanned: 1 / 10.*
+
+query I
+SELECT id FROM db.t WHERE EXISTS (FROM db.keys WHERE keys.k = t.k) ORDER BY id DESC LIMIT 3
+----
+20478
+20476
+20474
+
+query II
+EXPLAIN ANALYZE SELECT id FROM db.t WHERE NOT EXISTS (FROM db.keys WHERE keys.k = t.k) ORDER BY id DESC LIMIT 3
+----
+analyzed_plan	<REGEX>:.*HASH_JOIN.*Row Groups Scanned: 1 / 10.*
+
+query I
+SELECT id FROM db.t WHERE NOT EXISTS (FROM db.keys WHERE keys.k = t.k) ORDER BY id DESC LIMIT 3
+----
+20479
+20477
+20475
+
+# the join removes rows, so the offset cannot prune row groups
+query I
+SELECT id FROM db.t WHERE k NOT IN (75, 76, 77, 78, 79, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115) ORDER BY id DESC LIMIT 3 OFFSET 5000
+----
+15214
+15213
+15212
+
+query I
+SELECT id FROM db.t WHERE k NOT IN (75, 76, 77, 78, 79, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115) ORDER BY id LIMIT 3 OFFSET 5000
+----
+5260
+5261
+5262
+
+query I
+SELECT id FROM db.t WHERE NOT EXISTS (FROM db.keys WHERE keys.k = t.k) ORDER BY id DESC LIMIT 3 OFFSET 5000
+----
+10479
+10477
+10475
+
+# a Top N below the right side of the join orders its own row groups
+statement ok
+CREATE TABLE db.recent AS SELECT i AS ts, i % 100 AS k FROM range(20480) r(i);
+
+query II
+EXPLAIN ANALYZE SELECT id FROM db.t WHERE k IN (SELECT k FROM db.recent ORDER BY ts DESC LIMIT 5) ORDER BY id DESC LIMIT 3
+----
+analyzed_plan	<!REGEX>:.*Row Groups Scanned: 10 / 10.*
+
+query I
+SELECT id FROM db.t WHERE k IN (SELECT k FROM db.recent ORDER BY ts DESC LIMIT 5) ORDER BY id DESC LIMIT 3
+----
+20479
+20478
+20477

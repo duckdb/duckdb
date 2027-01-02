@@ -1,8 +1,11 @@
+#include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -36,6 +39,30 @@ static void NormalizeColumnRefAliases(unique_ptr<Expression> &expr, const Logica
 		const ColumnIndex &col_idx = column_ids[binding.column_index];
 		slot = RenameColumnRef(ref, get.GetColumnAlias(col_idx));
 	});
+}
+
+// True for NOT (x IN (...)) whose list contains a NULL constant
+static bool IsNotInWithNull(const Expression &expr) {
+	if (expr.GetExpressionType() != ExpressionType::OPERATOR_NOT) {
+		return false;
+	}
+	auto &in_expr = *expr.Cast<BoundOperatorExpression>().GetChildren()[0];
+	if (in_expr.GetExpressionType() != ExpressionType::COMPARE_IN) {
+		return false;
+	}
+	for (auto &child : in_expr.Cast<BoundOperatorExpression>().GetChildren()) {
+		if (child->GetExpressionType() == ExpressionType::VALUE_CONSTANT &&
+		    child->Cast<BoundConstantExpression>().GetValue().IsNull()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// True for a filter that InClauseRewriter should turn into a join
+static bool IsRewritableInFilter(const Expression &expr) {
+	// Scan statistics can prove a NOT IN with a NULL constant empty, so it stays in the scan
+	return !IsNotInWithNull(expr) && InClauseRewriter::HasRewritableInClause(expr, LONG_IN_CLAUSE_REWRITE_THRESHOLD);
 }
 
 void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<Filter>> &barrier_filters) {
@@ -176,6 +203,16 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		// any generated filters have not been pushed down yet
 		pushdown_results.push_back(FilterPushdownResult::NO_PUSHDOWN);
 	}
+
+	// Hold back rewritable IN filters for InClauseRewriter, unless a volatile or barrier filter depends on their order
+	bool hold_back_in_filters = !optimizer.OptimizerDisabled(OptimizerType::IN_CLAUSE) && barrier_filters.empty();
+	LongInClauses long_lists;
+	for (auto &filter : filters) {
+		hold_back_in_filters = hold_back_in_filters && !filter->filter->IsVolatile();
+		InClauseRewriter::CollectLongInClauses(*filter->filter, long_lists);
+	}
+	hold_back_in_filters = hold_back_in_filters && long_lists.WithinLimit();
+	reference_set_t<Filter> evaluate_first;
 	// for any filters we did not manage to push into specialized table filters - try to push them as a generic
 	// expression
 	for (idx_t i = 0; i < filters.size(); ++i) {
@@ -187,6 +224,13 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		}
 		auto &expr = *filters[i]->filter;
 		if (expr.IsVolatile()) {
+			continue;
+		}
+		if (hold_back_in_filters && IsRewritableInFilter(expr)) {
+			if (!expr.CanThrow()) {
+				combiner.PushdownPruningFilter(get, expr);
+				evaluate_first.insert(*filters[i]);
+			}
 			continue;
 		}
 		// Keep expressions owned by InClauseRewriter in the logical plan so they can become hash joins.
@@ -206,6 +250,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			i--;
 		}
 	}
+
+	// The scan would have run held-back filters first. Moving one that cannot throw ahead only drops rows earlier.
+	std::stable_partition(filters.begin(), filters.end(),
+	                      [&](const unique_ptr<Filter> &filter) { return evaluate_first.count(*filter) > 0; });
 
 	PushdownBarrierFilters(get, barrier_filters);
 	restore_barrier_filters();
