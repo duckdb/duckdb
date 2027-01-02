@@ -95,11 +95,15 @@ public:
 	}
 
 	//! If the comment that starts here is the start of its line, a value or a delimiter can stand in front of it
-	bool CommentStartsLine() const {
+	bool CommentStartsLine(const idx_t column_count) const {
 		auto &options = state_machine.options;
-		const bool given = options.columns_set && options.dialect_options.state_machine_options.comment.IsSetByUser();
+		const bool comment_given = options.dialect_options.state_machine_options.comment.IsSetByUser();
+		// Next to a given comment, the scan pads a shorter line
+		const bool is_padded = comment_given && options.null_padding.GetValue() && !options.ignore_errors.GetValue();
+		// A line with the given columns is a row, the comment stands behind its last closing quote
+		const bool is_row = options.columns_set && (is_padded || column_count >= options.sql_type_list.size());
 		return !states.WasStandard() && !states.WasState(CSVState::DELIMITER) && !states.IsDelimiterBytes() &&
-		       !(given && states.IsUnquoted());
+		       !(is_row && states.IsUnquoted());
 	}
 
 	//! Results that materialize values override these, so the block scan skips the values nobody asked for

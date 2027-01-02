@@ -24,6 +24,10 @@ public:
 
 	idx_t row_count = 0;
 	idx_t rows_to_skip;
+	//! How many of the rows to skip the user gave, if the scan starts at the start of the file
+	idx_t given_rows_to_skip = 0;
+	//! How many values of the current line end with a delimiter
+	idx_t current_column_count = 0;
 	//! If a line to skip cannot be read with the dialect
 	bool error = false;
 

@@ -18,6 +18,7 @@ inline void ColumnCountResult::InternalAddRow() {
 	column_counts[result_position].number_of_columns = column_count;
 	column_counts[result_position].empty_lines = empty_lines;
 	column_counts[result_position].comment_starts_value = comment && comment_starts_value;
+	column_counts[result_position].comment_behind_quote = comment && comment_behind_quote;
 	// the entries are reused for every chunk of rows
 	column_counts[result_position].is_comment = false;
 	column_counts[result_position].is_mid_comment = false;
@@ -123,13 +124,14 @@ void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) 
 		// The last byte of a buffer is still part of the same comment
 		return;
 	}
-	if (result.CommentStartsLine()) {
+	if (result.CommentStartsLine(result.current_column_count + 1)) {
 		result.cur_line_starts_as_comment = true;
 	}
 	if (!result.comment) {
 		result.comment_starts_value =
 		    result.current_column_count > 0 &&
 		    (result.states.WasState(CSVState::DELIMITER) || result.states.WasState(CSVState::EMPTY_SPACE));
+		result.comment_behind_quote = result.states.IsUnquoted();
 	}
 	result.comment = true;
 }

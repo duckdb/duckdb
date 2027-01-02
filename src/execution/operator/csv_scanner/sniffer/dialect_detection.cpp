@@ -251,9 +251,9 @@ bool CSVSniffer::GuessedCommentTakesText(const ColumnCountResult &result, const 
 		if (row.is_comment) {
 			continue;
 		}
-		// A comment behind text can be a part of the text
-		if (!is_header && (row.comment_starts_value || row.is_mid_comment) &&
-		    row.number_of_columns <= set_columns.Size()) {
+		// A comment behind text can be a part of the text, but not behind a closing quote
+		const bool can_be_text = row.comment_starts_value || (row.is_mid_comment && !row.comment_behind_quote);
+		if (!is_header && can_be_text && row.number_of_columns <= set_columns.Size()) {
 			auto &type = (*set_columns.types)[row.number_of_columns - 1];
 			if (CanHoldText(type)) {
 				return true;

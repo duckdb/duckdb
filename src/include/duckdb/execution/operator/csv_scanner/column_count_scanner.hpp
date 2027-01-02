@@ -31,6 +31,8 @@ struct ColumnCount {
 	bool is_mid_comment = false;
 	//! If the comment of this row starts where a value starts
 	bool comment_starts_value = false;
+	//! If the comment of this row starts behind a closing quote
+	bool comment_behind_quote = false;
 	//! Number of empty lines before this value
 	idx_t empty_lines = 0;
 };
@@ -59,6 +61,8 @@ public:
 	idx_t empty_lines = 0;
 	//! If the comment of the current line starts where a value starts
 	bool comment_starts_value = false;
+	//! If the comment of the current line starts behind a closing quote
+	bool comment_behind_quote = false;
 	//! If a comment line was told from the rows, in this file or in a sampled one of the scan
 	bool has_comment_line;
 	//! If a quoted value of the current row has a line break
