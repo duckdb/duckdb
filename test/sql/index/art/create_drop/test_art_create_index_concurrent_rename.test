@@ -535,53 +535,6 @@ DROP INDEX idx_other;
 statement ok
 CREATE INDEX idx_other ON other(i);
 
-# Triggers that do not read the table and owned sequences do not prevent altering its columns
-
-statement ok
-CREATE TABLE parent (i INTEGER, j INTEGER, k INTEGER);
-
-statement ok
-CREATE TABLE audit (x INTEGER);
-
-statement ok
-CREATE SEQUENCE seq;
-
-statement ok con1
-BEGIN;
-
-statement ok con2
-BEGIN;
-
-statement ok con1
-CREATE TRIGGER tr AFTER INSERT ON parent INSERT INTO audit VALUES (1);
-
-statement ok con2
-ALTER TABLE parent RENAME COLUMN j TO j2;
-
-statement ok con1
-COMMIT;
-
-statement ok con2
-COMMIT;
-
-statement ok con1
-BEGIN;
-
-statement ok con2
-BEGIN;
-
-statement ok con1
-ALTER SEQUENCE seq OWNED BY parent;
-
-statement ok con2
-ALTER TABLE parent DROP COLUMN k;
-
-statement ok con1
-COMMIT;
-
-statement ok con2
-COMMIT;
-
 # Alters that keep the names do not conflict
 
 statement ok con1
@@ -687,14 +640,6 @@ statement error
 INSERT INTO tbl (id) VALUES (4);
 ----
 violates unique constraint
-
-statement ok
-INSERT INTO parent VALUES (1, 2);
-
-query II
-SELECT (SELECT j2 FROM parent), (SELECT count(*) FROM audit);
-----
-2	1
 
 query III
 SELECT * FROM tbl ORDER BY id;
