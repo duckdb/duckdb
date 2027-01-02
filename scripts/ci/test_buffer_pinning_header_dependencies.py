@@ -7,8 +7,8 @@ else:
 
 
 class TestBufferPinningHeaderDependencies(HeaderDependencyTestCase):
-    def test_vector_buffer_excludes_buffer_pinning(self):
-        dependencies = self.dependencies('#include "duckdb/common/types/vector_buffer.hpp"\n')
+    def test_data_chunk_excludes_buffer_pinning(self):
+        dependencies = self.dependencies('#include "duckdb/common/types/data_chunk.hpp"\n')
         self.assert_header_excluded('duckdb/storage/buffer/buffer_handle.hpp', dependencies)
 
 
