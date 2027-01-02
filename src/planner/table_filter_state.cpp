@@ -441,16 +441,22 @@ public:
 		if (approved_tuple_count == 0) {
 			return 0;
 		}
-		PrepareCapacity(approved_tuple_count);
-		const auto before_count = approved_tuple_count;
 		if (constant.IsNull()) {
 			approved_tuple_count = 0;
-		} else {
-			UnifiedVectorFormat vdata;
-			vector.ToUnifiedFormat(vdata);
-			auto &current_sel = sel.IsSet() ? sel : *FlatVector::IncrementalSelectionVector();
-			approved_tuple_count = Select(vdata, current_sel, approved_tuple_count);
+			return 0;
 		}
+		if (vector.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+			if (ConstantVector::IsNull(vector) || !CompareConstant(vector)) {
+				approved_tuple_count = 0;
+			}
+			return approved_tuple_count;
+		}
+		PrepareCapacity(approved_tuple_count);
+		const auto before_count = approved_tuple_count;
+		UnifiedVectorFormat vdata;
+		vector.ToUnifiedFormat(vdata);
+		auto &current_sel = sel.IsSet() ? sel : *FlatVector::IncrementalSelectionVector();
+		approved_tuple_count = Select(vdata, current_sel, approved_tuple_count);
 		if (approved_tuple_count != before_count) {
 			sel.Initialize(result_sel);
 		}
@@ -526,61 +532,93 @@ private:
 		return SelectOperation<T, OP>(vdata, sel, approved_tuple_count);
 	}
 
-	template <class T>
-	idx_t SelectTyped(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count) {
+	template <class FUNC>
+	auto DispatchComparison(FUNC &&fun) const {
 		switch (comparison_type) {
 		case ExpressionType::COMPARE_EQUAL:
-			return SelectEquality<T, Equals>(vdata, sel, approved_tuple_count);
+			return fun(Equals());
 		case ExpressionType::COMPARE_NOTEQUAL:
-			return SelectEquality<T, NotEquals>(vdata, sel, approved_tuple_count);
+			return fun(NotEquals());
 		case ExpressionType::COMPARE_GREATERTHAN:
-			return SelectOrdering<T, GreaterThan>(vdata, sel, approved_tuple_count);
+			return fun(GreaterThan());
 		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			return SelectOrdering<T, GreaterThanEquals>(vdata, sel, approved_tuple_count);
+			return fun(GreaterThanEquals());
 		case ExpressionType::COMPARE_LESSTHAN:
-			return SelectOrdering<T, LessThan>(vdata, sel, approved_tuple_count);
+			return fun(LessThan());
 		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-			return SelectOrdering<T, LessThanEquals>(vdata, sel, approved_tuple_count);
+			return fun(LessThanEquals());
 		default:
 			InternalException::Throw("Unsupported comparison type for comparison filter executor");
 		}
 	}
 
-	idx_t Select(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count) {
+	template <class T>
+	struct TypeTag {
+		using type = T;
+	};
+
+	template <class FUNC>
+	auto DispatchType(FUNC &&fun) const {
 		switch (constant.type().InternalType()) {
 		case PhysicalType::BOOL:
-			return SelectTyped<bool>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<bool> {});
 		case PhysicalType::INT8:
-			return SelectTyped<int8_t>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<int8_t> {});
 		case PhysicalType::INT16:
-			return SelectTyped<int16_t>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<int16_t> {});
 		case PhysicalType::INT32:
-			return SelectTyped<int32_t>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<int32_t> {});
 		case PhysicalType::INT64:
-			return SelectTyped<int64_t>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<int64_t> {});
 		case PhysicalType::INT128:
-			return SelectTyped<hugeint_t>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<hugeint_t> {});
 		case PhysicalType::UINT8:
-			return SelectTyped<uint8_t>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<uint8_t> {});
 		case PhysicalType::UINT16:
-			return SelectTyped<uint16_t>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<uint16_t> {});
 		case PhysicalType::UINT32:
-			return SelectTyped<uint32_t>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<uint32_t> {});
 		case PhysicalType::UINT64:
-			return SelectTyped<uint64_t>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<uint64_t> {});
 		case PhysicalType::UINT128:
-			return SelectTyped<uhugeint_t>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<uhugeint_t> {});
 		case PhysicalType::FLOAT:
-			return SelectTyped<float>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<float> {});
 		case PhysicalType::DOUBLE:
-			return SelectTyped<double>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<double> {});
 		case PhysicalType::INTERVAL:
-			return SelectTyped<interval_t>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<interval_t> {});
 		case PhysicalType::VARCHAR:
-			return SelectTyped<string_t>(vdata, sel, approved_tuple_count);
+			return fun(TypeTag<string_t> {});
 		default:
 			InternalException::Throw("Unsupported physical type for comparison filter executor");
 		}
+	}
+
+	bool CompareConstant(const Vector &vector) const {
+		return DispatchType([&](auto tag) {
+			using T = typename decltype(tag)::type;
+			const auto &value = *ConstantVector::GetData<T>(vector);
+			const auto predicate = constant.GetValueUnsafe<T>();
+			return DispatchComparison([&](auto op) { return decltype(op)::Operation(value, predicate); });
+		});
+	}
+
+	template <class T>
+	idx_t SelectTyped(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count) {
+		return DispatchComparison([&](auto op) {
+			using OP = decltype(op);
+			if constexpr (std::is_same_v<OP, Equals> || std::is_same_v<OP, NotEquals>) {
+				return SelectEquality<T, OP>(vdata, sel, approved_tuple_count);
+			} else {
+				return SelectOrdering<T, OP>(vdata, sel, approved_tuple_count);
+			}
+		});
+	}
+
+	idx_t Select(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count) {
+		return DispatchType(
+		    [&](auto tag) { return SelectTyped<typename decltype(tag)::type>(vdata, sel, approved_tuple_count); });
 	}
 
 	void PrepareCapacity(idx_t count) {

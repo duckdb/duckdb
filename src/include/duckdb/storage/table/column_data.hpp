@@ -285,18 +285,21 @@ protected:
 
 private:
 	void UpdateCompressionFunction(SegmentLock &l, const CompressionFunction &function);
+	optional_ptr<UpdateSegment> GetUpdateSegment() const {
+		return updates_ptr.load(std::memory_order_acquire);
+	}
 
 protected:
 	//! The segments holding the data of this column segment
 	ColumnSegmentTree data;
 
 private:
-	//! The lock for the updates
-	mutable mutex update_lock;
+	//! Guards lazy creation of updates
+	mutex update_lock;
 	//! Created only by UpdateInternal; never reset during this column's lifetime.
 	unique_ptr<UpdateSegment> updates;
-	//! False permits skipping update_lock. Set before construction, even if construction throws; never cleared.
-	atomic<bool> updates_may_exist {false};
+	//! Published with release semantics after updates is constructed; never cleared.
+	atomic<UpdateSegment *> updates_ptr {nullptr};
 
 protected:
 	//! The lock for the stats
