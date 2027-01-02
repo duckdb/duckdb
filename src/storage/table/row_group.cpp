@@ -1542,12 +1542,11 @@ void RowGroup::RevertAppend(idx_t new_count) {
 	if (new_count > this->count) {
 		throw InternalException("RowGroup::RevertAppend new_count out of range");
 	}
-	// set before reverting: once the reverted rows look visible, readers must already see the flag
 	version_info->MarkRevertedAppend();
 	// version info or columns that are not loaded hold no appended rows
 	auto vinfo = GetVersionInfoIfLoaded();
 	if (vinfo) {
-		vinfo->RevertAppend(new_count);
+		vinfo->MarkRevertedAppend(DuckTransactionManager::Get(GetCollection().GetAttached()).LastStartTime());
 	}
 	for (idx_t c = 0; c < GetColumnCount(); c++) {
 		if (ColumnIsLoaded(c)) {

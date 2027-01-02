@@ -99,6 +99,7 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 
 	// obtain the start time and transaction ID of this transaction
 	transaction_t start_time = current_start_timestamp++;
+	last_start_time.store(start_time, std::memory_order_relaxed);
 	transaction_t transaction_id = current_transaction_id++;
 	// snapshots must not observe commits that are not yet durable, nor a newer catalog version
 	auto durable = GetDurableSnapshot();

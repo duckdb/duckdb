@@ -8,6 +8,8 @@
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -28,7 +30,74 @@ idx_t AppendSegmentAfterGap(ClientContext &context, ColumnData &column) {
 	return end;
 }
 
+// Run the append phase of the commit, leaving the new rows uncommitted.
+DataTable &StartAppend(Connection &reader, Connection &writer, const string &insert, bool late_reader = false) {
+	if (!late_reader) {
+		reader.BeginTransaction();
+	}
+	writer.BeginTransaction();
+	auto &context = late_reader ? *writer.context : *reader.context;
+	auto &table = Catalog::GetEntry<TableCatalogEntry>(context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"));
+	REQUIRE_NO_FAIL(writer.Query(insert));
+	LocalStorage::Get(*writer.context, table.catalog).Commit(writer.context->GetContext(), nullptr);
+	if (late_reader) {
+		reader.BeginTransaction();
+	}
+	return table.GetStorage();
+}
+
+void FailCommit(Connection &writer, bool conflict) {
+	if (conflict) {
+		// A catalog conflict aborts the commit before the append gets a commit ID.
+		Connection other(DatabaseInstance::GetDatabase(*writer.context));
+		REQUIRE_NO_FAIL(other.Query("COMMENT ON TABLE t IS 'x'"));
+		REQUIRE_THROWS_WITH(writer.Commit(), Catch::Contains("another transaction has"));
+	} else {
+		REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = true"));
+		REQUIRE_THROWS_WITH(writer.Commit(), Catch::Contains("Forced commit failure"));
+		REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = false"));
+	}
+}
+
 } // namespace
+
+TEST_CASE("Fetch skips a reverted append", "[storage]") {
+	const idx_t offset = GENERATE(1U, STANDARD_VECTOR_SIZE, STANDARD_VECTOR_SIZE + 1);
+	const bool conflict = GENERATE(false, true);
+	const bool regrow = GENERATE(false, true);
+	const bool late_reader = offset == 1 && GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection writer(db), reader(db);
+	const string rows = "SELECT i FROM ";
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE t AS " + rows + "range(" + to_string(offset) + ") r(i)"));
+	const idx_t append_count = offset == 1 ? 2 * STANDARD_VECTOR_SIZE : 1;
+	const auto insert = "INSERT INTO t " + rows + "range(-" + to_string(append_count) + ", 0) r(i)";
+	auto &storage = StartAppend(reader, writer, insert, late_reader);
+	auto &tx = DuckTransaction::Get(*reader.context, storage.GetAttached());
+	auto group = storage.GetRowGroupCollection()->GetRowGroup(0);
+	REQUIRE(group->count == offset + append_count);
+	FailCommit(writer, conflict);
+	REQUIRE(group->count == offset);
+
+	// A checkpoint can compress insert IDs while the reader still holds the row IDs.
+	group->CompressVersionInfo(tx.GetSnapshotView().visibility_bound);
+	const idx_t offsets[] = {offset, 0, offset - 1, offset, 0};
+	SelectionVector batch(5);
+	REQUIRE(group->Fetch(tx, offsets, 5, batch) == 3);
+	CHECK(batch.get_index(0) == 1);
+	CHECK(batch.get_index(1) == 2);
+	CHECK(batch.get_index(2) == 4);
+
+	if (regrow) {
+		REQUIRE_NO_FAIL(writer.Query(insert));
+		REQUIRE(group->count == offset + append_count);
+		group->CompressVersionInfo(tx.GetSnapshotView().visibility_bound);
+		CHECK(group->Fetch(tx, offsets, 1, batch) == 0);
+		auto replacement = writer.Query("SELECT min(rowid) FROM t WHERE i < 0");
+		REQUIRE(CHECK_COLUMN(replacement, 0, {Value::BIGINT(offset)}));
+	}
+	reader.Commit();
+}
 
 TEST_CASE("Test that reverting an append to a row in a gap of the column segment tree reports corruption",
           "[storage]") {
