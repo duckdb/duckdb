@@ -31,7 +31,8 @@ public:
 	enum class ReclaimMode { FORCE, DECAY };
 	enum class BackingPolicy { FULL_SLOT, SPARSE };
 
-	BlockAllocatorPool(idx_t block_size, idx_t pool_size, idx_t shard_count, BackingPolicy backing_policy);
+	BlockAllocatorPool(idx_t block_size, idx_t pool_size, idx_t shard_count, BackingPolicy backing_policy,
+	                   bool fixed_block_pool = false);
 	~BlockAllocatorPool();
 
 private:
@@ -47,6 +48,10 @@ private:
 	idx_t GetUsableBlockCount() const;
 	idx_t GetShardCount() const;
 	optional_idx GetAllocationShard(const_data_ptr_t pointer) const;
+	bool TryReserveFreshBlocks(idx_t shard, uint32_t *block_ids, idx_t &count) const;
+	void MarkBlockAllocated(uint32_t block_id) const;
+	void MarkBlockFreed(uint32_t block_id) const;
+	void RetryPendingWindowDiscards() const;
 
 	idx_t ModuloBlockSize(idx_t n) const;
 	idx_t DivBlockSize(idx_t n) const;
@@ -79,14 +84,29 @@ private:
 	const idx_t block_size_div_shift;
 	//! Base-page backing for supported sparse pools; otherwise the entire slot.
 	const idx_t backing_granularity;
+	//! Huge-page geometry and policies apply only to the primary fixed-block pool.
+	const idx_t huge_page_size;
+	const bool use_pool_huge_pages;
+	const bool use_pool_align;
+	const bool use_pool_fresh;
+	const bool use_pool_window_discard;
 	//! Includes guard slots, rounded down to whole blocks; zero on 32-bit.
 	const idx_t pool_size;
+	const idx_t pool_window_count;
 	mutable atomic<PoolState> pool_state;
 	mutable annotated_mutex pool_init_lock;
 	//! Immutable after publication through pool_state.
 	mutable data_ptr_t pool_base = nullptr;
 	mutable unsafe_unique_ptr<BlockQueue> untouched;
 	unsafe_unique_ptr<BlockQueue> touched;
+	mutable unique_array<atomic<idx_t>> fresh_cursors;
+
+	struct PoolWindowState {
+		annotated_mutex lock;
+		idx_t live_blocks DUCKDB_GUARDED_BY(lock) = 0;
+		atomic<bool> pending {false};
+	};
+	mutable unique_array<PoolWindowState> pool_window_states;
 
 	struct alignas(64) CachedBlockCount {
 		//! Cross-thread reuse can make individual balances negative.
