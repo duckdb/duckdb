@@ -200,6 +200,7 @@ bool CSVSniffer::DialectFitsSetColumns() {
 	bool found_row = false;
 	bool more_values = false;
 	bool fewer_values = false;
+	bool names_behind_lines = false;
 	if (!single_column && comment_guessed && machine_options.comment == '\0') {
 		// The scan can take a comment line that only this file has for a row
 		auto comment_options = machine_options;
@@ -229,9 +230,14 @@ bool CSVSniffer::DialectFitsSetColumns() {
 		const idx_t row_line = line + row.empty_lines;
 		line++;
 		if (row_line < found_lines) {
-			if (has_columns && CompareWithSetColumns(*state_machine, skip_rows.GetValue()) != SetColumnsRow::NAMES) {
-				// The scan would skip a row
-				return false;
+			if (has_columns && !names_behind_lines) {
+				// The line behind the found ones is the same for all of them, so it is read once
+				names_behind_lines =
+				    CompareWithSetColumns(*state_machine, skip_rows.GetValue()) == SetColumnsRow::NAMES;
+				if (!names_behind_lines) {
+					// The scan would skip a row
+					return false;
+				}
 			}
 			continue;
 		}
