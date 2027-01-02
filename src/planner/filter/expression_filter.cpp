@@ -384,11 +384,11 @@ namespace {
 // Borrow either a scan's contiguous statistics or a function's already-derived argument statistics.
 class FilterStatisticsView {
 public:
-	explicit FilterStatisticsView(array_ptr<const BaseStatistics> stats)
-	    : contiguous(stats.data()), references(nullptr), count(stats.size()) {
+	explicit FilterStatisticsView(array_ptr<const BaseStatistics> stats, idx_t candidate_count_p = 0)
+	    : candidate_count(candidate_count_p), contiguous(stats.data()), references(nullptr), count(stats.size()) {
 	}
-	explicit FilterStatisticsView(const vector<optional_ptr<const BaseStatistics>> &stats)
-	    : contiguous(nullptr), references(stats.data()), count(stats.size()) {
+	explicit FilterStatisticsView(const vector<optional_ptr<const BaseStatistics>> &stats, idx_t candidate_count_p = 0)
+	    : candidate_count(candidate_count_p), contiguous(nullptr), references(stats.data()), count(stats.size()) {
 	}
 	optional_ptr<const BaseStatistics> Get(idx_t index) const {
 		if (index >= count) {
@@ -396,6 +396,8 @@ public:
 		}
 		return contiguous ? optional_ptr<const BaseStatistics>(&contiguous[index]) : references[index];
 	}
+
+	idx_t candidate_count;
 
 private:
 	const BaseStatistics *contiguous;
@@ -921,6 +923,7 @@ static FilterPropagateResult CheckFunctionStatistics(optional_ptr<ClientContext>
 		child_stats.push_back(TryGetFilterStats(context_p, *child, input_stats, owned_stats));
 	}
 	FunctionStatisticsPruneInput input(func_expr, func_expr.BindInfo().get(), child_stats, context_p);
+	input.candidate_count = input_stats.candidate_count;
 	return func_expr.Function().GetFilterPruneCallback()(input);
 }
 
@@ -1157,14 +1160,16 @@ FilterPropagateResult ExpressionFilter::CheckExpressionStatistics(const Expressi
 
 FilterPropagateResult ExpressionFilter::CheckExpressionStatistics(optional_ptr<ClientContext> context_p,
                                                                   const Expression &expr,
-                                                                  array_ptr<const BaseStatistics> input_stats) {
-	return CheckExpressionStatisticsInternal(context_p, expr, FilterStatisticsView(input_stats));
+                                                                  array_ptr<const BaseStatistics> input_stats,
+                                                                  idx_t candidate_count) {
+	return CheckExpressionStatisticsInternal(context_p, expr, FilterStatisticsView(input_stats, candidate_count));
 }
 
 FilterPropagateResult
 ExpressionFilter::CheckExpressionStatistics(optional_ptr<ClientContext> context_p, const Expression &expr,
-                                            const vector<optional_ptr<const BaseStatistics>> &input_stats) {
-	return CheckExpressionStatisticsInternal(context_p, expr, FilterStatisticsView(input_stats));
+                                            const vector<optional_ptr<const BaseStatistics>> &input_stats,
+                                            idx_t candidate_count) {
+	return CheckExpressionStatisticsInternal(context_p, expr, FilterStatisticsView(input_stats, candidate_count));
 }
 
 static FilterPropagateResult CheckExpressionStatisticsInternal(optional_ptr<ClientContext> context_p,

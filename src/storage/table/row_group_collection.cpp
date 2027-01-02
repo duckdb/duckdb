@@ -4,6 +4,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 
+#include "duckdb/common/array_ptr.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -661,7 +662,18 @@ void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, c
 			visible_count = run_count;
 		} else {
 			visible_count = current_row_group.Fetch(transaction, offsets, run_count, filter_sel);
-			if (visible_count != run_count) {
+			// A reverted append may have truncated segments containing invisible rows.
+			if (state.pruning_filters && visible_count > 0) {
+				if (visible_count != run_count) {
+					// Visibility preserves input order, so compact in place.
+					for (idx_t i = 0; i < visible_count; i++) {
+						offsets[i] = offsets[filter_sel.get_index(i)];
+					}
+				}
+				visible_count = state.pruning_filters->PruneFetchOffsets(state.context.get().TryGetClientContext(),
+				                                                         current_row_group, row_start,
+				                                                         {offsets, visible_count}, column_ids);
+			} else if (visible_count != run_count) {
 				sel_for_fetch = filter_sel;
 			}
 		}

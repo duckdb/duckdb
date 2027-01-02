@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/array_ptr.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/table/persistent_table_data.hpp"
@@ -93,6 +94,9 @@ public:
 	//! does, so that the prefetch of a scan can leave out the vectors the filter rejects
 	virtual FilterPropagateResult CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
 	                                             optional_idx &checked_end);
+	//! Compact sorted fetch offsets in place using column and segment statistics.
+	array_ptr<idx_t> PruneFetchOffsets(optional_ptr<ClientContext> context, const ScanFilter &filter,
+	                                   array_ptr<idx_t> offsets);
 
 	BlockManager &GetBlockManager() const {
 		return block_manager;
@@ -234,8 +238,8 @@ public:
 	                                  vector<ColumnSegmentInfo> &result, const ColumnSegmentInfoScanOptions &options);
 	virtual void Verify(RowGroup &parent);
 
-	FilterPropagateResult CheckZonemap(optional_ptr<ClientContext> context, const StorageIndex &index,
-	                                   TableFilter &filter);
+	FilterPropagateResult CheckZonemap(optional_ptr<ClientContext> context, const ScanFilter &filter,
+	                                   idx_t candidate_count = 0);
 
 	static shared_ptr<ColumnData> CreateColumn(BlockManager &block_manager, DataTableInfo &info, idx_t column_index,
 	                                           const LogicalType &type,
@@ -245,6 +249,7 @@ public:
 	void MergeStatistics(const BaseStatistics &other);
 	void MergeIntoStatistics(BaseStatistics &other);
 	unique_ptr<BaseStatistics> GetStatistics() const;
+	BaseStatistics CopyStatistics() const;
 	const BaseStatistics &GetStatisticsRef() const;
 
 protected:
@@ -279,11 +284,13 @@ protected:
 	static bool IsDirectNullCheckFilter(const TableFilter &filter);
 	//! Checks the filter against the statistics of one segment and of the updates of the column
 	FilterPropagateResult CheckSegmentStatistics(optional_ptr<ClientContext> context,
-	                                             SegmentNode<ColumnSegment> &segment, ExpressionFilter &expr_filter);
+	                                             SegmentNode<ColumnSegment> &segment, const ScanFilter &filter,
+	                                             idx_t candidate_count = 0);
 	FilterPropagateResult CheckValidityZonemap(ColumnScanState &state, const ScanFilter &filter,
 	                                           optional_idx &checked_end, ColumnData &validity_column);
 
 private:
+	optional_ptr<SegmentNode<ColumnSegment>> GetZonemapSegment(const ScanFilter &filter, idx_t row) const;
 	void UpdateCompressionFunction(SegmentLock &l, const CompressionFunction &function);
 
 protected:

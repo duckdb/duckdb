@@ -45,6 +45,9 @@ struct FunctionStatisticsPruneInput {
 	//! Available when pruning through expressions whose statistics callbacks require a client context.
 	optional_ptr<ClientContext> context;
 
+	//! Number of candidates for a sparse fetch. Zero leaves statistics checks unrestricted.
+	idx_t candidate_count = 0;
+
 	//! Convenience accessor: statistics of the i-th argument, or null if absent / not derivable
 	optional_ptr<const BaseStatistics> ChildStats(idx_t i) const {
 		return i < child_stats.size() ? child_stats[i] : optional_ptr<const BaseStatistics>();

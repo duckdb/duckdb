@@ -20,6 +20,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/table_filter.hpp"
+#include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
@@ -27,6 +28,7 @@
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
 #include "duckdb/storage/table/column_data.hpp"
+#include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/row_version_manager.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
@@ -752,39 +754,113 @@ FilterPropagateResult RowGroup::CheckRowIdFilter(const TableFilter &filter, idx_
 	return expr_filter.CheckStatistics(rowid_stats);
 }
 
-static bool CheckPruningFilters(const RowGroup &row_group, optional_ptr<ClientContext> context,
-                                const vector<ScanFilterPruningState> &filters, idx_t row_start) {
-	for (const auto &filter : filters) {
-		vector<BaseStatistics> input_stats;
-		input_stats.reserve(filter.column_ids.size());
-		bool supported = true;
+static BaseStatistics CreateRowIdStats(idx_t row_start, array_ptr<const idx_t> offsets) {
+	D_ASSERT(!offsets.empty());
+	// The remaining offsets are sorted, and the upper bound is exclusive.
+	return CreateRowIdStats(row_start + offsets[0], row_start + offsets[offsets.size() - 1] + 1);
+}
+
+bool ScanFilterInfo::CheckPruningFilters(optional_ptr<ClientContext> context, const RowGroup &row_group,
+                                         idx_t row_start, optional<array_ptr<const idx_t>> offsets, bool cached) {
+	const auto &filters = GetPruningFilters();
+	const auto candidate_count = offsets ? offsets->size() : 0;
+	for (idx_t i = 0; i < filters.size(); i++) {
+		optional_ptr<FetchFilterState> state = pruning_filter_states.empty() ? nullptr : pruning_filter_states[i].get();
+		if (state && (!context || (cached && state->calls_function) || state->TrySkip())) {
+			continue;
+		}
+		const auto &filter = filters[i];
+		pruning_stats.clear();
+		pruning_stats.reserve(filter.column_ids.size());
 		for (const auto &storage_index : filter.column_ids) {
 			if (storage_index.IsRowIdColumn()) {
-				input_stats.push_back(CreateRowIdStats(row_start, row_start + row_group.count));
+				pruning_stats.push_back(offsets ? CreateRowIdStats(row_start, *offsets)
+				                                : CreateRowIdStats(row_start, row_start + row_group.count));
 				continue;
 			}
 			if (storage_index.IsRowNumberColumn()) {
-				supported = false;
 				break;
+			}
+			if (!storage_index.IsPushdownExtract()) {
+				pruning_stats.push_back(row_group.GetRawColumnData(storage_index).CopyStatistics());
+				continue;
 			}
 			auto column_stats = row_group.GetStatistics(storage_index);
 			if (!column_stats) {
-				supported = false;
 				break;
 			}
-			input_stats.push_back(std::move(*column_stats));
+			pruning_stats.push_back(std::move(*column_stats));
 		}
-		if (!supported) {
+		if (pruning_stats.size() != filter.column_ids.size()) {
 			continue;
 		}
-		const auto prune_result = ExpressionFilter::CheckExpressionStatistics(
-		    context, *filter.expression, array_ptr<const BaseStatistics>(input_stats.data(), input_stats.size()));
-		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+		const auto result = ExpressionFilter::CheckExpressionStatistics(
+		    context, *filter.expression, {pruning_stats.data(), pruning_stats.size()}, candidate_count);
+		const bool prune = ScanFilter::CanPrune(result);
+		if (state) {
+			state->stats.Update(prune ? 0 : candidate_count, candidate_count);
+		}
+		if (prune) {
 			return false;
 		}
 	}
 	return true;
+}
+
+bool RowGroup::FetchBlocksLoaded(const vector<StorageIndex> &column_ids, idx_t first, idx_t last) const {
+	for (const auto &index : column_ids) {
+		if (index.IsRowIdColumn()) {
+			continue;
+		}
+		if (index.IsRowNumberColumn() || !ColumnIsLoaded(index.GetPrimaryIndex())) {
+			return false;
+		}
+		auto &segments = GetColumn(index).GetSegmentTree();
+		auto lock = segments.Lock();
+		idx_t segment_index;
+		if (!segments.TryGetSegmentIndex(lock, first, segment_index)) {
+			return false;
+		}
+		auto segment = segments.GetSegmentByIndex(lock, UnsafeNumericCast<int64_t>(segment_index));
+		auto &block = segment->GetNode().GetBlockHandle();
+		if (last >= segment->GetRowEnd() || (block && block->GetMemory().IsUnloaded())) {
+			return false;
+		}
+	}
+	return true;
+}
+
+idx_t ScanFilterInfo::PruneFetchOffsets(optional_ptr<ClientContext> context, const RowGroup &row_group, idx_t row_start,
+                                        array_ptr<idx_t> offsets, const vector<StorageIndex> &column_ids) {
+	D_ASSERT(!offsets.empty());
+	// For a few cached rows, use context-free zonemaps instead of evaluating functions at their bounds.
+	constexpr idx_t MAX_CACHED_FETCH_ROWS = 32;
+	const bool cached = has_fetch_functions && offsets.size() <= MAX_CACHED_FETCH_ROWS &&
+	                    row_group.FetchBlocksLoaded(column_ids, offsets[0], offsets[offsets.size() - 1]);
+	for (const auto &filter : filter_list) {
+		const auto before = offsets.size();
+		if (&filter.filter == index_filter.get() || filter.IsAlwaysTrue() || filter.TrySkipFetchCheck(before)) {
+			continue;
+		}
+		const auto &index = filter.table_column_index;
+		auto filter_context = cached && filter.fetch_filter && filter.fetch_filter->calls_function ? nullptr : context;
+		if (index.IsRowIdColumn()) {
+			auto result = filter.CheckStatistics(nullptr, CreateRowIdStats(row_start, offsets), before);
+			if (ScanFilter::CanPrune(result)) {
+				offsets = offsets.SubArray(0, 0);
+			}
+		} else {
+			offsets = row_group.GetRawColumnData(index).PruneFetchOffsets(filter_context, filter, offsets);
+		}
+		// A context-free check cannot measure the selectivity of the full predicate.
+		if (filter.fetch_filter && filter_context) {
+			filter.fetch_filter->stats.Update(offsets.size(), before);
+		}
+		if (offsets.empty()) {
+			return 0;
+		}
+	}
+	return CheckPruningFilters(context, row_group, row_start, offsets, cached) ? offsets.size() : 0;
 }
 
 bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
@@ -801,7 +877,7 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 			// the row ids in this row group span exactly [row_start, row_start + count)
 			prune_result = CheckRowIdFilter(filter, row_start, row_start + count);
 		} else {
-			prune_result = GetColumn(base_column_index).CheckZonemap(context, base_column_index, filter);
+			prune_result = GetColumn(base_column_index).CheckZonemap(context, entry);
 		}
 		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
@@ -817,7 +893,7 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 		}
 	}
 	// A single column can rule out the group before we collect statistics for a multi-column predicate.
-	return CheckPruningFilters(*this, context, filters.GetPruningFilters(), row_start);
+	return filters.CheckPruningFilters(context, *this, row_start);
 }
 
 bool RowGroup::CheckZonemapSegments(CollectionScanState &state) {

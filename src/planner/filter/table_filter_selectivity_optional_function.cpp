@@ -179,14 +179,11 @@ FilterPropagateResult SelectivityOptionalFilterScalarFun::FilterPrune(const Func
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	auto &data = input.bind_data->Cast<SelectivityOptionalFilterFunctionData>();
-	if (!data.child_filter_expr) {
+	if (!data.child_filter_expr || !input.ChildStats(0)) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	auto column_stats = input.ChildStats(0);
-	if (!column_stats) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
-	return ExpressionFilter::CheckExpressionStatistics(*data.child_filter_expr, *column_stats);
+	return ExpressionFilter::CheckExpressionStatistics(nullptr, *data.child_filter_expr, input.child_stats,
+	                                                   input.candidate_count);
 }
 
 string SelectivityOptionalFilterScalarFun::ToString(const string &child_filter_string) {

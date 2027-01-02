@@ -1,0 +1,7 @@
+group art
+cache art_scattered_candidates.duckdb
+
+init
+SET threads = 1;
+
+load benchmark/micro/index/point/art_scattered.sql

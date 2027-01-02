@@ -269,7 +269,8 @@ public:
 	//! result_sel contains local positions into sel rather than source row ids.
 	virtual idx_t LookupKeys(Vector &keys, const SelectionVector &sel, SelectionVector &result_sel,
 	                         idx_t count) const = 0;
-	virtual FilterPropagateResult LookupRange(const Value &lower_bound, const Value &upper_bound) const = 0;
+	virtual FilterPropagateResult LookupRange(const Value &lower_bound, const Value &upper_bound,
+	                                          idx_t max_words = NumericLimits<idx_t>::Maximum()) const = 0;
 	virtual bool IsInitialized() const = 0;
 	bool IsPublished() const {
 		return published;

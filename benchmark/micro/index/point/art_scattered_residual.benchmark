@@ -1,0 +1,12 @@
+# name: benchmark/micro/index/point/art_scattered_residual.benchmark
+# description: Scattered ART candidates with a residual that cannot prune row groups
+# group: [point]
+
+name Scattered ART candidates with an unselective residual
+include benchmark/micro/index/point/art_scattered_load.benchmark.in
+
+run
+SELECT count(payload) FROM events WHERE k = 42 AND r = 1;
+
+result I
+67

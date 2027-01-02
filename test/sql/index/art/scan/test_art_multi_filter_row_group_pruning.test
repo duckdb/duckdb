@@ -1,0 +1,342 @@
+# name: test/sql/index/art/scan/test_art_multi_filter_row_group_pruning.test
+# description: Row-group pruning before ART Fetch preserves residuals, local rows and snapshots.
+# group: [scan]
+
+require vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/art_row_group_pruning.db' AS pruning (ROW_GROUP_SIZE 2048)
+
+statement ok
+SET force_compression = 'uncompressed'
+
+statement ok
+CREATE TABLE pruning.events AS
+SELECT i AS id, CASE WHEN i % 2 = 0 THEN 42 WHEN i < 2048 THEN 43 ELSE i % 41 END AS lookup_key,
+       i AS event_time, 'row-' || i AS payload, {'value': i} AS details
+FROM range(8192) r(i)
+
+statement ok
+CREATE INDEX events_lookup ON pruning.events(lookup_key)
+
+statement ok
+CHECKPOINT pruning
+
+query I
+SELECT count(DISTINCT row_group_id) FROM pragma_storage_info('pruning.events')
+----
+4
+
+# The 4096 candidates for key 42 span two fetch batches.
+statement ok
+SET index_scan_max_count = 5000
+
+# The filter stays in the plan because row 8191 exists, but every candidate passes.
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM pruning.events WHERE lookup_key = 42 AND event_time <= 8190
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*event_time.*8190.*
+
+query I
+SELECT count(*) FROM pruning.events WHERE lookup_key = 42 AND event_time <= 8190
+----
+4096
+
+# A nested residual rejects the first batch and keeps only two rows from the second.
+query IIT rowsort
+SELECT rowid, details.value, payload FROM pruning.events
+WHERE lookup_key = 42 AND details.value >= 6144 AND details.value < 6148
+----
+6144	6144	row-6144
+6146	6146	row-6146
+
+statement ok
+PRAGMA verify_parallelism
+
+statement ok
+BEGIN
+
+# Skip the first local row group before scanning the matching local rows.
+statement ok
+INSERT INTO pruning.events
+SELECT 20000 + i, 42, 0, 'local-pruned', {'value': i} FROM range(2048) r(i)
+
+statement ok
+INSERT INTO pruning.events VALUES (10000, 42, 7001, 'local-match', {'value': 10000}),
+                                 (10001, 42, 0, 'local-reject', {'value': 10001}),
+                                 (10002, 43, 7002, 'local-only', {'value': 10002})
+
+# The last persistent group passes the range. Local rows must still check it, even on another worker.
+foreach mode,threads SYNCHRONOUS,1 SYNCHRONOUS,4 TASK_EXECUTOR,1 TASK_EXECUTOR,4
+
+statement ok
+SET threads = {threads}
+
+statement ok
+SET debug_physical_table_scan_execution_strategy = '{mode}'
+
+query II
+EXPLAIN ANALYZE SELECT id FROM pruning.events WHERE lookup_key = 42 AND event_time >= 6144
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query IIII
+SELECT count(*), min(id), max(id), count(*) FILTER (WHERE id >= 8192)
+FROM pruning.events WHERE lookup_key = 42 AND event_time >= 6144
+----
+1025	6144	10000	1
+
+# All persistent candidates satisfy this rowid bound, but no local row does.
+query II
+SELECT count(*), max(id) FROM pruning.events WHERE lookup_key = 42 AND rowid <= 8190
+----
+4096	8190
+
+# Both rowid trimming and row-group pruning can discard every persistent candidate.
+query I
+SELECT id FROM pruning.events WHERE lookup_key = 43 AND rowid >= 8192
+----
+10002
+
+query I
+SELECT id FROM pruning.events WHERE lookup_key = 43 AND event_time >= 6144
+----
+10002
+
+endloop
+
+statement ok
+ROLLBACK
+
+statement ok
+PRAGMA disable_verify_parallelism
+
+statement ok
+SET debug_physical_table_scan_execution_strategy = 'SYNCHRONOUS'
+
+# Index only id so predicates on lookup_key remain residuals.
+statement ok
+CREATE TABLE pruning.sparse AS
+SELECT *, event_time::UHUGEINT AS unsigned_time, event_time * 1000 AS wide_time,
+       {'value': wide_time} AS wide_details,
+       CASE WHEN id IN (2, 6144) THEN 'a' WHEN id = 4096 THEN 'd500007' ELSE 'b' END AS code
+FROM pruning.events ORDER BY id
+
+statement ok
+CREATE INDEX sparse_id ON pruning.sparse(id)
+
+statement ok
+CHECKPOINT pruning
+
+# ART selects both ends of three row groups. Only the UHUGEINT lists reach the scan unsorted.
+foreach col event_time unsigned_time
+
+# The sorted list ends at the minimum of the third group.
+query I rowsort
+SELECT id FROM pruning.sparse
+WHERE id IN (0, 2047, 2048, 4095, 4096, 6143) AND {col} IN (4096, 2048, 0, 1, 2)
+----
+0
+2048
+4096
+
+# The first and subsequent values found in the sorted list can equal a group maximum.
+query I rowsort
+SELECT id FROM pruning.sparse
+WHERE id IN (0, 2047, 2048, 4095, 4096, 6143) AND {col} IN (4095, 2047, 6143, 8000, 9000)
+----
+2047
+4095
+6143
+
+endloop
+
+# Recheck the index predicate (4098) and apply the reversed rowid bound (4094) and residual (4097, 4099).
+query I rowsort
+SELECT id FROM pruning.sparse
+WHERE id BETWEEN 4094 AND 4100 AND id <> 4098 AND 4096 <= rowid AND lookup_key = 42
+----
+4096
+4100
+
+# A rowid exclusion can remove a candidate inside a row group.
+query I rowsort
+SELECT id FROM pruning.sparse WHERE id BETWEEN 4095 AND 4098 AND rowid <> 4096
+----
+4095
+4097
+4098
+
+query I rowsort
+SELECT id FROM pruning.sparse WHERE id BETWEEN 4095 AND 4098 AND rowid < 4097
+----
+4095
+4096
+
+query I rowsort
+SELECT id FROM pruning.sparse WHERE id BETWEEN 4095 AND 4098 AND rowid > 4096
+----
+4097
+4098
+
+# The only remaining filter compares two columns, including the index key.
+query I
+SELECT id FROM pruning.sparse WHERE id IN (2, 10, 100, 4096, 6144) AND id < lookup_key ORDER BY id
+----
+2
+10
+
+# The range excludes 2, the IN list skips the second group and the join rejects 6144.
+query IT
+SELECT id, payload FROM pruning.sparse
+WHERE id IN (2, 2048, 4096, 6144) AND event_time >= 2048 AND event_time IN (4096, 2, 4, 6, 6146)
+----
+4096	row-4096
+
+# The join filter must not replace the exclusion on the same column.
+foreach field wide_time wide_details.value
+
+query I
+SELECT id FROM pruning.sparse
+WHERE id IN (2, 42, 43, 2048, 4096) AND {field} <> 42000
+  AND {field} IN (SELECT unnest(range(0, 60000, 1000) || range(4096000, 4156000, 1000)))
+ORDER BY id
+----
+2
+43
+4096
+
+endloop
+
+# The groups have the same lookup_key bounds, but only one candidate in the second group matches.
+query IT
+SELECT id, payload FROM pruning.sparse
+WHERE id IN (2049, 4096, 4097, 6145) AND round(lookup_key / 2, 1) = 21
+----
+4096	row-4096
+
+# With pruning paused, the expression returns NULL for 4138 and false for 6186.
+query IT
+SELECT id, payload FROM pruning.sparse
+WHERE id IN (42, 2090, 4138, 6186) AND NULLIF(round(details.value / 2, 1), 2069) < 3000
+ORDER BY id
+----
+42	row-42
+2090	row-2090
+
+# While NOT IN pruning is paused, the range must keep the third group. Only 4999 survives both filters there.
+foreach col event_time rowid
+
+query I
+SELECT id FROM pruning.sparse
+WHERE id IN (42, 2090, 4138, 4999, 5000, 6186) AND {col} < 5000
+  AND {col} NOT IN (1, 3, 5, 7, 9, 11, 13, 15, 17, 4138)
+ORDER BY id
+----
+42
+2090
+4999
+
+endloop
+
+# Reading the nested column bypasses the cached-row shortcut and lets the function check pause.
+foreach col id details.value
+
+# The sorted IN list must keep the third group and can rule out the fourth.
+query I
+SELECT {col} FROM pruning.sparse
+WHERE id IN (42, 2090, 4138, 6186) AND round(event_time / 2, 1) <> 0.5
+  AND event_time IN (0, 42, 2090, 4138, 9000)
+ORDER BY id
+----
+42
+2090
+4138
+
+endloop
+
+# A range inside OR cannot independently rule out the last group.
+query I
+SELECT id FROM pruning.sparse
+WHERE id IN (42, 2090, 4138, 6186)
+  AND ((event_time < 4096 AND event_time NOT IN (1, 3, 5, 7, 9, 11, 13, 15, 17, 19)) OR event_time = 6186)
+ORDER BY id
+----
+42
+2090
+6186
+
+# The multi-column filter must still reject the last candidate when its statistics checks pause.
+foreach col id details.value
+
+query IT
+SELECT {col}, payload FROM pruning.sparse
+WHERE id IN (42, 2090, 4138, 6186)
+  AND round(event_time / 100, 1) < lookup_key AND lookup_key <= event_time
+ORDER BY id
+----
+42	row-42
+2090	row-2090
+4138	row-4138
+
+endloop
+
+# The updates widen the time bounds of group 0 and the string bounds of group 1 independently.
+statement ok
+CREATE VIEW pruning.matches AS
+SELECT id FROM pruning.sparse JOIN (VALUES ('a'), ('d500007')) keys(code) USING (code)
+WHERE id IN (2, 2048, 4096, 6144) AND event_time >= 2048
+
+statement ok reader
+BEGIN
+
+query II reader
+EXPLAIN ANALYZE SELECT id FROM pruning.matches
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE pruning.sparse SET event_time = 7003 WHERE id = 2
+
+statement ok
+UPDATE pruning.sparse SET code = 'd500007' WHERE id = 2048
+
+statement ok
+DELETE FROM pruning.sparse WHERE id = 6144
+
+statement ok
+COMMIT
+
+query I reader
+SELECT id FROM pruning.matches ORDER BY id
+----
+4096
+6144
+
+query I rowsort
+SELECT id FROM pruning.matches
+----
+2
+2048
+4096
+
+statement ok reader
+ROLLBACK
+
+statement ok
+CHECKPOINT pruning
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/art_row_group_pruning.db' AS pruning (ROW_GROUP_SIZE 2048)
+
+query I rowsort
+SELECT id FROM pruning.matches
+----
+2
+2048
+4096

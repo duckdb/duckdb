@@ -9,6 +9,7 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
@@ -44,27 +45,33 @@ TEST_CASE("Sparse prefix ranges respect inclusive bounds across build lanes", "[
 	const auto bitmap_bytes = PrefixRangeFilter::ExactBitmapSize(MAX_KEY);
 	const vector<Value> keys {Value::INTEGER(0), Value::INTEGER(LEFT), Value(LogicalType::INTEGER),
 	                          Value::INTEGER(RIGHT), Value::INTEGER(MAX_KEY)};
-	auto lookup = [&](int32_t lower, int32_t upper) {
-		return filter->LookupRange(Value::INTEGER(lower), Value::INTEGER(upper));
+	auto lookup = [&](int32_t lower, int32_t upper, idx_t max_words = NumericLimits<idx_t>::Maximum()) {
+		return filter->LookupRange(Value::INTEGER(lower), Value::INTEGER(upper), max_words);
 	};
-
-	for (bool summary : {true, false}) {
-		CAPTURE(summary);
-		const auto budget = summary ? 2 * MAX_KEY : MAX_KEY + 1;
+	auto build = [&](idx_t budget) {
 		filter->Initialize(context, keys.size(), keys.front(), keys.back(), budget);
-		REQUIRE((filter->GetBuildStateSize() > bitmap_bytes) == summary);
 		for (const auto &key : keys) {
 			Vector value(key, count_t(1));
 			auto lane = filter->InitializeBuildState(context);
 			filter->InsertKeysParallel(value, *lane);
 			filter->MergeBuildState(std::move(lane));
 		}
+	};
 
+	for (bool summary : {true, false}) {
+		CAPTURE(summary);
+		build(summary ? 2 * MAX_KEY : MAX_KEY + 1);
+		REQUIRE((filter->GetBuildStateSize() > bitmap_bytes) == summary);
 		REQUIRE(lookup(RIGHT, RIGHT) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 		REQUIRE(lookup(RIGHT - 1, RIGHT - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 		REQUIRE(lookup(1, LEFT - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 		REQUIRE(lookup(1, LEFT) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 		REQUIRE(lookup(LEFT + 1, RIGHT - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+		// The gap spans 4098 words. Only the summary can rule it out within the fetch budget.
+		const auto expected =
+		    summary ? FilterPropagateResult::FILTER_ALWAYS_FALSE : FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		REQUIRE(lookup(LEFT + 1, RIGHT - 1, 4096) == expected);
+		REQUIRE(lookup(LEFT + 1, RIGHT, 4096) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 		// Only the last or first bit of a summary word matches.
 		REQUIRE(lookup(1, 64 * BLOCK) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 		REQUIRE(lookup(64 * BLOCK, 129 * BLOCK) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
@@ -79,6 +86,13 @@ TEST_CASE("Sparse prefix ranges respect inclusive bounds across build lanes", "[
 		REQUIRE(lookup(255 * BLOCK, MAX_KEY - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 		REQUIRE(lookup(255 * BLOCK, MAX_KEY) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 	}
+
+	// With two keys per bit, 127 and 128 straddle a word boundary.
+	build(MAX_KEY / 2 + 1);
+	REQUIRE(lookup(2, 127, 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	REQUIRE(lookup(2, 128, 1) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(lookup(2, 128, 2) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	REQUIRE(lookup(MAX_KEY + 1, MAX_KEY + 1024, 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 
 	// The summary is only built below four rows per block.
 	constexpr idx_t ROW_LIMIT = 4 * (MAX_KEY / BLOCK + 1);
@@ -240,14 +254,16 @@ TEST_CASE("Prefix range filter prune handles all-NULL and missing statistics", "
 	Connection con(db);
 	auto &context = *con.context;
 
+	constexpr int64_t MAX_KEY = 1 << 20;
 	Vector keys(LogicalType::BIGINT, 2);
 	auto key_data = FlatVector::GetDataMutable<int64_t>(keys);
 	FlatVector::SetSize(keys, count_t(2));
 	key_data[0] = 1;
-	key_data[1] = 100;
+	key_data[1] = MAX_KEY;
 
 	auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::BIGINT);
-	filter->Initialize(context, 2, Value::BIGINT(1), Value::BIGINT(100), 1ULL << 26);
+	// Use the entire bit budget so the bitmap has no summary.
+	filter->Initialize(context, 2, Value::BIGINT(1), Value::BIGINT(MAX_KEY), MAX_KEY);
 	auto build_state = filter->InitializeBuildState(context);
 	filter->InsertKeys(keys, *build_state);
 	filter->MergeBuildState(std::move(build_state));
@@ -287,12 +303,23 @@ TEST_CASE("Prefix range filter prune handles all-NULL and missing statistics", "
 	auto gap = BaseStatistics::CreateEmpty(LogicalType::BIGINT);
 	gap.SetHasNoNull();
 	NumericStats::SetMin(gap, Value::BIGINT(2));
-	NumericStats::SetMax(gap, Value::BIGINT(99));
+	NumericStats::SetMax(gap, Value::BIGINT(MAX_KEY - 1));
 	REQUIRE(prune(*anti, &gap) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
 	gap.SetHasNull();
 	REQUIRE(prune(*anti, &gap) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
 	REQUIRE(prune(*null_keeping, &gap) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 	REQUIRE(prune(*null_rejecting, &gap) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+
+	// The empty range spans 16384 words. Both optional wrappers must forward the fetch candidate count.
+	auto optional = CreateSelectivityOptionalFilterExpression(std::move(null_rejecting), LogicalType::BIGINT, 0.5f, 6);
+	optional = CreateOptionalFilterExpression(std::move(optional), LogicalType::BIGINT);
+	auto check = [&](idx_t candidate_count) {
+		return ExpressionFilter::CheckExpressionStatistics(&context, *optional, array_ptr<const BaseStatistics>(gap),
+		                                                   candidate_count);
+	};
+	REQUIRE(check(0) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	REQUIRE(check(1) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(check(128) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 
 	auto uninitialized = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::BIGINT);
 	auto no_build = make_expr(uninitialized.get(), PrefixRangeFilterMode::MATCHES);
