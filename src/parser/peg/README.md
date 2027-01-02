@@ -881,4 +881,4 @@ A `DialectExtension` (`dialect_extension.hpp`) is a named SQL dialect, registere
 A dialect subclass overrides `ApplyGrammarChanges` to add, replace or splice rules into the base grammar (the same
 operations as a `GrammarExtension`), and can additionally replace the tokenizer, the keyword helper and the matcher
 factory through `CreateTokenizer`, `CreateKeywordHelper` and `CreateMatcherFactory`. See
-`test/extension/loadable_dialect_extension_demo.cpp` for a loadable example.
+`LoadableDialectExtensionDemo` in `test/extension/loadable_grammar_extension_demo.cpp` for a loadable example.

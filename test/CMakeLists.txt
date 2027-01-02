@@ -17,6 +17,14 @@ add_definitions(-DDUCKDB_PATCH_VERSION=${DUCKDB_PATCH_VERSION})
 
 set(UNITTEST_OBJECT_FILES)
 
+if(TARGET parquet_extension)
+  # The linkage tests inspect this standalone consumer's link line.
+  add_executable(static_link_smoke EXCLUDE_FROM_ALL
+                 static_link/static_link_smoke.c)
+  target_link_libraries(static_link_smoke duckdb_static)
+  duckdb_link_extensions(static_link_smoke parquet)
+endif()
+
 # Used by test/helpers to generate test_paths.cpp, so it needs to be set before
 # adding that directory.
 set(UNITTEST_ROOT_DIRECTORY

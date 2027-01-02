@@ -39,23 +39,17 @@ function(duckdb_write_static_extension_loader OUT_FILE)
 endfunction()
 
 # Links the named extensions into TARGET, in the given order, which is also their load order: their archives, plus a
-# generated <TARGET>_static_extension_loader.c defining duckdb_register_static_extensions and, unless EXPLICIT is
-# given, extension/loader/static_extension_autoregister.cpp calling it before main. Extensions this build does not build
+# generated <TARGET>_static_extension_loader.c defining duckdb_register_static_extensions, with
+# extension/loader/static_extension_autoregister.cpp calling it before main. Extensions this build does not build
 # are skipped and reported. Each target picks its own set, so a shell and a test binary in the same build can link
 # different extensions.
 function(duckdb_link_extensions TARGET)
     set(LINKAGE "")
-    set(AUTOLOAD TRUE)
     set(EXTENSIONS ${ARGN})
     list(GET EXTENSIONS 0 FIRST_ARG)
     if(EXTENSIONS AND ("${FIRST_ARG}" STREQUAL "PRIVATE" OR "${FIRST_ARG}" STREQUAL "PUBLIC"))
         set(LINKAGE ${FIRST_ARG})
         list(REMOVE_AT EXTENSIONS 0)
-    endif()
-    list(FIND EXTENSIONS "EXPLICIT" EXPLICIT_INDEX)
-    if(NOT EXPLICIT_INDEX EQUAL -1)
-        set(AUTOLOAD FALSE)
-        list(REMOVE_AT EXTENSIONS ${EXPLICIT_INDEX})
     endif()
     set(LINKED "")
     set(MISSING "")
@@ -85,10 +79,7 @@ function(duckdb_link_extensions TARGET)
     endif()
     set(HELPER "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_static_extension_loader.c")
     duckdb_write_static_extension_loader(${HELPER} ${LINKED})
-    target_sources(${TARGET} PRIVATE ${HELPER})
-    if(AUTOLOAD)
-        target_sources(${TARGET} PRIVATE ${DUCKDB_MODULE_BASE_DIR}/extension/loader/static_extension_autoregister.cpp)
-    endif()
+    target_sources(${TARGET} PRIVATE ${HELPER} ${DUCKDB_MODULE_BASE_DIR}/extension/loader/static_extension_autoregister.cpp)
 endfunction()
 
 # Resolves what the DuckDB targets link statically. DUCKDB_CAPABILITIES picks among the capabilities this
