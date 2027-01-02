@@ -4,8 +4,11 @@
 #include "duckdb/common/arrow/arrow_converter.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/interval.hpp"
+#include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/sel_cache.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/vector_cache.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector.hpp"
@@ -31,6 +34,49 @@ unsafe_unique_array<char> AddName(const string &name) {
 	}
 	name_ptr[name.size()] = '\0';
 	return name_ptr;
+}
+
+//! Arrow names a time zone either as a tz database name or as an offset of the form "+hh:mm" or "-hh:mm".
+//! A fixed offset is spelled GMT±hh[:mm[:ss]] or GMT±h[h][mm[ss]] here, which is neither, so give Arrow
+//! the offset. An offset with a seconds component keeps its name, which Arrow's form cannot carry.
+static string ArrowTimeZoneName(const string &time_zone) {
+	static constexpr idx_t PREFIX_SIZE = 3;
+	if (time_zone.size() <= PREFIX_SIZE) {
+		return time_zone;
+	}
+	if (!StringUtil::CIEquals(time_zone.c_str(), PREFIX_SIZE, "GMT", PREFIX_SIZE)) {
+		return time_zone;
+	}
+	//	Without a sign there is no offset to read, and the name is a tz database name such as GMT or GMT0
+	if (time_zone[PREFIX_SIZE] != '+' && time_zone[PREFIX_SIZE] != '-') {
+		return time_zone;
+	}
+	//	Without colons the session reads the digits as H, HH, Hmm, HHmm, Hmmss or HHmmss
+	auto utc_offset = time_zone.substr(PREFIX_SIZE);
+	if (utc_offset.find(':') == string::npos) {
+		if (utc_offset.size() % 2 == 0) {
+			utc_offset.insert(1, "0");
+		}
+		for (idx_t colon = 3; colon < utc_offset.size(); colon += 3) {
+			utc_offset.insert(colon, ":");
+		}
+	}
+	int hh;
+	int mm;
+	int ss;
+	idx_t pos = 0;
+	if (!Timestamp::TryParseUTCOffset(utc_offset.c_str(), pos, utc_offset.size(), hh, mm, ss, false)) {
+		return time_zone;
+	}
+	if (pos != utc_offset.size() || ss != 0) {
+		return time_zone;
+	}
+	char offset[1 + 2 + 1 + 2];
+	offset[0] = (hh < 0 || mm < 0) ? '-' : '+';
+	offset[3] = ':';
+	TimeToStringCast::FormatTwoDigits(offset + 1, AbsValue(hh));
+	TimeToStringCast::FormatTwoDigits(offset + 4, AbsValue(mm));
+	return string(offset, sizeof(offset));
 }
 
 static void ReleaseDuckDBArrowSchema(ArrowSchema *schema) {
@@ -225,13 +271,13 @@ void SetArrowFormat(DuckDBArrowSchemaHolder &root_holder, ArrowSchema &child, co
 		child.format = "tsu:";
 		break;
 	case LogicalTypeId::TIMESTAMP_TZ: {
-		string format = "tsu:" + options.time_zone;
+		string format = "tsu:" + ArrowTimeZoneName(options.time_zone);
 		root_holder.owned_type_names.push_back(AddName(format));
 		child.format = root_holder.owned_type_names.back().get();
 		break;
 	}
 	case LogicalTypeId::TIMESTAMP_TZ_NS: {
-		string format = "tsn:" + options.time_zone;
+		string format = "tsn:" + ArrowTimeZoneName(options.time_zone);
 		root_holder.owned_type_names.push_back(AddName(format));
 		child.format = root_holder.owned_type_names.back().get();
 		break;
