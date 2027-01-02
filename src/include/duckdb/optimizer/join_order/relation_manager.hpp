@@ -96,9 +96,9 @@ public:
 	void PrintRelationStats();
 
 private:
-	struct UnaryProjectionMap {
-		reference<LogicalOperator> op;
-		vector<ColumnBinding> child_bindings;
+	struct ProjectionMapOwner {
+		optional_ptr<LogicalOperator> op;
+		idx_t child_index = 0;
 	};
 
 	struct PendingRelation {
@@ -106,17 +106,20 @@ private:
 		optional_ptr<LogicalOperator> parent;
 		bool optimize_as_leaf;
 		bool has_throwing_predicate;
+		optional<ProjectionMapOwner> map_owner;
 	};
 
+	static optional<ProjectionMapOwner> GetProjectionMapOwner(LogicalOperator &op, idx_t child_index,
+	                                                          const optional<ProjectionMapOwner> &ancestor);
+	static void OptimizeChild(JoinOrderOptimizer &optimizer, LogicalOperator &op, idx_t child_index,
+	                          optional_ptr<RelationStats> stats, optional<ProjectionMapOwner> map_owner);
 	bool ExtractJoinRelation(JoinOrderOptimizer &optimizer, PendingRelation relation,
 	                         vector<reference<LogicalOperator>> &filter_operators,
-	                         vector<PendingRelation> &pending_relations,
-	                         vector<UnaryProjectionMap> &deferred_unary_projection_maps);
+	                         vector<PendingRelation> &pending_relations);
 	bool AddRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
-	static void RemapUnaryProjectionMaps(vector<UnaryProjectionMap> &unary_projection_maps);
 	bool AddRelationWithChildren(JoinOrderOptimizer &optimizer, LogicalOperator &op, LogicalOperator &input_op,
 	                             optional_ptr<LogicalOperator> parent, RelationStats &child_stats,
-	                             optional_ptr<vector<UnaryProjectionMap>> unary_projection_maps = nullptr);
+	                             optional<ProjectionMapOwner> map_owner = nullopt);
 	bool RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
 	optional<RelationStats> AlignStatsWithRelationRoot(LogicalOperator &op, RelationStats stats);
 

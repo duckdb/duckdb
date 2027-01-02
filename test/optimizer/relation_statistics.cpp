@@ -737,7 +737,7 @@ TEST_CASE("A positional projection map is remapped through a limit during join r
 	CheckProjectionMapRemappingThroughIntermediateOperator(ProjectionMapIntermediateOperator::LIMIT);
 }
 
-enum class UnaryProjectionMapBoundary { WINDOW, UNNEST, SECURE_VIEW, DELIM_JOIN, MATERIALIZED_CTE };
+enum class UnaryProjectionMapBoundary { WINDOW, UNNEST, SECURE_VIEW, DELIM_JOIN, MATERIALIZED_CTE, LOGICAL_GET };
 
 static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary_kind) {
 	DuckDB db;
@@ -764,7 +764,9 @@ static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary
 	const auto delim_index = TableIndex(1000002);
 	const auto cte_producer_index = TableIndex(1000003);
 	const auto cte_index = TableIndex(1000004);
+	const auto get_index = TableIndex(1000005);
 	vector<ColumnBinding> original_bindings;
+	// The parsed plan has not been join-ordered, so the RIGHT JOIN is still a LOGICAL_ANY_JOIN.
 	auto wrap_any_join = [&](auto &&self, unique_ptr<LogicalOperator> &op) -> bool {
 		if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
 			unique_ptr<LogicalOperator> boundary;
@@ -808,6 +810,19 @@ static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary
 				                                             std::move(op), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
 				break;
 			}
+			case UnaryProjectionMapBoundary::LOGICAL_GET: {
+				auto bindings = op->GetColumnBindings();
+				TableFunction function("join_order_projected_input_test", {}, nullptr);
+				auto get = make_uniq<LogicalGet>(get_index, BoundTableFunction(function), nullptr,
+				                                 vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"g"});
+				get->SetColumnIds({ColumnIndex(0)});
+				for (idx_t i = 0; i < bindings.size(); i++) {
+					get->projected_input.push_back(i);
+				}
+				get->children.push_back(std::move(op));
+				boundary = std::move(get);
+				break;
+			}
 			}
 			original_bindings = boundary->GetColumnBindings();
 			auto filter = make_uniq<LogicalFilter>();
@@ -843,6 +858,8 @@ static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary
 		case UnaryProjectionMapBoundary::MATERIALIZED_CTE:
 			return op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
 			       op.Cast<LogicalMaterializedCTE>().table_index == cte_index;
+		case UnaryProjectionMapBoundary::LOGICAL_GET:
+			return op.type == LogicalOperatorType::LOGICAL_GET && op.Cast<LogicalGet>().table_index == get_index;
 		}
 		return false;
 	};
@@ -861,6 +878,7 @@ static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary
 	};
 	auto capture_mapped_filter_outputs = [](const vector<reference<LogicalOperator>> &path) {
 		vector<vector<ColumnBinding>> outputs;
+		// The path ends at the boundary, so only mapped filters above it are captured.
 		for (idx_t i = 0; i + 1 < path.size(); i++) {
 			auto &op = path[i].get();
 			if (op.type != LogicalOperatorType::LOGICAL_FILTER) {
@@ -885,6 +903,7 @@ static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary
 	REQUIRE(find_boundary_path(find_boundary_path, *plan, optimized_path));
 	REQUIRE(capture_mapped_filter_outputs(optimized_path) == original_mapped_filter_outputs);
 
+	// The boundary itself must have reordered to exercise remapping above it.
 	auto optimized_bindings = optimized_path.back().get().GetColumnBindings();
 	REQUIRE(optimized_bindings != original_bindings);
 	connection.Rollback();
@@ -913,6 +932,11 @@ TEST_CASE("Unary projection maps above a delim join follow reordered child bindi
 TEST_CASE("Unary projection maps above a materialized CTE follow reordered consumer bindings",
           "[optimizer][relation_statistics][join_order]") {
 	CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary::MATERIALIZED_CTE);
+}
+
+TEST_CASE("Unary projection maps above a LogicalGet follow reordered child bindings",
+          "[optimizer][relation_statistics][join_order]") {
+	CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary::LOGICAL_GET);
 }
 
 TEST_CASE("Join region filters have one statistics owner", "[optimizer][relation_statistics][retained_region]") {

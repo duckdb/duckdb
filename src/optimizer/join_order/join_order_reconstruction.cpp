@@ -464,19 +464,19 @@ GenerateJoinRelation QueryGraphManager::Reconstruct(unique_ptr<LogicalOperator> 
 	vector<reference<LogicalOperator>> ancestors;
 	FindJoinRoot(*plan, ancestors);
 	optional_ptr<unique_ptr<LogicalOperator>> join_parent_slot;
-	optional_ptr<unique_ptr<LogicalOperator>> innermost_mapped_ancestor_slot;
+	optional_ptr<unique_ptr<LogicalOperator>> mapped_ancestor_slot;
 	auto ancestor_slot = &plan;
 	for (idx_t i = 0; i < ancestors.size(); i++) {
 		join_parent_slot = ancestor_slot;
 		if ((*ancestor_slot)->HasProjectionMap()) {
-			innermost_mapped_ancestor_slot = ancestor_slot;
+			mapped_ancestor_slot = ancestor_slot;
 		}
 		ancestor_slot = &(*ancestor_slot)->children[0];
 	}
 	// The innermost mapped ancestor restores the layout seen by ancestors above it.
 	vector<ColumnBinding> old_child_bindings;
-	if (innermost_mapped_ancestor_slot) {
-		old_child_bindings = (*innermost_mapped_ancestor_slot)->children[0]->GetColumnBindings();
+	if (mapped_ancestor_slot) {
+		old_child_bindings = (*mapped_ancestor_slot)->children[0]->GetColumnBindings();
 	}
 	unordered_set<RelationIndex> bindings;
 	for (idx_t i = 0; i < relation_manager.NumRelations(); i++) {
@@ -517,8 +517,8 @@ GenerateJoinRelation QueryGraphManager::Reconstruct(unique_ptr<LogicalOperator> 
 	}
 	// have to replace at this node
 	(*join_parent_slot)->children[0] = std::move(join_tree.op);
-	if (innermost_mapped_ancestor_slot) {
-		ColumnBindingRewrite::ApplyToChild(*innermost_mapped_ancestor_slot, 0, std::move(old_child_bindings),
+	if (mapped_ancestor_slot) {
+		ColumnBindingRewrite::ApplyToChild(*mapped_ancestor_slot, 0, std::move(old_child_bindings),
 		                                   BindingReplacementGraph());
 	}
 	join_tree.stats = ApplyAncestorStats(ancestors, std::move(join_tree.stats), PlanEstimateUpdate::UPDATE);
