@@ -131,6 +131,11 @@ public:
 	atomic<idx_t> rows_scanned {0};
 };
 
+void PhysicalTopN::InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const {
+	// every output column is sliced from the heap's payload chunk
+	chunk.Initialize(allocator, types, vector<bool>(types.size(), false));
+}
+
 unique_ptr<GlobalSourceState> PhysicalTopN::GetGlobalSourceState(ClientContext &context) const {
 	return make_uniq<TopNGlobalSourceState>(this->sink_state->Cast<TopNGlobalSinkState>());
 }

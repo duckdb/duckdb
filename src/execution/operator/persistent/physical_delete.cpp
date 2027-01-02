@@ -283,6 +283,15 @@ public:
 	ColumnDataLocalScanState local_scan_state;
 };
 
+void PhysicalDelete::InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const {
+	if (!return_chunk) {
+		// emits a single count row
+		chunk.Initialize(allocator, types, 1);
+		return;
+	}
+	PhysicalOperator::InitializeOutputChunk(allocator, chunk);
+}
+
 unique_ptr<GlobalSourceState> PhysicalDelete::GetGlobalSourceState(ClientContext &context) const {
 	return make_uniq<DeleteSourceState>(*this);
 }
