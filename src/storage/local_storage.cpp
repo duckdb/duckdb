@@ -575,13 +575,6 @@ void LocalStorage::InitializeAppend(Context &context, LocalAppendState &state, D
 	state.storage->GetCollection().InitializeAppend(TransactionData(transaction), state.append_state);
 }
 
-void LocalStorage::InitializeStorage(Context &context, LocalAppendState &state, DataTable &table,
-                                     DuckTableEntry &table_entry) {
-	state.context = &context;
-	state.storage = table_manager.GetOrCreateStorage(context, table);
-	state.storage->table_entry = &table_entry;
-}
-
 void LocalTableStorage::RemoveDroppedIndexes() {
 	// The transaction-local indexes are created with the storage. An index that has left the table since, such as an
 	// index whose creation was rolled back by another transaction, is no longer enforced.

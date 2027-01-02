@@ -1149,21 +1149,6 @@ void DataTable::InitializeLocalAppend(LocalAppendState &state, DuckTableEntry &t
 	state.constraint_state = InitializeConstraintState(table, bound_constraints);
 }
 
-void DataTable::InitializeLocalStorage(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
-                                       const vector<unique_ptr<BoundConstraint>> &bound_constraints) {
-	if (!IsMainTable()) {
-		throw TransactionException("Transaction conflict: attempting to insert into table %s but it has been %s by "
-		                           "a different transaction",
-		                           GetTableName(), TableModification());
-	}
-
-	// The transaction-local indexes are created with the local storage, and only for indexes that are bound
-	info->BindIndexes(context);
-	auto &local_storage = LocalStorage::Get(context, db);
-	local_storage.InitializeStorage(context.GetContext(), state, *this, table);
-	state.constraint_state = InitializeConstraintState(table, bound_constraints);
-}
-
 void DataTable::LocalAppend(LocalAppendState &state, DuckTableEntry &table_entry, ClientContext &context,
                             DataChunk &chunk, bool unsafe) {
 	if (chunk.size() == 0) {
@@ -1535,6 +1520,12 @@ void DataTable::AppendToDeleteIndexes(TableDeleteState &state, ClientContext &co
 	// The statement was planned with the unique indexes of that time. The keys of an index it does not know, which
 	// another connection sharing the transaction created since, are fetched by row id.
 	auto unique_columns = info->indexes.GetUniqueIndexColumns();
+	auto storage = local_storage.GetOrCreateStorage(context.GetContext(), *this);
+	// Drop any local delete indexes that have left the table so we only evaluate indexes whose columns are populated.
+	info->indexes.RemoveDroppedLocalIndexes(storage->GetDeleteIndexes());
+	if (unique_columns.empty()) {
+		return;
+	}
 	bool chunk_complete = delete_chunk != nullptr;
 	for (auto column : unique_columns) {
 		if (!chunk_complete) {
@@ -1543,7 +1534,6 @@ void DataTable::AppendToDeleteIndexes(TableDeleteState &state, ClientContext &co
 		chunk_complete =
 		    std::binary_search(state.delete_chunk_columns.begin(), state.delete_chunk_columns.end(), column);
 	}
-	auto storage = local_storage.GetOrCreateStorage(context.GetContext(), *this);
 	if (chunk_complete) {
 		if (offset == 0 && count == delete_chunk->size()) {
 			storage->AppendToDeleteIndexes(row_ids, *delete_chunk);
@@ -1555,18 +1545,23 @@ void DataTable::AppendToDeleteIndexes(TableDeleteState &state, ClientContext &co
 		storage->AppendToDeleteIndexes(row_ids, batch_chunk);
 		return;
 	}
-	vector<column_t> sorted_columns(unique_columns.begin(), unique_columns.end());
-	std::sort(sorted_columns.begin(), sorted_columns.end());
-	auto types = GetTypes();
+	const auto &types = row_groups->GetTypes();
 	vector<StorageIndex> column_ids;
-	vector<LogicalType> fetch_types;
-	for (auto column : sorted_columns) {
+	column_ids.reserve(unique_columns.size() + 1);
+	for (auto column : unique_columns) {
 		column_ids.emplace_back(column);
-		fetch_types.push_back(types[column]);
+	}
+	std::sort(column_ids.begin(), column_ids.end());
+
+	vector<LogicalType> fetch_types;
+	fetch_types.reserve(column_ids.size() + 1);
+	for (auto &column_id : column_ids) {
+		fetch_types.push_back(types[column_id.GetPrimaryIndex()]);
 	}
 	// the row ids come along, as rows that are no longer visible are skipped
 	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
 	fetch_types.push_back(LogicalType::ROW_TYPE);
+
 	DataChunk fetch_chunk;
 	fetch_chunk.Initialize(Allocator::Get(db), fetch_types, count);
 	ColumnFetchState fetch_state(context);
@@ -1574,17 +1569,13 @@ void DataTable::AppendToDeleteIndexes(TableDeleteState &state, ClientContext &co
 	if (fetch_chunk.size() == 0) {
 		return;
 	}
+	// Reference only the fetched unique-index columns; index expressions only read their own columns.
 	DataChunk table_chunk;
 	table_chunk.InitializeEmpty(types);
-	idx_t fetch_idx = 0;
-	for (idx_t i = 0; i < types.size(); i++) {
-		if (fetch_idx < sorted_columns.size() && sorted_columns[fetch_idx] == i) {
-			table_chunk.data[i].Reference(fetch_chunk.data[fetch_idx++]);
-		} else {
-			table_chunk.data[i].Reference(Value(types[i]), count_t(fetch_chunk.size()));
-		}
+	for (idx_t i = 0; i < column_ids.size() - 1; i++) {
+		table_chunk.data[column_ids[i].GetPrimaryIndex()].Reference(fetch_chunk.data[i]);
 	}
-	table_chunk.CheckCardinality(fetch_chunk.size());
+	table_chunk.SetCardinalityUnsafe(fetch_chunk.size());
 	storage->AppendToDeleteIndexes(fetch_chunk.data.back(), table_chunk);
 }
 
