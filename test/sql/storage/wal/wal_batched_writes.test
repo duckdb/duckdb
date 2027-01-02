@@ -140,9 +140,6 @@ statement ok
 ALTER TABLE t_same RENAME TO t_same_renamed;
 
 statement ok
-CREATE UNIQUE INDEX idx_same_v ON t_same_renamed(v);
-
-statement ok
 DELETE FROM t_same_renamed WHERE id = 2059;
 
 statement ok
@@ -153,6 +150,9 @@ INSERT INTO t_same_renamed VALUES (10, 99999, 'reinserted_long_string_10');
 
 statement ok
 COMMIT;
+
+statement ok
+CREATE UNIQUE INDEX idx_same_v ON t_same_renamed(v);
 
 # Step 3: Coalesced sparse updates exceeding STANDARD_VECTOR_SIZE (2048) with NULLs, long strings, and collations
 statement ok

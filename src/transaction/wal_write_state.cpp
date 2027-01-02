@@ -216,7 +216,11 @@ static bool MatchesColumnPath(const ColumnData &column_data, idx_t top_col, cons
 	idx_t idx = path.size();
 	reference<const ColumnData> current = column_data;
 	while (current.get().HasParent()) {
-		if (idx <= 1 || path[--idx] != current.get().column_index) {
+		if (idx <= 1) {
+			return false;
+		}
+		--idx;
+		if (path[idx] != current.get().column_index) {
 			return false;
 		}
 		current = current.get().Parent();
