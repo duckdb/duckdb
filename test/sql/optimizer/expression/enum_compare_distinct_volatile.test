@@ -1,0 +1,142 @@
+# name: test/sql/optimizer/expression/enum_compare_distinct_volatile.test
+# description: EnumCompareSimplificationRule keeps volatile and throwing enum expressions on IS [NOT] DISTINCT FROM
+# group: [expression]
+
+statement ok
+CREATE TYPE mood AS ENUM ('sad', 'happy');
+
+# Volatile enum expressions are not dropped on IS DISTINCT FROM / IS NOT DISTINCT FROM.
+
+statement ok
+CREATE SEQUENCE enum_distinct_seq;
+
+query I
+SELECT (CASE WHEN nextval('enum_distinct_seq') > 0 THEN 'happy'::mood END)::VARCHAR IS DISTINCT FROM 'other' FROM range(3);
+----
+true
+true
+true
+
+query I
+SELECT nextval('enum_distinct_seq');
+----
+4
+
+statement ok
+CREATE SEQUENCE enum_not_distinct_seq;
+
+query I
+SELECT (CASE WHEN nextval('enum_not_distinct_seq') > 0 THEN 'happy'::mood END)::VARCHAR IS NOT DISTINCT FROM 'other' FROM range(3);
+----
+false
+false
+false
+
+query I
+SELECT nextval('enum_not_distinct_seq');
+----
+4
+
+statement ok
+CREATE SEQUENCE enum_rev_seq;
+
+query II
+SELECT
+	'other' IS DISTINCT FROM (CASE WHEN nextval('enum_rev_seq') > 0 THEN 'happy'::mood END)::VARCHAR,
+	'other' IS NOT DISTINCT FROM (CASE WHEN nextval('enum_rev_seq') > 0 THEN 'happy'::mood END)::VARCHAR
+FROM range(2);
+----
+true	false
+true	false
+
+query I
+SELECT nextval('enum_rev_seq');
+----
+5
+
+statement ok
+CREATE SEQUENCE enum_where_seq;
+
+query I
+SELECT * FROM range(3) WHERE (CASE WHEN nextval('enum_where_seq') > 0 THEN 'happy'::mood END)::VARCHAR IS NOT DISTINCT FROM 'other';
+----
+
+query I
+SELECT nextval('enum_where_seq');
+----
+4
+
+# Throwing enum expressions are not dropped on IS DISTINCT FROM / IS NOT DISTINCT FROM.
+
+statement error
+SELECT x::mood::VARCHAR IS DISTINCT FROM 'other' FROM (VALUES ('bogus')) t(x);
+----
+Conversion Error
+
+statement error
+SELECT x::mood::VARCHAR IS NOT DISTINCT FROM 'other' FROM (VALUES ('bogus')) t(x);
+----
+Conversion Error
+
+statement error
+SELECT 'other' IS DISTINCT FROM x::mood::VARCHAR FROM (VALUES ('bogus')) t(x);
+----
+Conversion Error
+
+statement error
+SELECT 'other' IS NOT DISTINCT FROM x::mood::VARCHAR FROM (VALUES ('bogus')) t(x);
+----
+Conversion Error
+
+statement error
+SELECT 'bogus'::mood::VARCHAR IS DISTINCT FROM 'other';
+----
+Conversion Error
+
+statement error
+SELECT (CASE WHEN x::INT > 0 THEN 'happy'::mood END)::VARCHAR IS DISTINCT FROM 'other' FROM (VALUES ('bad')) t(x);
+----
+Conversion Error
+
+statement error
+SELECT * FROM (VALUES ('bogus')) t(x) WHERE x::mood::VARCHAR IS DISTINCT FROM 'other';
+----
+Conversion Error
+
+statement error
+SELECT * FROM (VALUES ('bogus')) t(x) WHERE x::mood::VARCHAR IS NOT DISTINCT FROM 'other';
+----
+Conversion Error
+
+# Non-throwing volatile expressions (random()) are also not dropped.
+
+statement ok
+SET explain_output = 'OPTIMIZED_ONLY';
+
+query II
+EXPLAIN SELECT (CASE WHEN random() >= 0 THEN 'happy'::mood END)::VARCHAR IS DISTINCT FROM 'other' FROM range(3);
+----
+logical_opt	<REGEX>:.*random\(\).*
+
+query II
+EXPLAIN SELECT (CASE WHEN random() >= 0 THEN 'happy'::mood END)::VARCHAR IS NOT DISTINCT FROM 'other' FROM range(3);
+----
+logical_opt	<REGEX>:.*random\(\).*
+
+statement ok
+RESET explain_output;
+
+# Plain non-volatile, non-throwing enum columns still evaluate correctly.
+
+statement ok
+CREATE TABLE moods(m mood);
+
+statement ok
+INSERT INTO moods VALUES ('sad'), ('happy'), (NULL);
+
+query II
+SELECT m::VARCHAR IS DISTINCT FROM 'other', m::VARCHAR IS NOT DISTINCT FROM 'other' FROM moods;
+----
+true	false
+true	false
+true	false
