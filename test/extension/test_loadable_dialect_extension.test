@@ -5,7 +5,7 @@
 require skip_reload
 
 statement ok
-LOAD '{BUILD_DIRECTORY}/test/extension/loadable_dialect_extension_demo.duckdb_extension';
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_grammar_extension_demo.duckdb_extension';
 
 query I
 SELECT count(*) FROM duckdb_dialects() WHERE dialect_name = 'loadable_dialect_extension_demo';

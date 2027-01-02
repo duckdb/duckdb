@@ -117,9 +117,3 @@ std::string DebugFsExtension::Version() const {
 }
 
 } // namespace duckdb
-
-extern "C" {
-DUCKDB_CPP_EXTENSION_ENTRY(debug_fs, loader) { // NOLINT
-	duckdb::LoadInternal(loader);
-}
-}

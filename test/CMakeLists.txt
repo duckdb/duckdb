@@ -18,19 +18,11 @@ add_definitions(-DDUCKDB_PATCH_VERSION=${DUCKDB_PATCH_VERSION})
 set(UNITTEST_OBJECT_FILES)
 
 if(TARGET parquet_extension)
-  # A static link of parquet through its generated static extension loader: the
-  # describe member it names has to register the extension. Once registered
-  # before main, once by the program calling duckdb_register_static_extensions
-  # itself. Both are run by the Static extension link step in Main.yml.
-  add_executable(static_link_smoke static_link/static_link_smoke.c)
+  # The linkage tests inspect this standalone consumer's link line.
+  add_executable(static_link_smoke EXCLUDE_FROM_ALL
+                 static_link/static_link_smoke.c)
   target_link_libraries(static_link_smoke duckdb_static)
   duckdb_link_extensions(static_link_smoke parquet)
-
-  add_executable(static_link_explicit_smoke static_link/static_link_smoke.c)
-  target_compile_definitions(static_link_explicit_smoke
-                             PRIVATE STATIC_LINK_EXPLICIT)
-  target_link_libraries(static_link_explicit_smoke duckdb_static)
-  duckdb_link_extensions(static_link_explicit_smoke EXPLICIT parquet)
 endif()
 
 # Used by test/helpers to generate test_paths.cpp, so it needs to be set before

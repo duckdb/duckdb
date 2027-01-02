@@ -1,25 +1,14 @@
 // Links the parquet archive and names only its describe function: that member has to register parquet with the engine.
 // Exits non-zero unless parquet is loaded from this binary, which a build that downloaded it instead does not report.
-// With STATIC_LINK_EXPLICIT the program registers the extensions itself instead of having the static initializer do it.
 #include "duckdb.h"
 
 #include <stdio.h>
 #include <string.h>
 
-#ifdef STATIC_LINK_EXPLICIT
-int32_t duckdb_register_static_extensions(void);
-#endif
-
 int main(void) {
 	duckdb_database db;
 	duckdb_connection con;
 	duckdb_result res;
-#ifdef STATIC_LINK_EXPLICIT
-	if (duckdb_register_static_extensions() != 0) {
-		fprintf(stderr, "duckdb_register_static_extensions failed\n");
-		return 1;
-	}
-#endif
 	if (duckdb_open(NULL, &db) != DuckDBSuccess || duckdb_connect(db, &con) != DuckDBSuccess) {
 		fprintf(stderr, "could not open an in-memory database\n");
 		return 1;

@@ -143,7 +143,7 @@ class ExtensionLinkageTest(unittest.TestCase):
                     "-G",
                     "Ninja",
                     f"-DCMAKE_BUILD_TYPE={build_type}",
-                    "-DBUILD_EXTENSIONS=tpcds",
+                    "-DBUILD_EXTENSIONS=tpcds;parquet",
                     "-DSTATICALLY_LINK_EXTENSIONS=core_functions;tpcds;test",
                     f"-DEXTENSION_STATIC_BUILD={int(static_build)}",
                     f"-DWASM_LOADABLE_EXTENSIONS={int(wasm_source_build)}",
@@ -273,13 +273,17 @@ class ExtensionLinkageTest(unittest.TestCase):
                         for fragment in group["compileCommandFragments"]
                     )
                     self.assertIn("-fsanitize=address", compile_flags, name)
-            # Static consumers still need the core archive after their extension archives.
-            for name, extension in (("shell", "tpcds"), ("static_link_smoke", "parquet")):
-                if name == "shell" and shared_shell:
-                    continue
-                linked = libraries(name)
+            # Standalone consumers need the core archive after an extension archive.
+            if not prebuilt:
+                linked = libraries("static_link_smoke")
                 self.assertIn("duckdb_static", linked)
-                self.assertLess(linked.index(f"{extension}_extension"), linked.rindex("duckdb_static"))
+                self.assertLess(linked.index("parquet_extension"), linked.rindex("duckdb_static"))
+
+            # The shell links its configured extensions before the core archive.
+            if not shared_shell:
+                linked = libraries("shell")
+                self.assertIn("duckdb_static", linked)
+                self.assertLess(linked.index("tpcds_extension"), linked.rindex("duckdb_static"))
 
     @unittest.skipIf(sys.platform == "win32", "Windows requires EXTENSION_STATIC_BUILD")
     def test_dynamic_loadable_uses_host_duckdb(self):

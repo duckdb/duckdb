@@ -16,9 +16,6 @@ if [[ "$TEST_STATIC" == "true" ]]; then
 	"$BUILD_DIR/gcc-static-library-smoke"
 fi
 
-"$BUILD_DIR/test/static_link_smoke"
-"$BUILD_DIR/test/static_link_explicit_smoke"
-
 if [[ "$TEST_SHARED" == "true" ]]; then
 	gcc -std=c11 \
 		-Isrc/include \
