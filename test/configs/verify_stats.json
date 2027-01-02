@@ -10,6 +10,12 @@
       ]
     },
     {
+      "reason": "The stored statistics of the database file intentionally understate the string length, which the statistics verification rejects before compressed materialization packs the strings.",
+      "paths": [
+        "test/sql/optimizer/compressed_materialization_corrupt_string_length.test"
+      ]
+    },
+    {
       "reason": "FIXME: string length statistics of list elements are too small for ordered exported aggregate states",
       "paths": [
         "test/sql/aggregate/aggregate_state_export/ordered_export_state_layout.test"

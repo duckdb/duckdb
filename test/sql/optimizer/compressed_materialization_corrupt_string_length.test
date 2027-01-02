@@ -1,0 +1,65 @@
+# name: test/sql/optimizer/compressed_materialization_corrupt_string_length.test
+# description: Compressing strings that are longer than their statistics claim throws a data corruption error
+# group: [optimizer]
+
+# The database is written with a vector size of 2048.
+require vector_size 2048
+
+# tbl holds 50 rows, and the stored max_string_length statistic of every string column understates its data, so
+# compressed materialization packs each column into a type that cannot hold it, and decompression would read past
+# the packed value. s claims 15 bytes of ~200 and is packed into a UHUGEINT. The other columns are one byte longer
+# than their claim: s_mini claims 1 (UTINYINT), s_int 3 (UINTEGER), s_big 7 (UBIGINT) and s_huge 15 (UHUGEINT).
+unzip data/storage/corrupt/compressed_materialization_corrupt_string_length.db.gz {TEST_DIR}/compressed_materialization_corrupt_string_length.db
+
+load {TEST_DIR}/compressed_materialization_corrupt_string_length.db readonly
+
+statement ok
+SET threads=1;
+
+query IIIIII
+SELECT count(*), max(length(s)), max(length(s_mini)), max(length(s_int)), max(length(s_big)), max(length(s_huge)) FROM tbl
+----
+50	202	2	4	8	16
+
+# group by compresses the key using the statistics of the column
+statement error
+SELECT s, count(*) FROM tbl GROUP BY s
+----
+does not fit the compressed string type of 15 bytes
+
+statement error
+SELECT s_mini, count(*) FROM tbl GROUP BY s_mini
+----
+String of 2 bytes does not fit the compressed string type of 1 bytes
+
+statement error
+SELECT s_int, count(*) FROM tbl GROUP BY s_int
+----
+String of 4 bytes does not fit the compressed string type of 3 bytes
+
+statement error
+SELECT s_big, count(*) FROM tbl GROUP BY s_big
+----
+String of 8 bytes does not fit the compressed string type of 7 bytes
+
+statement error
+SELECT s_huge, count(*) FROM tbl GROUP BY s_huge
+----
+String of 16 bytes does not fit the compressed string type of 15 bytes
+
+# distinct does too
+statement error
+SELECT count(*) FROM (SELECT DISTINCT s FROM tbl)
+----
+does not fit the compressed string type
+
+statement error
+SELECT count(*) FROM (SELECT DISTINCT s_mini FROM tbl)
+----
+does not fit the compressed string type
+
+# scans that do not compress the strings are unaffected
+query I
+SELECT count(*) FROM (SELECT s, s_mini, s_int, s_big, s_huge FROM tbl)
+----
+50

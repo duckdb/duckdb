@@ -1,6 +1,10 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/common/bswap.hpp"
+#include "duckdb/common/exception.hpp"
+#include "duckdb/common/likely.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/function/scalar/compressed_materialization_functions.hpp"
@@ -57,9 +61,34 @@ inline RESULT_TYPE StringCompressInternal(const string_t &input) {
 	return BSwapIfBE(result);
 }
 
+[[noreturn]] void ThrowStringExceedsCompressedSize(const idx_t string_size, const idx_t compressed_size) {
+	throw DataCorruptionException("String of %llu bytes does not fit the compressed string type of %llu bytes that was "
+	                              "selected using the statistics of the column - the statistics do not match the data",
+	                              string_size, compressed_size);
+}
+
+//! The number of string bytes a compressed type can hold - one byte of it stores the length
+template <class RESULT_TYPE>
+constexpr idx_t StringCompressCapacity() {
+	return sizeof(RESULT_TYPE) - 1;
+}
+
+//! MiniStringCompress adds the length to the single byte instead of storing it separately
+template <>
+constexpr idx_t StringCompressCapacity<uint8_t>() {
+	return sizeof(uint8_t);
+}
+
+template <class RESULT_TYPE>
+inline bool StringCompressFits(const string_t &input) {
+	return input.GetSize() <= StringCompressCapacity<RESULT_TYPE>();
+}
+
 template <class RESULT_TYPE>
 inline RESULT_TYPE StringCompress(const string_t &input) {
-	D_ASSERT(input.GetSize() < sizeof(RESULT_TYPE));
+	if (DUCKDB_UNLIKELY(!StringCompressFits<RESULT_TYPE>(input))) {
+		ThrowStringExceedsCompressedSize(input.GetSize(), StringCompressCapacity<RESULT_TYPE>());
+	}
 	return StringCompressInternal<RESULT_TYPE>(input);
 }
 
@@ -78,19 +107,94 @@ inline RESULT_TYPE MiniStringCompress(const string_t &input) {
 
 template <>
 inline uint8_t StringCompress(const string_t &input) {
-	D_ASSERT(input.GetSize() <= sizeof(uint8_t));
+	if (DUCKDB_UNLIKELY(!StringCompressFits<uint8_t>(input))) {
+		ThrowStringExceedsCompressedSize(input.GetSize(), StringCompressCapacity<uint8_t>());
+	}
 	return MiniStringCompress<uint8_t>(input);
+}
+
+struct StringCompressLocalState : public FunctionLocalState {
+public:
+	static unique_ptr<FunctionLocalState> Init(ExpressionState &state, const BoundFunctionExpression &expr,
+	                                           optional_ptr<const FunctionData> bind_data) {
+		return make_uniq<StringCompressLocalState>();
+	}
+
+public:
+	//! Id of the input dictionary that was compressed last
+	string dictionary_id;
+	//! Its compressed entries, or nullptr if one of them does not fit the compressed type
+	buffer_ptr<DictionaryEntry> dictionary;
+};
+
+//! Compress the entries of a dictionary. Returns nullptr if an entry does not fit: an entry can belong to rows that
+//! the query never reads, so reporting corruption for it would reject a database that is not corrupt.
+template <class RESULT_TYPE>
+buffer_ptr<DictionaryEntry> TryCompressDictionary(const Vector &entries, const idx_t entry_count,
+                                                  const LogicalType &result_type) {
+	auto values = entries.Values<string_t>();
+	for (auto entry : values) {
+		if (entry.IsValid() && !StringCompressFits<RESULT_TYPE>(entry.GetValue())) {
+			return nullptr;
+		}
+	}
+
+	auto dictionary = DictionaryVector::CreateReusableDictionary(result_type, entry_count);
+	auto writer = FlatVector::Writer<RESULT_TYPE>(dictionary->data, entry_count);
+	for (auto entry : values) {
+		if (!entry.IsValid()) {
+			writer.WriteNull();
+			continue;
+		}
+		writer.WriteValue(StringCompress<RESULT_TYPE>(entry.GetValue()));
+	}
+	return dictionary;
+}
+
+//! Compress a dictionary that comes from storage once per dictionary instead of once per row, so that this function
+//! and the operators after it keep working on the dictionary. Marking the function fallible disables the dictionary
+//! execution in ExecuteFunctionState, which is what this replaces.
+template <class RESULT_TYPE>
+bool TryStringCompressDictionary(DataChunk &args, ExpressionState &state, Vector &result) {
+	static constexpr idx_t MAX_DICTIONARY_SIZE = 20000;
+
+	auto &input = args.data[0];
+	if (input.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
+		return false;
+	}
+	const auto dictionary_size = DictionaryVector::DictionarySize(input);
+	const auto &dictionary_id = DictionaryVector::DictionaryId(input);
+	if (!dictionary_size.IsValid() || dictionary_id.empty()) {
+		// not a dictionary that comes from storage, so there is nothing to reuse it for
+		return false;
+	}
+	if (dictionary_size.GetIndex() >= MAX_DICTIONARY_SIZE) {
+		return false;
+	}
+
+	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<StringCompressLocalState>();
+	if (lstate.dictionary_id != dictionary_id) {
+		lstate.dictionary = TryCompressDictionary<RESULT_TYPE>(DictionaryVector::Child(input),
+		                                                       dictionary_size.GetIndex(), result.GetType());
+		lstate.dictionary_id = dictionary_id;
+	}
+	if (!lstate.dictionary) {
+		// an entry does not fit, so only the rows that the query reads may raise the error
+		return false;
+	}
+
+	result.Dictionary(lstate.dictionary, DictionaryVector::SelVector(input), args.size());
+	return true;
 }
 
 template <class RESULT_TYPE>
 void StringCompressFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	if (TryStringCompressDictionary<RESULT_TYPE>(args, state, result)) {
+		return;
+	}
 	UnaryExecutor::Execute<string_t, RESULT_TYPE>(
-	    args.data[0], result, [](const string_t &input) { return StringCompress<RESULT_TYPE>(input); },
-#if defined(D_ASSERT_IS_ENABLED)
-	    FunctionErrors::CAN_THROW_RUNTIME_ERROR); // Can only throw a runtime error when assertions are enabled
-#else
-	    FunctionErrors::CANNOT_ERROR);
-#endif
+	    args.data[0], result, args.size(), [](const string_t &input) { return StringCompress<RESULT_TYPE>(input); },
+	    FunctionErrors::CAN_THROW_RUNTIME_ERROR);
 }
 
 template <class RESULT_TYPE>
@@ -257,15 +361,13 @@ ScalarFunctionSet GetStringDecompressFunctionSet() {
 
 ScalarFunction CMStringCompressFun::GetFunction(const LogicalType &result_type) {
 	ScalarFunction result(Identifier(StringCompressFunctionName(result_type)), {LogicalType::VARCHAR}, result_type,
-	                      GetStringCompressFunctionSwitch(result_type), CMUtils::Bind);
+	                      GetStringCompressFunctionSwitch(result_type), CMUtils::Bind, nullptr,
+	                      StringCompressLocalState::Init);
 	result.GetSignature().GetParameter(0).SetName("value");
 	result.SetSerializeCallback(CMStringCompressSerialize);
 	result.SetDeserializeCallback(CMStringCompressDeserialize);
-#if defined(D_ASSERT_IS_ENABLED)
-	result.SetFallible(); // Can only throw runtime error when assertions are enabled
-#else
-	result.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-#endif
+	// throws if the input does not fit the compressed type that the column statistics selected
+	result.SetFallible();
 	return result;
 }
 

@@ -1,0 +1,19 @@
+# name: benchmark/micro/optimizer/compressed_materialization_group_short_string.benchmark
+# description: Group by a stored short string column that compressed materialization packs into an integer
+# group: [optimizer]
+
+name Compressed Materialization Group Short String
+group micro
+subgroup optimizer
+storage persistent
+
+load
+CREATE TABLE t AS SELECT 'name' || (i % 90 + 10) AS s, i FROM range(20000000) r(i);
+
+run
+SELECT s, sum(i) FROM t GROUP BY s ORDER BY s LIMIT 3;
+
+result II
+name10	2222227777770
+name11	2222227999993
+name12	2222228222216
