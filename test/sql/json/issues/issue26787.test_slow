@@ -112,7 +112,7 @@ COPY (SELECT (repeat('{"pad":"' || repeat('x', 89) || '"}' || chr(10), 167771) |
 statement error
 SELECT count(*) FROM read_json('{TEST_DIR}/malformed_line_over_buffer.jsonl', format = 'newline_delimited', columns = {pad: 'VARCHAR'}, records = true);
 ----
-<REGEX>:Invalid Input Error.*Malformed JSON.*at byte 16777216 in line.*
+<REGEX>:Invalid Input Error.*Malformed JSON.*at byte 16777216 in line 167773:.*
 
 query III
 SELECT count(*), count(pad), max(length(pad)) FROM read_json('{TEST_DIR}/malformed_line_over_buffer.jsonl', format = 'newline_delimited', columns = {pad: 'VARCHAR'}, records = true, ignore_errors = true);
@@ -171,7 +171,7 @@ SELECT count(*) FROM read_json('{TEST_DIR}/line_over_size_limit.jsonl', format =
 statement error
 SELECT count(*) FROM read_json('{TEST_DIR}/malformed_line_over_buffer.jsonl', format = 'newline_delimited', columns = {pad: 'VARCHAR'}, records = true);
 ----
-<REGEX>:Invalid Input Error.*Malformed JSON.*at byte 16777216 in line.*
+<REGEX>:Invalid Input Error.*Malformed JSON.*at byte 16777216 in line 167773:.*
 
 query II
 SELECT count(*), count(pad) FROM read_json('{TEST_DIR}/whitespace_before_line.jsonl', format = 'newline_delimited', columns = {pad: 'VARCHAR'}, records = true);

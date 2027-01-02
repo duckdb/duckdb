@@ -1,0 +1,30 @@
+# name: test/sql/json/table/read_json_error_line.test_slow
+# description: Errors in a later read buffer report the line in the file, not the line in the buffer
+# group: [table]
+
+require json
+
+# A parallel scan reads buffers of 16777212 bytes, and line 300000 is in the third one
+# A single thread reads buffers of 33554428 bytes, and line 300000 is in the second one
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+statement ok
+COPY (SELECT CASE WHEN i = 299999 THEN '{"a":}' ELSE '{"a":' || i || ',"pad":"' || repeat('p', 100) || '"}' END FROM range(400000) t(i)) TO '{TEST_DIR}/bad_line_300000.ndjson' (FORMAT csv, HEADER false, QUOTE '')
+
+statement error
+SELECT count(a) FROM read_json('{TEST_DIR}/bad_line_300000.ndjson', format='newline_delimited', columns={a: 'INTEGER', pad: 'VARCHAR'})
+----
+in line 300000: unexpected character
+
+statement ok
+COPY (SELECT CASE WHEN i = 299999 THEN '{"a":"x"}' ELSE '{"a":' || i || ',"pad":"' || repeat('p', 100) || '"}' END FROM range(400000) t(i)) TO '{TEST_DIR}/bad_value_300000.ndjson' (FORMAT csv, HEADER false, QUOTE '')
+
+statement error
+SELECT count(a) FROM read_json('{TEST_DIR}/bad_value_300000.ndjson', format='newline_delimited', columns={a: 'INTEGER', pad: 'VARCHAR'})
+----
+in line 300000: Failed to cast value
+
+endloop
