@@ -142,9 +142,10 @@ idx_t ColumnData::GetMaxEntry() {
 }
 
 void ColumnData::InitializeScan(ColumnScanState &state) {
-	state.current = data.GetRootSegment();
+	auto l = data.Lock();
+	state.SetCurrentSegment(data.GetRootSegment(l));
 	state.segment_tree = &data;
-	state.offset_in_column = state.current ? state.current->GetRowStart() : 0;
+	state.offset_in_column = state.current ? state.current_segment_row_start : 0;
 	state.internal_index = state.offset_in_column;
 	state.initialized = false;
 	state.scan_state.reset();
@@ -155,10 +156,11 @@ void ColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx)
 	if (row_idx > count) {
 		throw InternalException("row_idx in InitializeScanWithOffset out of range");
 	}
-	state.current = data.GetSegment(row_idx);
+	auto l = data.Lock();
+	state.SetCurrentSegment(data.GetSegment(l, row_idx));
 	state.segment_tree = &data;
 	state.offset_in_column = row_idx;
-	state.internal_index = state.current->GetRowStart();
+	state.internal_index = state.current_segment_row_start;
 	state.initialized = false;
 	state.scan_state.reset();
 	state.last_offset = 0;
@@ -174,8 +176,7 @@ ScanVectorType ColumnData::GetVectorScanType(ColumnScanState &state, idx_t scan_
 		return ScanVectorType::SCAN_FLAT_VECTOR;
 	}
 	// check if the current segment has enough data remaining
-	auto &current = state.current->GetNode();
-	idx_t remaining_in_segment = state.current->GetRowStart() + current.count - state.offset_in_column;
+	idx_t remaining_in_segment = state.current_segment_row_start + state.current->count - state.offset_in_column;
 	if (remaining_in_segment < scan_count) {
 		// there is not enough data remaining in the current segment so we need to scan across segments
 		// we need flat vectors here
@@ -192,7 +193,7 @@ void ColumnData::InitializePrefetch(PrefetchState &prefetch_state, ColumnScanSta
 	}
 	for (auto segment = data.GetSegment(start_row); segment && segment->GetRowStart() < end_row;
 	     segment = data.GetNextSegment(*segment)) {
-		if (scan_state.initialized && segment == scan_state.current) {
+		if (scan_state.initialized && segment->ReferenceNode().get() == scan_state.current.get()) {
 			// the scan has initialized this segment and pinned its block
 			continue;
 		}
@@ -202,10 +203,10 @@ void ColumnData::InitializePrefetch(PrefetchState &prefetch_state, ColumnScanSta
 
 static void InitializeSegmentScan(ColumnScanState &state) {
 	D_ASSERT(state.current);
-	auto &current = state.current->GetNode();
+	auto &current = *state.current;
 	if (!state.initialized) {
 		current.InitializeScan(state);
-		state.internal_index = state.current->GetRowStart();
+		state.internal_index = state.current_segment_row_start;
 		state.initialized = true;
 	}
 	D_ASSERT(state.internal_index <= state.offset_in_column);
@@ -216,8 +217,8 @@ static void InitializeSegmentScan(ColumnScanState &state) {
 
 void ColumnData::BeginScanVectorInternal(ColumnScanState &state) {
 	D_ASSERT(state.current);
-	D_ASSERT(data.HasSegment(*state.current));
-	D_ASSERT(state.current->GetNode().GetType() == type);
+	D_ASSERT(state.HasCurrentSegment());
+	D_ASSERT(state.current->GetType() == type);
 	state.previous_states.clear();
 	InitializeSegmentScan(state);
 }
@@ -230,8 +231,8 @@ idx_t ColumnData::ScanVector(ColumnScanState &state, Vector &result, idx_t remai
 	BeginScanVectorInternal(state);
 	idx_t initial_remaining = remaining;
 	while (remaining > 0) {
-		auto &current = state.current->GetNode();
-		auto current_start = state.current->GetRowStart();
+		auto &current = *state.current;
+		auto current_start = state.current_segment_row_start;
 		D_ASSERT(state.offset_in_column >= current_start && state.offset_in_column <= current_start + current.count);
 		idx_t scan_count = MinValue<idx_t>(remaining, current_start + current.count - state.offset_in_column);
 		idx_t result_offset = base_result_offset + initial_remaining - remaining;
@@ -247,16 +248,14 @@ idx_t ColumnData::ScanVector(ColumnScanState &state, Vector &result, idx_t remai
 		}
 
 		if (remaining > 0) {
-			auto next = data.GetNextSegment(*state.current);
-			if (!next) {
+			if (!state.AdvanceSegment()) {
 				break;
 			}
 			state.previous_states.emplace_back(std::move(state.scan_state));
-			state.current = next;
-			state.current->GetNode().InitializeScan(state);
+			state.current->InitializeScan(state);
 			state.segment_checked = false;
-			D_ASSERT(state.offset_in_column >= state.current->GetRowStart() &&
-			         state.offset_in_column <= state.current->GetRowStart() + state.current->GetNode().count);
+			D_ASSERT(state.offset_in_column >= state.current_segment_row_start &&
+			         state.offset_in_column <= state.current_segment_row_start + state.current->count);
 		}
 	}
 	state.internal_index = state.offset_in_column;
@@ -274,8 +273,8 @@ void ColumnData::SelectVector(ColumnScanState &state, Vector &result, idx_t targ
 	idx_t scanned_count = 0;
 	while (scanned_count < target_count) {
 		D_ASSERT(state.current);
-		auto &current = state.current->GetNode();
-		auto current_start = state.current->GetRowStart();
+		auto &current = *state.current;
+		auto current_start = state.current_segment_row_start;
 		idx_t scan_count =
 		    MinValue<idx_t>(target_count - scanned_count, current_start + current.count - state.offset_in_column);
 		// The final segment contains all remaining selected rows.
@@ -288,7 +287,7 @@ void ColumnData::SelectVector(ColumnScanState &state, Vector &result, idx_t targ
 			}
 		}
 		if (segment_sel_count > 0) {
-			D_ASSERT(data.HasSegment(*state.current));
+			D_ASSERT(state.HasCurrentSegment());
 			D_ASSERT(current.GetType() == type);
 			InitializeSegmentScan(state);
 			// Rebase indices relative to the segment scan start when crossing segments.
@@ -330,14 +329,12 @@ void ColumnData::SelectVector(ColumnScanState &state, Vector &result, idx_t targ
 			break;
 		}
 		D_ASSERT(scanned_count < target_count);
-		auto next = data.GetNextSegment(*state.current);
-		if (!next) {
+		if (!state.AdvanceSegment()) {
 			break;
 		}
 		if (segment_sel_count > 0 && state.scan_state) {
 			state.previous_states.emplace_back(std::move(state.scan_state));
 		}
-		state.current = next;
 		state.initialized = false;
 		state.segment_checked = false;
 	}
@@ -350,8 +347,8 @@ void ColumnData::SelectVector(ColumnScanState &state, Vector &result, idx_t targ
 void ColumnData::FilterVector(ColumnScanState &state, Vector &result, idx_t target_count, SelectionVector &sel,
                               idx_t &sel_count, const TableFilter &filter, TableFilterState &filter_state) {
 	BeginScanVectorInternal(state);
-	auto &current = state.current->GetNode();
-	if (state.current->GetRowStart() + current.count - state.offset_in_column < target_count) {
+	auto &current = *state.current;
+	if (state.current_segment_row_start + current.count - state.offset_in_column < target_count) {
 		throw InternalException("ColumnData::Filter should be able to fetch everything from one segment");
 	}
 	current.Filter(state, target_count, result, sel, sel_count, filter, filter_state);
@@ -431,8 +428,7 @@ idx_t ColumnData::ScanVector(TransactionData transaction, idx_t vector_index, Co
 }
 
 idx_t ColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result) {
-	auto target_count = GetVectorCount(vector_index);
-	return Scan(transaction, vector_index, state, result, target_count);
+	return Scan(transaction, vector_index, state, result, GetVectorCount(vector_index, state));
 }
 
 idx_t ColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
@@ -440,9 +436,11 @@ idx_t ColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnSc
 	return ScanVector(transaction, vector_index, state, result, scan_count, state.update_scan_type);
 }
 
-idx_t ColumnData::GetVectorCount(idx_t vector_index) const {
-	idx_t current_row = vector_index * STANDARD_VECTOR_SIZE;
-	return MinValue<idx_t>(STANDARD_VECTOR_SIZE, count - current_row);
+idx_t ColumnData::GetVectorCount(idx_t vector_index, ColumnScanState &state) const {
+	const idx_t current_row = vector_index * STANDARD_VECTOR_SIZE;
+	auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, this->count - current_row);
+	// Optimized scans must stop at their assignment even if an append reused reverted row IDs.
+	return state.parent ? MinValue(count, state.parent->RemainingAssignmentRows()) : count;
 }
 
 void ColumnData::ScanCommittedRange(idx_t row_group_start, idx_t offset_in_row_group, idx_t s_count, Vector &result) {
@@ -541,35 +539,37 @@ FilterPropagateResult ColumnData::CheckZonemap(ColumnScanState &state, const Sca
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::CheckZonemap");
 	bool is_dynamic = ExpressionFilter::ContainsInternalFunction(*expr_filter.expr, DynamicFilterScalarFun::NAME);
 	state.segment_checked = !is_dynamic;
-	auto &checked_segment =
+	auto &checked_state =
 	    IsDirectNullCheckFilter(filter.filter) && !state.child_states.empty() && state.child_states[0].current
-	        ? *state.child_states[0].current
-	        : *state.current;
+	        ? state.child_states[0]
+	        : state;
+	auto &checked_segment = *checked_state.current;
 	// segment rows are relative to the row group
-	checked_end = checked_segment.GetRowStart() + checked_segment.GetNode().count;
+	checked_end = checked_state.current_segment_row_start + checked_segment.count;
 	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), checked_segment, expr_filter);
 }
 
 FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
                                                  optional_idx &checked_end) {
-	if (filter.IsAlwaysTrue() || !data.GetRootSegment() || IsDirectNullCheckFilter(filter.filter)) {
-		// the filter needs no check in this row group, the column has no segments, or the scan judges the null check
-		// on the validity child
+	// Read-ahead can race with a rollback between two segments.
+	auto lock = data.Lock();
+	if (filter.IsAlwaysTrue() || row >= count || data.IsEmpty(lock) || IsDirectNullCheckFilter(filter.filter)) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
+	auto segment_node = data.GetSegment(lock, row);
+	auto segment = segment_node->ReferenceNode();
+	checked_end = segment_node->GetRowEnd();
+	lock.Release();
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::CheckZonemapAt");
-	auto segment = data.GetSegment(row);
-	checked_end = segment->GetRowStart() + segment->GetNode().count;
 	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), *segment, expr_filter);
 }
 
-FilterPropagateResult ColumnData::CheckSegmentStatistics(optional_ptr<ClientContext> context,
-                                                         SegmentNode<ColumnSegment> &segment,
+FilterPropagateResult ColumnData::CheckSegmentStatistics(optional_ptr<ClientContext> context, ColumnSegment &segment,
                                                          ExpressionFilter &expr_filter) {
 	FilterPropagateResult prune_result;
 	{
 		lock_guard<mutex> l(stats_lock);
-		auto &segment_stats = segment.GetNode().GetStatsMutable();
+		auto &segment_stats = segment.GetStatsMutable();
 		prune_result =
 		    context ? expr_filter.CheckStatistics(*context, segment_stats) : expr_filter.CheckStatistics(segment_stats);
 	}
@@ -787,10 +787,9 @@ void ColumnData::RevertAppend(row_t new_count_p) {
 		// we need to truncate within the segment
 		// remove any segments AFTER this segment: they should be deleted entirely
 		data.EraseSegments(l, segment_index + 1);
-
+		segment->SetNext(nullptr);
 		auto &transient = segment->GetNode();
 		D_ASSERT(transient.GetSegmentType() == ColumnSegmentType::TRANSIENT);
-		segment->SetNext(nullptr);
 		transient.RevertAppend(new_count - segment->GetRowStart());
 	}
 
@@ -857,7 +856,7 @@ void ColumnData::FetchScannedRows(ColumnScanState &state, const SelectionVector 
 
 void ColumnData::FetchBaseRows(Context &context, const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count,
                                Vector &result, idx_t result_offset) {
-	optional_ptr<SegmentNode<ColumnSegment>> current_segment;
+	shared_ptr<ColumnSegment> current_segment;
 	idx_t segment_start = 0;
 	idx_t segment_end = 0;
 	ColumnScanState scan_state(nullptr, context);
@@ -871,11 +870,13 @@ void ColumnData::FetchBaseRows(Context &context, const idx_t *offsets, const Sel
 			                        offset, count);
 		}
 		if (!current_segment || offset < segment_start || offset >= segment_end) {
-			current_segment = data.GetSegment(offset);
-			segment_start = current_segment->GetRowStart();
-			segment_end = segment_start + current_segment->GetNode().count;
+			auto l = data.Lock();
+			auto segment_node = data.GetSegment(l, offset);
+			current_segment = segment_node->ReferenceNode();
+			segment_start = segment_node->GetRowStart();
+			segment_end = segment_start + current_segment->count;
 		}
-		auto &segment = current_segment->GetNode();
+		auto &segment = *current_segment;
 		const idx_t window_end = MinValue<idx_t>(segment_end, offset + STANDARD_VECTOR_SIZE);
 		idx_t window_count = 1;
 		idx_t last_offset = offset;

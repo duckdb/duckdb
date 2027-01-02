@@ -1,13 +1,18 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 
 #include <chrono>
 #include <condition_variable>
@@ -281,6 +286,84 @@ TEST_CASE("Deferred checkpoint publication preserves concurrent writes and recov
 	database.Reopen();
 	Connection con(*database.db);
 	VerifyCheckpointRows(con);
+}
+
+TEST_CASE("A scan from before a checkpoint stops at the reverted append", "[storage]") {
+	GatedCheckpointDatabase database("checkpoint_reverted_append.db");
+	Connection old_reader(*database.db), writer(*database.db), reader(*database.db);
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE t AS SELECT [i] AS l FROM range(10) r(i)"));
+	old_reader.BeginTransaction();
+	REQUIRE_NO_FAIL(old_reader.Query("FROM t"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES ([10])"));
+	database.StartCheckpoint(false);
+
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES ([11])"));
+	writer.BeginTransaction();
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t SELECT [i] FROM range(4096) r(i)"));
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*writer.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"));
+	LocalStorage::Get(*writer.context, table.catalog).Commit(writer.context->GetContext(), nullptr);
+	reader.BeginTransaction();
+	auto &storage = table.GetStorage();
+	auto &tx = DuckTransaction::Get(*reader.context, storage.GetAttached());
+	TableScanState scan;
+	storage.InitializeScan(*reader.context, tx, scan, {StorageIndex(0)});
+	DataChunk result;
+	result.Initialize(Allocator::DefaultAllocator(), storage.GetTypes());
+	idx_t scanned = 0;
+	while (scanned < 12) {
+		result.Reset();
+		storage.Scan(tx, result, scan);
+		REQUIRE(result.size() > 0);
+		scanned += result.size();
+	}
+
+	database.FinishCheckpoint();
+	REQUIRE_NO_FAIL(*database.checkpoint_result);
+	REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = true"));
+	REQUIRE_THROWS_WITH(writer.Commit(), Catch::Contains("Forced commit failure"));
+	result.Reset();
+	REQUIRE_NOTHROW(storage.Scan(tx, result, scan));
+	CHECK(result.size() == 0);
+}
+
+TEST_CASE("A checkpoint without appended row groups does not shorten an older scan", "[storage]") {
+	GatedCheckpointDatabase database("checkpoint_without_appended_row_groups.db", true);
+	Connection writer(*database.db), old_reader(*database.db);
+	REQUIRE_NO_FAIL(writer.Query("USE data"));
+	REQUIRE_NO_FAIL(old_reader.Query("USE data"));
+	REQUIRE_NO_FAIL(writer.Query("SET checkpoint_threshold='1TB'"));
+	REQUIRE_NO_FAIL(writer.Query("PRAGMA disable_checkpoint_on_shutdown"));
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE t AS SELECT [i] AS l FROM range(4096) r(i)"));
+	REQUIRE_NO_FAIL(writer.Query("DELETE FROM t WHERE rowid % 2 = 0"));
+
+	old_reader.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*old_reader.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"));
+	auto &storage = table.GetStorage();
+	auto &tx = DuckTransaction::Get(*old_reader.context, storage.GetAttached());
+	TableScanState scan;
+	storage.InitializeScan(*old_reader.context, tx, scan, {StorageIndex(0)});
+	DataChunk result;
+	result.Initialize(Allocator::DefaultAllocator(), storage.GetTypes());
+	storage.Scan(tx, result, scan);
+	idx_t scanned = result.size();
+	REQUIRE(scanned < STANDARD_VECTOR_SIZE);
+
+	REQUIRE_NO_FAIL(writer.Query("CHECKPOINT"));
+	REQUIRE(storage.GetRowGroupCollection()->GetNextRowId() == 2048);
+	RequireScalar(writer, "SELECT count(*) FROM t", 2048);
+	REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = true"));
+	writer.BeginTransaction();
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES ([4096])"));
+	REQUIRE_THROWS_WITH(writer.Commit(), Catch::Contains("Forced commit failure"));
+
+	while (result.size()) {
+		result.Reset();
+		storage.Scan(tx, result, scan);
+		scanned += result.size();
+	}
+	CHECK(scanned == 2048);
 }
 
 TEST_CASE("A successful checkpoint preserves pending blocks during unrelated unwinding", "[api][storage][checkpoint]") {

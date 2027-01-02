@@ -97,10 +97,10 @@ void ColumnDataCheckpointer::ScanSegments(const std::function<void(Vector &)> &c
 	auto &col_data = first_state.get().original_column;
 
 	// TODO: scan all the nodes from all segments, no need for CheckpointScan to virtualize this I think..
-	for (auto &segment_node : col_data.data.SegmentNodes()) {
-		auto &segment = segment_node.GetNode();
+	for (auto &node : col_data.data.SegmentNodes()) {
+		auto &segment = node.GetNode();
 		ColumnScanState scan_state(nullptr, col_data.GetDatabase().GetContext());
-		scan_state.current = segment_node;
+		scan_state.SetCurrentSegment(node);
 		segment.InitializeScan(scan_state);
 
 		auto &scan_vector = intermediate.data[0];
@@ -108,7 +108,7 @@ void ColumnDataCheckpointer::ScanSegments(const std::function<void(Vector &)> &c
 			intermediate.Reset();
 
 			idx_t count = MinValue<idx_t>(segment.count - base_row_index, STANDARD_VECTOR_SIZE);
-			scan_state.offset_in_column = segment_node.GetRowStart() + base_row_index;
+			scan_state.offset_in_column = node.GetRowStart() + base_row_index;
 
 			col_data.CheckpointScan(segment, scan_state, count, scan_vector);
 			scan_vector.BufferMutable().SetVectorSize(count);

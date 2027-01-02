@@ -1,5 +1,5 @@
 # name: test/sql/storage/commit_out_of_memory_reverts_append.test
-# description: A commit that runs out of memory while it appends to the table removes the rows and index entries it appended
+# description: Failed append commits leave existing rows and persisted LIST offsets readable
 # group: [storage]
 
 require skip_reload
@@ -23,6 +23,82 @@ SET threads = 1
 
 statement ok
 SET temp_directory = ''
+
+foreach other_readers 0 1
+
+# Keep row IDs stable so the append extends the persisted row group.
+statement ok
+ATTACH '{TEST_DIR}/commit_out_of_memory_reverts_list_{other_readers}.db' AS d (STORAGE_VERSION 'v1.0.0', vacuum_rebuild_indexes 0)
+
+statement ok
+CREATE TABLE d.t (i INTEGER PRIMARY KEY, s VARCHAR, l INTEGER[])
+
+statement ok
+INSERT INTO d.t SELECT i, repeat('x', 1000) || i, [i, i + 1] FROM range(1000) r(i)
+
+statement ok
+CHECKPOINT d
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/commit_out_of_memory_reverts_list_{other_readers}.db' AS d (vacuum_rebuild_indexes 0)
+
+onlyif other_readers=1
+statement ok reader
+BEGIN
+
+onlyif other_readers=1
+query I reader
+SELECT count(*) FROM d.t
+----
+1000
+
+statement ok
+SET memory_limit = '40MB'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO d.t SELECT i, repeat('y', 1000) || i, [i, i + 1] FROM range(1000, 26000) r(i)
+
+statement error
+COMMIT
+----
+<REGEX>:.*Failed to commit.*(could not allocate|failed to pin) block.*
+
+statement ok
+RESET memory_limit
+
+query III
+SELECT count(*), max(i), sum(len(l)) FROM d.t
+----
+1000	999	2000
+
+statement ok
+INSERT INTO d.t SELECT i, 'z', [i, i + 1] FROM range(1000, 5000) r(i)
+
+query III
+SELECT count(*), max(i), sum(len(l)) FROM d.t
+----
+5000	4999	10000
+
+onlyif other_readers=1
+query III reader
+SELECT count(*), max(i), sum(len(l)) FROM d.t
+----
+1000	999	2000
+
+onlyif other_readers=1
+statement ok reader
+COMMIT
+
+statement ok
+DETACH d
+
+endloop
 
 statement ok
 CREATE MACRO wide_rows(first_row, last_row, width) AS TABLE

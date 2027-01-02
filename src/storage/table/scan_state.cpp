@@ -342,20 +342,53 @@ void ColumnScanState::NextInternal(idx_t count) {
 		return;
 	}
 	offset_in_column += count;
-	while (offset_in_column >= current->GetRowStart() + current->GetNode().count) {
-		current = segment_tree->GetNextSegment(*current);
-		initialized = false;
-		segment_checked = false;
-		if (!current) {
+	while (offset_in_column >= current_segment_row_start + current->count) {
+		if (!AdvanceSegment()) {
+			current.reset();
 			break;
 		}
+		initialized = false;
+		segment_checked = false;
 	}
-	D_ASSERT(!current || (offset_in_column >= current->GetRowStart() &&
-	                      offset_in_column < current->GetRowStart() + current->GetNode().count));
+	D_ASSERT(!current || (offset_in_column >= current_segment_row_start &&
+	                      offset_in_column < current_segment_row_start + current->count));
 }
 
 idx_t ColumnScanState::GetPositionInSegment() const {
-	return offset_in_column - (current ? current->GetRowStart() : 0);
+	return offset_in_column - (current ? current_segment_row_start : 0);
+}
+
+void ColumnScanState::SetCurrentSegment(optional_ptr<SegmentNode<ColumnSegment>> segment) {
+	current = segment ? segment->ReferenceNode() : nullptr;
+	current_segment_row_start = segment ? segment->GetRowStart() : 0;
+	current_segment_index = segment ? segment->GetIndex() : 0;
+}
+
+bool ColumnScanState::AdvanceSegment() {
+	if (!current || !segment_tree) {
+		return false;
+	}
+	auto lock = segment_tree->Lock();
+	auto node = segment_tree->GetSegmentByIndex(lock, UnsafeNumericCast<int64_t>(current_segment_index));
+	if (!node || node->ReferenceNode().get() != current.get()) {
+		current.reset();
+		return false;
+	}
+	auto next = segment_tree->GetSegmentByIndex(lock, UnsafeNumericCast<int64_t>(current_segment_index + 1));
+	if (!next) {
+		return false;
+	}
+	SetCurrentSegment(next);
+	return true;
+}
+
+bool ColumnScanState::HasCurrentSegment() const {
+	if (!current || !segment_tree) {
+		return false;
+	}
+	auto lock = segment_tree->Lock();
+	auto node = segment_tree->GetSegmentByIndex(lock, UnsafeNumericCast<int64_t>(current_segment_index));
+	return node && node->ReferenceNode().get() == current.get();
 }
 
 void ColumnScanState::Next(idx_t count) {
@@ -367,6 +400,8 @@ void ColumnScanState::Next(idx_t count) {
 
 void ColumnScanState::ReleasePins() {
 	current = nullptr;
+	current_segment_row_start = 0;
+	current_segment_index = 0;
 	initialized = false;
 	scan_state.reset();
 	previous_states.clear();
@@ -464,13 +499,18 @@ bool CollectionScanState::Scan(DuckTransaction &transaction, DataChunk &result) 
 	return Scan(ScanOptions(TransactionData(transaction)), result);
 }
 
+static idx_t ScanEnd(const CollectionScanState &state) {
+	return state.row_groups ? state.row_groups->GetScanEnd(state.max_row) : state.max_row;
+}
+
 bool CollectionScanState::Scan(ScanOptions options, DataChunk &result, optional_ptr<SegmentLock> l) {
 	while (row_group) {
 		pinned_row_group->Scan(options, *this, result);
 		if (result.size() > 0) {
 			return true;
 		}
-		if (max_row <= row_group->GetRowStart() + pinned_row_group->count) {
+		const auto end = ScanEnd(*this);
+		if (end <= row_group->GetRowStart() + pinned_row_group->count) {
 			SetRowGroup(nullptr);
 			return false;
 		}
@@ -481,7 +521,7 @@ bool CollectionScanState::Scan(ScanOptions options, DataChunk &result, optional_
 				SetRowGroup(GetNextRowGroup(*row_group));
 			}
 			if (row_group) {
-				if (row_group->GetRowStart() >= max_row) {
+				if (row_group->GetRowStart() >= end) {
 					SetRowGroup(nullptr);
 					break;
 				}
@@ -524,7 +564,7 @@ bool CollectionScanState::PrepareScanIO(DuckTransaction &transaction, vector<uni
 	ScanOptions options {TransactionData(transaction)};
 	if (!current_row_group.PrepareScan(options, *this)) {
 		// the assignment is exhausted
-		D_ASSERT(max_row <= row_group->GetRowStart() + current_row_group.count);
+		D_ASSERT(RemainingAssignmentRows() == 0);
 		SetRowGroup(nullptr);
 		return false;
 	}
@@ -567,7 +607,7 @@ bool CollectionScanState::InitializeRowGroupScan(SegmentNode<RowGroup> &node, sh
 	pinned_row_group = std::move(payload);
 	vector_index = vector_offset;
 	max_row_group_row = end_row;
-	if (max_row_group_row == 0) {
+	if (RemainingAssignmentRows() == 0) {
 		return false;
 	}
 	D_ASSERT(column_scans.size() == GetColumnIds().size());
@@ -713,7 +753,13 @@ void TableScanState::ReleasePins() {
 
 idx_t CollectionScanState::RemainingAssignmentRows() const {
 	const idx_t current_row = vector_index * STANDARD_VECTOR_SIZE;
-	return current_row < max_row_group_row ? max_row_group_row - current_row : 0;
+	auto end_row = max_row_group_row;
+	const auto end = ScanEnd(*this);
+	if (end < max_row && row_group) {
+		const auto start = row_group->GetRowStart();
+		end_row = start < end ? MinValue(end_row, end - start) : 0;
+	}
+	return current_row < end_row ? end_row - current_row : 0;
 }
 
 ProjectedScanColumns::ProjectedScanColumns(ClientContext &context, const vector<LogicalType> &types,
@@ -748,9 +794,6 @@ bool CollectionScanState::RecheckPreparedRowGroup() {
 	                                   row_group->GetRowStart())) {
 		return true;
 	}
-	// the prepared vector was counted as scanned when it was prepared, it is never decoded
-	D_ASSERT(rows_scanned >= prepared_vector.visible_count);
-	rows_scanned -= prepared_vector.visible_count;
 	prepared_vector.Reset();
 	SetRowGroup(nullptr);
 	return false;

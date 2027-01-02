@@ -85,7 +85,7 @@ void StandardColumnData::Filter(TransactionData transaction, idx_t vector_index,
 	bool filter_includes_validity = compression && compression->validity == CompressionValidity::NO_VALIDITY_REQUIRED;
 	auto validity_compression = validity->GetCompressionFunction();
 	bool validity_has_filter = filter_includes_validity || (validity_compression && validity_compression->filter);
-	auto target_count = GetVectorCount(vector_index);
+	auto target_count = GetVectorCount(vector_index, state);
 	auto scan_type = GetVectorScanType(state, target_count, result);
 	bool scan_entire_vector = scan_type == ScanVectorType::SCAN_ENTIRE_VECTOR;
 	bool verify_fetch_row = state.scan_options && state.scan_options->force_fetch_row;
@@ -93,7 +93,7 @@ void StandardColumnData::Filter(TransactionData transaction, idx_t vector_index,
 	    has_filter && validity_has_filter && scan_entire_vector && !verify_fetch_row && filter_state.can_cache;
 	if (use_specialized_filter && !filter_includes_validity) {
 		lock_guard<mutex> guard(stats_lock);
-		use_specialized_filter = !state.current->GetNode().GetStats().CanHaveNull();
+		use_specialized_filter = !state.current->GetStats().CanHaveNull();
 	}
 	if (!use_specialized_filter) {
 		// Avoid constructing dictionary selections when few rows remain or only validity is tested.
@@ -128,7 +128,7 @@ void StandardColumnData::Select(TransactionData transaction, idx_t vector_index,
 	bool has_select = compression && compression->select;
 	auto validity_compression = validity->GetCompressionFunction();
 	bool validity_has_select = validity_compression && validity_compression->select;
-	auto target_count = GetVectorCount(vector_index);
+	auto target_count = GetVectorCount(vector_index, state);
 	auto scan_type = GetVectorScanType(state, target_count, result);
 	if (!has_select || !validity_has_select || HasUpdates() || validity->HasUpdates()) {
 		// the updates need to be merged into the entire vector, so we cannot select

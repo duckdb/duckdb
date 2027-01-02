@@ -144,14 +144,16 @@ bool VariantColumnData::PushdownShreddedFieldExtract(const StorageIndex &variant
 	if (!FindShreddedColumnInternal(shredded, shredded_stats, variant_extract, column_index, root_type)) {
 		return false;
 	}
-	if (shredded_stats.get().GetType().IsNested()) {
+	const auto &leaf_type = shredded_stats.get().GetType();
+	if (leaf_type.IsNested()) {
 		//! Can't push down an extract if the leaf we're extracting is not a primitive
 		//! (Since the shredded representation for OBJECT/ARRAY is interleaved with 'untyped_value_index' fields)
 		return false;
 	}
 	if (root_type.id() != LogicalTypeId::INVALID) {
-		if (!VariantUtils::ShreddedCastMatchesVariantCast(shredded_stats.get().GetType(), root_type)) {
-			//! The cast has to be applied to the VARIANT
+		// A registered cast on the physical field could run a query under the scan lock.
+		if (!VariantUtils::ShreddedCastMatchesVariantCast(leaf_type, root_type) ||
+		    CastFunctionSet::Get(GetDatabase()).CanOverrideDefaultCast(leaf_type, root_type)) {
 			return false;
 		}
 		column_index.SetPushdownExtractType(shredded.type, root_type);

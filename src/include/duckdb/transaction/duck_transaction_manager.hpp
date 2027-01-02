@@ -57,6 +57,10 @@ public:
 	transaction_t GetLastCommit() const {
 		return last_commit;
 	}
+	//! The latest transaction that could have seen the tail of a reverted append.
+	transaction_t LastStartTime() const {
+		return last_start_time.load(std::memory_order_relaxed);
+	}
 	//! Wait until every published commit is durable. Called under the commit lock, so no new commit can
 	//! enter its sync window and the wait is bounded by the syncs in flight
 	void WaitForDurability();
@@ -144,6 +148,8 @@ private:
 private:
 	//! The current start timestamp used by transactions
 	transaction_t current_start_timestamp;
+	//! A failed append can roll back outside the transaction lock.
+	atomic<transaction_t> last_start_time {0};
 	//! The current transaction ID used by transactions
 	transaction_t current_transaction_id;
 	//! The lowest bound any active transaction reads at. A version preceding it is visible to

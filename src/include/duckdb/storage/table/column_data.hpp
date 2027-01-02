@@ -22,6 +22,7 @@
 
 namespace duckdb {
 class ColumnData;
+struct ColumnScanState;
 class ExpressionFilter;
 class ColumnSegment;
 class DatabaseInstance;
@@ -274,12 +275,12 @@ protected:
 	bool UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
 	                    Vector &update_vector, row_t *row_ids, idx_t update_count,
 	                    optional_ptr<const Vector> base_vector, idx_t row_group_start);
-	idx_t GetVectorCount(idx_t vector_index) const;
+	idx_t GetVectorCount(idx_t vector_index, ColumnScanState &state) const;
 
 	static bool IsDirectNullCheckFilter(const TableFilter &filter);
 	//! Checks the filter against the statistics of one segment and of the updates of the column
-	FilterPropagateResult CheckSegmentStatistics(optional_ptr<ClientContext> context,
-	                                             SegmentNode<ColumnSegment> &segment, ExpressionFilter &expr_filter);
+	FilterPropagateResult CheckSegmentStatistics(optional_ptr<ClientContext> context, ColumnSegment &segment,
+	                                             ExpressionFilter &expr_filter);
 	FilterPropagateResult CheckValidityZonemap(ColumnScanState &state, const ScanFilter &filter,
 	                                           optional_idx &checked_end, ColumnData &validity_column);
 
