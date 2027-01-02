@@ -26,7 +26,7 @@ namespace duckdb {
 // https://github.com/postgres/postgres/blob/db93988ab0e78396f2ed9e96c826ff988d12b9f2/src/include/access/transam.h#L156-L197
 DatabaseManager::DatabaseManager(DatabaseInstance &db)
     : db(db), next_oid(20000), current_query_number(1), current_transaction_id(0), remote_catalog_count(0),
-      has_pending_teardowns(false) {
+      has_pending_teardowns(false), default_table_catalog_count(0) {
 	system = make_shared_ptr<AttachedDatabase>(db);
 	auto &config = DBConfig::GetConfig(db);
 	path_manager = config.path_manager;
@@ -553,21 +553,37 @@ Identifier DatabaseManager::TryGetDefaultDatabase(ClientContext &context) {
 	const bool in_transaction = context.transaction.HasActiveTransaction();
 	if (!IsInvalidCatalog(client_data.default_database)) {
 		// still the default while attached, or while this transaction still references it
-		if (manager.GetDatabase(client_data.default_database)) {
+		if (in_transaction && MetaTransaction::Get(context).GetReferencedDatabase(client_data.default_database)) {
 			return client_data.default_database;
 		}
-		if (in_transaction && MetaTransaction::Get(context).GetReferencedDatabase(client_data.default_database)) {
+		if (manager.GetDatabase(client_data.default_database)) {
 			return client_data.default_database;
 		}
 		return Identifier();
 	}
-	if (in_transaction && !manager.HasAttachedDatabase()) {
+	if (in_transaction) {
 		auto modified_database = MetaTransaction::Get(context).ModifiedDatabase();
-		if (modified_database) {
+		if (modified_database && !manager.HasAttachedDatabase()) {
 			return modified_database->GetName();
 		}
 	}
 	return Identifier();
+}
+
+optional_ptr<AttachedDatabase> DatabaseManager::TryGetDefaultAttachedDatabase(ClientContext &context) {
+	auto &client_data = ClientData::Get(context);
+	auto &default_entry = client_data.catalog_search_path->GetDefault();
+	if (!IsInvalidCatalog(default_entry.GetCatalog())) {
+		return GetDatabase(context, default_entry.GetCatalog());
+	}
+	if (!IsInvalidCatalog(client_data.default_database)) {
+		return GetDatabase(context, client_data.default_database);
+	}
+	auto modified_database = MetaTransaction::Get(context).ModifiedDatabase();
+	if (modified_database && !HasAttachedDatabase()) {
+		return GetDatabase(context, modified_database->GetName());
+	}
+	return nullptr;
 }
 
 Identifier DatabaseManager::GetDefaultDatabase() {
