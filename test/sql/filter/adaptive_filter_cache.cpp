@@ -16,6 +16,8 @@
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 
+#include <limits>
+
 using namespace duckdb;
 
 static unique_ptr<Expression> CacheFunction(ScalarFunction function, unique_ptr<FunctionData> data) {
@@ -925,5 +927,118 @@ TEST_CASE("Constant cached batches preserve adaptive feedback and mandatory pred
 		idx_t count = STANDARD_VECTOR_SIZE;
 		REQUIRE_THROWS_WITH(cache->FilterConstant(0, count), Catch::Contains("Filter cache outlived its filter state"));
 #endif
+	}
+}
+
+TEST_CASE("ComparisonFilterExecutor constant vector fast path matches flat evaluation", "[filter][adaptive_cache]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto float_nan = Value::FLOAT(std::numeric_limits<float>::quiet_NaN());
+	const auto nan = Value::DOUBLE(std::numeric_limits<double>::quiet_NaN());
+	struct ConstantComparisonCase {
+		Value input;
+		Value predicate;
+	};
+	const vector<ConstantComparisonCase> cases {
+	    {Value::BOOLEAN(true), Value::BOOLEAN(false)},
+	    {Value::BOOLEAN(true), Value::BOOLEAN(true)},
+	    {Value::TINYINT(-3), Value::TINYINT(7)},
+	    {Value::SMALLINT(12), Value::SMALLINT(12)},
+	    {Value::INTEGER(42), Value::INTEGER(42)},
+	    {Value::INTEGER(42), Value::INTEGER(99)},
+	    {Value::BIGINT(-5), Value::BIGINT(5)},
+	    {Value::HUGEINT(hugeint_t(1, 2)), Value::HUGEINT(hugeint_t(1, 3))},
+	    {Value::UTINYINT(4), Value::UTINYINT(4)},
+	    {Value::USMALLINT(10), Value::USMALLINT(20)},
+	    {Value::UINTEGER(30), Value::UINTEGER(30)},
+	    {Value::UBIGINT(100), Value::UBIGINT(200)},
+	    {Value::UHUGEINT(uhugeint_t(2, 5)), Value::UHUGEINT(uhugeint_t(2, 5))},
+	    {Value::FLOAT(-0.0f), Value::FLOAT(0.0f)},
+	    {float_nan, float_nan},
+	    {float_nan, Value::FLOAT(1.0f)},
+	    {Value::DOUBLE(-0.0), Value::DOUBLE(0.0)},
+	    {nan, nan},
+	    {nan, Value::DOUBLE(1.0)},
+	    {Value::DOUBLE(1.0), nan},
+	    {Value("abc"), Value("abc")},
+	    {Value("abc"), Value("abd")},
+	    {Value("a_long_non_inlined_string"), Value("a_long_non_inlined_string")},
+	    {Value("a_long_non_inlined_string"), Value("a_long_non_inlined_strinh")},
+	    {Value::BLOB_RAW(string("a\0b", 3)), Value::BLOB_RAW(string("a\0c", 3))},
+	    {Value::INTERVAL(1, 2, 3), Value::INTERVAL(1, 2, 3)},
+	    {Value::INTERVAL(1, 2, 3), Value::INTERVAL(1, 2, 4)},
+	    {Value(LogicalType::BIGINT), Value::BIGINT(42)},
+	    {Value(LogicalType::VARCHAR), Value("abc")},
+	    {Value::BIGINT(42), Value(LogicalType::BIGINT)},
+	    {Value(LogicalType::BIGINT), Value(LogicalType::BIGINT)},
+	};
+	const vector<ExpressionType> ops {
+	    ExpressionType::COMPARE_EQUAL,       ExpressionType::COMPARE_NOTEQUAL,
+	    ExpressionType::COMPARE_GREATERTHAN, ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+	    ExpressionType::COMPARE_LESSTHAN,    ExpressionType::COMPARE_LESSTHANOREQUALTO,
+	};
+
+	for (const auto &test_case : cases) {
+		for (const auto op : ops) {
+			const auto input_str = test_case.input.ToString();
+			const auto pred_str = test_case.predicate.ToString();
+			const auto op_str = ExpressionTypeToString(op);
+			CAPTURE(input_str, pred_str, op_str);
+			auto filter = ExpressionFilter::CreateComparisonFilter(op, test_case.predicate);
+			auto state = TableFilterState::Initialize(*con.context, *filter);
+			auto oracle = TableFilterState::Initialize(*con.context, *filter);
+			auto &expr_state = state->Cast<ExpressionFilterState>();
+			auto &oracle_state = oracle->Cast<ExpressionFilterState>();
+			REQUIRE(expr_state.fast_executor);
+			REQUIRE(oracle_state.fast_executor);
+
+			for (const bool with_selection : {false, true}) {
+				const idx_t scan_count = 8;
+				Vector constant_vec(test_case.input, count_t(scan_count));
+				REQUIRE(constant_vec.GetVectorType() == VectorType::CONSTANT_VECTOR);
+				Vector flat_vec(test_case.input, count_t(scan_count));
+				flat_vec.Flatten();
+				REQUIRE(flat_vec.GetVectorType() == VectorType::FLAT_VECTOR);
+
+				SelectionVector actual_sel;
+				SelectionVector expected_sel;
+				idx_t actual_count = scan_count;
+				idx_t expected_count = scan_count;
+				const sel_t *original_data = nullptr;
+				if (with_selection) {
+					actual_sel.Initialize(3);
+					expected_sel.Initialize(3);
+					const sel_t rows[3] {1, 4, 7};
+					for (idx_t i = 0; i < 3; i++) {
+						actual_sel.set_index(i, rows[i]);
+						expected_sel.set_index(i, rows[i]);
+					}
+					actual_count = 3;
+					expected_count = 3;
+					original_data = actual_sel.data();
+				}
+
+				const auto returned =
+				    expr_state.fast_executor->FilterSelection(actual_sel, constant_vec, scan_count, actual_count);
+				oracle_state.fast_executor->FilterSelection(expected_sel, flat_vec, scan_count, expected_count);
+				REQUIRE(returned == actual_count);
+				REQUIRE(actual_count == expected_count);
+				if (actual_count > 0) {
+					REQUIRE(actual_sel.IsSet() == with_selection);
+					if (with_selection) {
+						REQUIRE(actual_sel.data() == original_data);
+					}
+					for (idx_t i = 0; i < actual_count; i++) {
+						REQUIRE(actual_sel.get_index(i) == expected_sel.get_index(i));
+					}
+				}
+			}
+
+			Vector empty_vec(test_case.input, count_t(8));
+			SelectionVector empty_sel;
+			idx_t zero_count = 0;
+			REQUIRE(expr_state.fast_executor->FilterSelection(empty_sel, empty_vec, 8, zero_count) == 0);
+			REQUIRE(zero_count == 0);
+		}
 	}
 }

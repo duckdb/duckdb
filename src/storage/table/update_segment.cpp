@@ -917,11 +917,14 @@ static UpdateSegment::fetch_rows_function_t GetFetchRowsFunction(PhysicalType ty
 
 void UpdateSegment::FetchRows(TransactionData transaction, const idx_t *offsets, const SelectionVector &sel,
                               idx_t fetch_count, Vector &result, idx_t result_offset) {
-	if (fetch_count == 0 || !root) {
+	if (fetch_count == 0) {
 		return;
 	}
 
 	auto lock_handle = lock.GetSharedLock();
+	if (!root) {
+		return;
+	}
 	for (idx_t idx = 0; idx < fetch_count;) {
 		const idx_t offset = offsets[sel.get_index(idx)];
 		if (offset > column_data.count) {
@@ -1021,11 +1024,16 @@ static UpdateSegment::rollback_update_function_t GetRollbackUpdateFunction(Physi
 }
 
 void UpdateSegment::RollbackUpdate(UpdateInfo &info) {
+	if (info.N == 0) {
+		// this update info was replaced by a larger one or has no updates
+		D_ASSERT(!info.HasPrev() && !info.HasNext());
+		return;
+	}
 	// obtain an exclusive lock
 	auto lock_handle = lock.GetExclusiveLock();
 
-	if (info.N == 0 || !info.HasPrev()) {
-		// this update info was replaced by a larger one, has no updates, or was never linked (the update failed)
+	if (!info.HasPrev()) {
+		// this update info was never linked (the update failed)
 		return;
 	}
 	// move the data from the UpdateInfo back into the root
@@ -1066,6 +1074,11 @@ void UpdateSegment::CleanupUpdateInternal(const StorageLockKey &lock, UpdateInfo
 }
 
 void UpdateSegment::CleanupUpdate(UpdateInfo &info) {
+	if (info.N == 0) {
+		// this update info was replaced by a larger one or has no updates
+		D_ASSERT(!info.HasPrev() && !info.HasNext());
+		return;
+	}
 	// obtain an exclusive lock
 	auto lock_handle = lock.GetExclusiveLock();
 	CleanupUpdateInternal(lock_handle, info);
@@ -1704,19 +1717,28 @@ void UpdateSegment::ReallocateRootInfoIfNeeded(UpdateInfo &current_info, idx_t u
 	root->info[vector_index] = new_handle.GetBufferPointer();
 }
 
+static idx_t ComputeNonInlinedStringSize(const UnifiedVectorFormat &update_format, const SelectionVector &sel,
+                                         idx_t count) {
+	auto update_data = UnifiedVectorFormat::GetData<string_t>(update_format);
+	idx_t new_size = 0;
+	for (idx_t i = 0; i < count; i++) {
+		auto &str = update_data[update_format.sel->get_index(sel.get_index(i))];
+		if (!str.IsInlined()) {
+			new_size += str.GetSize();
+		}
+	}
+	return new_size;
+}
+
 bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
                            Vector &update_p, row_t *ids, idx_t count, optional_ptr<const Vector> base_data,
                            idx_t row_group_start) {
-	// obtain an exclusive lock
-	auto write_lock = lock.GetExclusiveLock();
-
 	D_ASSERT(count > 0);
 	if (ids[0] < UnsafeNumericCast<row_t>(row_group_start)) {
 		throw InternalException("UpdateSegment::Update - row id out of range");
 	}
 	const idx_t vector_index = (UnsafeNumericCast<idx_t>(ids[0]) - row_group_start) / STANDARD_VECTOR_SIZE;
-	const bool has_update_node = GetUpdateNode(write_lock, vector_index).IsSet();
-	if (!base_data && !has_update_node) {
+	if (!base_data && !HasUpdates(vector_index)) {
 		return false;
 	}
 
@@ -1747,19 +1769,33 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	         vector_index);
 	const idx_t vector_offset = row_group_start + vector_index * STANDARD_VECTOR_SIZE;
 
+	// for strings - precompute the heap space and temporary buffer before acquiring the exclusive lock
+	const bool is_string = statistics_update_function == UpdateStringStatistics;
+	idx_t new_size = is_string ? ComputeNonInlinedStringSize(update_format, sel, count) : 0;
+	unique_ptr<Vector> heap_strings;
+	if (new_size > 0) {
+		heap_strings = make_uniq<Vector>(update_p.GetType(), input_count);
+	}
+
+	// obtain an exclusive lock
+	auto write_lock = lock.GetExclusiveLock();
+	const bool has_update_node = GetUpdateNode(write_lock, vector_index).IsSet();
 	if (!has_update_node) {
-		// get a list of effective updates - i.e. updates that actually change rows
-		// if updates have the same value as the base row we can skip them
-		// we only do that if we have no updates for this vector
-		// we could do it otherwise - but that would require merging updates in order to find the current values
+		// root->info entries are never cleared, so the HasUpdates() check above guarantees base_data is set
 		D_ASSERT(base_data);
 		D_ASSERT(base_data->GetVectorType() == VectorType::FLAT_VECTOR);
+		auto prev_count = count;
 		count = get_effective_updates(update_format, count, sel, *base_data);
 		if (count == 0) {
+			write_lock.Reset();
 			MergeStatistics(update_stats);
 			return true;
 		}
+		if (is_string && count != prev_count) {
+			new_size = ComputeNonInlinedStringSize(update_format, sel, count);
+		}
 	}
+
 	InitializeUpdateInfo(vector_index);
 
 	if (!root->info[vector_index].IsSet()) {
@@ -1782,17 +1818,6 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	auto root_pin = root_pointer.Pin();
 	auto &root_info = UpdateInfo::Get(root_pin);
 	// for strings - copy the new strings into the string heap of the vector before modifying anything
-	unique_ptr<Vector> heap_strings;
-	idx_t new_size = 0;
-	if (statistics_update_function == UpdateStringStatistics) {
-		auto update_data = UnifiedVectorFormat::GetData<string_t>(update_format);
-		for (idx_t i = 0; i < count; i++) {
-			auto &str = update_data[update_format.sel->get_index(sel.get_index(i))];
-			if (!str.IsInlined()) {
-				new_size += str.GetSize();
-			}
-		}
-	}
 	if (new_size > 0) {
 		if (root->string_heaps.size() <= vector_index) {
 			root->string_heaps.resize(vector_index + 1);
@@ -1806,9 +1831,9 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 		} else {
 			CompactStringHeapIfNeeded(root_info, vector_index, new_size);
 		}
+		D_ASSERT(heap_strings);
 		auto update_data = UnifiedVectorFormat::GetData<string_t>(update_format);
 		auto &string_heap = *heap_entry;
-		heap_strings = make_uniq<Vector>(update_p.GetType(), input_count);
 		auto heap_data = FlatVector::GetDataMutable<string_t>(*heap_strings);
 		for (idx_t i = 0; i < count; i++) {
 			auto idx = sel.get_index(i);
@@ -1902,6 +1927,7 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	// write the new values into the root
 	merge_update_function(root_info, update_format, ids, count, sel, vector_offset);
 	root_info.Verify();
+	write_lock.Reset();
 	MergeStatistics(update_stats);
 	return true;
 }
@@ -1912,6 +1938,7 @@ void UpdateSegment::MergeStatistics(const SegmentStatistics &update_stats) {
 }
 
 bool UpdateSegment::HasUpdates() const {
+	auto read_lock = lock.GetSharedLock();
 	return root.get() != nullptr;
 }
 
