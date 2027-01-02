@@ -58,3 +58,120 @@ with
 select * from a;
 ----
 logical_opt	<!REGEX>:.*CTE.*
+
+# Diamond CTE join chain of depth 6 under LIMIT should retain a materialized CTE
+query II
+EXPLAIN
+WITH
+  c0 AS (SELECT i FROM a),
+  c1 AS (SELECT l.i FROM c0 l JOIN c0 r ON l.i = r.i),
+  c2 AS (SELECT l.i FROM c1 l JOIN c1 r ON l.i = r.i),
+  c3 AS (SELECT l.i FROM c2 l JOIN c2 r ON l.i = r.i),
+  c4 AS (SELECT l.i FROM c3 l JOIN c3 r ON l.i = r.i),
+  c5 AS (SELECT l.i FROM c4 l JOIN c4 r ON l.i = r.i),
+  c6 AS (SELECT l.i FROM c5 l JOIN c5 r ON l.i = r.i)
+SELECT * FROM c6 LIMIT 10;
+----
+logical_opt	<REGEX>:.*CTE.*
+
+# Deep diamond CTE join chain of depth 20 under LIMIT completes without exponential plan blowup
+query I
+WITH
+  c0 AS (SELECT i FROM a),
+  c1 AS (SELECT l.i FROM c0 l JOIN c0 r ON l.i = r.i),
+  c2 AS (SELECT l.i FROM c1 l JOIN c1 r ON l.i = r.i),
+  c3 AS (SELECT l.i FROM c2 l JOIN c2 r ON l.i = r.i),
+  c4 AS (SELECT l.i FROM c3 l JOIN c3 r ON l.i = r.i),
+  c5 AS (SELECT l.i FROM c4 l JOIN c4 r ON l.i = r.i),
+  c6 AS (SELECT l.i FROM c5 l JOIN c5 r ON l.i = r.i),
+  c7 AS (SELECT l.i FROM c6 l JOIN c6 r ON l.i = r.i),
+  c8 AS (SELECT l.i FROM c7 l JOIN c7 r ON l.i = r.i),
+  c9 AS (SELECT l.i FROM c8 l JOIN c8 r ON l.i = r.i),
+  c10 AS (SELECT l.i FROM c9 l JOIN c9 r ON l.i = r.i),
+  c11 AS (SELECT l.i FROM c10 l JOIN c10 r ON l.i = r.i),
+  c12 AS (SELECT l.i FROM c11 l JOIN c11 r ON l.i = r.i),
+  c13 AS (SELECT l.i FROM c12 l JOIN c12 r ON l.i = r.i),
+  c14 AS (SELECT l.i FROM c13 l JOIN c13 r ON l.i = r.i),
+  c15 AS (SELECT l.i FROM c14 l JOIN c14 r ON l.i = r.i),
+  c16 AS (SELECT l.i FROM c15 l JOIN c15 r ON l.i = r.i),
+  c17 AS (SELECT l.i FROM c16 l JOIN c16 r ON l.i = r.i),
+  c18 AS (SELECT l.i FROM c17 l JOIN c17 r ON l.i = r.i),
+  c19 AS (SELECT l.i FROM c18 l JOIN c18 r ON l.i = r.i),
+  c20 AS (SELECT l.i FROM c19 l JOIN c19 r ON l.i = r.i)
+SELECT * FROM c20 LIMIT 10;
+----
+42
+
+# Plain-table CTE referenced >10 times under ORDER BY ... LIMIT should still be inlined
+query II
+EXPLAIN
+WITH c AS (SELECT i FROM a)
+SELECT * FROM (
+  SELECT 1 AS b, i FROM c UNION ALL SELECT 2, i FROM c UNION ALL SELECT 3, i FROM c UNION ALL
+  SELECT 4, i FROM c UNION ALL SELECT 5, i FROM c UNION ALL SELECT 6, i FROM c UNION ALL
+  SELECT 7, i FROM c UNION ALL SELECT 8, i FROM c UNION ALL SELECT 9, i FROM c UNION ALL
+  SELECT 10, i FROM c UNION ALL SELECT 11, i FROM c
+) ORDER BY i DESC LIMIT 10;
+----
+logical_opt	<!REGEX>:.*CTE.*
+
+# Two-table join CTE referenced 6 times with distinct filters under ORDER BY ... LIMIT should still be inlined
+statement ok
+CREATE TABLE b1 AS SELECT i AS id, (i % 6) + 1 AS kind FROM range(100) t(i);
+
+statement ok
+CREATE TABLE b2 AS SELECT i AS kind, 'k' || i AS name FROM range(1, 7) t(i);
+
+query II
+EXPLAIN
+WITH c AS (SELECT b1.id, b1.kind, b2.name FROM b1 JOIN b2 ON b1.kind = b2.kind)
+SELECT * FROM (
+  SELECT 1 AS branch, * FROM c WHERE kind = 1 UNION ALL SELECT 2, * FROM c WHERE kind = 2 UNION ALL
+  SELECT 3, * FROM c WHERE kind = 3 UNION ALL SELECT 4, * FROM c WHERE kind = 4 UNION ALL
+  SELECT 5, * FROM c WHERE kind = 5 UNION ALL SELECT 6, * FROM c WHERE kind = 6
+) ORDER BY id DESC LIMIT 10;
+----
+logical_opt	<!REGEX>:.*CTE.*
+
+# Materializing an intermediate CTE should not hide LIMIT from a preceding plain-table CTE
+query II
+EXPLAIN
+WITH s0 AS (
+  SELECT id, kind FROM b1
+),
+s1 AS (
+  SELECT id, kind FROM s0 WHERE id % 4 = 0 UNION ALL
+  SELECT id, kind FROM s0 WHERE id % 4 = 1 UNION ALL
+  SELECT id, kind FROM s0 WHERE id % 4 = 2 UNION ALL
+  SELECT id, kind FROM s0 WHERE id % 4 = 3
+),
+s2 AS (
+  SELECT id, kind FROM s1 WHERE kind = 1 UNION ALL
+  SELECT id, kind FROM s1 WHERE kind = 2 UNION ALL
+  SELECT id, kind FROM s1 WHERE kind = 3 UNION ALL
+  SELECT id, kind FROM s1 WHERE kind = 4
+)
+SELECT * FROM s2 LIMIT 10;
+----
+logical_opt	<!REGEX>:.*CTE Name: s0.*
+
+query II
+EXPLAIN
+WITH s0 AS (
+  SELECT id, kind FROM b1
+),
+s1 AS (
+  SELECT id, kind FROM s0 WHERE id % 4 = 0 UNION ALL
+  SELECT id, kind FROM s0 WHERE id % 4 = 1 UNION ALL
+  SELECT id, kind FROM s0 WHERE id % 4 = 2 UNION ALL
+  SELECT id, kind FROM s0 WHERE id % 4 = 3
+),
+s2 AS (
+  SELECT id, kind FROM s1 WHERE kind = 1 UNION ALL
+  SELECT id, kind FROM s1 WHERE kind = 2 UNION ALL
+  SELECT id, kind FROM s1 WHERE kind = 3 UNION ALL
+  SELECT id, kind FROM s1 WHERE kind = 4
+)
+SELECT * FROM s2 LIMIT 10;
+----
+logical_opt	<REGEX>:.*CTE Name: s1.*

@@ -25,18 +25,13 @@ unique_ptr<LogicalOperator> CTEInlining::Optimize(unique_ptr<LogicalOperator> op
 	return op;
 }
 
+static constexpr idx_t MAX_INLINED_BASE_TABLE_REFERENCES = 10;
+static constexpr idx_t MAX_INLINED_CTE_REFERENCES = 10;
+
 static idx_t CountBaseTableReferences(const LogicalOperator &op) {
 	idx_t number_of_references = 0;
-	switch (op.type) {
-	case LogicalOperatorType::LOGICAL_GET:
-	case LogicalOperatorType::LOGICAL_CTE_REF:
-	case LogicalOperatorType::LOGICAL_CHUNK_GET:
-	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
-	case LogicalOperatorType::LOGICAL_DELIM_GET:
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		number_of_references++;
-		break;
-	default:
-		break;
 	}
 	for (auto &child : op.children) {
 		number_of_references += CountBaseTableReferences(*child);
@@ -45,12 +40,16 @@ static idx_t CountBaseTableReferences(const LogicalOperator &op) {
 	return number_of_references;
 }
 
-static idx_t CountOperators(const LogicalOperator &op) {
-	idx_t count = 1;
-	for (auto &child : op.children) {
-		count += CountOperators(*child);
+static idx_t CountCTEReferences(const LogicalOperator &op) {
+	idx_t number_of_references = 0;
+	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		number_of_references++;
 	}
-	return count;
+	for (auto &child : op.children) {
+		number_of_references += CountCTEReferences(*child);
+	}
+
+	return number_of_references;
 }
 
 static idx_t CountCTEReferences(const LogicalOperator &op, TableIndex cte_index) {
@@ -71,6 +70,9 @@ static idx_t CountCTEReferences(const LogicalOperator &op, TableIndex cte_index)
 static bool ContainsLimit(const LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_LIMIT || op.type == LogicalOperatorType::LOGICAL_TOP_N) {
 		return true;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		return !CTEInlining::EndsInAggregateOrDistinct(*op.children[0]) && ContainsLimit(*op.children[1]);
 	}
 	if (op.children.size() != 1) {
 		return false;
@@ -226,22 +228,21 @@ void CTEInlining::TryInlining(unique_ptr<LogicalOperator> &op) {
 				return;
 			}
 
-			// Check how many base table references and operator nodes the CTE has
-			auto base_table_references = CountBaseTableReferences(*op->children[0]);
-			auto operator_count = CountOperators(*op->children[0]);
-
 			bool is_cheap_to_inline = op->children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT ||
 			                          op->children[0]->type == LogicalOperatorType::LOGICAL_CTE_REF ||
 			                          EndsInDummyScan(*op->children[0]);
-			if (is_cheap_to_inline && base_table_references > 0 && operator_count > 32 / ref_count) {
-				is_cheap_to_inline = false;
-			}
 
-			if (operator_count > 128 / ref_count) {
+			// Check how many base table references the CTE has
+			auto base_table_references = CountBaseTableReferences(*op->children[0]);
+
+			if (!is_cheap_to_inline && base_table_references > 2 &&
+			    base_table_references > MAX_INLINED_BASE_TABLE_REFERENCES / ref_count) {
 				return;
 			}
 
-			if (!is_cheap_to_inline && base_table_references > 10 / ref_count) {
+			// Limit inlining of CTEs that reference other CTEs multiple times to avoid exponential plan blowup
+			auto cte_references = CountCTEReferences(*op->children[0]);
+			if (cte_references > 1 && cte_references > MAX_INLINED_CTE_REFERENCES / ref_count) {
 				return;
 			}
 
