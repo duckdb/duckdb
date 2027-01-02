@@ -357,6 +357,10 @@ struct PreparedScanVector {
 	//! The system sample selection
 	SelectionVector sample_sel;
 
+	bool NeedsScanLock(InsertedScanType insert_type) const {
+		// A fully visible vector cannot overlap another transaction's pending append.
+		return insert_type == InsertedScanType::ALL_ROWS || visible_count < STANDARD_VECTOR_SIZE;
+	}
 	void Reset();
 };
 
