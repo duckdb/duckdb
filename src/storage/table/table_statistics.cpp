@@ -12,7 +12,7 @@ void TableStatistics::Initialize(const vector<LogicalType> &types, PersistentTab
 	D_ASSERT(Empty());
 	D_ASSERT(!table_sample);
 
-	stats_lock = make_shared_ptr<mutex>();
+	stats_lock = make_shared_ptr<StorageLock>();
 	column_stats = std::move(data.table_stats.column_stats);
 	if (data.table_stats.table_sample) {
 		table_sample = std::move(data.table_stats.table_sample);
@@ -28,9 +28,9 @@ void TableStatistics::InitializeEmpty(const TableStatistics &other) {
 	D_ASSERT(!table_sample);
 	D_ASSERT(other.stats_lock);
 
+	stats_lock = make_shared_ptr<StorageLock>();
 	// hold other's lock while reading its stats - a concurrent ANALYZE/VACUUM can replace them (e.g. SetDistinct)
-	lock_guard<mutex> l(*other.stats_lock);
-	stats_lock = make_shared_ptr<mutex>();
+	annotated_shared_lock<StorageLock> l(*other.stats_lock);
 	if (other.table_sample) {
 		D_ASSERT(other.table_sample->type == SampleType::RESERVOIR_SAMPLE);
 		auto &res = other.table_sample->Cast<ReservoirSample>();
@@ -56,7 +56,7 @@ void TableStatistics::InitializeEmpty(const vector<LogicalType> &types) {
 	D_ASSERT(Empty());
 	D_ASSERT(!table_sample);
 
-	stats_lock = make_shared_ptr<mutex>();
+	stats_lock = make_shared_ptr<StorageLock>();
 	column_stats.reserve(types.size());
 	for (auto &type : types) {
 		column_stats.push_back(ColumnStatistics::CreateEmptyStats(type));
@@ -68,7 +68,7 @@ void TableStatistics::InitializeAddColumn(TableStatistics &parent, const Logical
 	D_ASSERT(parent.stats_lock);
 
 	stats_lock = parent.stats_lock;
-	lock_guard<mutex> lock(*stats_lock);
+	annotated_lock_guard<StorageLock> lock(*stats_lock);
 	for (idx_t i = 0; i < parent.column_stats.size(); i++) {
 		column_stats.push_back(parent.column_stats[i]);
 	}
@@ -86,7 +86,7 @@ void TableStatistics::InitializeRemoveColumn(TableStatistics &parent, idx_t remo
 	D_ASSERT(parent.stats_lock);
 
 	stats_lock = parent.stats_lock;
-	lock_guard<mutex> lock(*stats_lock);
+	annotated_lock_guard<StorageLock> lock(*stats_lock);
 	for (idx_t i = 0; i < parent.column_stats.size(); i++) {
 		if (i != removed_column) {
 			column_stats.push_back(parent.column_stats[i]);
@@ -105,7 +105,7 @@ void TableStatistics::InitializeAlterType(TableStatistics &parent, idx_t changed
 	D_ASSERT(parent.stats_lock);
 
 	stats_lock = parent.stats_lock;
-	lock_guard<mutex> lock(*stats_lock);
+	annotated_lock_guard<StorageLock> lock(*stats_lock);
 	for (idx_t i = 0; i < parent.column_stats.size(); i++) {
 		if (i == changed_idx) {
 			column_stats.push_back(ColumnStatistics::CreateEmptyStats(new_type));
@@ -126,7 +126,7 @@ void TableStatistics::InitializeAddConstraint(TableStatistics &parent) {
 	D_ASSERT(parent.stats_lock);
 
 	stats_lock = parent.stats_lock;
-	lock_guard<mutex> lock(*stats_lock);
+	annotated_lock_guard<StorageLock> lock(*stats_lock);
 	for (idx_t i = 0; i < parent.column_stats.size(); i++) {
 		column_stats.push_back(parent.column_stats[i]);
 	}
@@ -174,6 +174,10 @@ ColumnStatistics &TableStatistics::GetStats(TableStatisticsLock &lock, idx_t i) 
 	return *column_stats[i];
 }
 
+const ColumnStatistics &TableStatistics::GetStats(TableStatisticsSharedLock &lock, idx_t i) const {
+	return *column_stats[i];
+}
+
 // BlockingSample &TableStatistics::GetTableSampleRef(TableStatisticsLock &lock) {
 //	D_ASSERT(table_sample);
 //	return *table_sample;
@@ -193,11 +197,12 @@ void TableStatistics::DestroyTableSample(TableStatisticsLock &lock) const {
 	}
 }
 
-unique_ptr<BaseStatistics> TableStatistics::CopyStats(const StorageIndex &index) {
-	lock_guard<mutex> l(*stats_lock);
+unique_ptr<BaseStatistics> TableStatistics::CopyStats(const StorageIndex &index) const {
+	D_ASSERT(stats_lock);
+	annotated_shared_lock<StorageLock> l(*stats_lock);
 
 	auto column_index = index.GetPrimaryIndex();
-	auto &stats = *column_stats[column_index];
+	const auto &stats = *column_stats[column_index];
 	if (index.IsPushdownExtract()) {
 		return stats.Statistics().PushdownExtract(index.GetChildIndexes()[0]);
 	}
@@ -208,14 +213,19 @@ unique_ptr<BaseStatistics> TableStatistics::CopyStats(const StorageIndex &index)
 	return result;
 }
 
-void TableStatistics::CopyStats(TableStatistics &other) {
-	TableStatisticsLock lock(*stats_lock);
-	CopyStats(lock, other);
+void TableStatistics::CopyStats(TableStatistics &other) const {
+	D_ASSERT(stats_lock);
+	annotated_shared_lock<StorageLock> l(*stats_lock);
+	CopyStatsInternal(other);
 }
 
-void TableStatistics::CopyStats(TableStatisticsLock &lock, TableStatistics &other) {
+void TableStatistics::CopyStats(TableStatisticsLock &lock, TableStatistics &other) const {
+	CopyStatsInternal(other);
+}
+
+void TableStatistics::CopyStatsInternal(TableStatistics &other) const {
 	D_ASSERT(other.Empty());
-	other.stats_lock = make_shared_ptr<mutex>();
+	other.stats_lock = make_shared_ptr<StorageLock>();
 	for (auto &stats : column_stats) {
 		other.column_stats.push_back(stats->Copy());
 	}
@@ -268,6 +278,11 @@ void TableStatistics::Deserialize(Deserializer &deserializer, ColumnList &column
 unique_ptr<TableStatisticsLock> TableStatistics::GetLock() {
 	D_ASSERT(stats_lock);
 	return make_uniq<TableStatisticsLock>(*stats_lock);
+}
+
+unique_ptr<TableStatisticsSharedLock> TableStatistics::GetSharedLock() const {
+	D_ASSERT(stats_lock);
+	return make_uniq<TableStatisticsSharedLock>(*stats_lock);
 }
 
 bool TableStatistics::Empty() const {

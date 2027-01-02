@@ -2279,7 +2279,7 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 		// the two statistics locks are never nested (see InstallCheckpoint)
 		vector<BaseStatistics> live_column_stats;
 		{
-			auto stats_lock = stats.GetLock();
+			auto stats_lock = stats.GetSharedLock();
 			for (auto &column_idx : columns_with_incomplete_stats) {
 				live_column_stats.push_back(stats.GetStats(*stats_lock, column_idx).Statistics().Copy());
 			}
@@ -2341,7 +2341,7 @@ void RowGroupCollection::InstallCheckpoint(CollectionCheckpointResult result, Ta
 		// the two statistics locks are never nested: ALTER takes the live one before a tree lock
 		vector<BaseStatistics> checkpoint_column_stats;
 		{
-			auto checkpoint_lock = checkpoint_stats.GetLock();
+			auto checkpoint_lock = checkpoint_stats.GetSharedLock();
 			for (idx_t column_idx = 0; column_idx < types.size(); column_idx++) {
 				checkpoint_column_stats.push_back(
 				    checkpoint_stats.GetStats(*checkpoint_lock, column_idx).Statistics().Copy());
