@@ -10,6 +10,7 @@
 
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 
 namespace duckdb {
 
