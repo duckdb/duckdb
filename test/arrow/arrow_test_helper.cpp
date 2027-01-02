@@ -101,10 +101,11 @@ void ArrowTestFactory::ToArrowSchema(struct ArrowSchema *out) {
 	ArrowConverter::ToArrowSchema(out, types, names, options);
 }
 
-static unique_ptr<TableRef> ArrowScanRef(shared_ptr<ArrowScanFactory> factory) {
+static unique_ptr<TableRef> ArrowScanRef(shared_ptr<ArrowScanFactory> factory,
+                                         const string &function_name = "arrow_scan") {
 	// construct the `arrow_scan(...)` function expression
 	auto scan = make_uniq<TableFunctionRef>();
-	scan->function = make_uniq<FunctionExpression>("arrow_scan", vector<unique_ptr<ParsedExpression>>());
+	scan->function = make_uniq<FunctionExpression>(Identifier(function_name), vector<unique_ptr<ParsedExpression>>());
 	scan->bind_info = std::move(factory);
 	return std::move(scan);
 }
@@ -120,8 +121,8 @@ unique_ptr<SelectStatement> ArrowTestHelper::ArrowScanSelect(shared_ptr<ArrowSca
 }
 
 void ArrowTestHelper::CreateArrowScanView(Connection &con, shared_ptr<ArrowScanFactory> factory, const string &name,
-                                          bool replace, bool temporary) {
-	CreateViewOver(con, ArrowScanRef(std::move(factory)), name, replace, temporary);
+                                          bool replace, bool temporary, const string &function_name) {
+	CreateViewOver(con, ArrowScanRef(std::move(factory), function_name), name, replace, temporary);
 }
 
 unique_ptr<QueryResult> ArrowTestHelper::ScanArrowObject(Connection &con, shared_ptr<ArrowScanFactory> factory) {

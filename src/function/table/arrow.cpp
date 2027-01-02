@@ -53,7 +53,7 @@ unique_ptr<FunctionData> ArrowTableFunction::ArrowScanBindDumb(ClientContext &co
                                                                vector<Identifier> &names) {
 	auto bind_data = ArrowScanBind(context, input, return_types, names);
 	auto &arrow_bind_data = bind_data->Cast<ArrowScanFunctionData>();
-	arrow_bind_data.projection_pushdown_enabled = false;
+	arrow_bind_data.stream_applies_projection = false;
 	return bind_data;
 }
 
@@ -90,7 +90,7 @@ unique_ptr<ArrowArrayStreamWrapper> ProduceArrowScan(const ArrowScanFunctionData
 	}
 	// a stream that cannot project is asked for every column, and the scan converts only the ones it reads
 	vector<column_t> stream_column_ids;
-	if (function.projection_pushdown_enabled) {
+	if (function.stream_applies_projection) {
 		stream_column_ids = column_ids;
 	} else {
 		for (column_t col_idx = 0; col_idx < function.all_types.size(); col_idx++) {
@@ -199,11 +199,11 @@ void ArrowTableFunction::ArrowScanFunction(ClientContext &context, TableFunction
 	if (global_state.CanRemoveFilterColumns()) {
 		state.all_columns.Reset();
 		state.all_columns.SetChildCardinality(output_size);
-		ArrowToDuckDB(state, data.arrow_table.GetColumns(), state.all_columns, data.projection_pushdown_enabled);
+		ArrowToDuckDB(state, data.arrow_table.GetColumns(), state.all_columns, data.stream_applies_projection);
 		output.ReferenceColumns(state.all_columns, global_state.projection_ids);
 	} else {
 		output.SetChildCardinality(output_size);
-		ArrowToDuckDB(state, data.arrow_table.GetColumns(), output, data.projection_pushdown_enabled);
+		ArrowToDuckDB(state, data.arrow_table.GetColumns(), output, data.stream_applies_projection);
 	}
 
 	output.Verify(context);

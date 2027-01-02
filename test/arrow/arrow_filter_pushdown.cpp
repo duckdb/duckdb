@@ -351,8 +351,9 @@ private:
 
 // A database with the batch registered as view "t" through the recording factory.
 struct Scan {
-	explicit Scan(Batch &batch) : db(nullptr), con(db), factory(make_shared_ptr<RecordingFactory>(batch)) {
-		ArrowTestHelper::CreateArrowScanView(con, factory, "t", true, true);
+	explicit Scan(Batch &batch, const string &function_name = "arrow_scan")
+	    : db(nullptr), con(db), factory(make_shared_ptr<RecordingFactory>(batch)) {
+		ArrowTestHelper::CreateArrowScanView(con, factory, "t", true, true, function_name);
 	}
 	vector<int32_t> Rows(const string &sql) {
 		auto result = con.Query(sql);
@@ -541,6 +542,14 @@ TEST_CASE("Arrow filter pushdown - join filters respect the scan's pushdown type
 		        vector<int32_t> {2});
 		REQUIRE(scan.ReceivedFilters() == vector<string> {"x"});
 	}
+}
+
+TEST_CASE("arrow_scan_dumb asks the producer for every column", "[arrow]") {
+	Int32Column x("x", {1, 2, 3});
+	Int32Column y("y", {10, 20, 30});
+	Batch batch({&x, &y});
+	Scan scan(batch, "arrow_scan_dumb");
+	REQUIRE(scan.Rows("SELECT y FROM t WHERE y > 10 ORDER BY y") == vector<int32_t> {20, 30});
 }
 
 } // namespace arrow_pushdown_gate_test
