@@ -81,6 +81,9 @@ public:
 	                                            CatalogEntry &entry);
 	//! Verify that no concurrent dependency creation prevents dropping an entry or one of its members
 	void VerifyCommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry);
+	//! Verify that no concurrent dependency creation prevents altering an entry
+	void VerifyCommitAlter(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry,
+	                       const AlterInfo &alter_info);
 	//! Verify we can still drop the entry while committing
 	DUCKDB_API void CommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry);
 

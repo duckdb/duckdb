@@ -1473,6 +1473,24 @@ void DuckTableEntry::OnDrop() {
 	storage->SetAsDropped();
 }
 
+bool DuckTableEntry::InvalidatesDependents(const CatalogEntry &previous) const {
+	if (previous.type != type) {
+		return false;
+	}
+	// Dependents refer to columns by name, so each name has to refer to the same column as before.
+	// Comparing positions also catches columns that exchanged their names.
+	auto &previous_columns = previous.Cast<DuckTableEntry>().columns;
+	if (previous_columns.LogicalColumnCount() > columns.LogicalColumnCount()) {
+		return true;
+	}
+	for (auto &column : previous_columns.Logical()) {
+		if (columns.GetColumn(column.Logical()).Name() != column.Name()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 unique_ptr<CatalogEntry> DuckTableEntry::AddConstraint(ClientContext &context, AddConstraintInfo &info) {
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();

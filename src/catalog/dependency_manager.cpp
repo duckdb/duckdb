@@ -643,7 +643,7 @@ void DependencyManager::VerifyCommitDrop(CatalogTransaction transaction, Visibil
 			// Which differentiates between objects that we were already aware of (and will subsequently be dropped) and
 			// objects that were introduced inbetween, which should cause this error:
 			throw DependencyException(
-			    "Could not commit DROP of %s because a dependency was created after the transaction started",
+			    "Could not commit DROP or ALTER of %s because a dependency was created after the transaction started",
 			    object.name);
 		}
 	});
@@ -658,7 +658,7 @@ void DependencyManager::VerifyCommitDrop(CatalogTransaction transaction, Visibil
 			// transaction. Only objects that were introduced by other transactions, that this transaction could not
 			// see, should cause this error:
 			throw DependencyException(
-			    "Could not commit DROP of %s because a dependency was created after the transaction started",
+			    "Could not commit DROP or ALTER of %s because a dependency was created after the transaction started",
 			    object.name);
 		}
 	});
@@ -791,6 +791,36 @@ static bool AlterAllowsDependents(const AlterInfo &alter_info) {
 	}
 }
 
+// Returns whether the dependent prevents this alter of the object it depends on.
+static bool DependentBlocksAlter(const AlterInfo &alter_info, DependencyEntry &dep) {
+	if (AlterAllowsDependents(alter_info)) {
+		return false;
+	}
+	// a trigger does not prevent altering the table it is defined on unless its body reads from it too
+	// or the table is being renamed (its stored identity is keyed on the table's name)
+	const bool renames_owning_table =
+	    alter_info.type == AlterType::ALTER_TABLE &&
+	    alter_info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::RENAME_TABLE;
+	const bool exempt_trigger = dep.EntryInfo().type == CatalogType::TRIGGER_ENTRY &&
+	                            !dep.Dependent().flags.IsAlterBlocking() && !renames_owning_table;
+	return !exempt_trigger;
+}
+
+void DependencyManager::VerifyCommitAlter(CatalogTransaction transaction, VisibilityBound visibility_bound,
+                                          CatalogEntry &object, const AlterInfo &alter_info) {
+	if (IsSystemEntry(object) || AlterAllowsDependents(alter_info)) {
+		return;
+	}
+	ScanDependents(transaction, GetLookupProperties(object), [&](DependencyEntry &dep) {
+		// AlterObject checked the dependents that were visible when the statement ran
+		if (dep.timestamp.load() >= visibility_bound && DependentBlocksAlter(alter_info, dep)) {
+			throw DependencyException(
+			    "Could not commit DROP or ALTER of %s because a dependency was created after the transaction started",
+			    object.name);
+		}
+	});
+}
+
 void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry &old_obj, CatalogEntry &new_obj,
                                     AlterInfo &alter_info) {
 	if (IsSystemEntry(new_obj)) {
@@ -806,19 +836,12 @@ void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry
 
 	vector<DependencyInfo> dependencies;
 	if (identity_changed || !allows_dependents) {
-		const bool renames_owning_table =
-		    alter_info.type == AlterType::ALTER_TABLE &&
-		    alter_info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::RENAME_TABLE;
 		// Other entries that depend on us
 		ScanDependents(transaction, old_info, [&](DependencyEntry &dep) {
 			// It makes no sense to have a schema depend on anything
 			D_ASSERT(dep.EntryInfo().type != CatalogType::SCHEMA_ENTRY);
 
-			// a trigger does not prevent altering the table it is defined on unless its body reads from it too
-			// or the table is being renamed (its stored identity is keyed on the table's name)
-			const bool exempt_trigger = dep.EntryInfo().type == CatalogType::TRIGGER_ENTRY &&
-			                            !dep.Dependent().flags.IsAlterBlocking() && !renames_owning_table;
-			if (!allows_dependents && !exempt_trigger) {
+			if (DependentBlocksAlter(alter_info, dep)) {
 				throw DependencyException("Cannot alter entry %s because there are entries that "
 				                          "depend on it.",
 				                          old_obj.name);

@@ -1,0 +1,70 @@
+# name: test/sql/trigger/test_trigger_concurrent_alter.test
+# description: Triggers that do not read the table and owned sequences can be created during an alter of its columns
+# group: [trigger]
+
+# triggers need storage v2.0.0
+load {TEST_DIR}/trigger_concurrent_alter.db readwrite v2.0.0
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+# Triggers that do not read the table and owned sequences do not prevent altering its columns
+
+statement ok
+CREATE TABLE parent (i INTEGER, j INTEGER, k INTEGER);
+
+statement ok
+CREATE TABLE audit (x INTEGER);
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE TRIGGER tr AFTER INSERT ON parent INSERT INTO audit VALUES (1);
+
+statement ok con2
+ALTER TABLE parent RENAME COLUMN j TO j2;
+
+statement ok con1
+COMMIT;
+
+statement ok con2
+COMMIT;
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+ALTER SEQUENCE seq OWNED BY parent;
+
+statement ok con2
+ALTER TABLE parent DROP COLUMN k;
+
+statement ok con1
+COMMIT;
+
+statement ok con2
+COMMIT;
+
+# The WAL replays
+restart
+
+statement ok
+INSERT INTO parent VALUES (1, 2);
+
+query II
+SELECT (SELECT j2 FROM parent), (SELECT count(*) FROM audit);
+----
+2	1

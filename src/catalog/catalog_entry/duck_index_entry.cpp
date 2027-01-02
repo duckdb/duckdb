@@ -26,7 +26,7 @@ void DuckIndexEntry::Rollback(CatalogEntry &prev_entry) {
 
 DuckIndexEntry::DuckIndexEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateIndexInfo &create_info,
                                TableCatalogEntry &table_p)
-    : IndexCatalogEntry(catalog, schema, create_info), initial_index_size(0) {
+    : IndexCatalogEntry(catalog, schema, create_info), initial_index_size(0), table_name(table_p.name) {
 	auto &table = table_p.Cast<DuckTableEntry>();
 	auto &storage = table.GetStorage();
 	info = make_shared_ptr<IndexDataTableInfo>(storage.GetDataTableInfo());
@@ -34,7 +34,8 @@ DuckIndexEntry::DuckIndexEntry(Catalog &catalog, SchemaCatalogEntry &schema, Cre
 
 DuckIndexEntry::DuckIndexEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateIndexInfo &create_info,
                                shared_ptr<IndexDataTableInfo> storage_info)
-    : IndexCatalogEntry(catalog, schema, create_info), info(std::move(storage_info)), initial_index_size(0) {
+    : IndexCatalogEntry(catalog, schema, create_info), info(std::move(storage_info)), initial_index_size(0),
+      table_name(create_info.table) {
 }
 
 unique_ptr<CatalogEntry> DuckIndexEntry::Copy(ClientContext &context) const {
@@ -52,7 +53,7 @@ Identifier DuckIndexEntry::GetSchemaName() const {
 }
 
 Identifier DuckIndexEntry::GetTableName() const {
-	return GetDataTableInfo().GetTableName();
+	return table_name;
 }
 
 DataTableInfo &DuckIndexEntry::GetDataTableInfo() const {

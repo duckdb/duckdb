@@ -140,6 +140,8 @@ private:
 	void VerifyExistence(CatalogTransaction transaction, CatalogTransaction snapshot_transaction,
 	                     DependencyEntry &object);
 	void VerifyCommitDrop(CatalogTransaction transaction, VisibilityBound visibility_bound, CatalogEntry &object);
+	void VerifyCommitAlter(CatalogTransaction transaction, VisibilityBound visibility_bound, CatalogEntry &object,
+	                       const AlterInfo &alter_info);
 	//! Returns the objects that should be dropped alongside the object
 	catalog_entry_set_t CheckDropDependencies(CatalogTransaction transaction, CatalogEntry &object, bool cascade);
 	void DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade);
