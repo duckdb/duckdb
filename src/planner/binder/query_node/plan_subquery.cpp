@@ -11,6 +11,7 @@
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -735,12 +736,21 @@ static void CollectDummyScanBindings(LogicalOperator &op, column_binding_set_t &
 
 BindingReplacementGraph RecursiveDependentJoinPlanner::NormalizeJoinConditionOperands(unique_ptr<LogicalOperator> &op) {
 	BindingReplacementGraph result;
-	if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-	    op->type != LogicalOperatorType::LOGICAL_ASOF_JOIN) {
+	optional_ptr<LogicalDependentJoin> asof_lateral;
+	if (op->type == LogicalOperatorType::LOGICAL_DEPENDENT_JOIN) {
+		auto &dependent = op->Cast<LogicalDependentJoin>();
+		if (dependent.ref_type != JoinRefType::ASOF || !dependent.condition || dependent.any_join ||
+		    dependent.children.size() != 2) {
+			return result;
+		}
+		asof_lateral = dependent;
+	} else if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+	           op->type != LogicalOperatorType::LOGICAL_ASOF_JOIN) {
 		return result;
 	}
-	auto &join = op->Cast<LogicalComparisonJoin>();
-	for (idx_t side = 0; side < 2; side++) {
+	auto &join = op->Cast<LogicalJoin>();
+	vector<unique_ptr<Expression>> lateral_conjuncts;
+	for (idx_t side = asof_lateral ? 1 : 0; side < 2; side++) {
 		// a comparison condition operand evaluates in its owning child's scope, but ownership
 		// does not imply permission to evaluate eagerly: joins may skip either operand entirely
 		// (an empty build short-circuits the probe, input swapping exchanges the roles, and the
@@ -748,13 +758,43 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::NormalizeJoinConditionOpe
 		// their computation at the join and only their outer references move into the child,
 		// where decorrelation rewrites them in the owning child's domain
 		vector<optional_ptr<unique_ptr<Expression>>> operands;
-		for (auto &cond : join.conditions) {
-			if (!cond.IsComparison()) {
-				continue;
+		if (asof_lateral) {
+			// ASOF lateral joins keep their ON condition until decorrelation. An outer reference in a right operand
+			// would become a left input column, so hoist it into the right input and add it as a correlation.
+			unordered_set<TableIndex> left_bindings, right_bindings;
+			LogicalJoin::GetTableReferences(*join.children[0], left_bindings);
+			LogicalJoin::GetTableReferences(*join.children[1], right_bindings);
+			lateral_conjuncts.push_back(std::move(asof_lateral->condition));
+			LogicalFilter::SplitPredicates(lateral_conjuncts);
+			for (auto &conjunct : lateral_conjuncts) {
+				if (!BoundComparisonExpression::IsComparison(*conjunct)) {
+					continue;
+				}
+				const auto comparison_type = conjunct->GetExpressionType();
+				if (comparison_type == ExpressionType::COMPARE_NOTEQUAL ||
+				    comparison_type == ExpressionType::COMPARE_DISTINCT_FROM) {
+					// never an ASOF join condition, the join evaluates it as a predicate
+					continue;
+				}
+				auto &comparison = conjunct->Cast<BoundFunctionExpression>();
+				for (auto *operand : {&BoundComparisonExpression::LeftMutable(comparison),
+				                      &BoundComparisonExpression::RightMutable(comparison)}) {
+					if (OperandIsCorrelated(**operand) &&
+					    JoinSide::GetJoinSide(**operand, left_bindings, right_bindings) == JoinSide::RIGHT) {
+						operands.push_back(operand);
+					}
+				}
 			}
-			auto &operand = side == 0 ? cond.LeftReference() : cond.RightReference();
-			if (OperandIsCorrelated(*operand)) {
-				operands.push_back(&operand);
+		} else {
+			auto &comp_join = op->Cast<LogicalComparisonJoin>();
+			for (auto &cond : comp_join.conditions) {
+				if (!cond.IsComparison()) {
+					continue;
+				}
+				auto &operand = side == 0 ? cond.LeftReference() : cond.RightReference();
+				if (OperandIsCorrelated(*operand)) {
+					operands.push_back(&operand);
+				}
 			}
 		}
 		if (operands.empty()) {
@@ -785,7 +825,19 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::NormalizeJoinConditionOpe
 					if (colref.Depth() > 0) {
 						auto hoisted_binding = ColumnBinding(projection_index, ProjectionIndex(expressions.size()));
 						auto local = make_uniq<BoundColumnRefExpression>(colref.GetReturnType(), hoisted_binding);
-						expressions.push_back(std::move(expr));
+						if (asof_lateral) {
+							// the right input sits one binding level deeper than the join condition
+							auto rebased = colref.WithDepth(colref.Depth() + 1);
+							CorrelatedColumnInfo info(rebased->Cast<BoundColumnRefExpression>());
+							if (std::find(asof_lateral->correlated_columns.begin(),
+							              asof_lateral->correlated_columns.end(),
+							              info) == asof_lateral->correlated_columns.end()) {
+								asof_lateral->correlated_columns.AddColumn(std::move(info));
+							}
+							expressions.push_back(std::move(rebased));
+						} else {
+							expressions.push_back(std::move(expr));
+						}
 						expr = std::move(local);
 					}
 					return;
@@ -806,6 +858,10 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::NormalizeJoinConditionOpe
 			result.Add(child_bindings[i], new_binding);
 		}
 		replacer.BuildIndex();
+		if (asof_lateral) {
+			asof_lateral->condition =
+			    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(lateral_conjuncts));
+		}
 		replacer.VisitOperatorBindings(*op);
 
 		// the hoisted columns are internal to the condition and must not join the output
@@ -818,6 +874,10 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::NormalizeJoinConditionOpe
 				}
 			}
 		}
+	}
+	if (asof_lateral && !asof_lateral->condition) {
+		asof_lateral->condition =
+		    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(lateral_conjuncts));
 	}
 	return result;
 }
@@ -910,7 +970,7 @@ static BindingReplacementGraph PlanLateralUnnest(Binder &binder, unique_ptr<Logi
 		return replacements;
 	}
 	auto &join = op->Cast<LogicalDependentJoin>();
-	if (join.join_type != JoinType::INNER || join.any_join ||
+	if (join.join_type != JoinType::INNER || join.any_join || join.ref_type == JoinRefType::ASOF ||
 	    Optimizer::OptimizerDisabled(binder.context, OptimizerType::UNNEST_REWRITER)) {
 		return replacements;
 	}
@@ -1222,7 +1282,7 @@ void Binder::PlanSubqueries(unique_ptr<Expression> &expr_ptr, unique_ptr<Logical
 
 unique_ptr<LogicalOperator> Binder::PlanLateralJoin(unique_ptr<LogicalOperator> left, unique_ptr<LogicalOperator> right,
                                                     CorrelatedColumns &correlated, JoinType join_type,
-                                                    unique_ptr<Expression> condition) {
+                                                    unique_ptr<Expression> condition, JoinRefType ref_type) {
 	// scan the right operator for correlated columns
 	// correlated LATERAL JOIN
 	if (condition) {
@@ -1239,6 +1299,7 @@ unique_ptr<LogicalOperator> Binder::PlanLateralJoin(unique_ptr<LogicalOperator> 
 	delim_join->any_join = false;
 	delim_join->propagate_null_values = join_type != JoinType::INNER;
 	delim_join->condition = std::move(condition);
+	delim_join->ref_type = ref_type;
 	delim_join->AddChild(std::move(right));
 	return std::move(delim_join);
 }

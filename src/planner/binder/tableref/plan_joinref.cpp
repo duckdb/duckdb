@@ -240,6 +240,37 @@ void LogicalComparisonJoin::ExtractJoinConditions(ClientContext &context, JoinTy
 	return ExtractJoinConditions(context, type, ref_type, left_child, right_child, expressions, conditions);
 }
 
+void LogicalComparisonJoin::ValidateAsOfConditions(const vector<JoinCondition> &conditions) {
+	// ASOF joins need exactly one inequality that determines the direction of the match,
+	// while all other comparison conditions have to be (null-safe) equalities
+	idx_t asof_idx = conditions.size();
+	for (idx_t c = 0; c < conditions.size(); c++) {
+		auto &cond = conditions[c];
+		if (!cond.IsComparison()) {
+			continue;
+		}
+		switch (cond.GetComparisonType()) {
+		case ExpressionType::COMPARE_EQUAL:
+		case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+			break;
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		case ExpressionType::COMPARE_GREATERTHAN:
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		case ExpressionType::COMPARE_LESSTHAN:
+			if (asof_idx < conditions.size()) {
+				throw BinderException("Multiple ASOF JOIN inequalities");
+			}
+			asof_idx = c;
+			break;
+		default:
+			throw BinderException("Invalid ASOF JOIN comparison");
+		}
+	}
+	if (asof_idx >= conditions.size()) {
+		throw BinderException("Missing ASOF JOIN inequality");
+	}
+}
+
 //! Create the join operator based on conditions and join type
 unique_ptr<LogicalOperator> LogicalComparisonJoin::CreateJoin(JoinType type, JoinRefType ref_type,
                                                               unique_ptr<LogicalOperator> left_child,
@@ -278,29 +309,7 @@ unique_ptr<LogicalOperator> LogicalComparisonJoin::CreateJoin(JoinType type, Joi
 		default:
 			break;
 		}
-		idx_t asof_idx = comparison_conditions.size();
-		for (size_t c = 0; c < comparison_conditions.size(); ++c) {
-			auto &cond = comparison_conditions[c];
-			switch (cond.GetComparisonType()) {
-			case ExpressionType::COMPARE_EQUAL:
-			case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
-				break;
-			case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			case ExpressionType::COMPARE_GREATERTHAN:
-			case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-			case ExpressionType::COMPARE_LESSTHAN:
-				if (asof_idx < comparison_conditions.size()) {
-					throw BinderException("Multiple ASOF JOIN inequalities");
-				}
-				asof_idx = c;
-				break;
-			default:
-				throw BinderException("Invalid ASOF JOIN comparison");
-			}
-		}
-		if (asof_idx >= comparison_conditions.size()) {
-			throw BinderException("Missing ASOF JOIN inequality");
-		}
+		ValidateAsOfConditions(comparison_conditions);
 	}
 
 	// Reconstruct full conditions vector
@@ -358,12 +367,30 @@ static bool IsDependentCondition(const Expression &expr) {
 	return expr.HasSubquery() || HasCorrelatedColumns(expr);
 }
 
-//! Push the conjuncts of a non-inner join condition that reference a single side into that child
-//! Returns the remaining conjuncts, which have to be evaluated by the join
-static unique_ptr<Expression> PushSingleSideConjuncts(JoinType type, JoinRefType ref_type,
-                                                      unique_ptr<LogicalOperator> &left_child,
-                                                      unique_ptr<LogicalOperator> &right_child,
-                                                      unique_ptr<Expression> condition) {
+//! Rebase outer column references when pushing an ON conjunct into a lateral right child,
+//! which sits one binding level deeper than the join condition.
+static void RebaseRightLateralFilter(unique_ptr<Expression> &expr, CorrelatedColumns &correlated_columns) {
+	D_ASSERT(!expr->HasSubquery());
+	expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+	    std::move(expr), [&](const BoundColumnRefExpression &colref) -> unique_ptr<Expression> {
+		    if (colref.Depth() == 0) {
+			    return nullptr;
+		    }
+		    auto rebased = colref.WithDepth(colref.Depth() + 1);
+		    CorrelatedColumnInfo info(rebased->Cast<BoundColumnRefExpression>());
+		    if (std::find(correlated_columns.begin(), correlated_columns.end(), info) == correlated_columns.end()) {
+			    correlated_columns.AddColumn(std::move(info));
+		    }
+		    return rebased;
+	    });
+}
+
+//! Push conjuncts of a join condition that reference a single side into that child.
+//! Returns the remaining conjuncts that still have to be evaluated by the join.
+static unique_ptr<Expression>
+PushSingleSideConjuncts(JoinType type, JoinRefType ref_type, unique_ptr<LogicalOperator> &left_child,
+                        unique_ptr<LogicalOperator> &right_child, unique_ptr<Expression> condition,
+                        optional_ptr<CorrelatedColumns> lateral_correlated_columns = nullptr) {
 	unordered_set<TableIndex> left_bindings, right_bindings;
 	LogicalJoin::GetTableReferences(*left_child, left_bindings);
 	LogicalJoin::GetTableReferences(*right_child, right_bindings);
@@ -377,6 +404,9 @@ static unique_ptr<Expression> PushSingleSideConjuncts(JoinType type, JoinRefType
 		if (side == JoinSide::LEFT && CanPushToLeftChild(type, ref_type)) {
 			PushFilterToChild(left_child, expr);
 		} else if (side == JoinSide::RIGHT && CanPushToRightChild(type, ref_type)) {
+			if (lateral_correlated_columns) {
+				RebaseRightLateralFilter(expr, *lateral_correlated_columns);
+			}
 			PushFilterToChild(right_child, expr);
 		} else {
 			remaining.push_back(std::move(expr));
@@ -444,8 +474,14 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundJoinRef &ref) {
 		if (ref.type == JoinType::MARK) {
 			throw NotImplementedException("Unsupported explicit MARK join conditions");
 		}
+		if (ref.ref_type == JoinRefType::ASOF && ref.condition && !ref.condition->HasSubquery()) {
+			// Push single-side ON conjuncts into the inputs before decorrelation can attach enclosing-query
+			// columns to the left side and turn a right-side filter into an extra ASOF condition or predicate.
+			ref.condition = PushSingleSideConjuncts(ref.type, ref.ref_type, left, right, std::move(ref.condition),
+			                                        ref.correlated_columns);
+		}
 		auto new_plan = PlanLateralJoin(std::move(left), std::move(right), ref.correlated_columns, ref.type,
-		                                std::move(ref.condition));
+		                                std::move(ref.condition), ref.ref_type);
 		return new_plan;
 	}
 	switch (ref.ref_type) {
