@@ -1,0 +1,32 @@
+# name: test/geoparquet/derived_crs.test
+# description: Derived CRS definitions are recognized
+# group: [geoparquet]
+
+require parquet
+
+foreach crs_type DerivedGeographicCRS DerivedGeodeticCRS DerivedProjectedCRS DerivedVerticalCRS DerivedEngineeringCRS DerivedTemporalCRS DerivedParametricCRS
+
+statement ok
+COPY (SELECT ST_AsWKB('POINT(1 2)'::GEOMETRY) AS g) TO '{TEST_DIR}/derived_crs.parquet' (KV_METADATA {
+	geo: '{"version":"1.1.0","primary_column":"g","columns":{"g":{"encoding":"WKB","geometry_types":["Point"],"crs":{"type":"{crs_type}","name":"Rotated pole"}}}}'
+});
+
+query II
+SELECT contains(typeof(g), '{crs_type}'), ST_AsText(g) FROM '{TEST_DIR}/derived_crs.parquet';
+----
+true	POINT (1 2)
+
+statement ok
+COPY (FROM '{TEST_DIR}/derived_crs.parquet') TO '{TEST_DIR}/derived_crs_rewritten.parquet';
+
+query I
+SELECT contains(typeof(g), '{crs_type}') FROM '{TEST_DIR}/derived_crs_rewritten.parquet';
+----
+true
+
+endloop
+
+statement error
+SELECT 'POINT(1 2)'::GEOMETRY('{"type":"DerivedNonsenseCRS","name":"x"}');
+----
+Encountered unrecognized coordinate system

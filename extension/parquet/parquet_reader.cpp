@@ -1208,7 +1208,24 @@ bool ParquetReader::ParseSchemaElement(ClientContext &context, idx_t depth, idx_
 		// Try to parse the CRS
 		LogicalType target_type;
 
-		auto lookup = CoordinateReferenceSystem::TryIdentify(context, crs);
+		unique_ptr<CoordinateReferenceSystem> lookup;
+		// "srid:0" is an undefined CRS
+		if (!crs.empty() && crs != "srid:0") {
+			const auto type_id = is_geography ? LogicalTypeId::GEOGRAPHY : LogicalTypeId::GEOMETRY;
+			lookup = CoordinateReferenceSystem::TryIdentify(context, crs);
+			if (!lookup && depth == 1 && metadata->geo_metadata) {
+				// the GeoParquet metadata describes the same CRS, if it has one
+				auto geo_column = metadata->geo_metadata->GetColumnMeta(s_ele.name);
+				if (geo_column && geo_column->has_explicit_crs) {
+					lookup = CoordinateReferenceSystem::TryIdentify(context, geo_column->projjson);
+				}
+			}
+			if (!lookup && !parquet_options.ignore_unknown_crs) {
+				const auto source =
+				    StringUtil::Format(" for column \"%s\" of file \"%s\"", string(s_ele.name), file.path);
+				lookup = CoordinateReferenceSystem::Identify(context, crs, type_id, QueryLocation(), source);
+			}
+		}
 		if (is_geography) {
 			target_type = lookup ? LogicalType::GEOGRAPHY(*lookup) : LogicalType::GEOGRAPHY();
 		} else {

@@ -110,6 +110,7 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 	TableFunctionFileBindInput file_input;
 	file_input.multi_file_options = file_options;
 	file_input.multi_file_scan = options.multi_file_scan;
+	file_input.has_provided_schema = options.has_provided_schema;
 	file_input.schema_only = schema_only;
 	file_input.file_bind_data = file_bind_data;
 	if (!options.expected_names.empty()) {
@@ -608,6 +609,8 @@ void TableFunctionMultiFileWrapper::GetVirtualColumns(ClientContext &context, Mu
 
 void TableFunctionMultiFileWrapper::ReadFilesForStatistics(ClientContext &context, MultiFileBindData &bind_data) {
 	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
+	// this is only called if the schema is provided
+	data.options.has_provided_schema = true;
 	bind_data.multi_file_reader->ReadFilesForStatistics(context, *bind_data.file_list, bind_data, data.options,
 	                                                    bind_data.file_options);
 }
@@ -655,6 +658,7 @@ void TableFunctionMultiFileWrapper::ReleaseBindData(const vector<shared_ptr<Base
 void TableFunctionMultiFileWrapper::BindReader(ClientContext &context, vector<LogicalType> &return_types,
                                                vector<Identifier> &names, MultiFileBindData &bind_data) {
 	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
+	data.options.has_provided_schema = !bind_data.file_options.bound_schema.empty();
 	// whether the scan reads several files. The file list is only asked here, where it has been created and is
 	// about to be read anyway - a list that is built lazily is not ready to be expanded any earlier
 	data.options.multi_file_scan = bind_data.file_list->GetExpandResult() == FileExpandResult::MULTIPLE_FILES;

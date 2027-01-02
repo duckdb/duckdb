@@ -1,0 +1,54 @@
+# name: test/geoparquet/unknown_crs_geo_metadata.test
+# description: The CRS of the GeoParquet metadata is used if the native CRS is not recognized
+# group: [geoparquet]
+
+require parquet
+
+foreach crs srid:32630 EPSG:32630
+
+statement ok
+COPY (SELECT ST_SetCRS('POINT(1 2)'::GEOMETRY, '{crs}') AS g) TO '{TEST_DIR}/unknown_crs_geo_metadata.parquet' (GEOPARQUET_VERSION 'NONE', KV_METADATA {
+	geo: '{"version":"2.0.0","primary_column":"g","columns":{"g":{"encoding":"WKB","geometry_types":["Point"],"crs":{"type":"ProjectedCRS","name":"UTM 30N","id":{"authority":"EPSG","code":32630}}}}}'
+});
+
+query II
+SELECT contains(typeof(g), 'ProjectedCRS'), ST_AsText(g) FROM '{TEST_DIR}/unknown_crs_geo_metadata.parquet';
+----
+true	POINT (1 2)
+
+# No crs, a null crs and an unrecognized crs: OGC:CRS84 is never substituted
+foreach geo_crs "x":1 "crs":null "crs":{"foo":"bar"}
+
+statement ok
+COPY (SELECT ST_SetCRS('POINT(1 2)'::GEOMETRY, '{crs}') AS g) TO '{TEST_DIR}/unknown_crs_geo_metadata_none.parquet' (GEOPARQUET_VERSION 'NONE', KV_METADATA {
+	geo: '{"version":"2.0.0","primary_column":"g","columns":{"g":{"encoding":"WKB","geometry_types":["Point"],{geo_crs}}}}'
+});
+
+statement error
+SELECT g FROM '{TEST_DIR}/unknown_crs_geo_metadata_none.parquet';
+----
+Encountered unrecognized coordinate system
+
+endloop
+
+# a file that DuckDB writes itself: the metadata omits the crs it cannot convert
+statement ok
+COPY (SELECT ST_SetCRS('POINT(1 2)'::GEOMETRY, '{crs}') AS g) TO '{TEST_DIR}/unknown_crs_geo_metadata_v2.parquet' (GEOPARQUET_VERSION 'V2');
+
+statement error
+SELECT g FROM '{TEST_DIR}/unknown_crs_geo_metadata_v2.parquet';
+----
+Encountered unrecognized coordinate system
+
+endloop
+
+# a nested column does not use the metadata of a root column with the same name
+statement ok
+COPY (SELECT {'g': ST_SetCRS('POINT(1 2)'::GEOMETRY, 'srid:32630')} AS s) TO '{TEST_DIR}/unknown_crs_geo_metadata_nested.parquet' (GEOPARQUET_VERSION 'NONE', KV_METADATA {
+	geo: '{"version":"2.0.0","primary_column":"g","columns":{"g":{"encoding":"WKB","geometry_types":["Point"],"crs":{"type":"ProjectedCRS","name":"UTM 30N"}}}}'
+});
+
+statement error
+SELECT s FROM '{TEST_DIR}/unknown_crs_geo_metadata_nested.parquet';
+----
+Encountered unrecognized coordinate system 'srid:32630'

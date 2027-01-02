@@ -1,0 +1,264 @@
+# name: test/geoparquet/unknown_crs.test
+# description: Reading a Parquet file with an unrecognized CRS respects ignore_unknown_crs
+# group: [geoparquet]
+
+require parquet
+
+foreach geo_type GEOMETRY GEOGRAPHY
+
+# An unrecognized CRS is written as is
+statement ok
+COPY (SELECT 42 AS id, ST_SetCRS('POINT(1 2)'::{geo_type}, 'srid:32630') AS g)
+TO '{TEST_DIR}/unknown_{geo_type}.parquet' (GEOPARQUET_VERSION 'NONE');
+
+# Reading it fails, with the same error as a cast
+statement error
+SELECT g FROM '{TEST_DIR}/unknown_{geo_type}.parquet';
+----
+Binder Error: Encountered unrecognized coordinate system 'srid:32630'
+
+statement error
+SELECT 'POINT(1 2)'::{geo_type}('srid:32630');
+----
+Binder Error: Encountered unrecognized coordinate system 'srid:32630'
+
+statement error
+DESCRIBE FROM '{TEST_DIR}/unknown_{geo_type}.parquet';
+----
+Set the 'ignore_unknown_crs' configuration option
+
+# The schema of the file cannot be bound, even if the column is not selected
+statement error
+SELECT id FROM '{TEST_DIR}/unknown_{geo_type}.parquet';
+----
+Encountered unrecognized coordinate system 'srid:32630'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE tbl (id INTEGER, g {geo_type});
+
+statement error
+COPY tbl FROM '{TEST_DIR}/unknown_{geo_type}.parquet';
+----
+Encountered unrecognized coordinate system 'srid:32630'
+
+# The metadata functions can still inspect the file
+query II
+SELECT contains(logical_type, 'crs=srid:32630'), duckdb_type = '{geo_type}'
+FROM parquet_schema('{TEST_DIR}/unknown_{geo_type}.parquet') WHERE name = 'g';
+----
+true	true
+
+query I
+SELECT num_rows FROM parquet_file_metadata('{TEST_DIR}/unknown_{geo_type}.parquet');
+----
+1
+
+query I
+SELECT geo_types FROM parquet_metadata('{TEST_DIR}/unknown_{geo_type}.parquet') WHERE path_in_schema = 'g';
+----
+[point]
+
+query I
+SELECT count(*) FROM parquet_kv_metadata('{TEST_DIR}/unknown_{geo_type}.parquet');
+----
+0
+
+# Nested columns
+statement ok
+COPY (SELECT [{'g': ST_SetCRS('POINT(1 2)'::{geo_type}, 'srid:32630')}] AS l)
+TO '{TEST_DIR}/unknown_nested_{geo_type}.parquet' (GEOPARQUET_VERSION 'NONE');
+
+statement error
+SELECT l FROM '{TEST_DIR}/unknown_nested_{geo_type}.parquet';
+----
+Encountered unrecognized coordinate system 'srid:32630'
+
+# Files with a recognized CRS and without a CRS
+statement ok
+COPY (SELECT 43 AS id, 'POINT(3 4)'::{geo_type}('OGC:CRS83') AS g)
+TO '{TEST_DIR}/known_{geo_type}.parquet' (GEOPARQUET_VERSION 'NONE');
+
+statement ok
+COPY (SELECT 44 AS id, 'POINT(5 6)'::{geo_type} AS g)
+TO '{TEST_DIR}/absent_{geo_type}.parquet' (GEOPARQUET_VERSION 'NONE');
+
+# An unknown CRS in a file that is only opened during execution
+statement error
+SELECT g FROM read_parquet(['{TEST_DIR}/absent_{geo_type}.parquet', '{TEST_DIR}/unknown_{geo_type}.parquet']);
+----
+Encountered unrecognized coordinate system 'srid:32630'
+
+statement error
+SELECT g FROM read_parquet(['{TEST_DIR}/absent_{geo_type}.parquet', '{TEST_DIR}/unknown_{geo_type}.parquet'], union_by_name=true);
+----
+Encountered unrecognized coordinate system 'srid:32630'
+
+# If a schema is provided, the type of the column does not depend on the CRS in the file
+query III
+SELECT id, typeof(g) = '{geo_type}(''OGC:CRS83'')', ST_AsText(g)
+FROM read_parquet('{TEST_DIR}/unknown_{geo_type}.parquet', schema = MAP {
+	'id': {name: 'id', type: 'INTEGER', default_value: NULL},
+	'g': {name: 'g', type: '{geo_type}(''OGC:CRS83'')', default_value: NULL}
+});
+----
+42	true	POINT (1 2)
+
+# With the setting enabled the CRS is dropped, and the values are preserved
+statement ok
+SET ignore_unknown_crs = true;
+
+query III
+SELECT id, typeof(g) = '{geo_type}', ST_AsText(g) FROM '{TEST_DIR}/unknown_{geo_type}.parquet';
+----
+42	true	POINT (1 2)
+
+query II
+SELECT typeof(l) = 'STRUCT(g {geo_type})[]', ST_AsText(l[1].g) FROM '{TEST_DIR}/unknown_nested_{geo_type}.parquet';
+----
+true	POINT (1 2)
+
+foreach union_by_name true false
+
+query II
+SELECT id, ST_AsText(g)
+FROM read_parquet(['{TEST_DIR}/absent_{geo_type}.parquet', '{TEST_DIR}/unknown_{geo_type}.parquet'], union_by_name={union_by_name})
+ORDER BY id;
+----
+42	POINT (1 2)
+44	POINT (5 6)
+
+endloop
+
+statement ok
+COPY tbl FROM '{TEST_DIR}/unknown_{geo_type}.parquet';
+
+query II
+SELECT id, ST_AsText(g) FROM tbl;
+----
+42	POINT (1 2)
+
+# The setting is also respected if it changes after a statement was prepared
+statement ok
+PREPARE read_unknown AS SELECT typeof(g) = '{geo_type}' FROM '{TEST_DIR}/unknown_{geo_type}.parquet';
+
+query I
+EXECUTE read_unknown;
+----
+true
+
+statement ok
+SET ignore_unknown_crs = false;
+
+statement error
+EXECUTE read_unknown;
+----
+Encountered unrecognized coordinate system 'srid:32630'
+
+statement ok
+DEALLOCATE read_unknown;
+
+# ... and if the metadata of the file is cached
+statement ok
+SET parquet_metadata_cache = true;
+
+statement error
+SELECT typeof(g) = '{geo_type}' FROM '{TEST_DIR}/unknown_{geo_type}.parquet';
+----
+Encountered unrecognized coordinate system 'srid:32630'
+
+statement ok
+SET ignore_unknown_crs = true;
+
+query I
+SELECT typeof(g) = '{geo_type}' FROM '{TEST_DIR}/unknown_{geo_type}.parquet';
+----
+true
+
+statement ok
+SET ignore_unknown_crs = false;
+
+statement error
+SELECT typeof(g) = '{geo_type}' FROM '{TEST_DIR}/unknown_{geo_type}.parquet';
+----
+Encountered unrecognized coordinate system 'srid:32630'
+
+statement ok
+RESET parquet_metadata_cache;
+
+# A recognized or absent CRS is not affected by the setting
+foreach ignore_unknown_crs true false
+
+statement ok
+SET ignore_unknown_crs = {ignore_unknown_crs};
+
+query II
+SELECT typeof(g) = '{geo_type}(''OGC:CRS83'')', ST_AsText(g) FROM '{TEST_DIR}/known_{geo_type}.parquet';
+----
+true	POINT (3 4)
+
+query II
+SELECT typeof(g) = '{geo_type}', ST_AsText(g) FROM '{TEST_DIR}/absent_{geo_type}.parquet';
+----
+true	POINT (5 6)
+
+# A recognized CRS survives rewriting the file
+statement ok
+COPY (FROM '{TEST_DIR}/known_{geo_type}.parquet')
+TO '{TEST_DIR}/rewritten_{geo_type}.parquet' (GEOPARQUET_VERSION 'NONE');
+
+query I
+SELECT typeof(g) = '{geo_type}(''OGC:CRS83'')' FROM '{TEST_DIR}/rewritten_{geo_type}.parquet';
+----
+true
+
+endloop
+
+endloop
+
+# The error message names the type of the column
+statement error
+SELECT g FROM '{TEST_DIR}/unknown_GEOMETRY.parquet';
+----
+Binder Error: Encountered unrecognized coordinate system 'srid:32630' when trying to create GEOMETRY type
+
+statement error
+SELECT g FROM '{TEST_DIR}/unknown_GEOGRAPHY.parquet';
+----
+Binder Error: Encountered unrecognized coordinate system 'srid:32630' when trying to create GEOGRAPHY type
+
+# The CRS of the GeoParquet metadata is handled the same way
+foreach edges,geo_type planar,GEOMETRY spherical,GEOGRAPHY
+
+statement ok
+COPY (SELECT ST_AsWKB('POINT(1 2)'::GEOMETRY) AS g) TO '{TEST_DIR}/geoparquet_unknown.parquet' (KV_METADATA {
+	geo: '{"version":"1.1.0","primary_column":"g","columns":{"g":{"encoding":"WKB","geometry_types":[],"edges":"{edges}","crs":{"foo":"bar"}}}}'
+});
+
+statement error
+SELECT g FROM '{TEST_DIR}/geoparquet_unknown.parquet';
+----
+Encountered unrecognized coordinate system '{"foo":"bar"}'
+
+statement ok
+SET ignore_unknown_crs = true;
+
+query II
+SELECT typeof(g) = '{geo_type}', ST_AsText(g) FROM '{TEST_DIR}/geoparquet_unknown.parquet';
+----
+true	POINT (1 2)
+
+statement ok
+RESET ignore_unknown_crs;
+
+# An explicit null means that the CRS is unknown to the writer
+statement ok
+COPY (SELECT ST_AsWKB('POINT(1 2)'::GEOMETRY) AS g) TO '{TEST_DIR}/geoparquet_null.parquet' (KV_METADATA {
+	geo: '{"version":"1.1.0","primary_column":"g","columns":{"g":{"encoding":"WKB","geometry_types":[],"edges":"{edges}","crs":null}}}'
+});
+
+query I
+SELECT typeof(g) = '{geo_type}' FROM '{TEST_DIR}/geoparquet_null.parquet';
+----
+true
+
+endloop

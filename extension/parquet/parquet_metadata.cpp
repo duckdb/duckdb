@@ -183,6 +183,7 @@ struct ParquetMetadataLocalState : public LocalTableFunctionState {
 
 	void Initialize(ClientContext &context, OpenFileInfo &file_info, idx_t next_file_idx) {
 		ParquetOptions parquet_options(context);
+		parquet_options.ignore_unknown_crs = true;
 		reader = make_uniq<ParquetReader>(context, file_info, parquet_options);
 		processor->Initialize(context, *reader);
 		total_rows = processor->TotalRowCount(*reader);

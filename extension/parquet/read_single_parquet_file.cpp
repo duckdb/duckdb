@@ -137,6 +137,7 @@ static unique_ptr<FunctionData> ReadSingleParquetFileBind(ClientContext &context
 		file_info.ParseOption(context, kv.first, kv.second, file_options, options);
 	}
 	result->options = std::move(options.options);
+	result->options.ignore_unknown_crs = file_input.has_provided_schema;
 
 	// read the metadata of the file to determine its schema - when this file was bound before, to determine the
 	// schema of the scan it is part of, its metadata is taken from that bind instead of being read again

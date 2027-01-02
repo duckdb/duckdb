@@ -1,0 +1,30 @@
+# name: test/geoparquet/unknown_crs_statistics.test
+# description: A provided schema still collects statistics of files with an unrecognized CRS
+# group: [geoparquet]
+
+require parquet
+
+statement ok
+COPY (SELECT range::INTEGER AS id, ST_SetCRS('POINT(1 2)'::GEOMETRY, 'srid:32630') AS g FROM range(10))
+TO '{TEST_DIR}/unknown_crs_statistics.parquet' (GEOPARQUET_VERSION 'NONE');
+
+query II
+EXPLAIN SELECT count(*) FROM read_parquet('{TEST_DIR}/unknown_crs_statistics.parquet', maximum_files_for_stats=1, schema=MAP {
+	'id': {name: 'id', type: 'INTEGER', default_value: NULL},
+	'g': {name: 'g', type: 'GEOMETRY', default_value: NULL}});
+----
+physical_plan	<!REGEX>:(?s).*Read Parquet.*
+
+query II
+EXPLAIN SELECT * FROM read_parquet('{TEST_DIR}/unknown_crs_statistics.parquet', maximum_files_for_stats=1, schema=MAP {
+	'id': {name: 'id', type: 'INTEGER', default_value: NULL},
+	'g': {name: 'g', type: 'GEOMETRY', default_value: NULL}}) WHERE id > 100;
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/unknown_crs_statistics.parquet', maximum_files_for_stats=1, schema=MAP {
+	'id': {name: 'id', type: 'INTEGER', default_value: NULL},
+	'g': {name: 'g', type: 'GEOMETRY', default_value: NULL}});
+----
+10
