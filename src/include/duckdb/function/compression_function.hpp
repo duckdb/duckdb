@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "duckdb/common/enums/compression_type.hpp"
 #include "duckdb/common/enums/scan_vector_type.hpp"
 #include "duckdb/common/map.hpp"
