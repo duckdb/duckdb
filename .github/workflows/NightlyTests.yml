@@ -315,7 +315,7 @@ jobs:
     - name: Test
       shell: bash
       run: |
-          make allunit
+          make allunit T="--test-config=test/configs/smaller_binary.json"
 
   release-assert-clang:
     name: Release Assertions with Clang
@@ -519,7 +519,7 @@ jobs:
           source ./scripts/set_s3_test_server_variables.sh
           sleep 60
 
-      - name: Run Extension Medata Tests
+      - name: Run Extension Metadata Tests
         shell: bash
         run: |
           ./scripts/run_extension_medata_tests.sh "${{ github.workspace }}/build/release/src/libduckdb_static.a"
@@ -684,10 +684,10 @@ jobs:
           vcpkg-commit: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3 # Release 2026.06.24
           cache-suffix: nightly_force_blocking_sink_source
 
-      # Injected ThrowAsyncTask errors are only expected by the sqllogictest runner, so skip the C++ tests
+      # Forced blocking interferes with C++ tests that assume synchronous execution.
       - name: Test
         shell: bash
-        run: ./build/relassert/test/run --batch-timeout 600 "*.test"
+        run: ./build/relassert/test/run --test-config=test/configs/force_async_sink_source.json --batch-timeout 600 "*.test"
 
   linux-wasm-experimental:
     name: WebAssembly duckdb-wasm builds
@@ -805,7 +805,7 @@ jobs:
 
      - name: Test
        shell: bash
-       timeout-minutes: 45
+       timeout-minutes: 90
        # HASH_ZERO=1 triggers hash collisions; some test statements can turn
        # quadratic. Isolate each test and report body timeouts without failing;
        # correctness failures and cleanup hangs still fail the job.

@@ -146,6 +146,79 @@ ORDER BY 1;
 2	1
 NULL	1
 
+# When the argument ordering matches the window ordering, the frame is used directly.
+# The peer begin must be clamped to the frame so that empty and displaced frames
+# match the results of the general (token tree) path.
+
+query III
+SELECT i,
+	rank(ORDER BY i) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING),
+	percent_rank(ORDER BY i) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING)
+FROM range(5) t(i)
+ORDER BY 1;
+----
+0	1	0.0
+1	1	0.0
+2	1	0.0
+3	1	0.0
+4	1	0.0
+
+query III
+SELECT i,
+	rank(ORDER BY i) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND 2 PRECEDING),
+	percent_rank(ORDER BY i) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND 2 PRECEDING)
+FROM range(5) t(i)
+ORDER BY 1;
+----
+0	1	0.0
+1	1	0.0
+2	2	0.0
+3	2	0.0
+4	2	0.0
+
+query III
+SELECT i,
+	rank(ORDER BY i) OVER (ORDER BY i ROWS BETWEEN 3 PRECEDING AND 2 PRECEDING),
+	percent_rank(ORDER BY i) OVER (ORDER BY i ROWS BETWEEN 3 PRECEDING AND 2 PRECEDING)
+FROM range(6) t(i)
+ORDER BY 1;
+----
+0	1	0.0
+1	1	0.0
+2	2	0.0
+3	3	2.0
+4	3	2.0
+5	3	2.0
+
+# matching argument ordering with ties
+query IIII
+SELECT i, i // 2,
+	rank(ORDER BY i // 2) OVER (ORDER BY i // 2 ROWS BETWEEN 3 PRECEDING AND 2 PRECEDING),
+	percent_rank(ORDER BY i // 2) OVER (ORDER BY i // 2 ROWS BETWEEN 3 PRECEDING AND 2 PRECEDING)
+FROM range(6) t(i)
+ORDER BY 1;
+----
+0	0	1	0.0
+1	0	1	0.0
+2	1	2	0.0
+3	1	3	2.0
+4	2	3	2.0
+5	2	3	2.0
+
+# reversed frames with matching argument ordering
+query III
+SELECT i,
+	rank(ORDER BY i) OVER (ORDER BY i ROWS BETWEEN 3 FOLLOWING AND 1 FOLLOWING),
+	percent_rank(ORDER BY i) OVER (ORDER BY i ROWS BETWEEN 3 FOLLOWING AND 1 FOLLOWING)
+FROM range(5) t(i)
+ORDER BY 1;
+----
+0	1	0.0
+1	1	0.0
+2	1	0.0
+3	1	0.0
+4	1	0.0
+
 # All zeroes
 #
 foreach agg approx_count_distinct count entropy

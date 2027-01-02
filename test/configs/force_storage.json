@@ -56,7 +56,8 @@
         "test/sql/delete/piecemeal_delete_checkpoint_compress.test_slow",
         "test/sql/pragma/profiling/test_custom_profiling_memory_and_temp_dir.test_slow",
         "test/sql/index/art/vacuum/test_art_vacuum_strings.test_slow",
-        "test/sql/index/art/vacuum/test_art_vacuum_integers.test_slow"
+        "test/sql/index/art/vacuum/test_art_vacuum_integers.test_slow",
+        "test/sql/index/variant_index_size.test"
       ]
     },
     {
@@ -72,13 +73,17 @@
         "test/sql/types/geo/geometry_stats.test",
         "test/sql/types/geo/geometry_vertex_extract.test",
         "test/sql/types/geo/geometry_shred_more.test",
+        "test/sql/types/geo/geometry_shred_more_matrix.test_slow",
         "test/sql/types/geo/geometry_from_wkb_stats.test",
         "test/sql/types/geo/geography.test",
         "test/sql/types/geo/geography_blob_cast.test",
         "test/sql/types/geo/geography_coverage.test",
         "test/sql/types/geo/geography_parquet.test",
         "test/sql/types/geo/geography_stats.test",
-        "test/sql/sample/can_sample_from_ingested_files.test"
+        "test/sql/sample/can_sample_from_ingested_files.test",
+        "test/sql/binder/empty_column_alias.test",
+        "test/sql/export/export_empty_names.test",
+        "test/sql/parser/empty_quoted_identifier.test"
       ]
     },
     {
@@ -99,9 +104,11 @@
         "test/sql/aggregate/aggregate_state_export/test_corr_state_export.test",
         "test/sql/aggregate/aggregate_state_export/test_state_export_struct.test",
         "test/sql/aggregate/aggregate_state_export/arg_min_max_export_state.test",
+        "test/sql/aggregate/aggregate_state_export/arg_min_max_export_state_matrix.test_slow",
         "test/sql/aggregate/aggregate_state_export/first_last_export_state.test",
         "test/sql/aggregate/aggregate_state_export/list_export_state.test",
         "test/sql/aggregate/aggregate_state_export/approx_top_k_export_state.test",
+        "test/sql/aggregate/aggregate_state_export/approx_top_k_export_state_combine_memory.test_slow",
         "test/sql/aggregate/aggregate_state_export/approx_quantile_export_state.test",
         "test/sql/aggregate/aggregate_state_export/ordered_aggregate_export_state.test"
       ]

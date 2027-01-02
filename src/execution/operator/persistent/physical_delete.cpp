@@ -5,6 +5,7 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
@@ -46,8 +47,6 @@ public:
 
 	//! Protects deleted_rows and return_collection Combine()
 	annotated_mutex return_lock;
-	//! Conservatively protect delete-index maintenance (unique indexes)
-	annotated_mutex index_lock;
 
 	atomic<idx_t> deleted_count;
 	ColumnDataCollection return_collection;
@@ -59,17 +58,17 @@ public:
 
 class DeleteLocalState : public LocalSinkState {
 public:
-	DeleteLocalState(ClientContext &context, TableCatalogEntry &table,
-	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints,
-	                 const vector<LogicalType> &return_types, bool return_chunk) {
-		// For RETURNING: use operator's return types (may include virtual columns)
-		// For non-RETURNING with indexes: use table types for index updates
-		auto types = return_chunk ? return_types : table.GetTypes();
-		auto initialize = vector<bool>(types.size(), false);
-		delete_chunk.Initialize(Allocator::Get(context), types, initialize);
-
+	DeleteLocalState(ClientContext &context, const PhysicalDelete &op, const vector<LogicalType> &return_types) {
+		auto &table = op.tableref;
+		auto return_chunk = op.return_chunk;
 		auto &storage = table.GetStorage();
-		delete_state = storage.InitializeDelete(table, context, bound_constraints);
+		delete_state = storage.InitializeDelete(table, context, op.bound_constraints);
+		// the columns the delete chunks carry, either passed through from the scan or fetched for RETURNING
+		for (idx_t i = 0; i < storage.ColumnCount(); i++) {
+			if (op.return_columns.empty() ? return_chunk : op.return_columns[i] != DConstants::INVALID_INDEX) {
+				delete_state->delete_chunk_columns.push_back(i);
+			}
+		}
 
 		if (return_chunk) {
 			// Collect RETURNING rows per-thread, merge into global in Combine()
@@ -106,8 +105,11 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 		return SinkResultType::NEED_MORE_INPUT;
 	}
 
-	auto types = table.GetTypes();
-	l_state.delete_chunk.Reset();
+	if (l_state.delete_chunk.ColumnCount() == 0) {
+		// For RETURNING: use operator's return types (may include virtual columns)
+		// For non-RETURNING with indexes: use table types for index updates
+		l_state.delete_chunk.InitializeEmpty(return_chunk ? GetTypes() : table.GetTypes());
+	}
 
 	SelectionVector delete_sel(chunk.size());
 	idx_t delete_count = chunk.size();
@@ -148,26 +150,21 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 
 	// Plans serialized by pre-v2.0 clients carry no `return_columns` and do not pass the needed columns
-	// through the scan, so fetch them by row id instead.
+	// through the scan. The rows RETURNING shows are fetched by row id, the delete fetches the keys of its indexes.
 	const bool fetch_by_row_id = return_columns.empty();
+	if (fetch_by_row_id && !return_chunk) {
+		auto deleted = table.Delete(*l_state.delete_state, context.client, tableref, row_ids, chunk.size());
+		g_state.deleted_count.fetch_add(deleted);
+		return SinkResultType::NEED_MORE_INPUT;
+	}
 	DataChunk fetch_chunk;
 	if (fetch_by_row_id) {
+		auto types = table.GetTypes();
 		vector<StorageIndex> column_ids;
-		if (return_chunk) {
-			for (idx_t i = 0; i < table.ColumnCount(); i++) {
-				column_ids.emplace_back(i);
-			}
-		} else {
-			auto indexed_columns = table.GetDataTableInfo()->GetIndexes().GetUniqueIndexColumns();
-			vector<column_t> sorted_columns(indexed_columns.begin(), indexed_columns.end());
-			std::sort(sorted_columns.begin(), sorted_columns.end());
-			for (auto col : sorted_columns) {
-				column_ids.emplace_back(col);
-			}
-		}
 		vector<LogicalType> column_types;
-		for (auto &col : column_ids) {
-			column_types.push_back(types[col.GetPrimaryIndex()]);
+		for (idx_t i = 0; i < table.ColumnCount(); i++) {
+			column_ids.emplace_back(i);
+			column_types.push_back(types[i]);
 		}
 		// Also fetch the row ids, since Fetch skips rows that are no longer visible.
 		column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
@@ -183,14 +180,8 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 			return SinkResultType::NEED_MORE_INPUT;
 		}
 		delete_row_ids.Reference(fetch_chunk.data.back());
-
-		idx_t fetch_idx = 0;
 		for (idx_t i = 0; i < table.ColumnCount(); i++) {
-			if (fetch_idx + 1 < column_ids.size() && column_ids[fetch_idx].GetPrimaryIndex() == i) {
-				l_state.delete_chunk.data[i].Reference(fetch_chunk.data[fetch_idx++]);
-			} else {
-				l_state.delete_chunk.data[i].Reference(Value(types[i]), count_t(delete_count));
-			}
+			l_state.delete_chunk.data[i].Reference(fetch_chunk.data[i]);
 		}
 	} else {
 		// Use columns from the input chunk - they were passed through from the scan
@@ -203,7 +194,7 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 				l_state.delete_chunk.data[i].Reference(chunk.data[return_columns[i]]);
 			} else {
 				// Column not in scan (sparse mapping for index-only case) - use NULL placeholder
-				l_state.delete_chunk.data[i].Reference(Value(types[i]), count_t(chunk.size()));
+				ConstantVector::SetNull(l_state.delete_chunk.data[i], count_t(chunk.size()));
 			}
 		}
 	}
@@ -216,16 +207,15 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	if (return_chunk && !fetch_by_row_id && delete_count != chunk.size()) {
 		l_state.delete_chunk.Slice(delete_sel, delete_count);
 	}
+	l_state.delete_chunk.CheckCardinality(delete_count);
 
-	// Append the deleted row IDs to the delete indexes.
+	// The keys of the deleted rows enter the delete indexes with the delete.
+	optional_ptr<DataChunk> delete_chunk;
 	if (g_state.has_unique_indexes && l_state.delete_chunk.size() != 0) {
-		annotated_lock_guard<annotated_mutex> index_guard(g_state.index_lock);
-		auto &local_storage = LocalStorage::Get(context.client, table.db);
-		auto storage = local_storage.GetStorage(table);
-		storage->AppendToDeleteIndexes(delete_row_ids, l_state.delete_chunk);
+		delete_chunk = &l_state.delete_chunk;
 	}
-
-	auto deleted = table.Delete(*l_state.delete_state, context.client, tableref, delete_row_ids, delete_count);
+	auto deleted =
+	    table.Delete(*l_state.delete_state, context.client, tableref, delete_row_ids, delete_count, delete_chunk);
 	g_state.deleted_count.fetch_add(deleted);
 
 	// Collect RETURNING rows per-thread; merge into global in Combine()
@@ -258,7 +248,7 @@ unique_ptr<GlobalSinkState> PhysicalDelete::GetGlobalSinkState(ClientContext &co
 }
 
 unique_ptr<LocalSinkState> PhysicalDelete::GetLocalSinkState(ExecutionContext &context) const {
-	return make_uniq<DeleteLocalState>(context.client, tableref, bound_constraints, GetTypes(), return_chunk);
+	return make_uniq<DeleteLocalState>(context.client, *this, GetTypes());
 }
 
 //===--------------------------------------------------------------------===//

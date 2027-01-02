@@ -258,3 +258,35 @@ query I
 EXECUTE cross_scan;
 ----
 42
+
+# A kept plan releases the memory of an execution when it ends
+statement ok
+SET temp_directory='';
+
+statement ok
+SET memory_limit='256MB';
+
+statement ok
+PREPARE wide_minima AS
+SELECT count(*), sum(length(m))
+FROM (SELECT g, min(repeat('x', 2000000) || g) AS m FROM (VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10), (11), (12), (13), (14), (15), (16)) v(g) GROUP BY g);
+
+query II
+EXECUTE wide_minima
+----
+16	32000023
+
+# the aggregate of the execution held 32 MB of strings
+statement ok
+SET memory_limit='16MB';
+
+statement ok
+RESET memory_limit;
+
+query II
+EXECUTE wide_minima
+----
+16	32000023
+
+statement ok
+RESET temp_directory;

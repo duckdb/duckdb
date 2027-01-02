@@ -17,7 +17,7 @@ static bool IsValidTypeLookup(optional_ptr<CatalogEntry> entry) {
 	return entry->Cast<TypeCatalogEntry>().user_type.id() != LogicalTypeId::INVALID;
 }
 
-BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t depth) {
+BindResult ExpressionBinder::BindExpression(const TypeExpression &type_expr, idx_t depth) {
 	auto &type_name = type_expr.GetTypeName();
 
 	QueryErrorContext error_context(type_expr);
@@ -32,9 +32,17 @@ BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t dep
 	bool is_qualified = bound_name.Path().size() > 1;
 
 	if (type_catalog.empty() && !DatabaseManager::Get(context).HasAttachedDatabase()) {
-		// Look in the system catalog if no catalog was specified
-		entry = binder.entry_retriever.GetEntry(
-		    EntryLookupInfo(type_lookup, bound_name.WithCatalog(Identifier::SystemCatalog())));
+		if (!binder.entry_retriever.GetSearchPath().GetSetPaths().empty()) {
+			// No database is attached yet, but the binder was given the catalog to look in, e.g. the DEFAULT of an
+			// added column is bound while the WAL of the initial database is replayed
+			entry =
+			    binder.entry_retriever.GetEntry(EntryLookupInfo(type_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
+		}
+		if (!IsValidTypeLookup(entry)) {
+			// Look in the system catalog if no catalog was specified
+			entry = binder.entry_retriever.GetEntry(
+			    EntryLookupInfo(type_lookup, bound_name.WithCatalog(Identifier::SystemCatalog())));
+		}
 	} else {
 		// Try to search from most specific to least specific
 		// The search path should already have been set to the correct catalog/schema,
@@ -75,15 +83,14 @@ BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t dep
 	auto &unbound_parameters = type_expr.GetChildren();
 
 	// Bind value parameters
-	vector<TypeArgument> bound_parameters;
+	auto bound_parameters = vector<TypeArgument>::WithCapacity(unbound_parameters.size());
 
 	for (auto &param : unbound_parameters) {
 		// Otherwise, try to fold it to a constant value
 		ConstantBinder binder(this->binder, context, StringUtil::Format("Type parameter for type %s", type_name));
 		binder.ContinueStackDepth(*this);
 
-		auto expr = param->Copy();
-		auto bound_expr = binder.Bind(expr);
+		auto bound_expr = binder.Bind(*param);
 
 		if (!bound_expr->IsFoldable()) {
 			throw BinderException(type_expr, "Type parameter expression for type %s is not a constant", type_name);
@@ -96,13 +103,13 @@ BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t dep
 		// Shortcut for constant expressions
 		if (bound_expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 			auto &const_expr = bound_expr->Cast<BoundConstantExpression>();
-			bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), const_expr.GetValue(), location);
+			bound_parameters.emplace_back(param->GetAlias(), const_expr.GetValue(), location);
 			continue;
 		}
 
 		// Otherwise we need to evaluate the expression
 		auto bound_param = ExpressionExecutor::EvaluateScalar(context, *bound_expr);
-		bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), bound_param, location);
+		bound_parameters.emplace_back(param->GetAlias(), std::move(bound_param), location);
 	};
 
 	// Select the matching constructor and call it, binding decimals within the limit of the binder

@@ -3,7 +3,6 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/limits.hpp"
-#include "duckdb/common/vector_size.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/art/const_prefix_handle.hpp"
 #include "duckdb/execution/index/art/node.hpp"
@@ -14,33 +13,39 @@
 namespace duckdb {
 
 RowIdVectorOutput::RowIdVectorOutput(const idx_t capacity_p) : capacity(capacity_p) {
-	row_ids.reserve(MinValue<idx_t>(capacity, STANDARD_VECTOR_SIZE));
 }
 
 bool RowIdVectorOutput::TryAdd(const row_t row_id) {
 	D_ASSERT(row_ids.size() <= capacity);
 	if (row_ids.size() >= capacity) {
+		if (!may_have_duplicates || strictly_increasing) {
+			return false;
+		}
 		Normalize();
 		if (row_ids.size() >= capacity) {
 			return false;
 		}
 	}
+	if (strictly_increasing && !row_ids.empty() && row_id <= row_ids.back()) {
+		strictly_increasing = false;
+	}
 	row_ids.push_back(row_id);
 	return true;
 }
 
-void RowIdVectorOutput::Reset() {
-	row_ids.clear();
-}
-
 void RowIdVectorOutput::Normalize() {
-	std::sort(row_ids.begin(), row_ids.end());
-	row_ids.erase(std::unique(row_ids.begin(), row_ids.end()), row_ids.end());
-}
-
-unsafe_vector<row_t> RowIdVectorOutput::TakeRows() {
-	Normalize();
-	return std::move(row_ids);
+	if (strictly_increasing) {
+		return;
+	}
+	if (row_ids.size() > 1) {
+		std::sort(row_ids.begin(), row_ids.end());
+		if (may_have_duplicates) {
+			row_ids.erase(std::unique(row_ids.begin(), row_ids.end()), row_ids.end());
+		} else {
+			D_ASSERT(std::adjacent_find(row_ids.begin(), row_ids.end()) == row_ids.end());
+		}
+	}
+	strictly_increasing = true;
 }
 
 //===--------------------------------------------------------------------===//
@@ -184,10 +189,11 @@ void Iterator::FindMinimum(NodePtr current_ptr) {
 		// Traverse the prefix.
 		if (current_ptr.GetType() == NType::PREFIX) {
 			NodePtr child_ptr;
+			uint8_t count;
 			{
 				ConstNodeHandle handle(art, current_ptr);
 				auto data = handle.GetPtr();
-				auto count = data[art.PrefixCount()];
+				count = data[art.PrefixCount()];
 
 				for (idx_t i = 0; i < count; i++) {
 					current_key.Push(data[i]);
@@ -200,7 +206,7 @@ void Iterator::FindMinimum(NodePtr current_ptr) {
 				// Copy the child locator before releasing the prefix handle.
 				child_ptr = ConstPrefixHandle::ChildRef(art, handle);
 			}
-			nodes.emplace(current_ptr, 0);
+			nodes.emplace(current_ptr, 0, count);
 			current_ptr = child_ptr;
 			continue;
 		}
@@ -283,7 +289,7 @@ bool Iterator::LowerBound(NodePtr current_ptr, const ARTKey &key, const bool equ
 			for (idx_t i = 0; i < prefix_count; i++) {
 				current_key.Push(data[i]);
 			}
-			nodes.emplace(current_ptr, 0);
+			nodes.emplace(current_ptr, 0, prefix_count);
 		}
 
 		// Compare the copied prefix bytes with the key bytes.
@@ -351,32 +357,20 @@ bool Iterator::Next() {
 }
 
 void Iterator::PopNode() {
-	auto gate_status = nodes.top().node_ptr.GetGateStatus();
-
-	// Pop the byte and the node.
-	if (nodes.top().node_ptr.GetType() != NType::PREFIX) {
-		current_key.Pop(1);
-		if (status == GateStatus::GATE_SET) {
-			nested_depth--;
-			D_ASSERT(nested_depth < PrefixHandle::ROW_ID_SIZE);
-		}
-
-	} else {
-		// Pop all prefix bytes and the node.
-		ConstNodeHandle handle(art, nodes.top().node_ptr);
-		auto data = handle.GetPtr();
-		auto prefix_byte_count = data[art.PrefixCount()];
-		current_key.Pop(prefix_byte_count);
-
-		if (status == GateStatus::GATE_SET) {
-			nested_depth -= prefix_byte_count;
-			D_ASSERT(nested_depth < PrefixHandle::ROW_ID_SIZE);
-		}
-	}
+	const auto top = nodes.top();
 	nodes.pop();
+	D_ASSERT(top.node_ptr.GetType() == NType::PREFIX || top.byte_count == 1);
+
+	// Pop the key bytes contributed by this node.
+	current_key.Pop(top.byte_count);
+	if (status == GateStatus::GATE_SET) {
+		D_ASSERT(nested_depth >= top.byte_count);
+		nested_depth -= top.byte_count;
+		D_ASSERT(nested_depth < PrefixHandle::ROW_ID_SIZE);
+	}
 
 	// We are popping a gate node.
-	if (gate_status == GateStatus::GATE_SET) {
+	if (top.node_ptr.GetGateStatus() == GateStatus::GATE_SET) {
 		D_ASSERT(status == GateStatus::GATE_SET);
 		status = GateStatus::GATE_NOT_SET;
 	}

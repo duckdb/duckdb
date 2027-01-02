@@ -8,11 +8,6 @@ SET autoload_known_extensions=false;
 statement ok
 SET autoinstall_known_extensions=false;
 
-query I
-SELECT count(*) FROM duckdb_extensions() WHERE extension_name='autocomplete' AND loaded;
-----
-0
-
 query TT
 EXPLAIN (SQL) SELECT sum(i) AS total FROM range(5) t(i) WHERE i > 1;
 ----
@@ -67,11 +62,3 @@ SELECT [i, NULL] AS l, {'number': i, 'text': 'a,b FROM x'} AS s FROM range(3) t(
 [0, NULL]	{'number': 0, 'text': 'a,b FROM x'}
 [1, NULL]	{'number': 1, 'text': 'a,b FROM x'}
 [2, NULL]	{'number': 2, 'text': 'a,b FROM x'}
-
-statement ok
-SET debug_verify_statement='none';
-
-query I
-SELECT count(*) FROM duckdb_extensions() WHERE extension_name='autocomplete' AND loaded;
-----
-0

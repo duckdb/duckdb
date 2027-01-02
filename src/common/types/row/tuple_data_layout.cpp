@@ -1,4 +1,5 @@
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
+#include "duckdb/planner/bound_result_modifier.hpp"
 
 #include "duckdb/common/smaller_binary.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"

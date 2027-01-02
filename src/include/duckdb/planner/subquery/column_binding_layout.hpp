@@ -112,12 +112,30 @@ public:
 public:
 	//! Composed join outputs are transient: retaining every joined prefix can require quadratic space.
 	shared_ptr<const ColumnBindingLayout> Get(LogicalOperator &op);
+	//! Cache output widths without materializing the bindings of joined prefixes.
+	idx_t GetColumnCount(LogicalOperator &op);
 	//! Call for a changed operator and affected ancestors before reusing their layouts.
 	void Invalidate(LogicalOperator &op);
 
 private:
+	class CacheEntry {
+	public:
+		explicit CacheEntry(idx_t column_count);
+		explicit CacheEntry(shared_ptr<const ColumnBindingLayout> layout);
+
+	public:
+		idx_t GetColumnCount() const;
+		const shared_ptr<const ColumnBindingLayout> &GetLayout() const;
+
+	private:
+		//! A retained layout supplies its own count; otherwise only the count is stored.
+		shared_ptr<const ColumnBindingLayout> layout;
+		optional_idx column_count;
+	};
+
+private:
 	const ColumnBindingLayout::DuplicatePosition duplicate_position;
-	reference_map_t<LogicalOperator, shared_ptr<const ColumnBindingLayout>> layouts;
+	reference_map_t<LogicalOperator, CacheEntry> entries;
 };
 
 } // namespace duckdb

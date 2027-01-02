@@ -12,6 +12,14 @@ statement ok
 SET threads=2;
 
 statement ok
+PRAGMA enable_progress_bar=ON;
+
+query I
+SELECT current_setting('enable_progress_bar')
+----
+true
+
+statement ok
 SET warnings_as_errors=true;
 
 statement error

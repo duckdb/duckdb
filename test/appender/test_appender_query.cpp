@@ -3,6 +3,7 @@
 #include "duckdb/main/appender.hpp"
 #include "test_helpers.hpp"
 
+#include <stdexcept>
 #include <vector>
 
 using namespace duckdb;
@@ -111,5 +112,46 @@ TEST_CASE("Test various error conditions of the query appender", "[appender]") {
 		QueryAppender appender(con, "INSERT INTO tbl SELECT col2::INTEGER, col2 FROM appended_data", types);
 		appender.AppendRow(1, "world");
 		REQUIRE_THROWS(appender.Flush());
+	}
+}
+
+TEST_CASE("QueryAppender destructor flushes buffered rows via RAII", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl(i INTEGER PRIMARY KEY, value VARCHAR)"));
+
+	duckdb::vector<LogicalType> types {LogicalType::INTEGER, LogicalType::VARCHAR};
+
+	SECTION("Scope exit flushes without explicit Flush or Close") {
+		{
+			QueryAppender appender(con, "INSERT INTO tbl FROM appended_data", types);
+			appender.AppendRow(1, "hello");
+			appender.AppendRow(2, "world");
+		}
+		auto result = con.Query("SELECT * FROM tbl ORDER BY i");
+		REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+		REQUIRE(CHECK_COLUMN(result, 1, {"hello", "world"}));
+	}
+
+	SECTION("Stack unwinding on exception skips flush") {
+		try {
+			QueryAppender appender(con, "INSERT INTO tbl FROM appended_data", types);
+			appender.AppendRow(1, "should_not_flush");
+			throw std::runtime_error("abort scope");
+		} catch (const std::runtime_error &) {
+		}
+		auto result = con.Query("SELECT count(*) FROM tbl");
+		REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	}
+
+	SECTION("Destructor after closed connection does not throw") {
+		{
+			auto temp_con = make_uniq<Connection>(db);
+			QueryAppender appender(*temp_con, "INSERT INTO tbl FROM appended_data", types);
+			appender.AppendRow(1, "dropped_con");
+			temp_con.reset();
+		}
+		auto result = con.Query("SELECT count(*) FROM tbl");
+		REQUIRE(CHECK_COLUMN(result, 0, {0}));
 	}
 }

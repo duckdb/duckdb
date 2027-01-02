@@ -2,8 +2,14 @@
 #include "duckdb/common/radix.hpp"
 #include "test_helpers.hpp"
 
+#include <atomic>
 #include <cfloat>
+#include <chrono>
+#include <condition_variable>
+#include <future>
 #include <iostream>
+#include <mutex>
+#include <thread>
 
 using namespace duckdb;
 
@@ -354,3 +360,94 @@ TEST_CASE("ART Floating Point Double", "[art-double][.]") {
 	REQUIRE_NO_FAIL(con.Query("DROP INDEX i_index"));
 	REQUIRE_NO_FAIL(con.Query("DROP TABLE numbers"));
 }
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("ART concurrent index scans do not starve writer", "[art]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl AS SELECT range AS id, range * 2 AS v FROM range(100000)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE INDEX reader_idx ON tbl(id)"));
+
+	auto plan = con.Query("EXPLAIN ANALYZE SELECT count(*) FROM tbl WHERE id <= 1023");
+	REQUIRE_NO_FAIL(*plan);
+	REQUIRE(plan->ToString().find("Type: Index Scan") != string::npos);
+
+	static constexpr idx_t NUM_READERS = 8;
+	std::mutex mu;
+	std::condition_variable ready_cv;
+	idx_t readers_ready = 0;
+	std::atomic<bool> stop_readers(false);
+	string reader_error;
+
+	vector<std::thread> readers;
+	for (idx_t r = 0; r < NUM_READERS; r++) {
+		readers.emplace_back([&]() {
+			Connection reader_con(db);
+			auto prepared = reader_con.Prepare("SELECT count(*) FROM tbl WHERE id <= 1023");
+			bool signaled = false;
+			auto signal_ready = [&]() {
+				if (!signaled) {
+					signaled = true;
+					std::lock_guard<std::mutex> lock(mu);
+					if (++readers_ready == NUM_READERS) {
+						ready_cv.notify_one();
+					}
+				}
+			};
+			auto fail = [&](const string &err) {
+				std::lock_guard<std::mutex> lock(mu);
+				if (reader_error.empty()) {
+					reader_error = err;
+				}
+				stop_readers.store(true);
+			};
+
+			if (prepared->HasError()) {
+				fail(prepared->GetError());
+			}
+			while (!stop_readers.load(std::memory_order_relaxed)) {
+				auto res = prepared->Execute();
+				auto chunk = res->HasError() ? nullptr : res->Fetch();
+				auto count = chunk ? chunk->GetValue(0, 0).GetValue<int64_t>() : -1;
+				if (res->HasError() || (count != 1024 && count != 1025)) {
+					fail(res->HasError() ? res->GetError() : "Unexpected count: " + to_string(count));
+					break;
+				}
+				signal_ready();
+			}
+			signal_ready();
+		});
+	}
+
+	{
+		std::unique_lock<std::mutex> lock(mu);
+		ready_cv.wait(lock, [&]() { return readers_ready == NUM_READERS; });
+	}
+
+	Connection writer_con(db);
+	std::promise<string> writer_promise;
+	auto writer_future = writer_promise.get_future();
+	std::thread writer([&]() {
+		auto res = writer_con.Query("INSERT INTO tbl VALUES (-1, -2)");
+		writer_promise.set_value(res->HasError() ? res->GetError() : "");
+	});
+
+	// Ensure the writer is not starved while readers remain active.
+	auto completed = writer_future.wait_for(std::chrono::seconds(30)) == std::future_status::ready;
+	stop_readers.store(true);
+	if (!completed) {
+		writer_con.Interrupt();
+	}
+	writer.join();
+	for (auto &t : readers) {
+		t.join();
+	}
+
+	REQUIRE(completed);
+	REQUIRE(reader_error.empty());
+	REQUIRE(writer_future.get().empty());
+	auto final_res = con.Query("SELECT count(*) FROM tbl WHERE id <= 1023");
+	REQUIRE(CHECK_COLUMN(final_res, 0, {1025}));
+}
+#endif

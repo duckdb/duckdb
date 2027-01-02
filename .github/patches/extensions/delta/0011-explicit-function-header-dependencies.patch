@@ -1,0 +1,55 @@
+diff --git a/src/delta_functions.cpp b/src/delta_functions.cpp
+index 7751f09..e1261af 100644
+--- a/src/delta_functions.cpp
++++ b/src/delta_functions.cpp
+@@ -1,6 +1,7 @@
+ #include "delta_functions.hpp"
+ 
+ #include "duckdb.hpp"
++#include "duckdb/main/extension/extension_loader.hpp"
+ 
+ namespace duckdb {
+ 
+diff --git a/src/functions/expression_functions.cpp b/src/functions/expression_functions.cpp
+index 5ce7832..ee0288d 100644
+--- a/src/functions/expression_functions.cpp
++++ b/src/functions/expression_functions.cpp
+@@ -1,5 +1,6 @@
+ #include "duckdb/execution/expression_executor.hpp"
+ #include "duckdb/function/scalar_function.hpp"
++#include "duckdb/function/scalar_function_set.hpp"
+ #include "duckdb/planner/expression/bound_constant_expression.hpp"
+ #include "duckdb/parser/expression/function_expression.hpp"
+ 
+diff --git a/src/functions/metadata_functions.cpp b/src/functions/metadata_functions.cpp
+index 072d6bd..afb3fbf 100644
+--- a/src/functions/metadata_functions.cpp
++++ b/src/functions/metadata_functions.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/execution/expression_executor.hpp"
+ #include "duckdb/planner/expression/bound_constant_expression.hpp"
+ #include "duckdb/parser/expression/function_expression.hpp"
+diff --git a/src/functions/util_functions.cpp b/src/functions/util_functions.cpp
+index c03d3c5..a987d37 100644
+--- a/src/functions/util_functions.cpp
++++ b/src/functions/util_functions.cpp
+@@ -1,5 +1,6 @@
+ #include "duckdb/execution/expression_executor.hpp"
+ #include "duckdb/function/scalar_function.hpp"
++#include "duckdb/function/scalar_function_set.hpp"
+ #include "duckdb/planner/expression/bound_constant_expression.hpp"
+ #include "duckdb/parser/expression/function_expression.hpp"
+ 
+diff --git a/src/include/storage/delta_transaction.hpp b/src/include/storage/delta_transaction.hpp
+index b7aaefa..5543b25 100644
+--- a/src/include/storage/delta_transaction.hpp
++++ b/src/include/storage/delta_transaction.hpp
+@@ -20,6 +20,7 @@ class DeltaSchemaEntry;
+ class DeltaTableEntry;
+ class DeltaMultiFileList;
+ class TableFunctionCatalogEntry;
++class TableCatalogEntry;
+ struct DeltaDataFile;
+ struct DeltaMultiFileColumnDefinition;
+ 

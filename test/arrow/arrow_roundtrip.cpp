@@ -91,10 +91,8 @@ TEST_CASE("Arrow scan view supports serializer verification", "[arrow]") {
 	}
 }
 
-static void TestArrowRoundtrip(const string &query, bool export_large_buffer = false,
+static void TestArrowRoundtrip(Connection &con, const string &query, bool export_large_buffer = false,
                                bool lossless_conversion = false) {
-	DuckDB db;
-	Connection con(db);
 	if (export_large_buffer) {
 		auto res = con.Query("SET arrow_large_buffer_size=True");
 		REQUIRE(!res->HasError());
@@ -105,6 +103,13 @@ static void TestArrowRoundtrip(const string &query, bool export_large_buffer = f
 	}
 	REQUIRE(ArrowTestHelper::RunArrowComparison(con, query, true));
 	REQUIRE(ArrowTestHelper::RunArrowComparison(con, query, false));
+}
+
+static void TestArrowRoundtrip(const string &query, bool export_large_buffer = false,
+                               bool lossless_conversion = false) {
+	DuckDB db;
+	Connection con(db);
+	TestArrowRoundtrip(con, query, export_large_buffer, lossless_conversion);
 }
 
 static void TestArrowRoundtripStringView(const string &query) {
@@ -146,31 +151,35 @@ TEST_CASE("Test Export Large", "[arrow]") {
 }
 
 TEST_CASE("Test arrow roundtrip", "[arrow]") {
-	TestArrowRoundtrip("SELECT * FROM range(10000) tbl(i) UNION ALL SELECT NULL");
-	TestArrowRoundtrip("SELECT m from (select MAP(list_value(1), list_value(2)) from range(5) tbl(i)) tbl(m)");
-	TestArrowRoundtrip("SELECT * FROM range(10) tbl(i)");
-	TestArrowRoundtrip("SELECT case when i%2=0 then null else i end i FROM range(10) tbl(i)");
-	TestArrowRoundtrip("SELECT case when i%2=0 then true else false end b FROM range(10) tbl(i)");
-	TestArrowRoundtrip("SELECT case when i%2=0 then i%4=0 else null end b FROM range(10) tbl(i)");
-	TestArrowRoundtrip("SELECT 'thisisalongstring'||i::varchar str FROM range(10) tbl(i)");
+	DuckDB db;
+	Connection con(db);
+	TestArrowRoundtrip(con,
+	                   "SELECT * FROM range(" + to_string(STANDARD_VECTOR_SIZE + 1) + ") tbl(i) UNION ALL SELECT NULL");
+	TestArrowRoundtrip(con, "SELECT m from (select MAP(list_value(1), list_value(2)) from range(5) tbl(i)) tbl(m)");
+	TestArrowRoundtrip(con, "SELECT * FROM range(10) tbl(i)");
+	TestArrowRoundtrip(con, "SELECT case when i%2=0 then null else i end i FROM range(10) tbl(i)");
+	TestArrowRoundtrip(con, "SELECT case when i%2=0 then true else false end b FROM range(10) tbl(i)");
+	TestArrowRoundtrip(con, "SELECT case when i%2=0 then i%4=0 else null end b FROM range(10) tbl(i)");
+	TestArrowRoundtrip(con, "SELECT 'thisisalongstring'||i::varchar str FROM range(10) tbl(i)");
 	TestArrowRoundtrip(
-	    "SELECT case when i%2=0 then null else 'thisisalongstring'||i::varchar end str FROM range(10) tbl(i)");
-	TestArrowRoundtrip("SELECT {'i': i, 'b': 10-i} str FROM range(10) tbl(i)");
-	TestArrowRoundtrip("SELECT case when i%2=0 then {'i': case when i%4=0 then null else i end, 'b': 10-i} else null "
+	    con, "SELECT case when i%2=0 then null else 'thisisalongstring'||i::varchar end str FROM range(10) tbl(i)");
+	TestArrowRoundtrip(con, "SELECT {'i': i, 'b': 10-i} str FROM range(10) tbl(i)");
+	TestArrowRoundtrip(con,
+	                   "SELECT case when i%2=0 then {'i': case when i%4=0 then null else i end, 'b': 10-i} else null "
 	                   "end str FROM range(10) tbl(i)");
-	TestArrowRoundtrip("SELECT [i, i+1, i+2] FROM range(10) tbl(i)");
+	TestArrowRoundtrip(con, "SELECT [i, i+1, i+2] FROM range(10) tbl(i)");
 	TestArrowRoundtrip(
-	    "SELECT MAP(LIST_VALUE({'i':1,'j':2},{'i':3,'j':4}),LIST_VALUE({'i':1,'j':2},{'i':3,'j':4})) as a");
+	    con, "SELECT MAP(LIST_VALUE({'i':1,'j':2},{'i':3,'j':4}),LIST_VALUE({'i':1,'j':2},{'i':3,'j':4})) as a");
 	TestArrowRoundtrip(
+	    con,
 	    "SELECT MAP(LIST_VALUE({'i':i,'j':i+2},{'i':3,'j':NULL}),LIST_VALUE({'i':i+10,'j':2},{'i':i+4,'j':4})) as a "
 	    "FROM range(10) tbl(i)");
-	TestArrowRoundtrip("SELECT MAP(['hello', 'world'||i::VARCHAR],[i + 1, NULL]) as a FROM range(10) tbl(i)");
-	TestArrowRoundtrip("SELECT (1.5 + i)::DECIMAL(4,2) dec4, (1.5 + i)::DECIMAL(9,3) dec9, (1.5 + i)::DECIMAL(18,3) "
+	TestArrowRoundtrip(con, "SELECT MAP(['hello', 'world'||i::VARCHAR],[i + 1, NULL]) as a FROM range(10) tbl(i)");
+	TestArrowRoundtrip(con,
+	                   "SELECT (1.5 + i)::DECIMAL(4,2) dec4, (1.5 + i)::DECIMAL(9,3) dec9, (1.5 + i)::DECIMAL(18,3) "
 	                   "dec18, (1.5 + i)::DECIMAL(38,3) dec38 FROM range(10) tbl(i)");
 	// wide decimals are exported as decimal256 by the default Arrow format version (1.1)
 	{
-		DuckDB db;
-		Connection con(db);
 		string wide_query = "SELECT (1.5 + i)::DECIMAL(39,3) dec39, (-1.5 - i)::DECIMAL(50,10) dec50, "
 		                    "(repeat('9', 69) || '.' || repeat('9', 6))::DECIMAL(75,6) - i dec76, "
 		                    "(CASE WHEN i % 2 = 0 THEN NULL ELSE (i * 1e30)::VARCHAR::DECIMAL(60,2) END) dec_null "
@@ -179,12 +188,12 @@ TEST_CASE("Test arrow roundtrip", "[arrow]") {
 		REQUIRE(ArrowTestHelper::RunArrowComparison(con, wide_query, false));
 	}
 	TestArrowRoundtrip(
-	    "SELECT case when i%2=0 then null else INTERVAL (i) seconds end AS interval FROM range(10) tbl(i)");
+	    con, "SELECT case when i%2=0 then null else INTERVAL (i) seconds end AS interval FROM range(10) tbl(i)");
 #if STANDARD_VECTOR_SIZE < 64
 	// FIXME: there seems to be a bug in the enum arrow reader in this test when run with vsize=2
 	return;
 #endif
-	TestArrowRoundtrip("SELECT * FROM test_all_types()", false, true);
+	TestArrowRoundtrip(con, "SELECT * FROM test_all_types()", false, true);
 }
 
 static string ArrowSchemaFormat(Connection &con, const LogicalType &type) {
@@ -821,13 +830,16 @@ TEST_CASE("Test Arrow extension type with nested storage", "[arrow]") {
 TEST_CASE("Test Arrow VARIANT roundtrip", "[arrow]") {
 	// VARIANT travels as the canonical arrow.parquet.variant extension type: struct<metadata: binary,
 	// value: binary> storage carrying the Variant spec's binary encoding.
+	DuckDB db;
+	Connection con(db);
+	const auto nested_count = to_string(STANDARD_VECTOR_SIZE + 1);
 	vector<string> queries = {
 	    "SELECT 42::VARIANT AS v",
 	    "SELECT {'a': i, 'b': 'x' || i::VARCHAR}::VARIANT AS v FROM range(3000) t(i)",
 	    "SELECT [i, i + 1, NULL]::VARIANT AS v FROM range(100) t(i)",
 	    // a nested VARIANT child is sized by its parent list, not by STANDARD_VECTOR_SIZE
-	    "SELECT [x::VARIANT FOR x IN range(5000)] AS v",
-	    "SELECT {'k': [x::VARIANT FOR x IN range(3000)]} AS v",
+	    "SELECT [x::VARIANT FOR x IN range(" + nested_count + ")] AS v",
+	    "SELECT {'k': [x::VARIANT FOR x IN range(" + nested_count + ")]} AS v",
 	    // mixed types, no NULLs
 	    "SELECT CASE WHEN i % 2 = 0 THEN i::VARIANT ELSE ('s' || i::VARCHAR)::VARIANT END AS v FROM range(10) t(i)",
 	    "SELECT CASE WHEN i % 2 = 0 THEN NULL ELSE i::VARIANT END AS v FROM range(10) t(i)",
@@ -836,7 +848,8 @@ TEST_CASE("Test Arrow VARIANT roundtrip", "[arrow]") {
 	};
 	for (auto &query : queries) {
 		INFO("query: " << query);
-		TestArrowRoundtrip(query);
+		REQUIRE(ArrowTestHelper::RunArrowComparison(con, query, true));
+		REQUIRE(ArrowTestHelper::RunArrowComparison(con, query, false));
 	}
 }
 
@@ -943,20 +956,13 @@ void MakeMutatedVariantStream(Connection &con, const string &query, VariantMutat
 //! Scans the stream and expects the BIND to refuse it with `expected_error`
 void ExpectVariantScanError(Connection &con, ArrowArrayStream &stream, const string &expected_error) {
 	auto params = ArrowTestHelper::ConstructArrowScan(stream);
-	bool refused = false;
-	string error_message;
-	try {
+	auto scan = [&]() {
 		auto result = con.Query(ArrowTestHelper::ArrowScanSelect(params));
 		if (result->HasError()) {
-			refused = true;
-			error_message = result->GetError();
+			result->ThrowError();
 		}
-	} catch (std::exception &ex) {
-		refused = true;
-		error_message = ex.what();
-	}
-	REQUIRE(refused);
-	REQUIRE(StringUtil::Contains(error_message, expected_error));
+	};
+	REQUIRE_THROWS_WITH(scan(), Catch::Contains(expected_error));
 	if (stream.release) {
 		stream.release(&stream);
 	}

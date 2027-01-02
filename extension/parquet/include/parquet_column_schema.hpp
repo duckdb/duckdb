@@ -157,6 +157,8 @@ public:
 	duckdb_parquet::FieldRepetitionType::type repetition_type = duckdb_parquet::FieldRepetitionType::OPTIONAL;
 	//! Whether the column can be recognized as a GEOMETRY type
 	bool allow_geometry = false;
+	//! Whether the column's LogicalType annotation is set but has no member this reader recognizes
+	bool unrecognized_logical_type = false;
 };
 
 } // namespace duckdb

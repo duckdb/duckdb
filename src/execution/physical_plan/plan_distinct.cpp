@@ -8,7 +8,7 @@
 #include "duckdb/planner/operator/logical_distinct.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/optimizer/rule/ordered_aggregate_optimizer.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 
 namespace duckdb {
 

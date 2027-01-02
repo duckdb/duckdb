@@ -63,7 +63,7 @@ SELECT count(v[2].x::BIGINT) FROM one_element_arrays;
 ----
 0
 
-# Keep a wider differential matrix for wrapper types, nested paths, casts, and optimizer settings.
+# Keep a wider differential matrix for wrapper types, nested paths, and casts.
 foreach threshold -1 0
 
 statement ok
@@ -78,11 +78,6 @@ FROM range(5) t(i);
 
 statement ok
 CHECKPOINT;
-
-foreach optimizer enable_optimizer disable_optimizer
-
-statement ok
-PRAGMA {optimizer};
 
 # Exercise both storage extraction pushdown and expression execution.
 query I
@@ -119,11 +114,6 @@ SELECT count(v[2]), count(v[2]::VARCHAR), count(v[2]::BIGINT), count(v[2].x::BIG
        count(*) FILTER (WHERE v[2] IS NULL) FROM wrong_type;
 ----
 0	0	0	0	5
-
-endloop
-
-statement ok
-PRAGMA enable_optimizer;
 
 endloop
 

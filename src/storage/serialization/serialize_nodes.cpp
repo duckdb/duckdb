@@ -8,6 +8,7 @@
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/query_node.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
@@ -27,8 +28,8 @@
 #include "duckdb/planner/expression/bound_parameter_data.hpp"
 #include "duckdb/planner/joinside.hpp"
 #include "duckdb/parser/parsed_data/vacuum_info.hpp"
-#include "duckdb/planner/table_filter.hpp"
-#include "duckdb/planner/expression.hpp"
+#include "duckdb/planner/table_filter_set.hpp"
+#include "duckdb/common/serializer/serialized_table_filters.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
@@ -326,13 +327,27 @@ unique_ptr<CommonTableExpressionInfo> CommonTableExpressionInfo::Deserialize(Des
 	return result;
 }
 
+void CommonTableExpressionMacro::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<Identifier>(100, "name", name);
+	serializer.WritePropertyWithDefault<vector<unique_ptr<MacroFunction>>>(101, "functions", functions);
+}
+
+CommonTableExpressionMacro CommonTableExpressionMacro::Deserialize(Deserializer &deserializer) {
+	CommonTableExpressionMacro result;
+	deserializer.ReadPropertyWithDefault<Identifier>(100, "name", result.name);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<MacroFunction>>>(101, "functions", result.functions);
+	return result;
+}
+
 void CommonTableExpressionMap::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>>>(100, "map", map);
+	serializer.WritePropertyWithDefault<vector<CommonTableExpressionMacro>>(101, "macros", GetMacrosForSerialization(serializer));
 }
 
 CommonTableExpressionMap CommonTableExpressionMap::Deserialize(Deserializer &deserializer) {
 	CommonTableExpressionMap result;
 	deserializer.ReadPropertyWithDefault<InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>>>(100, "map", result.map);
+	deserializer.ReadPropertyWithDefault<vector<CommonTableExpressionMacro>>(101, "macros", result.macros);
 	return result;
 }
 
@@ -401,12 +416,12 @@ ExtraOperatorInfo ExtraOperatorInfo::Deserialize(Deserializer &deserializer) {
 }
 
 void FunctionArgument::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault<string>(100, "name", GetSerializedName());
+	serializer.WritePropertyWithDefault<Identifier>(100, "name", name);
 	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression", expression);
 }
 
 FunctionArgument FunctionArgument::Deserialize(Deserializer &deserializer) {
-	auto name = deserializer.ReadPropertyWithDefault<string>(100, "name");
+	auto name = deserializer.ReadPropertyWithDefault<Identifier>(100, "name");
 	auto expression = deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression");
 	FunctionArgument result(std::move(name), std::move(expression));
 	return result;
@@ -737,11 +752,29 @@ void SerializedCSVReaderOptions::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<CSVOption<char>>(137, "comment", options.dialect_options.state_machine_options.comment, CSVOption<char>('\0'));
 	serializer.WritePropertyWithDefault<idx_t>(138, "rows_until_header", options.dialect_options.rows_until_header);
 	serializer.WritePropertyWithDefault<string>(139, "encoding", options.encoding);
-	serializer.WriteProperty<CSVOption<bool>>(140, "strict_mode", options.dialect_options.state_machine_options.strict_mode);
+	/* [Deleted] (CSVOption<bool>) "strict_mode" */
 	serializer.WriteProperty<CSVOption<string>>(141, "multi_byte_delimiter", options.GetMultiByteDelimiter());
 	serializer.WritePropertyWithDefault<bool>(142, "multi_file_reader", options.multi_file_reader);
 	serializer.WriteProperty<CSVOption<idx_t>>(143, "buffer_size_option", options.buffer_size_option);
 	serializer.WritePropertyWithDefault<idx_t>(144, "rejects_line_size_limit", options.rejects_line_size_limit, 10000);
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<CSVOption<CSVEscapeMode>>(145, "escape_mode", options.dialect_options.state_machine_options.escape_mode, CSVOption<CSVEscapeMode>(CSVEscapeMode::QUOTED));
+	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<CSVOption<CSVUnterminatedQuote>>(146, "unterminated_quote", options.dialect_options.state_machine_options.unterminated_quote, CSVOption<CSVUnterminatedQuote>(CSVUnterminatedQuote::THROW));
+	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<CSVOption<CSVEmbeddedQuotes>>(149, "embedded_quotes", options.dialect_options.state_machine_options.embedded_quotes, CSVOption<CSVEmbeddedQuotes>(CSVEmbeddedQuotes::NONE));
+	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<CSVOption<idx_t>>(150, "new_line_terminators", options.dialect_options.state_machine_options.new_line_terminators, CSVOption<idx_t>(0));
+	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<CSVOption<CSVColumnCountMismatch>>(151, "column_count_mismatch", options.column_count_mismatch, CSVOption<CSVColumnCountMismatch>(CSVColumnCountMismatch::THROW));
+	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<CSVOption<bool>>(152, "allow_unescaped_quotes", options.dialect_options.state_machine_options.allow_unescaped_quotes, CSVOption<bool>(false));
+	}
 }
 
 SerializedCSVReaderOptions SerializedCSVReaderOptions::Deserialize(Deserializer &deserializer) {
@@ -785,7 +818,7 @@ SerializedCSVReaderOptions SerializedCSVReaderOptions::Deserialize(Deserializer 
 	auto options_dialect_options_state_machine_options_comment = deserializer.ReadPropertyWithExplicitDefault<CSVOption<char>>(137, "comment", CSVOption<char>('\0'));
 	auto options_dialect_options_rows_until_header = deserializer.ReadPropertyWithDefault<idx_t>(138, "rows_until_header");
 	auto options_encoding = deserializer.ReadPropertyWithDefault<string>(139, "encoding");
-	auto options_dialect_options_state_machine_options_strict_mode = deserializer.ReadProperty<CSVOption<bool>>(140, "strict_mode");
+	deserializer.ReadDeletedProperty<CSVOption<bool>>(140, "strict_mode");
 	auto options_multi_byte_delimiter = deserializer.ReadProperty<CSVOption<string>>(141, "multi_byte_delimiter");
 	SerializedCSVReaderOptions result(options_dialect_options_state_machine_options_delimiter, options_multi_byte_delimiter);
 	result.options.ignore_errors = options_ignore_errors;
@@ -824,10 +857,15 @@ SerializedCSVReaderOptions SerializedCSVReaderOptions::Deserialize(Deserializer 
 	result.options.dialect_options.state_machine_options.comment = options_dialect_options_state_machine_options_comment;
 	result.options.dialect_options.rows_until_header = options_dialect_options_rows_until_header;
 	result.options.encoding = std::move(options_encoding);
-	result.options.dialect_options.state_machine_options.strict_mode = options_dialect_options_state_machine_options_strict_mode;
 	deserializer.ReadPropertyWithDefault<bool>(142, "multi_file_reader", result.options.multi_file_reader);
 	deserializer.ReadProperty<CSVOption<idx_t>>(143, "buffer_size_option", result.options.buffer_size_option);
 	deserializer.ReadPropertyWithExplicitDefault<idx_t>(144, "rejects_line_size_limit", result.options.rejects_line_size_limit, 10000);
+	deserializer.ReadPropertyWithExplicitDefault<CSVOption<CSVEscapeMode>>(145, "escape_mode", result.options.dialect_options.state_machine_options.escape_mode, CSVOption<CSVEscapeMode>(CSVEscapeMode::QUOTED));
+	deserializer.ReadPropertyWithExplicitDefault<CSVOption<CSVUnterminatedQuote>>(146, "unterminated_quote", result.options.dialect_options.state_machine_options.unterminated_quote, CSVOption<CSVUnterminatedQuote>(CSVUnterminatedQuote::THROW));
+	deserializer.ReadPropertyWithExplicitDefault<CSVOption<CSVEmbeddedQuotes>>(149, "embedded_quotes", result.options.dialect_options.state_machine_options.embedded_quotes, CSVOption<CSVEmbeddedQuotes>(CSVEmbeddedQuotes::NONE));
+	deserializer.ReadPropertyWithExplicitDefault<CSVOption<idx_t>>(150, "new_line_terminators", result.options.dialect_options.state_machine_options.new_line_terminators, CSVOption<idx_t>(0));
+	deserializer.ReadPropertyWithExplicitDefault<CSVOption<CSVColumnCountMismatch>>(151, "column_count_mismatch", result.options.column_count_mismatch, CSVOption<CSVColumnCountMismatch>(CSVColumnCountMismatch::THROW));
+	deserializer.ReadPropertyWithExplicitDefault<CSVOption<bool>>(152, "allow_unescaped_quotes", result.options.dialect_options.state_machine_options.allow_unescaped_quotes, CSVOption<bool>(false));
 	return result;
 }
 
@@ -854,6 +892,26 @@ SerializedReadCSVData SerializedReadCSVData::Deserialize(Deserializer &deseriali
 	deserializer.ReadProperty<SerializedCSVReaderOptions>(106, "options", result.options);
 	deserializer.ReadProperty<MultiFileReaderBindData>(107, "reader_bind", result.reader_bind);
 	deserializer.ReadPropertyWithDefault<vector<ColumnInfo>>(108, "column_info", result.column_info);
+	return result;
+}
+
+void SerializedTableFilters::Serialize(Serializer &serializer) const {
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<map<column_t, unique_ptr<TableFilter>>>(100, "filters", legacy_column_filters);
+	}
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", legacy_mapped_filters);
+	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters", filters);
+	}
+}
+
+SerializedTableFilters SerializedTableFilters::Deserialize(Deserializer &deserializer) {
+	SerializedTableFilters result;
+	deserializer.ReadPropertyWithDefault<map<column_t, unique_ptr<TableFilter>>>(100, "filters", result.legacy_column_filters);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", result.legacy_mapped_filters);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters", result.filters);
 	return result;
 }
 
@@ -912,15 +970,23 @@ TableColumn TableColumn::Deserialize(Deserializer &deserializer) {
 }
 
 void TableFilterSet::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", GetTableFiltersForSerialization(serializer));
-	serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", multi_column_filters, vector<unique_ptr<TableFilter>>());
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", GetLegacyColumnFiltersForSerialization());
+	}
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<optional_ptr<const TableFilter>>>(101, "multi_column_filters", GetLegacyMappedFiltersForSerialization());
+	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters", filters);
+	}
 }
 
 TableFilterSet TableFilterSet::Deserialize(Deserializer &deserializer) {
 	TableFilterSet result;
-	deserializer.ReadPropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", result.GetTableFiltersForDeserialization(deserializer));
-	auto multi_column_filters = deserializer.ReadPropertyWithExplicitDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", vector<unique_ptr<TableFilter>>());
-	result.LoadSerializedPruningFilters(std::move(multi_column_filters));
+	auto filters = deserializer.ReadPropertyWithDefault<map<column_t, unique_ptr<TableFilter>>>(100, "filters");
+	auto multi_column_filters = deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters");
+	auto all_filters = deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters");
+	result = SerializedTableFilters {std::move(filters), std::move(multi_column_filters), std::move(all_filters)}.TakeFilters();
 	return result;
 }
 

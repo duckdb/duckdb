@@ -1,0 +1,187 @@
+# name: test/sql/copy/csv/test_new_line_pair.test
+# description: A \r\n in the new_line list is one record terminator next to \r and \n, also across buffer boundaries
+# group: [csv]
+
+statement ok
+SET threads=2;
+
+# a single column file, where an empty line is a NULL row
+statement ok
+COPY (SELECT ('a' || chr(13) || chr(10) || 'b' || chr(13) || chr(10)
+|| 'c')::BLOB) TO '{TEST_DIR}/pair_crlf.csv' (FORMAT BLOB)
+
+query I
+FROM read_csv('{TEST_DIR}/pair_crlf.csv', columns = {'a': 'VARCHAR'}, header = false, new_line = ['\n', '\r', '\r\n'],
+auto_detect = false)
+----
+a
+b
+c
+
+statement ok
+COPY (SELECT ('a' || chr(13) || chr(10) || 'b' || chr(13) || chr(10) || 'c' || chr(13)
+|| chr(10))::BLOB) TO '{TEST_DIR}/pair_crlf_trail.csv' (FORMAT BLOB)
+
+query I
+FROM read_csv('{TEST_DIR}/pair_crlf_trail.csv', columns = {'a': 'VARCHAR'}, header = false,
+new_line = ['\n', '\r', '\r\n'], auto_detect = false)
+----
+a
+b
+c
+
+# every listed line break ends a record once
+statement ok
+COPY (SELECT ('a' || chr(13) || 'b' || chr(13) || chr(10) || 'c' || chr(10) || 'd' || chr(13) || chr(10)
+|| 'e')::BLOB) TO '{TEST_DIR}/pair_mixed.csv' (FORMAT BLOB)
+
+query I
+FROM read_csv('{TEST_DIR}/pair_mixed.csv', columns = {'a': 'VARCHAR'}, header = false, new_line = ['\n', '\r', '\r\n'],
+auto_detect = false)
+----
+a
+b
+c
+d
+e
+
+# an empty line after a pair is still an empty line
+statement ok
+COPY (SELECT ('a' || chr(13) || chr(10) || chr(13) || chr(10) || 'b' || chr(13) || chr(10) || chr(10)
+|| 'c')::BLOB) TO '{TEST_DIR}/pair_empty.csv' (FORMAT BLOB)
+
+query I
+FROM read_csv('{TEST_DIR}/pair_empty.csv', columns = {'a': 'VARCHAR'}, header = false, new_line = ['\n', '\r', '\r\n'],
+auto_detect = false)
+----
+a
+NULL
+b
+NULL
+c
+
+# an empty line behind a pair a buffer end splits, without a line feed of its own in the list
+statement ok
+COPY (SELECT ('aaaa' || chr(13) || chr(10) || 'bbbb' || chr(13) || chr(10) || 'cccc' || chr(13) || chr(10) || 'dddd'
+|| chr(13) || chr(10) || 'eeeee' || chr(13) || chr(10) || chr(13) || chr(10) || 'ffff' || chr(13) || chr(10) || 'gggg'
+|| chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/pair_split_empty.csv' (FORMAT BLOB)
+
+query I
+FROM read_csv('{TEST_DIR}/pair_split_empty.csv', columns = {'a': 'VARCHAR'}, header = false, new_line = ['\r', '\r\n'],
+auto_detect = false, buffer_size = 30)
+----
+aaaa
+bbbb
+cccc
+dddd
+eeeee
+NULL
+ffff
+gggg
+
+query I
+FROM read_csv('{TEST_DIR}/pair_split_empty.csv', columns = {'a': 'VARCHAR'}, header = false, new_line = ['\r', '\r\n'],
+auto_detect = false, buffer_size = 30, parallel = false)
+----
+aaaa
+bbbb
+cccc
+dddd
+eeeee
+NULL
+ffff
+gggg
+
+# an escaped line break at the start of a buffer continues the value
+statement ok
+COPY (SELECT encode('p' || chr(10) || 'q' || chr(10) || 'abc\' || chr(13) || chr(10) || 'z' || chr(10) || 'c'
+|| chr(10))) TO '{TEST_DIR}/pair_escaped_crlf.csv' (FORMAT BLOB)
+
+query I
+SELECT replace(replace(a, chr(10), '<LF>'), chr(13), '<CR>') FROM read_csv('{TEST_DIR}/pair_escaped_crlf.csv',
+columns = {'a': 'VARCHAR'}, header = false, auto_detect = false, escape = '\', escape_mode = 'anywhere',
+new_line = ['\n', '\r\n'], buffer_size = 9)
+----
+p
+q
+abc<CR><LF>z
+c
+
+statement ok
+COPY (SELECT encode('p' || chr(13) || chr(10) || 'q' || chr(13) || chr(10) || '123\' || chr(13) || chr(10) || '"b'
+|| chr(13) || chr(10) || 'c' || chr(13) || chr(10) || 'd' || chr(13)
+|| chr(10))) TO '{TEST_DIR}/pair_escaped_crlf_quote.csv' (FORMAT BLOB)
+
+query I
+SELECT replace(replace(a, chr(10), '<LF>'), chr(13), '<CR>') FROM read_csv('{TEST_DIR}/pair_escaped_crlf_quote.csv',
+columns = {'a': 'VARCHAR'}, header = false, auto_detect = false, escape = '\', escape_mode = 'anywhere',
+new_line = '\r\n', buffer_size = 11)
+----
+p
+q
+123<CR><LF>"b
+c
+d
+
+statement ok
+COPY (SELECT encode('p' || chr(10) || 'q' || chr(10) || 'abcde\' || chr(10) || 'z' || chr(10) || 'c'
+|| chr(10))) TO '{TEST_DIR}/pair_escaped_lf.csv' (FORMAT BLOB)
+
+query I
+SELECT replace(a, chr(10), '<LF>') FROM read_csv('{TEST_DIR}/pair_escaped_lf.csv', columns = {'a': 'VARCHAR'},
+header = false, auto_detect = false, escape = '\', escape_mode = 'anywhere', new_line = ['\n', '\r', '\r\n'],
+buffer_size = 10)
+----
+p
+q
+abcde<LF>z
+c
+
+# skipped rows whose pair a buffer end splits
+statement ok
+COPY (SELECT ('p' || chr(10) || 'h1234' || chr(13) || chr(10) || 'v'
+|| chr(10))::BLOB) TO '{TEST_DIR}/pair_skip.csv' (FORMAT BLOB)
+
+query I
+FROM read_csv('{TEST_DIR}/pair_skip.csv', columns = {'a': 'VARCHAR'}, header = false, skip = 2,
+new_line = ['\n', '\r', '\r\n'], auto_detect = false, buffer_size = 8, parallel = false)
+----
+v
+
+# a carriage return of its own behind a split pair is still invalid with the pair alone in the list
+statement ok
+COPY (SELECT encode('p' || chr(13) || chr(10) || 'q' || chr(13) || chr(10) || '123' || chr(13) || chr(10) || chr(13)
+|| 'a' || chr(13) || chr(10) || 'b' || chr(13) || chr(10))) TO '{TEST_DIR}/pair_lone_cr_behind_pair.csv' (FORMAT BLOB)
+
+loop buffer_size 9 11
+
+statement error
+FROM read_csv('{TEST_DIR}/pair_lone_cr_behind_pair.csv', columns = {'a': 'VARCHAR'}, header = false,
+auto_detect = false, new_line = '\r\n', buffer_size = {buffer_size})
+----
+The CSV Parser state machine reached an invalid state.
+
+statement error
+FROM read_csv('{TEST_DIR}/pair_lone_cr_behind_pair.csv', columns = {'a': 'VARCHAR'}, header = false,
+auto_detect = false, new_line = '\r\n', buffer_size = {buffer_size}, parallel = false)
+----
+The CSV Parser state machine reached an invalid state.
+
+endloop
+
+# chunks ending right behind a carriage return of its own, with the carriage return in the list
+statement ok
+COPY (SELECT encode(repeat('a' || chr(13), 15) || chr(13) || 'b' || chr(13) || 'c' || chr(13) || 'd'
+|| chr(13))) TO '{TEST_DIR}/pair_cr_chunks.csv' (FORMAT BLOB)
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/pair_cr_chunks.csv', columns = {'a': 'VARCHAR'}, header = false,
+auto_detect = false, new_line = ['\r', '\r\n'], buffer_size = 31, max_line_size = 5)
+----
+19	18
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/pair_cr_chunks.csv', columns = {'a': 'VARCHAR'}, header = false,
+auto_detect = false, new_line = ['\n', '\r', '\r\n'], buffer_size = 31, max_line_size = 5)
+----
+19	18

@@ -1,7 +1,10 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -11,6 +14,79 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
 using namespace duckdb;
+
+TEST_CASE("Perfect hash scan filters retain the numeric membership words", "[filter][prefix_range]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto words = make_shared_ptr<HugeAllocation>(BufferAllocator::Get(*con.context).AllocateHuge(2 * sizeof(uint64_t)));
+	auto data = reinterpret_cast<uint64_t *>(words->get());
+	data[0] = ~uint64_t(0);
+	// 65 numeric keys followed by the separate NULL slot.
+	data[1] = 3;
+	weak_ptr<HugeAllocation> owner = words;
+	auto filter = PrefixRangeFilter::FromMembershipBitmap(Value::INTEGER(-64), 65, std::move(words));
+	REQUIRE_FALSE(owner.expired());
+	REQUIRE(filter->LookupRange(Value::INTEGER(-64), Value::INTEGER(0)) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(filter->LookupRange(Value::INTEGER(1), Value::INTEGER(1)) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	filter.reset();
+	REQUIRE(owner.expired());
+}
+
+TEST_CASE("Sparse prefix ranges respect inclusive bounds across build lanes", "[filter][prefix_range]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &context = *con.context;
+	auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::INTEGER);
+	constexpr int32_t BLOCK = 4096;
+	constexpr int32_t LEFT = 64 * BLOCK - 1;
+	constexpr int32_t RIGHT = 128 * BLOCK + 65;
+	constexpr int32_t MAX_KEY = 256 * BLOCK + 2;
+	const auto bitmap_bytes = PrefixRangeFilter::ExactBitmapSize(MAX_KEY);
+	const vector<Value> keys {Value::INTEGER(0), Value::INTEGER(LEFT), Value(LogicalType::INTEGER),
+	                          Value::INTEGER(RIGHT), Value::INTEGER(MAX_KEY)};
+	auto lookup = [&](int32_t lower, int32_t upper) {
+		return filter->LookupRange(Value::INTEGER(lower), Value::INTEGER(upper));
+	};
+
+	for (bool summary : {true, false}) {
+		CAPTURE(summary);
+		const auto budget = summary ? 2 * MAX_KEY : MAX_KEY + 1;
+		filter->Initialize(context, keys.size(), keys.front(), keys.back(), budget);
+		REQUIRE((filter->GetBuildStateSize() > bitmap_bytes) == summary);
+		for (const auto &key : keys) {
+			Vector value(key, count_t(1));
+			auto lane = filter->InitializeBuildState(context);
+			filter->InsertKeysParallel(value, *lane);
+			filter->MergeBuildState(std::move(lane));
+		}
+
+		REQUIRE(lookup(RIGHT, RIGHT) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(RIGHT - 1, RIGHT - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+		REQUIRE(lookup(1, LEFT - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+		REQUIRE(lookup(1, LEFT) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(LEFT + 1, RIGHT - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+		// Only the last or first bit of a summary word matches.
+		REQUIRE(lookup(1, 64 * BLOCK) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(64 * BLOCK, 129 * BLOCK) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(LEFT + 1, MAX_KEY - 1) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		// The only hit is inside a partial block.
+		REQUIRE(lookup(63 * BLOCK + 1, 65 * BLOCK) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(126 * BLOCK, 128 * BLOCK + 128) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		// Both bounds are in the same block, with a full word between them.
+		REQUIRE(lookup(128 * BLOCK, 128 * BLOCK + 128) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+		REQUIRE(lookup(128 * BLOCK + 128, 129 * BLOCK - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+		// The upper bound is in the first word of the last block, just before or at its only key.
+		REQUIRE(lookup(255 * BLOCK, MAX_KEY - 1) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+		REQUIRE(lookup(255 * BLOCK, MAX_KEY) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	}
+
+	// The summary is only built below four rows per block.
+	constexpr idx_t ROW_LIMIT = 4 * (MAX_KEY / BLOCK + 1);
+	filter->Initialize(context, ROW_LIMIT - 1, keys.front(), keys.back(), 2 * MAX_KEY);
+	REQUIRE(filter->GetBuildStateSize() > bitmap_bytes);
+	filter->Initialize(context, ROW_LIMIT, keys.front(), keys.back(), 2 * MAX_KEY);
+	REQUIRE(filter->GetBuildStateSize() == bitmap_bytes);
+}
 
 TEST_CASE("Prefix range membership collisions follow the configured representation", "[filter][prefix_range]") {
 	DuckDB db(nullptr);
@@ -35,6 +111,16 @@ TEST_CASE("Prefix range membership collisions follow the configured representati
 		Vector probe(Value::BIGINT(1), count_t(1));
 		SelectionVector selection(1);
 		REQUIRE(filter->LookupKeys(probe, selection, 1) == 0);
+	}
+
+	SECTION("An exact bitmap covers the full UINTEGER domain") {
+		constexpr idx_t bit_count = 1ULL << 32;
+		auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::UINTEGER);
+		filter->Initialize(context, 2, Value::UINTEGER(0), Value::UINTEGER(NumericLimits<uint32_t>::Maximum()),
+		                   bit_count);
+		REQUIRE(filter->GetBuildStateSize() >= bit_count / 8);
+		REQUIRE(filter->GetBuildStateSize() == PrefixRangeFilter::ExactBitmapSize(bit_count - 1));
+		REQUIRE(PrefixRangeFilter::ExactBitmapSize(1ULL << 38) == 0);
 	}
 
 	SECTION("Numeric span at the budget has collisions") {
@@ -167,12 +253,12 @@ TEST_CASE("Prefix range filter prune handles all-NULL and missing statistics", "
 	filter->MergeBuildState(std::move(build_state));
 	REQUIRE(filter->IsInitialized());
 
-	auto make_expr = [](optional_ptr<PrefixRangeFilter> prf, bool filters_null_values) {
+	auto make_expr = [](optional_ptr<PrefixRangeFilter> prf, PrefixRangeFilterMode mode) {
 		vector<unique_ptr<Expression>> children;
 		children.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL));
 		return make_uniq<BoundFunctionExpression>(
 		    BoundScalarFunction(PrefixRangeScalarFun::GetFunction(LogicalType::BIGINT)), std::move(children),
-		    make_uniq<PrefixRangeFunctionData>(prf, filters_null_values, "k", LogicalType::BIGINT, 0.0f, 0ULL));
+		    make_uniq<PrefixRangeFunctionData>(prf, mode, "k", LogicalType::BIGINT, 0.0f, 0ULL));
 	};
 
 	auto prune = [](BoundFunctionExpression &expr, optional_ptr<const BaseStatistics> stats) {
@@ -186,16 +272,30 @@ TEST_CASE("Prefix range filter prune handles all-NULL and missing statistics", "
 	all_null.SetHasNull();
 	auto unknown = BaseStatistics::CreateUnknown(LogicalType::BIGINT);
 
-	auto null_rejecting = make_expr(filter.get(), true);
+	auto null_rejecting = make_expr(filter.get(), PrefixRangeFilterMode::MATCHES);
 	REQUIRE(prune(*null_rejecting, &all_null) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 	REQUIRE(prune(*null_rejecting, &unknown) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 	REQUIRE(prune(*null_rejecting, nullptr) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 
-	auto null_keeping = make_expr(filter.get(), false);
-	REQUIRE(prune(*null_keeping, &all_null) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	auto null_keeping = make_expr(filter.get(), PrefixRangeFilterMode::MATCHES_OR_NULL);
+	REQUIRE(prune(*null_keeping, &all_null) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(prune(*null_keeping, &unknown) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	auto anti = make_expr(filter.get(), PrefixRangeFilterMode::EXACT_MISSES);
+	REQUIRE(prune(*anti, &all_null) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(prune(*anti, &unknown) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	auto gap = BaseStatistics::CreateEmpty(LogicalType::BIGINT);
+	gap.SetHasNoNull();
+	NumericStats::SetMin(gap, Value::BIGINT(2));
+	NumericStats::SetMax(gap, Value::BIGINT(99));
+	REQUIRE(prune(*anti, &gap) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	gap.SetHasNull();
+	REQUIRE(prune(*anti, &gap) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(prune(*null_keeping, &gap) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(prune(*null_rejecting, &gap) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 
 	auto uninitialized = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::BIGINT);
-	auto no_build = make_expr(uninitialized.get(), true);
+	auto no_build = make_expr(uninitialized.get(), PrefixRangeFilterMode::MATCHES);
 	REQUIRE(prune(*no_build, &all_null) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 }
 
@@ -362,6 +462,61 @@ TEST_CASE("Prefix range staged lookup handles string prefixes", "[filter][prefix
 	                            1ULL << 25);
 }
 
+TEST_CASE("Dense prefix range batches preserve bounds and selection positions", "[filter][prefix_range]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto check = [&](auto min) {
+		using T = decltype(min);
+		const T max = static_cast<T>(min + 63);
+		auto value = [](T key) {
+			return Value::CreateValue<T>(key);
+		};
+		const auto min_value = value(min);
+		const auto &type = min_value.type();
+
+		Vector build(type, 64);
+		for (idx_t i = 0; i < 64; i++) {
+			build.SetValue(i, value(static_cast<T>(min + NumericCast<T>(i))));
+		}
+		FlatVector::SetSize(build, count_t(64));
+		auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(type);
+		filter->Initialize(*con.context, build.size(), min_value, value(max), 64);
+		auto state = filter->InitializeBuildState(*con.context);
+		filter->InsertKeys(build, *state);
+		filter->MergeBuildState(std::move(state));
+		REQUIRE(filter->LookupRange(min_value, value(max)) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+
+		const array<T, 5> pattern {T(min - 1), min, max, T(max + 1), T(min + 1)};
+		Vector probe(type, 137);
+		for (idx_t i = 0; i < 137; i++) {
+			probe.SetValue(i, value(pattern[i % pattern.size()]));
+		}
+		FlatVector::SetSize(probe, count_t(137));
+		for (idx_t count : {63, 64, 65, 131}) {
+			CAPTURE(type, count);
+			const auto sentinel = NumericLimits<sel_t>::Maximum();
+			vector<sel_t> positions(count + 1, sentinel);
+			SelectionVector result(positions.data(), count);
+			const auto found = filter->LookupKeys(probe, result, count);
+			idx_t expected_count = 0;
+			for (idx_t i = 0; i < count; i++) {
+				const auto key = pattern[i % pattern.size()];
+				if (key >= min && key <= max) {
+					REQUIRE(expected_count < found);
+					REQUIRE(result.get_index(expected_count++) == i);
+				}
+			}
+			REQUIRE(found == expected_count);
+			REQUIRE(positions[count] == sentinel);
+		}
+	};
+	check(int16_t(-32));
+	check(NumericLimits<uint32_t>::Maximum() - 64);
+	check(int64_t(-32));
+	check(NumericLimits<uint64_t>::Maximum() - 64);
+}
+
 TEST_CASE("Dense numeric prefix filters prune only contained non-NULL ranges", "[filter][prefix_range]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -418,18 +573,22 @@ TEST_CASE("Dense numeric prefix filters prune only contained non-NULL ranges", "
 	REQUIRE(filter->LookupRange(before, before) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 	REQUIRE(filter->LookupRange(after, after) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 
-	vector<unique_ptr<Expression>> children;
-	children.push_back(make_uniq<BoundReferenceExpression>(type, idx_t(0)));
-	auto expression = make_uniq<BoundFunctionExpression>(
-	    BoundScalarFunction(PrefixRangeScalarFun::GetFunction(type)), std::move(children),
-	    make_uniq<PrefixRangeFunctionData>(filter.get(), true, "k", type, 0.0f, idx_t(0)));
-	auto stats = BaseStatistics::CreateEmpty(type);
-	stats.SetHasNoNull();
-	NumericStats::SetMin(stats, min_value);
-	NumericStats::SetMax(stats, max_value);
-	vector<optional_ptr<const BaseStatistics>> child_stats {&stats};
-	FunctionStatisticsPruneInput input(*expression, expression->BindInfo().get(), child_stats);
-	REQUIRE(PrefixRangeScalarFun::FilterPrune(input) == contained);
-	stats.SetHasNull();
-	REQUIRE(PrefixRangeScalarFun::FilterPrune(input) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	for (bool anti : {false, true}) {
+		vector<unique_ptr<Expression>> children;
+		children.push_back(make_uniq<BoundReferenceExpression>(type, idx_t(0)));
+		auto mode = anti ? PrefixRangeFilterMode::EXACT_MISSES : PrefixRangeFilterMode::MATCHES;
+		auto expression = make_uniq<BoundFunctionExpression>(
+		    BoundScalarFunction(PrefixRangeScalarFun::GetFunction(type)), std::move(children),
+		    make_uniq<PrefixRangeFunctionData>(filter.get(), mode, "k", type, 0.0f, idx_t(0)));
+		auto stats = BaseStatistics::CreateEmpty(type);
+		stats.SetHasNoNull();
+		NumericStats::SetMin(stats, min_value);
+		NumericStats::SetMax(stats, max_value);
+		vector<optional_ptr<const BaseStatistics>> child_stats {&stats};
+		FunctionStatisticsPruneInput input(*expression, expression->BindInfo().get(), child_stats);
+		const auto expected = anti && !missing_bucket ? FilterPropagateResult::FILTER_ALWAYS_FALSE : contained;
+		REQUIRE(PrefixRangeScalarFun::FilterPrune(input) == expected);
+		stats.SetHasNull();
+		REQUIRE(PrefixRangeScalarFun::FilterPrune(input) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	}
 }

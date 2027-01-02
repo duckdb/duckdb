@@ -1,0 +1,69 @@
+# name: test/sql/alter/test_alter_after_parallel_insert.test
+# description: ALTER TABLE after a parallel bulk INSERT or CREATE TABLE AS in the same transaction
+# group: [alter]
+
+statement ok
+SET threads = 2;
+
+statement ok
+PRAGMA verify_parallelism;
+
+statement ok
+ATTACH '{TEST_DIR}/alter_after_parallel_insert.db' AS small (ROW_GROUP_SIZE 4096);
+
+statement ok
+USE small;
+
+statement ok
+CREATE TABLE src AS SELECT range AS i FROM range(32768);
+
+statement ok
+CREATE TABLE tbl (i BIGINT);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO tbl SELECT i FROM src GROUP BY i;
+
+statement ok
+ALTER TABLE tbl ADD COLUMN j INTEGER;
+
+statement ok
+ALTER TABLE tbl ALTER i TYPE INTEGER;
+
+statement ok
+ALTER TABLE tbl ALTER i SET NOT NULL;
+
+statement ok
+INSERT INTO tbl VALUES (-1, 1);
+
+statement ok
+COMMIT;
+
+query IIII
+SELECT count(*), min(i), max(i), count(j) FROM tbl;
+----
+32769	-1	32767	1
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE TABLE tbl2 AS SELECT i FROM src GROUP BY i;
+
+statement ok
+ALTER TABLE tbl2 ADD PRIMARY KEY (i);
+
+statement ok
+COMMIT;
+
+statement error
+INSERT INTO tbl2 VALUES (5);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+query I
+SELECT count(*) FROM tbl2;
+----
+32768

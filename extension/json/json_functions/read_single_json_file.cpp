@@ -1,15 +1,23 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "json_functions.hpp"
 #include "json_scan.hpp"
 #include "json_schema_inference.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
 //! Bind data of read_single_json_file - the regular JSON scan data plus the single file that is read
 struct ReadSingleJSONFileData : public JSONScanData {
 	OpenFileInfo file;
+
+	//! The schema is read from the file during binding
+	bool SupportStatementCache() const override {
+		return false;
+	}
 
 	//! Hand over the reader that detected the schema during the bind, if it has not been claimed yet
 	shared_ptr<JSONReader> TakeBindReader() const {
@@ -254,12 +262,14 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	}
 	auto &first_file = input.bind_data[0].get().Cast<ReadSingleJSONFileData>();
 	JSONStructureNode merged(first_file.options.case_insensitive_keys);
+	bool any_sample_truncated = false;
 	for (auto &bind_data : input.bind_data) {
 		auto &json_data = bind_data.get().Cast<ReadSingleJSONFileData>();
 		if (!json_data.structure) {
 			// the schema of this file was not auto-detected - fall back to combining the types
 			return nullptr;
 		}
+		any_sample_truncated = any_sample_truncated || json_data.sample_truncated;
 		JSONStructure::MergeNodes(merged, *json_data.structure);
 	}
 	// the result describes how every file of the scan is read - it is the bind the auto-detection would have
@@ -275,7 +285,8 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	// the merged structure describes the schema of the scan by itself
 	return_types.clear();
 	names.clear();
-	JSONScan::StructureToColumns(context, result->options, merged, result->feature_columns, return_types, names);
+	JSONScan::StructureToColumns(context, result->options, merged, result->feature_columns, return_types, names,
+	                             any_sample_truncated);
 
 	// the JSON reader looks columns up by their exact key, so the keys are kept before the column names that are
 	// duplicates for us (e.g. "id" and "Id") are renamed

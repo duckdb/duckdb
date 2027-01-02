@@ -2,28 +2,36 @@
 # description: Test the generation of lineitem csv files in different orders
 # group: [csv]
 
-set variable sf 0.01
-
-include test/sql/tpch/tpch_setup.test_template
+statement ok
+CREATE TABLE lineitem AS
+SELECT i AS l_orderkey, i % 200 AS l_partkey, i % 50 AS l_suppkey, i % 7 AS l_linenumber,
+       (i % 12)::DECIMAL(15,2) AS l_quantity, (i * 2.5)::DECIMAL(15,2) AS l_extendedprice,
+       (i % 10 / 100)::DECIMAL(15,2) AS l_discount, (i % 9 / 100)::DECIMAL(15,2) AS l_tax,
+       CASE WHEN i % 2 = 0 THEN 'R' ELSE 'N' END AS l_returnflag, 'F' AS l_linestatus,
+       DATE '2020-01-01' + (i % 365)::INTEGER AS l_shipdate,
+       l_shipdate + 1 AS l_commitdate, l_shipdate + 2 AS l_receiptdate,
+       'DELIVER' AS l_shipinstruct, CASE WHEN i % 2 = 0 THEN 'AIR' ELSE 'SHIP' END AS l_shipmode,
+       'comment ' || i AS l_comment
+FROM range(2560) t(i);
 
 statement ok
-copy (select l_orderkey,l_partkey,l_suppkey,l_linenumber,l_quantity,l_extendedprice,l_discount,l_tax,l_returnflag,l_linestatus,l_shipdate,l_commitdate,l_receiptdate,l_shipinstruct,l_shipmode,l_comment from lineitem limit 10000 offset 0)
+copy (select l_orderkey,l_partkey,l_suppkey,l_linenumber,l_quantity,l_extendedprice,l_discount,l_tax,l_returnflag,l_linestatus,l_shipdate,l_commitdate,l_receiptdate,l_shipinstruct,l_shipmode,l_comment from lineitem limit 512 offset 0)
   to '{TEST_DIR}/lineitem_part1.csv';
 
 statement ok
-copy (select l_orderkey,l_partkey,l_suppkey,l_linenumber,l_quantity,l_extendedprice,l_tax,l_discount,l_returnflag,l_linestatus,l_shipdate,l_commitdate,l_receiptdate,l_shipinstruct,l_shipmode,l_comment from lineitem limit 10000 offset 10000)
+copy (select l_orderkey,l_partkey,l_suppkey,l_linenumber,l_quantity,l_extendedprice,l_tax,l_discount,l_returnflag,l_linestatus,l_shipdate,l_commitdate,l_receiptdate,l_shipinstruct,l_shipmode,l_comment from lineitem limit 512 offset 512)
   to '{TEST_DIR}/lineitem_part2.csv';
 
 statement ok
-copy (select l_comment,l_orderkey,l_partkey,l_suppkey,l_linenumber,l_quantity,l_extendedprice,l_tax,l_discount,l_returnflag,l_linestatus,l_shipdate,l_commitdate,l_receiptdate,l_shipinstruct,l_shipmode from lineitem limit 10000 offset 20000)
+copy (select l_comment,l_orderkey,l_partkey,l_suppkey,l_linenumber,l_quantity,l_extendedprice,l_tax,l_discount,l_returnflag,l_linestatus,l_shipdate,l_commitdate,l_receiptdate,l_shipinstruct,l_shipmode from lineitem limit 512 offset 1024)
   to '{TEST_DIR}/lineitem_part3.csv';
 
 statement ok
-copy (select l_comment,l_orderkey,l_returnflag,l_linestatus,l_shipdate,l_commitdate,l_receiptdate,l_shipinstruct,l_partkey,l_suppkey,l_linenumber,l_quantity,l_extendedprice,l_tax,l_discount,l_shipmode from lineitem limit 10000 offset 30000)
+copy (select l_comment,l_orderkey,l_returnflag,l_linestatus,l_shipdate,l_commitdate,l_receiptdate,l_shipinstruct,l_partkey,l_suppkey,l_linenumber,l_quantity,l_extendedprice,l_tax,l_discount,l_shipmode from lineitem limit 512 offset 1536)
   to '{TEST_DIR}/lineitem_part4.csv';
 
 statement ok
-copy (select l_comment,l_orderkey,l_returnflag,l_linestatus,l_shipdate,l_commitdate,l_receiptdate,l_shipinstruct,l_partkey,l_suppkey,l_linenumber,l_quantity,l_extendedprice,l_tax,l_discount,l_shipmode,l_shipmode as shipmode2 from lineitem limit 10000 offset 40000)
+copy (select l_comment,l_orderkey,l_returnflag,l_linestatus,l_shipdate,l_commitdate,l_receiptdate,l_shipinstruct,l_partkey,l_suppkey,l_linenumber,l_quantity,l_extendedprice,l_tax,l_discount,l_shipmode,l_shipmode as shipmode2 from lineitem limit 512 offset 2048)
   to '{TEST_DIR}/lineitem_part5.csv';
 
 statement ok
@@ -32,7 +40,7 @@ create table t as from read_csv(['{TEST_DIR}/lineitem_part1.csv', '{TEST_DIR}/li
 query I
 select count(*) from t;
 ----
-20000
+1024
 
 statement ok
 drop table t;
@@ -43,7 +51,7 @@ create table t as from read_csv(['{TEST_DIR}/lineitem_part*.csv']);
 query I
 select count(*) from t;
 ----
-50000
+2560
 
 statement ok
 drop table t;

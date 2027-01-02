@@ -1,0 +1,56 @@
+# name: test/sql/join/test_nested_order_null.test
+# description: Join order comparisons on NULL lists and UNION values with NULL members
+# group: [join]
+
+statement ok
+CREATE TABLE a(k INTEGER, l INTEGER[]);
+
+statement ok
+CREATE TABLE b(k INTEGER, l INTEGER[]);
+
+statement ok
+INSERT INTO a VALUES (1, [1]), (2, [2]), (3, [3]);
+
+statement ok
+INSERT INTO b VALUES (1, NULL), (2, [NULL]);
+
+# A NULL list cannot match, but a NULL element participates in list ordering.
+foreach op < <=
+
+query II rowsort
+SELECT b.k, a.k FROM b LEFT JOIN a ON a.k = b.k AND a.l {op} b.l;
+----
+1	NULL
+2	2
+
+query II rowsort
+SELECT b.k, a.k FROM a FULL JOIN b ON a.k = b.k AND a.l {op} b.l;
+----
+1	NULL
+2	2
+NULL	1
+NULL	3
+
+endloop
+
+statement ok
+CREATE TABLE ua(k INTEGER, u UNION(n INTEGER));
+
+statement ok
+CREATE TABLE ub(k INTEGER, u UNION(n INTEGER));
+
+statement ok
+INSERT INTO ua VALUES (1, 1), (2, union_value(n := NULL)), (3, 1), (4, 2);
+
+statement ok
+INSERT INTO ub VALUES (1, union_value(n := NULL)), (2, 1), (3, 2), (4, 1);
+
+# A UNION with a NULL member is non-NULL, but its comparison yields NULL.
+foreach op < <= > >=
+
+query I
+SELECT count(*) FROM ua JOIN ub ON ua.k = ub.k AND ua.u {op} ub.u;
+----
+1
+
+endloop

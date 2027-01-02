@@ -55,5 +55,7 @@ public:
 	virtual DecorrelationMode GetDecorrelationMode() const {
 		return DecorrelationMode::NOT_SUPPORTED;
 	}
+	//! By default the largest child estimate, or one row for an operator without children
+	idx_t EstimateCardinality(ClientContext &context) override;
 };
 } // namespace duckdb

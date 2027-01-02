@@ -14,6 +14,7 @@
 
 namespace duckdb {
 
+class Context;
 class CommitDropState;
 
 struct AddConstraintInfo;
@@ -49,7 +50,7 @@ public:
 
 	void SetAsRoot() override;
 
-	void CommitAlter(string &column_name, CommitDropState &drop_state);
+	void CommitAlter(const Identifier &column_name, CommitDropState &drop_state);
 	void CommitDrop(CommitDropState &drop_state);
 
 	//! Returns the backing index OIDs of UNIQUE constraints that are not in prev_table.

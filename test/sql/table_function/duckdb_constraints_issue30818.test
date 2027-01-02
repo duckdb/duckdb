@@ -1,0 +1,36 @@
+# name: test/sql/table_function/duckdb_constraints_issue30818.test
+# description: Issue #30818 - Duplicate CHECK constraint names in duckdb_constraints()
+# group: [table_function]
+
+statement ok
+CREATE TABLE tc (a INTEGER CHECK (a > 0) CHECK (a < 100) CHECK (a != 50));
+
+query I
+SELECT constraint_name FROM duckdb_constraints() WHERE table_name = 'tc' ORDER BY constraint_name;
+----
+tc_a_check
+tc_a_check_2
+tc_a_check_3
+
+query I
+SELECT constraint_name FROM information_schema.check_constraints WHERE constraint_name LIKE 'tc_%' ORDER BY constraint_name;
+----
+tc_a_check
+tc_a_check_2
+tc_a_check_3
+
+# deduplication is scoped per table
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE TABLE s1.tc (a INTEGER CHECK (a > 0) CHECK (a < 100));
+
+query II
+SELECT schema_name, constraint_name FROM duckdb_constraints() WHERE table_name = 'tc' ORDER BY schema_name, constraint_name;
+----
+main	tc_a_check
+main	tc_a_check_2
+main	tc_a_check_3
+s1	tc_a_check
+s1	tc_a_check_2

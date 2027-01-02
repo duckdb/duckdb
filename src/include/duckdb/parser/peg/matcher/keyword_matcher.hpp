@@ -52,6 +52,10 @@ public:
 		return "'" + keyword + "'";
 	}
 
+	const string &GetKeyword() const {
+		return keyword;
+	}
+
 	//! Custom matchers must not be filtered using ordinary literal semantics by default.
 	virtual optional_idx GetDispatchLiteral(const GrammarLiteralTable &) const {
 		return optional_idx();

@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/persistent/physical_batch_insert.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
@@ -477,10 +478,7 @@ SinkResultType PhysicalBatchInsert::Sink(ExecutionContext &context, DataChunk &i
 	}
 
 	auto &storage = table.GetStorage();
-	auto &local_storage = LocalStorage::Get(context.client, storage.db);
-	auto local_table_storage = local_storage.GetStorage(table.GetStorage());
-	storage.VerifyAppendConstraints(*lstate.constraint_state, context.client, insert_chunk, local_table_storage,
-	                                nullptr);
+	storage.VerifyAppendConstraints(*lstate.constraint_state, context.client, insert_chunk, nullptr);
 
 	auto &optimistic_collection = table.GetStorage().GetOptimisticCollection(context.client, lstate.collection_index);
 	auto &collection = *optimistic_collection.collection;

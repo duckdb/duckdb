@@ -1,0 +1,41 @@
+diff --git a/src/lance_common.cpp b/src/lance_common.cpp
+--- a/src/lance_common.cpp
++++ b/src/lance_common.cpp
+@@ -688,11 +688,11 @@
+     auto expr = ExpressionIterator::PreorderReplace<BoundReferenceExpression>(
+         expression_filter.expr->Copy(),
+         [&](const BoundReferenceExpression &ref) {
+-          if (ref.Index() >= expression_filter.column_indexes.size()) {
++          if (ref.Index() >= expression_filter.GetColumnIndexes().size()) {
+             throw InternalException(
+                 "Lance multi-column filter reference is out of bounds");
+           }
+-          auto projection = expression_filter.column_indexes[ref.Index()];
++          auto projection = expression_filter.GetColumnIndexes()[ref.Index()];
+           if (projection >= chunk.ColumnCount()) {
+             throw InternalException(
+                 "Lance multi-column filter refers to a missing scan column");
+diff --git a/src/lance_filter_ir.cpp b/src/lance_filter_ir.cpp
+--- a/src/lance_filter_ir.cpp
++++ b/src/lance_filter_ir.cpp
+@@ -522,7 +522,7 @@
+     vector<string> column_refs;
+     bool supported = true;
+     bool computed = false;
+-    for (auto projection : expression_filter.column_indexes) {
++    for (auto projection : expression_filter.GetColumnIndexes()) {
+       if (projection >= input.column_ids.size()) {
+         supported = false;
+         break;
+diff --git a/src/lance_scan.cpp b/src/lance_scan.cpp
+--- a/src/lance_scan.cpp
++++ b/src/lance_scan.cpp
+@@ -664,7 +664,7 @@
+                                            vector<uint64_t> &out_row_ids) {
+   const auto &expression_filter =
+       ExpressionFilter::GetExpressionFilter(filter, "Lance rowid lookup");
+-  return expression_filter.column_indexes.size() <= 1 &&
++  return expression_filter.GetColumnIndexes().size() <= 1 &&
+          TryExtractTakeRowIdsFromExpression(*expression_filter.expr,
+                                             out_row_ids);
+ }

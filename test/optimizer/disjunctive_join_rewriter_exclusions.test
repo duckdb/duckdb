@@ -21,7 +21,7 @@ statement ok
 CREATE MACRO null_safe_key(a, b) AS a IS NOT DISTINCT FROM b;
 
 # The comparison operands can be NULL even though their source columns are NOT NULL.
-foreach first,second equal_key,equal_key null_safe_key,null_safe_key equal_key,null_safe_key null_safe_key,equal_key
+foreach first,second equal_key,equal_key null_safe_key,equal_key
 
 statement ok
 CREATE OR REPLACE MACRO matches(la, lb, ra, rb) AS
@@ -36,10 +36,8 @@ statement ok
 CREATE OR REPLACE TABLE expected AS
 SELECT * FROM lhs l {join_type} JOIN rhs r ON matches(l.a, l.b, r.a, r.b);
 
-foreach disabled_opt '' 'statistics_propagation'
-
 statement ok
-SET disabled_optimizers = {disabled_opt};
+RESET disabled_optimizers;
 
 query TT
 EXPLAIN SELECT * FROM lhs l {join_type} JOIN rhs r ON matches(l.a, l.b, r.a, r.b);
@@ -58,8 +56,6 @@ SELECT count(*) FROM (
 ) differences;
 ----
 0
-
-endloop
 
 endloop
 

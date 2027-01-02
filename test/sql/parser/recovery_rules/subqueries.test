@@ -1,0 +1,84 @@
+# name: test/sql/parser/recovery_rules/subqueries.test
+# description: Syntax errors that match the recovery rules of grammar/recovery/subqueries.gram
+# group: [recovery_rules]
+
+# SubqueryWithoutParentheses
+
+statement error
+SELECT a FROM t WHERE a IN SELECT a FROM t2
+----
+a subquery goes in parentheses: (SELECT ...)
+
+statement error
+SELECT a FROM t WHERE EXISTS SELECT 1 FROM t2
+----
+a subquery goes in parentheses: (SELECT ...)
+
+statement error
+SELECT a FROM t WHERE a = SELECT max(a) FROM t2
+----
+a subquery goes in parentheses: (SELECT ...)
+
+statement error
+SELECT * FROM SELECT a FROM t
+----
+a subquery goes in parentheses: (SELECT ...)
+
+statement error
+SELECT * FROM t JOIN SELECT a FROM t2 ON true
+----
+a subquery goes in parentheses: (SELECT ...)
+
+statement error
+SELECT a FROM t WHERE a NOT IN SELECT a FROM t2
+----
+a subquery goes in parentheses: (SELECT ...)
+
+statement error
+SELECT a, SELECT max(a) FROM t2 FROM t
+----
+a subquery goes in parentheses: (SELECT ...)
+
+statement error
+SELECT a FROM t WHERE a > ALL SELECT a FROM t2
+----
+a subquery goes in parentheses: (SELECT ...)
+
+statement error
+UPDATE t SET a = 1 WHERE b IN SELECT b FROM u
+----
+a subquery goes in parentheses: (SELECT ...)
+
+# the queries of a set operation and of INSERT take no parentheses
+
+statement error
+SELECT a FROM t UNION ALL SELECT a FROM t2
+----
+Table with name t does not exist
+
+statement error
+INSERT INTO t SELECT a FROM t2
+----
+Table with name t does not exist
+
+statement error
+SELECT a FROM t WHERE a IN (SELECT a FROM t2)
+----
+Table with name t does not exist
+
+# CopyQueryWithoutParentheses
+
+statement error
+COPY SELECT * FROM t TO 'x.csv'
+----
+the query goes in parentheses: COPY (SELECT ...) TO 'file'
+
+statement error
+COPY SELECT a, b FROM t WHERE a > 1 TO 'x.parquet' (FORMAT parquet)
+----
+the query goes in parentheses: COPY (SELECT ...) TO 'file'
+
+statement error
+COPY (SELECT * FROM nothere) TO 'x.csv'
+----
+Table with name nothere does not exist

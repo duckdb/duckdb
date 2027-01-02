@@ -1,0 +1,297 @@
+# name: test/sql/catalog/nested_schema/nested_copy_database_index.test
+# description: COPY FROM DATABASE puts the index of a table in a nested schema on that table
+# group: [nested_schema]
+
+# an index on a table in a nested schema
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_index_src.db' AS src (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE SCHEMA src.outer_s;
+
+statement ok
+CREATE SCHEMA src.outer_s.inner_s;
+
+statement ok
+CREATE TABLE src.outer_s.inner_s.t (x INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX ix ON src.outer_s.inner_s.t (x);
+
+statement ok
+INSERT INTO src.outer_s.inner_s.t VALUES (1);
+
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_index_dst.db' AS dst (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+COPY FROM DATABASE src TO dst;
+
+query I
+SELECT x FROM dst.outer_s.inner_s.t;
+----
+1
+
+statement error
+INSERT INTO dst.outer_s.inner_s.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key "x: 1".*
+
+statement ok
+INSERT INTO dst.outer_s.inner_s.t VALUES (2);
+
+# the copy has its index after it is loaded again
+statement ok
+DETACH dst;
+
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_index_dst.db' AS dst;
+
+statement error
+INSERT INTO dst.outer_s.inner_s.t VALUES (2);
+----
+<REGEX>:Constraint Error.*Duplicate key "x: 2".*
+
+statement ok
+INSERT INTO dst.outer_s.inner_s.t VALUES (3);
+
+statement ok
+DETACH dst;
+
+# the schema first and the data afterwards
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_index_two_steps.db' AS dst (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+COPY FROM DATABASE src TO dst (SCHEMA);
+
+statement ok
+COPY FROM DATABASE src TO dst (DATA);
+
+statement error
+INSERT INTO dst.outer_s.inner_s.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key "x: 1".*
+
+statement ok
+DETACH dst;
+
+statement ok
+DETACH src;
+
+# a top-level schema with the name of the inner schema holds a table of the same name
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_same_name_src.db' AS src (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE SCHEMA src.outer_s;
+
+statement ok
+CREATE SCHEMA src.outer_s.inner_s;
+
+statement ok
+CREATE SCHEMA src.inner_s;
+
+statement ok
+CREATE TABLE src.outer_s.inner_s.t (x INTEGER);
+
+statement ok
+CREATE TABLE src.inner_s.t (x INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX ix ON src.outer_s.inner_s.t (x);
+
+statement ok
+INSERT INTO src.outer_s.inner_s.t VALUES (1);
+
+# the other table holds a value twice, which the index of the first table has nothing to do with
+statement ok
+INSERT INTO src.inner_s.t VALUES (7), (7);
+
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_same_name_dst.db' AS dst (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+COPY FROM DATABASE src TO dst;
+
+statement error
+INSERT INTO dst.outer_s.inner_s.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key "x: 1".*
+
+statement ok
+INSERT INTO dst.inner_s.t VALUES (7);
+
+statement ok
+DETACH dst;
+
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_same_name_dst.db' AS dst;
+
+statement error
+INSERT INTO dst.outer_s.inner_s.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key "x: 1".*
+
+statement ok
+INSERT INTO dst.outer_s.inner_s.t VALUES (2);
+
+statement ok
+INSERT INTO dst.inner_s.t VALUES (7);
+
+query I
+SELECT count(*) FROM dst.inner_s.t;
+----
+4
+
+query I
+SELECT x FROM dst.outer_s.inner_s.t ORDER BY x;
+----
+1
+2
+
+statement ok
+DETACH dst;
+
+statement ok
+DETACH src;
+
+# three schema levels, an index on an expression, and an index of the same name one level up
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_deep_src.db' AS src (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE SCHEMA src.a;
+
+statement ok
+CREATE SCHEMA src.a.b;
+
+statement ok
+CREATE SCHEMA src.a.b.c;
+
+statement ok
+CREATE TABLE src.a.b.c.t (x INTEGER, y VARCHAR);
+
+statement ok
+CREATE TABLE src.a.b.t (x INTEGER, y VARCHAR);
+
+statement ok
+CREATE UNIQUE INDEX ix ON src.a.b.c.t ((x + 1), (lower(y)));
+
+statement ok
+CREATE UNIQUE INDEX ix ON src.a.b.t (y);
+
+statement ok
+INSERT INTO src.a.b.c.t VALUES (1, 'Ab');
+
+statement ok
+INSERT INTO src.a.b.t VALUES (1, 'Ab'), (1, 'Cd');
+
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_deep_dst.db' AS dst (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+COPY FROM DATABASE src TO dst;
+
+statement ok
+DETACH dst;
+
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_deep_dst.db' AS dst;
+
+statement error
+INSERT INTO dst.a.b.c.t VALUES (1, 'aB');
+----
+<REGEX>:Constraint Error.*Duplicate key "\(x \+ 1\): 2, lower\(y\): ab".*
+
+statement ok
+INSERT INTO dst.a.b.c.t VALUES (1, 'Cd');
+
+statement error
+INSERT INTO dst.a.b.t VALUES (2, 'Cd');
+----
+<REGEX>:Constraint Error.*Duplicate key "y: Cd".*
+
+statement ok
+INSERT INTO dst.a.b.t VALUES (1, 'Ef');
+
+statement ok
+DETACH dst;
+
+statement ok
+DETACH src;
+
+# the copy is read back from its write-ahead log, next to a table of the same name in a top-level schema
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_wal_src.db' AS src (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+CREATE SCHEMA src.outer_s;
+
+statement ok
+CREATE SCHEMA src.outer_s.inner_s;
+
+statement ok
+CREATE SCHEMA src.inner_s;
+
+statement ok
+CREATE TABLE src.outer_s.inner_s.t (x INTEGER);
+
+statement ok
+CREATE TABLE src.inner_s.t (x INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX ix ON src.outer_s.inner_s.t (x);
+
+statement ok
+INSERT INTO src.outer_s.inner_s.t VALUES (1);
+
+statement ok
+INSERT INTO src.inner_s.t VALUES (7);
+
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_wal_dst.db' AS dst (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+COPY FROM DATABASE src TO dst;
+
+statement ok
+DETACH dst;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/nested_copy_wal_dst.db.wal');
+----
+1
+
+statement ok
+ATTACH '{TEST_DIR}/nested_copy_wal_dst.db' AS dst;
+
+statement error
+INSERT INTO dst.outer_s.inner_s.t VALUES (1);
+----
+<REGEX>:Constraint Error.*Duplicate key "x: 1".*
+
+statement ok
+INSERT INTO dst.inner_s.t VALUES (7);
+
+query I
+SELECT x FROM dst.outer_s.inner_s.t;
+----
+1
+
+query I
+SELECT count(*) FROM dst.inner_s.t;
+----
+2
+
+statement ok
+DETACH dst;
+
+statement ok
+DETACH src;

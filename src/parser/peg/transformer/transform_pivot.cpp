@@ -17,6 +17,7 @@ void PEGTransformerFactory::AddPivotEntry(PEGTransformer &transformer, string en
 	result->column = std::move(column);
 	result->subquery = std::move(subquery);
 	result->has_parameters = has_parameters;
+	result->cte_scopes = transformer.ExtractCTEScopes();
 	transformer.pivot_entries.push_back(std::move(result));
 }
 
@@ -151,7 +152,6 @@ PEGTransformerFactory::FinalizePivotStatementTrampoline(PEGTransformer &transfor
 		auto enum_name = "__pivot_enum_" + UUID::ToString(UUID::GenerateRandomUUID());
 
 		auto new_select = make_uniq<SelectNode>();
-		transformer.ExtractCTEsRecursive(new_select->cte_map);
 		new_select->from_table = source->Copy();
 		AddPivotEntry(transformer, enum_name, std::move(new_select), col.pivot_expressions[0]->Copy(),
 		              std::move(col.subquery), has_parameters);
@@ -280,7 +280,6 @@ PEGTransformerFactory::FinalizeUnpivotStatementTrampoline(PEGTransformer &transf
 		auto enum_name = "__pivot_enum_" + UUID::ToString(UUID::GenerateRandomUUID());
 
 		auto new_select = make_uniq<SelectNode>();
-		transformer.ExtractCTEsRecursive(new_select->cte_map);
 		new_select->from_table = source->Copy();
 		AddPivotEntry(transformer, enum_name, std::move(new_select), col.pivot_expressions[0]->Copy(),
 		              std::move(col.subquery), has_parameters);

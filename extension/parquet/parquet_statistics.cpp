@@ -1,4 +1,5 @@
 #include "parquet_statistics.hpp"
+#include "duckdb/common/types/interval.hpp"
 
 #include "duckdb/common/bignum.hpp"
 
@@ -480,8 +481,10 @@ static void ConvertUnshreddedStats(BaseStatistics &result, optional_ptr<BaseStat
 		NumericStats::SetMin<uint32_t>(result, 0);
 		NumericStats::SetMax<uint32_t>(result, 0);
 		result.SetHasNoNull();
+		return;
 	}
-	//! else: there are real overlay values -> leave min/max unset, so this node is not fully shredded
+	//! There are real overlay values -> set the stats to unknown, so this node is not fully shredded
+	result.Copy(BaseStatistics::CreateUnknown(LogicalType::UINTEGER));
 }
 
 static void ConvertShreddedStats(BaseStatistics &result, optional_ptr<BaseStatistics> input_p);
@@ -494,11 +497,26 @@ static void ConvertShreddedStatsItem(BaseStatistics &result, BaseStatistics &inp
 	auto &untyped_value_index_stats = StructStats::GetChildStats(result, VariantStats::UNTYPED_VALUE_INDEX);
 	auto &typed_value_result = StructStats::GetChildStats(result, VariantStats::TYPED_VALUE_INDEX);
 
-	// input parquet stats
-	auto &value_stats = StructStats::GetChildStats(input, 0);
-	auto &typed_value_input = StructStats::GetChildStats(input, 1);
+	// input parquet stats - 'value' and 'typed_value' are each optional and can appear at any position
+	optional_ptr<BaseStatistics> value_stats;
+	optional_ptr<BaseStatistics> typed_value_input;
+	auto &child_types = StructType::GetChildTypes(input.GetType());
+	for (idx_t i = 0; i < child_types.size(); i++) {
+		auto &name = child_types[i].first;
+		if (name == "value") {
+			value_stats = StructStats::GetChildStats(input, i);
+		} else if (name == "typed_value") {
+			typed_value_input = StructStats::GetChildStats(input, i);
+		}
+	}
 
-	ConvertUnshreddedStats(untyped_value_index_stats, value_stats);
+	if (value_stats) {
+		ConvertUnshreddedStats(untyped_value_index_stats, value_stats);
+	} else {
+		//! An absent 'value' column proves there is no overlay -> all untyped_value_index entries are NULL
+		untyped_value_index_stats.Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+		untyped_value_index_stats.Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
+	}
 	ConvertShreddedStats(typed_value_result, typed_value_input);
 }
 
@@ -563,7 +581,8 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformParquetStatistics(
 	// which is a different order, so pruning on them silently drops rows - the specification requires readers to
 	// ignore all statistics of such a column, whether it declares TYPE_ORDER or no column order at all.
 	// See test/sql/copy/parquet/int96_invalid_stats.test
-	if (schema.parquet_type == Type::INT96) {
+	// The column order of a column with an unrecognized logical type must be ignored, and so must its statistics
+	if (schema.parquet_type == Type::INT96 || schema.unrecognized_logical_type) {
 		auto unknown_stats = BaseStatistics::CreateUnknown(type);
 		return unknown_stats.ToUnique();
 	}
@@ -1403,32 +1422,6 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(
 	return ApplyBloomFilter(duckdb_filter, bloom_filter, schema, hash_strategy);
 }
 
-bool ParquetBloomFilterMemory::TryReserve(idx_t bytes) {
-	if (TryReserveInternal(bytes)) {
-		return true;
-	}
-	if (bytes > limit) {
-		return false;
-	}
-	make_room();
-	return TryReserveInternal(bytes);
-}
-
-bool ParquetBloomFilterMemory::TryReserveInternal(idx_t bytes) {
-	lock_guard<mutex> guard(lock);
-	if (bytes > limit - used) {
-		return false;
-	}
-	used += bytes;
-	return true;
-}
-
-void ParquetBloomFilterMemory::Release(idx_t bytes) {
-	lock_guard<mutex> guard(lock);
-	D_ASSERT(bytes <= used);
-	used -= bytes;
-}
-
 // see http://tfk.mit.edu/pdf/bloom.pdf
 static optional_idx BloomFilterSize(idx_t num_entries, double target) {
 	D_ASSERT(target > 0 && target <= 1);
@@ -1457,44 +1450,6 @@ unique_ptr<ParquetBloomFilter> ParquetBloomFilter::Create(Allocator &allocator, 
 		return nullptr;
 	}
 	return make_uniq<ParquetBloomFilter>(AllocateBloomFilter(allocator, size.GetIndex()));
-}
-
-unique_ptr<ParquetBloomFilter> ParquetBloomFilter::TryCreate(Allocator &allocator, idx_t num_entries, double target,
-                                                             const shared_ptr<ParquetBloomFilterMemory> &memory) {
-	if (!num_entries) {
-		return nullptr;
-	}
-	const auto size = BloomFilterSize(num_entries, target);
-	if (!size.IsValid()) {
-		return nullptr;
-	}
-	// Reserve scratch space as well, so concurrent compaction stays within the budget.
-	const auto reservation = size.GetIndex() + size.GetIndex() / 2;
-	if (!memory->TryReserve(reservation)) {
-		return nullptr;
-	}
-	try {
-		auto result = make_uniq<ParquetBloomFilter>(AllocateBloomFilter(allocator, size.GetIndex()));
-		result->memory = memory;
-		result->reserved_bytes = reservation;
-		return result;
-	} catch (...) {
-		memory->Release(reservation);
-		throw;
-	}
-}
-
-ParquetBloomFilter::~ParquetBloomFilter() {
-	data.reset();
-	ReleaseReservation();
-}
-
-void ParquetBloomFilter::ReleaseReservation() {
-	if (memory) {
-		memory->Release(reserved_bytes);
-		memory.reset();
-		reserved_bytes = 0;
-	}
 }
 
 ParquetBloomFilter::ParquetBloomFilter(unique_ptr<ResizeableBuffer> data_p) {
@@ -1567,10 +1522,6 @@ void ParquetBloomFilter::FoldToTarget(Allocator &allocator, double target) {
 	}
 	if (new_block_count < block_count) {
 		Shrink(allocator, new_block_count);
-	}
-	if (memory) {
-		memory->Release(reserved_bytes - data->GetLength());
-		reserved_bytes = data->GetLength();
 	}
 }
 

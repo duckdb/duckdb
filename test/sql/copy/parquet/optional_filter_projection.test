@@ -1,0 +1,26 @@
+# name: test/sql/copy/parquet/optional_filter_projection.test
+# description: Optional aggregate filters over computed Parquet columns
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (
+	SELECT CASE i % 3 WHEN 0 THEN 'abcdefghijklé://foo'
+	                  WHEN 1 THEN 'äabcdefghijk://bar' END AS s
+	FROM range(3000) t(i)
+) TO '{TEST_DIR}/optional_filter_projection.parquet' (FORMAT PARQUET);
+
+# The Bloom filter contains the stored strings, including their suffixes.
+query II
+SELECT count(*) FILTER (WHERE k = 'abcdefghijklé'), count(*) FILTER (WHERE k = 'äabcdefghijk')
+FROM (SELECT regexp_replace(s, '://.*$', '') AS k FROM read_parquet('{TEST_DIR}/optional_filter_projection.parquet'));
+----
+1000	1000
+
+# The projected value can also have a different type from the stored column.
+query II
+SELECT count(*) FILTER (WHERE k = 19), count(*) FILTER (WHERE k = 18)
+FROM (SELECT length(s) AS k FROM read_parquet('{TEST_DIR}/optional_filter_projection.parquet'));
+----
+1000	1000

@@ -10,12 +10,12 @@
 
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/planner/logical_operator.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 
 namespace duckdb {
 class TableCatalogEntry;
-struct CreateInfo;
 struct AlterTableInfo;
+struct CreateInfo;
 
 class LogicalCreateIndex : public LogicalOperator {
 public:
@@ -23,7 +23,10 @@ public:
 
 public:
 	LogicalCreateIndex(unique_ptr<CreateIndexInfo> info_p, vector<unique_ptr<Expression>> expressions_p,
-	                   TableCatalogEntry &table_p, unique_ptr<AlterTableInfo> alter_table_info = nullptr);
+	                   TableCatalogEntry &table_p);
+	LogicalCreateIndex(unique_ptr<CreateIndexInfo> info_p, vector<unique_ptr<Expression>> expressions_p,
+	                   TableCatalogEntry &table_p, unique_ptr<AlterTableInfo> alter_table_info);
+	~LogicalCreateIndex() override;
 
 	//! Index creation information.
 	unique_ptr<CreateIndexInfo> info;

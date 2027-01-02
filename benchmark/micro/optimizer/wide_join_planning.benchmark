@@ -1,0 +1,16 @@
+# name: benchmark/micro/optimizer/wide_join_planning.benchmark
+# description: Plan a full join that projects every column of two wide tables
+# group: [optimizer]
+
+name Wide Join Planning
+group micro
+subgroup optimizer
+
+load
+CREATE TABLE lhs AS FROM query(
+    'SELECT ' || array_to_string(list_transform(range(4096),
+        lambda k: format('(i + {0}) % 97 AS c{0}', k)), ', ') || ' FROM range(100) r(i)');
+CREATE TABLE rhs AS FROM lhs;
+
+run
+EXPLAIN SELECT * FROM lhs FULL JOIN rhs ON lhs.c0 = rhs.c0;

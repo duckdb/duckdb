@@ -6,6 +6,7 @@
 #include "duckdb/common/vector/union_vector.hpp"
 #include "duckdb/common/vector/variant_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 namespace duckdb {
 
@@ -69,11 +70,11 @@ void VectorStructBuffer::SetVectorSize(idx_t new_size) {
 
 void VectorStructBuffer::ResetCapacity(idx_t capacity_p) {
 	this->capacity = capacity_p;
-	validity.Reset(capacity);
+	validity.ResetForCache(capacity);
 }
 
 idx_t VectorStructBuffer::GetDataSize(const LogicalType &type, idx_t count) const {
-	idx_t size = validity.GetAllocationSize();
+	idx_t size = validity.GetDataSize();
 	for (auto &child : children) {
 		size += child.GetDataSize(count);
 	}

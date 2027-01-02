@@ -15,6 +15,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/sql_statement.hpp"
 #include "duckdb/main/query_result.hpp"
 #include "duckdb/common/atomic.hpp"

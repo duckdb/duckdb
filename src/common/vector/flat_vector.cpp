@@ -1,4 +1,5 @@
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
@@ -59,7 +60,7 @@ void StandardVectorBuffer::SetVectorType(VectorType new_vector_type) {
 
 void StandardVectorBuffer::ResetCapacity(idx_t capacity_p) {
 	capacity = capacity_p;
-	validity.Reset(capacity);
+	validity.ResetForCache(capacity);
 }
 
 idx_t StandardVectorBuffer::GetAllocationSize() const {

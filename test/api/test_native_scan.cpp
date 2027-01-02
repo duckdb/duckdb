@@ -1,4 +1,6 @@
 #include "catch.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
@@ -261,7 +263,7 @@ TEST_CASE("Native scan read-ahead combines cached and missing assignments", "[ap
 		DuckDB db(path);
 		Connection con(db);
 		REQUIRE_NO_FAIL(con.Query("SET force_compression='uncompressed'"));
-		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i, i%97 k FROM range(1228800) r(i)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i, i%97 k FROM range(491520) r(i)"));
 		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 	}
 	DuckDB db(path);
@@ -275,14 +277,14 @@ TEST_CASE("Native scan read-ahead combines cached and missing assignments", "[ap
 	SECTION("Cold") {
 	}
 	SECTION("Mixed cache") {
-		REQUIRE_NO_FAIL(con.Query("SELECT sum(i),sum(k) FROM t WHERE i<614400"));
+		REQUIRE_NO_FAIL(con.Query("SELECT sum(i),sum(k) FROM t WHERE i<245760"));
 	}
 	SECTION("Low memory") {
 		REQUIRE_NO_FAIL(con.Query("SET memory_limit='8MB'"));
 		REQUIRE_NO_FAIL(con.Query("SET read_ahead_depth=-1"));
 	}
 	SECTION("Ordered positional children") {
-		REQUIRE_NO_FAIL(con.Query("CREATE TABLE u AS SELECT i+1 j FROM range(1228800) r(i)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE u AS SELECT i+1 j FROM range(491520) r(i)"));
 		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 		auto result = con.Query("SELECT count(*) FROM t POSITIONAL JOIN u WHERE i+1<>j");
 		REQUIRE_NO_FAIL(*result);
@@ -292,8 +294,8 @@ TEST_CASE("Native scan read-ahead combines cached and missing assignments", "[ap
 	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('AsyncTaskSchedule')"));
 	auto result = con.Query("SELECT count(*),sum(i)::BIGINT FROM t WHERE k>=0");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(CHECK_COLUMN(result, 0, {1228800}));
-	REQUIRE(CHECK_COLUMN(result, 1, {int64_t(754974105600)}));
+	REQUIRE(CHECK_COLUMN(result, 0, {491520}));
+	REQUIRE(CHECK_COLUMN(result, 1, {int64_t(120795709440)}));
 	auto scheduled =
 	    con.Query("SELECT count(*)>0 FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool='READ_AHEAD'");
 	REQUIRE_NO_FAIL(*scheduled);

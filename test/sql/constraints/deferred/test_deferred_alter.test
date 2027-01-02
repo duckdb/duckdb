@@ -141,7 +141,7 @@ NOT NULL constraint failed
 statement ok
 ROLLBACK;
 
-# FIXME: deletes made before the constraint is added are not in its delete index, so reinserting the key is a false duplicate
+# the deletes made before the constraint is added are in its delete index: the key can be inserted again
 statement ok
 CREATE TABLE deleted_before_alter(i INTEGER);
 
@@ -160,10 +160,18 @@ ALTER TABLE deleted_before_alter ADD UNIQUE(i) DEFERRED;
 statement ok
 INSERT INTO deleted_before_alter VALUES (1);
 
-statement error
+statement ok
 COMMIT;
+
+query I
+SELECT i FROM deleted_before_alter;
 ----
-Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key
+1
+
+statement error
+INSERT INTO deleted_before_alter VALUES (1);
+----
+<REGEX>:.*duplicate key.*
 
 # ALTER statements that rebuild the transaction-local storage keep its rows and delete index
 statement ok

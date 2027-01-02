@@ -1,0 +1,29 @@
+# name: test/optimizer/compressed_materialization_integral_range_plan.test
+# description: Compressed materialization plans for integral columns whose min/max span does or does not fit a smaller type
+# group: [optimizer]
+
+statement ok
+CREATE TABLE s(i SMALLINT);
+
+statement ok
+INSERT INTO s VALUES (-23360), (29130);
+
+statement ok
+INSERT INTO s SELECT i FROM s ORDER BY i;
+
+# span that still fits in the column type keeps being compressed
+statement ok
+CREATE TABLE h(i HUGEINT);
+
+statement ok
+INSERT INTO h VALUES (170141183460469231731687303715884105000), (170141183460469231731687303715884105700);
+
+query TT
+EXPLAIN SELECT i FROM h ORDER BY i
+----
+physical_plan	<REGEX>:.*__internal_compress_integral_usmallint.*
+
+query TT
+EXPLAIN SELECT i FROM s ORDER BY i
+----
+physical_plan	<!REGEX>:.*__internal_compress.*

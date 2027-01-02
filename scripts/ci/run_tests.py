@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from __future__ import annotations
+
 import argparse
 import concurrent.futures
 import contextlib
@@ -554,6 +556,14 @@ def get_process_rss_bytes(pid: int):
             return None
 
     return None
+
+
+def wait_for_batch_process(proc, deadline):
+    timeout = max(0, min(DEFAULT_RSS_POLL_INTERVAL_SECONDS, deadline - time.monotonic()))
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def format_mib(value_bytes: int):
@@ -2009,9 +2019,10 @@ def run_custom_batch(config: TestRunnerConfig, batch):
                 allow_retry = False
                 message = "interrupted"
                 break
-            rss_bytes = get_process_rss_bytes(proc.pid)
-            if rss_bytes is not None:
-                peak_rss_bytes = max(peak_rss_bytes, rss_bytes)
+            if config.rss_memory_threshold_mib is not None:
+                rss_bytes = get_process_rss_bytes(proc.pid)
+                if rss_bytes is not None:
+                    peak_rss_bytes = max(peak_rss_bytes, rss_bytes)
             if time.monotonic() >= deadline:
                 proc.kill()
                 proc.wait()
@@ -2020,8 +2031,7 @@ def run_custom_batch(config: TestRunnerConfig, batch):
                 timed_out = proc.returncode == (1 if os.name == "nt" else -signal.SIGKILL)
                 message = f"batch timed out after {config.batch_timeout_seconds} seconds"
                 break
-            if proc.poll() is None:
-                time.sleep(DEFAULT_RSS_POLL_INTERVAL_SECONDS)
+            wait_for_batch_process(proc, deadline)
 
         if message is None:
             proc.wait()
@@ -2061,18 +2071,17 @@ def run_custom_batch(config: TestRunnerConfig, batch):
     }
 
 
+def load_test_state_json_sql(config: TestRunnerConfig):
+    repository = Path(config.unittest_bin).resolve().parent / "repository"
+    return f"SET extension_directories = {sql_string_list([repository])};\nLOAD json;\n"
+
+
 def read_test_state(config: TestRunnerConfig, state_database: Path, child_env):
     if not state_database.is_file():
         return [], f"test state database was not created: {state_database}"
-    repository = Path(config.unittest_bin).resolve().parent / "repository"
     proc = subprocess.run(
         [*test_protocol_command(config.unittest_bin), "-bail", os.fspath(state_database)],
-        input=(
-            f"SET extension_directories = {sql_string_list([repository])};\n"
-            "LOAD json;\n"
-            "SELECT test_id, attempt, status, duration_ms, assertion_count, failures, message, "
-            "skip_mode, partial_skip_reasons, diagnostics FROM test_results;\n"
-        ),
+        input=load_test_state_json_sql(config) + "SELECT * FROM test_results;\n",
         text=True,
         encoding="utf8",
         errors="backslashreplace",
@@ -2087,10 +2096,13 @@ def read_test_state(config: TestRunnerConfig, state_database: Path, child_env):
         if detail:
             message += f": {detail}"
         return [], message
+    return parse_test_state(proc.stdout, state_database)
 
+
+def parse_test_state(output: str, path: Path):
     rows = []
     errors = []
-    for line_number, line in enumerate(proc.stdout.splitlines(), start=1):
+    for line_number, line in enumerate(output.split("\n"), start=1):
         if not line.strip():
             continue
         try:
@@ -2098,17 +2110,28 @@ def read_test_state(config: TestRunnerConfig, state_database: Path, child_env):
         except json.JSONDecodeError as exc:
             excerpt = line[max(0, exc.pos - 120) : exc.pos + 120]
             errors.append(
-                f"invalid JSON while recovering test state from {state_database} "
+                f"invalid JSON while recovering test state from {path} "
                 f"(line {line_number}, column {exc.colno}): {exc.msg}; output: {excerpt!r}"
             )
             continue
         if not isinstance(row, dict) or not isinstance(row.get("test_id"), str) or type(row.get("attempt")) is not int:
-            errors.append(
-                f"invalid row while recovering test state from {state_database} (line {line_number}): {line!r}"
-            )
+            errors.append(f"invalid row while recovering test state from {path} (line {line_number}): {line!r}")
             continue
         rows.append(row)
     return rows, "\n".join(errors) or None
+
+
+def read_batch_results(results_file: Path, batch):
+    try:
+        output = results_file.read_text(encoding="utf8", errors="backslashreplace")
+    except OSError:
+        return None
+    rows, error = parse_test_state(output, results_file)
+    if error or {row["test_id"] for row in rows} != set(batch):
+        return None
+    if any(row.get("status") not in ("passed", "failed", "skipped") for row in rows):
+        return None
+    return rows
 
 
 def run_batch(config: TestRunnerConfig, batch):
@@ -2136,6 +2159,7 @@ def run_batch(config: TestRunnerConfig, batch):
         configuration_flags.append("--emit-test-events")
     state_directory = Path(tempfile.mkdtemp(prefix="duckdb-test-state-"))
     state_database = state_directory / "results.duckdb"
+    results_file = state_directory / "results.jsonl"
     query = (
         "SELECT * FROM run_tests("
         f"{sql_string_list(batch)}, test_roots = {sql_string_list(test_roots)}, "
@@ -2162,7 +2186,13 @@ def run_batch(config: TestRunnerConfig, batch):
             )
         )
     else:
-        command = test_protocol_command(config.unittest_bin, thread_stack_size, jsonlines=False)
+        command = [*test_protocol_command(config.unittest_bin, thread_stack_size, jsonlines=False), "-bail"]
+        # Tests can write to stdout, so export the results to a dedicated file.
+        sql += (
+            load_test_state_json_sql(config)
+            + f"ATTACH {sql_string(state_database)} AS batch_state (READ_ONLY);\n"
+            + f"COPY batch_state.test_results TO {sql_string(results_file)} (FORMAT JSON, ARRAY false);\n"
+        )
     # A file avoids blocking the child on an unread stderr pipe.
     stderr_capture = tempfile.NamedTemporaryFile(mode="w+b", delete=False)
 
@@ -2191,9 +2221,10 @@ def run_batch(config: TestRunnerConfig, batch):
                 allow_retry = False
                 message = "interrupted"
                 break
-            rss_bytes = get_process_rss_bytes(proc.pid)
-            if rss_bytes is not None:
-                peak_rss_bytes = max(peak_rss_bytes, rss_bytes)
+            if config.rss_memory_threshold_mib is not None:
+                rss_bytes = get_process_rss_bytes(proc.pid)
+                if rss_bytes is not None:
+                    peak_rss_bytes = max(peak_rss_bytes, rss_bytes)
             if time.monotonic() >= deadline:
                 proc.kill()
                 proc.wait()
@@ -2201,21 +2232,22 @@ def run_batch(config: TestRunnerConfig, batch):
                 timed_out = proc.returncode == (1 if os.name == "nt" else -signal.SIGKILL)
                 message = f"batch timed out after {config.batch_timeout_seconds} seconds"
                 break
-            if proc.poll() is None:
-                time.sleep(DEFAULT_RSS_POLL_INTERVAL_SECONDS)
+            wait_for_batch_process(proc, deadline)
 
         proc.wait()
         stderr_capture.seek(0)
         stderr = normalize_protocol_event_output(stderr_capture.read().decode("utf8", "backslashreplace"), batch)
-        rss_bytes = get_process_rss_bytes(proc.pid)
-        if rss_bytes is not None:
-            peak_rss_bytes = max(peak_rss_bytes, rss_bytes)
         if proc.returncode != 0:
             failed = True
             if message is None:
                 message = f"run_tests process exited with return code {proc.returncode}"
 
-        state_rows, recovery_error = read_test_state(config, state_database, child_env)
+        state_rows = None
+        if proc.returncode == 0 and config.test_command is None:
+            state_rows = read_batch_results(results_file, batch)
+        recovery_error = None
+        if state_rows is None:
+            state_rows, recovery_error = read_test_state(config, state_database, child_env)
         failure_lines = []
         skipped_rows = []
         rows_by_test = {}

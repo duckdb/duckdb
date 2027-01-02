@@ -40,19 +40,18 @@ handles:
     description: |
       An owned opaque handle to a log sink being built. Created with `[[log_sink_create]]`, configured with
       `[[log_sink_set_name]]`, `[[log_sink_set_write_callback]]` and the other setters, made available with
-      `[[instance_register_log_sink]]` or `[[extension_register_log_sink]]`, and destroyed with
-      `[[log_sink_destroy]]`.
+      `[[instance_register_log_sink]]` or `[[extension_register_log_sink]]`, and destroyed with `[[log_sink_destroy]]`.
 
   log_sink_write_info:
     description: |
-      A borrowed opaque handle to the context of a log entry, received by a log sink's write callback next to the
-      entry itself, and valid only for the duration of that call. Read the ids `duckdb_logs` reports for the entry
-      through its getters, e.g. `[[log_sink_write_info_get_connection_id]]`.
+      A borrowed opaque handle to the context of a log entry, received by a log sink's write callback next to the entry
+      itself, and valid only for the duration of that call. Read the ids `duckdb_logs` reports for the entry through its
+      getters, e.g. `[[log_sink_write_info_get_connection_id]]`.
 
   log_sink_flush_info:
     description: |
-      A borrowed opaque handle received by a log sink's flush callback, and valid only for the duration of that call.
-      It carries nothing yet.
+      A borrowed opaque handle received by a log sink's flush callback, and valid only for the duration of that call. It
+      carries nothing yet.
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Callbacks
@@ -98,8 +97,8 @@ callbacks:
         type: error_info
         indirection: 1
         description: |
-          Borrowed error info handle to report a failure to receive the entry through. A reported error drops the
-          entry; it never fails the operation that logged.
+          Borrowed error info handle to report a failure to receive the entry through. A reported error drops the entry;
+          it never fails the operation that logged.
     return_type: void
 
   log_sink_flush_callback:
@@ -115,8 +114,8 @@ callbacks:
         type: error_info
         indirection: 1
         description: |
-          Borrowed error info handle to report a failure to flush through. A reported error is dropped; it never
-          fails the operation that flushed.
+          Borrowed error info handle to report a failure to flush through. A reported error is dropped; it never fails
+          the operation that flushed.
     return_type: void
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -128,7 +127,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   log_sink_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Creates a new log sink through a factory.
 
@@ -151,7 +150,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -159,7 +159,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   log_sink_set_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Sets the name the logging configuration refers to the log sink by.
 
@@ -177,22 +177,24 @@ functions:
         description: The name to set. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   log_sink_set_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Sets arbitrary user data on the log sink.
 
-      Associates an opaque pointer with the sink, handed to its write and flush callbacks. The opaque handle bundles
-      the pointer with an optional destructor, invoked when the data is no longer needed: when the instance is
-      destroyed if the sink was registered, else when the log sink handle is.
+      Associates an opaque pointer with the sink, handed to its write and flush callbacks. The opaque handle bundles the
+      pointer with an optional destructor, invoked when the data is no longer needed: when the instance is destroyed if
+      the sink was registered, else when the log sink handle is.
     parameters:
       sink:
         type: log_sink
@@ -204,12 +206,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   log_sink_set_write_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Sets the write callback of the log sink, invoked for every entry the logging configuration directs to the sink.
 
@@ -225,12 +228,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   log_sink_set_flush_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Sets the optional flush callback of the log sink, invoked when DuckDB flushes its log, so entries the sink holds
       on to can be written out. When DuckDB flushes is up to DuckDB; entries still held when the instance is destroyed
@@ -248,7 +252,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -256,7 +261,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   log_sink_write_info_get_connection_id:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Retrieves the id of the connection that wrote the entry, as `duckdb_logs` reports it. An entry written for the
       database as a whole has none: `present` then receives false and `id` is left untouched.
@@ -277,12 +282,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   log_sink_write_info_get_transaction_id:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Retrieves the id of the transaction the entry was written in, as `duckdb_logs` reports it. An entry written
       outside a transaction has none: `present` then receives false and `id` is left untouched.
@@ -303,15 +309,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   log_sink_write_info_get_query_id:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
-      Retrieves the id of the query the entry was written for, as `duckdb_logs` reports it. An entry written outside
-      a query has none: `present` then receives false and `id` is left untouched.
+      Retrieves the id of the query the entry was written for, as `duckdb_logs` reports it. An entry written outside a
+      query has none: `present` then receives false and `id` is left untouched.
     parameters:
       info:
         type: log_sink_write_info
@@ -329,16 +336,17 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   log_sink_write_info_get_thread_id:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Retrieves the id of the thread that wrote the entry, as `duckdb_logs` reports it. Only an entry written in the
-      thread scope has one: otherwise `present` receives false and `id` is left untouched. The id identifies the
-      thread that logged, which need not be the thread the write callback runs on.
+      thread scope has one: otherwise `present` receives false and `id` is left untouched. The id identifies the thread
+      that logged, which need not be the thread the write callback runs on.
     parameters:
       info:
         type: log_sink_write_info
@@ -356,7 +364,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -364,16 +373,16 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   instance_register_log_sink:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Registers the log sink on the instance, making it available to the logging configuration under its name.
 
-      Registering does not direct any entries to the sink by itself; the logging configuration does. Registration is
-      not transactional, requires a name and a write callback, and fails when the name is taken: by a sink DuckDB
-      provides itself, such as `memory`, `stdout` or `file`, or by a sink registered before. The log sink must have
-      been created through a factory of the same instance. Its user data passes to the registered sink. The caller
-      still owns the handle after registration and must destroy it with `[[log_sink_destroy]]`, which does not
-      affect the registered sink.
+      Registering does not direct any entries to the sink by itself; the logging configuration does. Registration is not
+      transactional, requires a name and a write callback, and fails when the name is taken: by a sink DuckDB provides
+      itself, such as `memory`, `stdout` or `file`, or by a sink registered before. The log sink must have been created
+      through a factory of the same instance. Its user data passes to the registered sink. The caller still owns the
+      handle after registration and must destroy it with `[[log_sink_destroy]]`, which does not affect the registered
+      sink.
     role: method
     belongs_to: instance
     parameters:
@@ -391,10 +400,10 @@ functions:
 
   extension_register_log_sink:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
-      Registers the log sink on the loading extension's instance, making it available to the logging configuration
-      under its name.
+      Registers the log sink on the loading extension's instance, making it available to the logging configuration under
+      its name.
 
       Use this from the extension's load callback. Registration follows the rules of `[[instance_register_log_sink]]`.
     role: method
@@ -417,12 +426,12 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   log_sink_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Destroys the log sink, releasing its resources.
 
-      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to
-      prevent double-destruction. Destroying the handle after registration does not affect the registered sink.
+      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+      double-destruction. Destroying the handle after registration does not affect the registered sink.
     parameters:
       sink:
         type: log_sink

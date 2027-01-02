@@ -243,8 +243,7 @@ BufferHandle BlockHandle::Load(BlockLock &l, Context &context, unique_ptr<FileBu
 	}
 
 	if (!memory.CanReload()) {
-		// the buffer was destroyed upon unpin/evict, or the handle was replaced and its disk block
-		// may be rewritten in place - the caller must re-resolve the block id
+		// the buffer was destroyed upon unpin/evict and cannot be loaded again
 		return BufferHandle();
 	}
 

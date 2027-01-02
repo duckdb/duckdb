@@ -1,4 +1,5 @@
 #include "yyjson.hpp"
+#include "duckdb/common/types/date.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/time.hpp"

@@ -79,6 +79,16 @@ SELECT * NOT ILIKE '\_NUM%' ESCAPE '\' AS val FROM (SELECT 1 AS number1, 2 AS _n
 ----
 1
 
+query I
+SELECT * !~~ '\_%' ESCAPE '\' AS val FROM (SELECT 1 AS number1, 2 AS _number2)
+----
+1
+
+query I
+SELECT * !~~* '\_NUM%' ESCAPE '\' AS val FROM (SELECT 1 AS number1, 2 AS _number2)
+----
+1
+
 # non-constant pattern
 statement error
 SELECT * SIMILAR TO pattern FROM integers, (SELECT '.*col.*') t(pattern)
@@ -133,3 +143,15 @@ query III
 SELECT t1.* LIKE 'col%', t2.* LIKE 'col%' FROM t1, t2
 ----
 10	20	30
+
+# * LIKE succeeds with duplicate table aliases when ambiguous columns are filtered out
+statement ok
+CREATE TABLE dup_t (i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO dup_t VALUES (42, 1);
+
+query I
+SELECT * LIKE 'j' FROM dup_t AS a, (SELECT 1 AS i) AS a;
+----
+1

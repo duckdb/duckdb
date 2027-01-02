@@ -20,6 +20,10 @@ void StringHeap::Move(StringHeap &other) {
 	other.allocator.Move(allocator);
 }
 
+bool StringHeap::IsValidUTF8(const char *data, idx_t len) {
+	return Utf8Proc::IsValid(data, len);
+}
+
 idx_t StringHeap::SizeInBytes() const {
 	return allocator.SizeInBytes();
 }

@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_helpers.hpp"
 #include "core_functions/scalar/bit_functions.hpp"
 #include "duckdb/common/types/bit.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"

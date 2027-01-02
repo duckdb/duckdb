@@ -1,0 +1,127 @@
+# name: test/sql/copy/encryption/test_different_encryption_versions_tpch.test_slow
+# group: [encryption]
+
+require skip_reload
+
+# the storage_compatibility_version default resolves to latest under alternative verify,
+# while this test pins the ordinary default's storage version rendering
+require no_alternative_verify
+
+require tpch
+
+# We need httpfs to do encrypted writes
+require httpfs
+
+statement error
+ATTACH '{TEST_DIR}/encrypted_invalid.duckdb' AS encrypted_invalid (ENCRYPTION_KEY 'asdf', STORAGE_VERSION 'v1.4.0', debug_encryption_version 'v1');
+----
+Explicit provided STORAGE_VERSION ("v1.4.0") is not compatible with 'debug_encryption_version = v1' (storage >= v1.5.0)
+
+statement ok
+ATTACH '{TEST_DIR}/encrypted_storage.duckdb' AS encrypted_storage_version (ENCRYPTION_KEY 'asdf', STORAGE_VERSION 'v1.4.0');
+
+query I
+SELECT tags['storage_version'] FROM duckdb_databases() WHERE database_name='encrypted_storage_version'
+----
+v1.4.0+
+
+# new encrypted databases get the default storage version
+statement ok
+RESET storage_compatibility_version
+
+statement ok
+ATTACH '{TEST_DIR}/encrypted_v0_0.duckdb' AS encrypted_v0 (ENCRYPTION_KEY 'asdf', debug_encryption_version 'v0');
+
+query I
+SELECT tags['storage_version'] FROM duckdb_databases() WHERE database_name='encrypted_v0'
+----
+v2.0.0+
+
+statement ok
+ATTACH '{TEST_DIR}/encrypted_v0_1.duckdb' AS encrypted_v1 (ENCRYPTION_KEY 'asdf', debug_encryption_version 'v1');
+
+query I
+SELECT tags['storage_version'] FROM duckdb_databases() WHERE database_name='encrypted_v1'
+----
+v2.0.0+
+
+statement error
+ATTACH '{TEST_DIR}/encrypted_error.duckdb' AS encrypted_error (ENCRYPTION_KEY 'asdf', debug_encryption_version 'v2');
+----
+Not implemented Error: No encryption version higher then v1 is supported yet in this DuckDB version
+
+statement ok
+ATTACH '{TEST_DIR}/unencrypted.duckdb' as unencrypted;
+
+statement ok
+USE unencrypted;
+
+statement ok
+CALL dbgen(sf=0.01);
+
+statement ok
+COPY FROM DATABASE unencrypted to encrypted_storage_version;
+
+statement ok
+COPY FROM DATABASE unencrypted to encrypted_v0;
+
+statement ok
+COPY FROM DATABASE unencrypted to encrypted_v1;
+
+statement ok
+ATTACH '{TEST_DIR}/not_relevant.duckdb' AS other;
+
+statement ok
+USE other;
+
+statement ok
+DETACH encrypted_storage_version;
+
+statement ok
+DETACH unencrypted
+
+statement ok
+DETACH encrypted_v0
+
+statement ok
+DETACH encrypted_v1
+
+# the setting of debug_encryption_version gets overridden
+# if the (de)serialized encryption version differs
+statement ok
+ATTACH '{TEST_DIR}/encrypted_storage.duckdb' AS encrypted_storage_version (ENCRYPTION_KEY 'asdf', debug_encryption_version 'v1');
+
+statement ok
+ATTACH '{TEST_DIR}/encrypted_v0_1.duckdb' AS encrypted_v1 (ENCRYPTION_KEY 'asdf', debug_encryption_version 'v0');
+
+statement ok
+ATTACH '{TEST_DIR}/encrypted_v0_0.duckdb' AS encrypted_v0 (ENCRYPTION_KEY 'asdf', debug_encryption_version 'v0');
+
+
+query I
+SELECT l_suppkey FROM encrypted_v0.lineitem limit 10;
+----
+93
+75
+38
+48
+23
+10
+33
+19
+70
+60
+
+query I
+SELECT l_suppkey FROM encrypted_v1.lineitem limit 10;
+----
+93
+75
+38
+48
+23
+10
+33
+19
+70
+60

@@ -1,0 +1,16 @@
+# name: test/optimizer/group_by_top_key_histogram_cancellation.test
+# description: Ordered histograms see all rows before a limit on the grouping key
+# group: [optimizer]
+
+statement ok
+CREATE TABLE cancellation AS
+SELECT CASE WHEN i = 6144 THEN 0 WHEN i < 2048 THEN 2 WHEN i < 4096 THEN 1 ELSE 2 END AS k,
+       CASE WHEN i = 6144 THEN 0 WHEN i < 2048 THEN 1 WHEN i < 4096 THEN 0 ELSE -1 END AS v
+FROM range(6145) r(i);
+
+# The first rows of k = 2 have NULL bins. Ordering by v initializes the bins from later rows.
+query II
+SELECT k, histogram_exact(v = 1, CASE WHEN v = 1 THEN [NULL::BOOLEAN] ELSE [true] END ORDER BY v)
+FROM cancellation GROUP BY k ORDER BY k LIMIT 1
+----
+0	{true=0}

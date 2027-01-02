@@ -1,0 +1,26 @@
+# name: test/sql/logging/http_patch_logging.test
+# description: PATCH requests appear in the HTTP log with their body length
+# group: [logging]
+
+require noforcestorage
+
+require httpfs
+
+# Skeleton: nothing in core issues a PATCH request yet. Once an httpfs-side consumer of
+# HTTPClient::Patch exists, point the statement below at it and remove the skip.
+mode skip
+
+statement ok
+CALL enable_logging('HTTP')
+
+# Placeholder: replace with a statement that issues a PATCH request through httpfs
+statement error
+FROM "http://localhost:2338/test.csv"
+----
+
+query II
+SELECT request.type, request.request_body_length > 0
+FROM duckdb_logs_parsed('HTTP')
+WHERE request.type = 'PATCH'
+----
+PATCH	true

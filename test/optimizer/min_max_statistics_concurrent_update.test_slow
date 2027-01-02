@@ -1,0 +1,69 @@
+# name: test/optimizer/min_max_statistics_concurrent_update.test_slow
+# description: Another connection's uncommitted update never becomes a min/max answered from statistics
+# group: [optimizer]
+
+statement ok
+ATTACH '{TEST_DIR}/min_max_statistics_concurrent_update.duckdb' AS db (ROW_GROUP_SIZE 2048)
+
+loop attempt 0 10
+
+# 500 row groups each, a row group that was ever updated is no longer answered from statistics
+foreach tbl t_max t_min
+
+statement ok
+CREATE OR REPLACE TABLE db.{tbl} AS SELECT range AS id, range % 7 AS c1, range % 11 AS c2, range % 13 AS c3 FROM range(1024000)
+
+endloop
+
+statement ok
+CHECKPOINT db
+
+# loaded columns make the pending writes check slower, which widens the race
+statement ok
+SELECT sum(COLUMNS(*)) FROM db.t_max
+
+statement ok
+SELECT sum(COLUMNS(*)) FROM db.t_min
+
+concurrentloop threadid 0 4
+
+# thread 0 updates while the other threads plan min/max from statistics
+onlyif threadid=0
+sleep 20 milliseconds
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+UPDATE db.t_max SET id = 99999999 WHERE id = 5
+
+# the first of the 499 row groups the filter keeps
+onlyif threadid=0
+statement ok
+UPDATE db.t_min SET id = -5 WHERE id = 2048
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+loop i 0 50
+
+skipif threadid=0
+query I
+SELECT max(id) FROM db.t_max
+----
+1023999
+
+skipif threadid=0
+query I
+SELECT min(id) FROM db.t_min WHERE id >= 2048
+----
+2048
+
+endloop
+
+endloop
+
+endloop

@@ -1,0 +1,208 @@
+# name: test/sql/index/art/insert_update_delete/test_art_fragmented_reinsert.test
+# description: Test fragmented ART buffer delete, hint advance/retreat, vacuum, and checkpoint reload
+# group: [insert_update_delete]
+
+statement ok
+ATTACH '{TEST_DIR}/art_fragmented_reinsert.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 100000;
+
+# 1. Pairwise shared long prefixes create many multi-word Prefix and Node4 buffers.
+# Delete 80% of pairs scattered across all buffers, partially refill to advance first_free_word_hint,
+# delete earlier surviving pairs to retreat the hint, then refill across multiple buffers.
+statement ok
+CREATE TABLE db.pk_str (k VARCHAR PRIMARY KEY, v BIGINT);
+
+statement ok
+INSERT INTO db.pk_str
+SELECT 'k' || (1000000 + (i // 2))::VARCHAR || '_shared_prefix_padding_' || (10000000 + (i // 2) * 7919)::VARCHAR || '_' || (i % 2)::VARCHAR, i
+FROM range(10000) r(i);
+
+statement ok
+DELETE FROM db.pk_str WHERE (v // 2) % 5 != 0;
+
+query II
+SELECT count(*), sum(v) FROM db.pk_str;
+----
+2000	9991000
+
+# Partial refill advances first_free_word_hint past word 0 and refills full buffers.
+statement ok
+INSERT INTO db.pk_str
+SELECT 'k' || (1000000 + (i // 2))::VARCHAR || '_shared_prefix_padding_' || (10000000 + (i // 2) * 7919)::VARCHAR || '_' || (i % 2)::VARCHAR, i
+FROM range(10000, 14000) r(i);
+
+# Delete earlier surviving pairs to free lower bitmask words and retreat first_free_word_hint.
+statement ok
+DELETE FROM db.pk_str WHERE v < 5000;
+
+# Refill again to reuse the retreated words and continue across multiple buffers.
+statement ok
+INSERT INTO db.pk_str
+SELECT 'k' || (1000000 + (i // 2))::VARCHAR || '_shared_prefix_padding_' || (10000000 + (i // 2) * 7919)::VARCHAR || '_' || (i % 2)::VARCHAR, i
+FROM range(14000, 20000) r(i);
+
+query II
+SELECT count(*), sum(v) FROM db.pk_str;
+----
+11000	157490500
+
+statement error
+INSERT INTO db.pk_str VALUES ('k1002500_shared_prefix_padding_29797500_0', 5000);
+----
+Constraint Error
+
+statement error
+INSERT INTO db.pk_str VALUES ('k1008000_shared_prefix_padding_73352000_0', 16000);
+----
+Constraint Error
+
+# Re-inserting a previously deleted key must succeed.
+statement ok
+INSERT INTO db.pk_str VALUES ('k1000001_shared_prefix_padding_10007919_0', 2);
+
+statement ok
+DELETE FROM db.pk_str WHERE v = 2;
+
+# 2. Checkpoint, reload from disk, delete high/low ranges, vacuum, and refill.
+statement ok
+DELETE FROM db.pk_str WHERE v < 6000;
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_fragmented_reinsert.db' AS db;
+
+statement ok
+INSERT INTO db.pk_str
+SELECT 'k' || (1000000 + (i // 2))::VARCHAR || '_shared_prefix_padding_' || (10000000 + (i // 2) * 7919)::VARCHAR || '_' || (i % 2)::VARCHAR, i
+FROM range(30000, 31000) r(i);
+
+statement ok
+DELETE FROM db.pk_str WHERE v >= 16000;
+
+statement ok
+VACUUM db.pk_str;
+
+statement ok
+INSERT INTO db.pk_str
+SELECT 'k' || (1000000 + (i // 2))::VARCHAR || '_shared_prefix_padding_' || (10000000 + (i // 2) * 7919)::VARCHAR || '_' || (i % 2)::VARCHAR, i
+FROM range(20000, 24000) r(i);
+
+statement ok
+DELETE FROM db.pk_str WHERE v < 10000;
+
+statement ok
+INSERT INTO db.pk_str
+SELECT 'k' || (1000000 + (i // 2))::VARCHAR || '_shared_prefix_padding_' || (10000000 + (i // 2) * 7919)::VARCHAR || '_' || (i % 2)::VARCHAR, i
+FROM range(24000, 25000) r(i);
+
+query II
+SELECT count(*), sum(v) FROM db.pk_str;
+----
+11000	190494500
+
+query I
+SELECT v FROM db.pk_str WHERE k = 'k1005000_shared_prefix_padding_49595000_0';
+----
+10000
+
+query I
+SELECT v FROM db.pk_str WHERE k = 'k1012499_shared_prefix_padding_108979581_1';
+----
+24999
+
+query I
+SELECT count(*) FROM db.pk_str WHERE k = 'k1002500_shared_prefix_padding_29797500_0';
+----
+0
+
+# 3. Non-unique index: delete 80% of key groups (keeping remaining Node7Leaf nodes intact),
+# partially refill, retreat hint via earlier group delete, and refill again.
+statement ok
+CREATE TABLE db.dup_int (k BIGINT, id BIGINT);
+
+statement ok
+CREATE INDEX dup_int_idx ON db.dup_int(k);
+
+statement ok
+INSERT INTO db.dup_int SELECT i // 4, i FROM range(12000) r(i);
+
+statement ok
+DELETE FROM db.dup_int WHERE k % 5 != 0;
+
+statement ok
+INSERT INTO db.dup_int SELECT 3000 + (i // 4), 12000 + i FROM range(4800) r(i);
+
+statement ok
+DELETE FROM db.dup_int WHERE k < 1500;
+
+statement ok
+INSERT INTO db.dup_int SELECT 5000 + (i // 4), 20000 + i FROM range(4800) r(i);
+
+statement ok
+INSERT INTO db.dup_int VALUES (1500, 99999);
+
+query I
+SELECT count(*) FROM db.dup_int WHERE k = 1500;
+----
+5
+
+query I
+SELECT count(*) FROM db.dup_int WHERE k = 3000;
+----
+4
+
+query I
+SELECT count(*) FROM db.dup_int WHERE k = 5000;
+----
+4
+
+query I
+SELECT count(*) FROM db.dup_int WHERE k = 0;
+----
+0
+
+query I
+SELECT count(*) FROM db.dup_int;
+----
+10801
+
+# 4. Drain all buffers to empty and verify reuse of the retained empty buffers.
+statement ok
+DELETE FROM db.pk_str;
+
+statement ok
+DELETE FROM db.dup_int;
+
+statement ok
+INSERT INTO db.pk_str VALUES ('key_reused_shared_prefix_0', 42), ('key_reused_shared_prefix_1', 43);
+
+statement error
+INSERT INTO db.pk_str VALUES ('key_reused_shared_prefix_0', 44);
+----
+Constraint Error
+
+query II
+SELECT count(*), sum(v) FROM db.pk_str;
+----
+2	85
+
+statement ok
+INSERT INTO db.dup_int VALUES (7, 1), (7, 2);
+
+query I
+SELECT count(*) FROM db.dup_int WHERE k = 7;
+----
+2
+
+statement ok
+DETACH db;

@@ -1,8 +1,11 @@
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -22,7 +25,8 @@ namespace duckdb {
 // Oids are started at 20000 to avoid colliding with Postgres builtin types, which end at 16383:
 // https://github.com/postgres/postgres/blob/db93988ab0e78396f2ed9e96c826ff988d12b9f2/src/include/access/transam.h#L156-L197
 DatabaseManager::DatabaseManager(DatabaseInstance &db)
-    : db(db), next_oid(20000), current_query_number(1), current_transaction_id(0), remote_catalog_count(0) {
+    : db(db), next_oid(20000), current_query_number(1), current_transaction_id(0), remote_catalog_count(0),
+      has_pending_teardowns(false) {
 	system = make_shared_ptr<AttachedDatabase>(db);
 	auto &config = DBConfig::GetConfig(db);
 	path_manager = config.path_manager;
@@ -262,11 +266,20 @@ optional_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &co
 	if (attached_db->GetCatalog().Supports(RemoteCapability::IS_REMOTE)) {
 		++remote_catalog_count;
 	}
-	auto &db_ref = meta_transaction.UseDatabase(attached_db);
-	auto &transaction = DuckTransaction::Get(context, *system);
-	auto &transaction_manager = DuckTransactionManager::Get(*system);
-	transaction_manager.PushAttach(transaction, db_ref);
-	return db_ref;
+	try {
+		auto &db_ref = meta_transaction.UseDatabase(attached_db);
+		auto &transaction = DuckTransaction::Get(context, *system);
+		auto &transaction_manager = DuckTransactionManager::Get(*system);
+		transaction_manager.PushAttach(transaction, db_ref);
+		context.CountWrite();
+		return db_ref;
+	} catch (...) {
+		// The attach is refused after the database was added to the list of databases, e.g. because the transaction
+		// already used the name for another database. The transaction has no record of it, so a rollback would not
+		// detach it. Take it out of the list again.
+		DetachInternal(name, attached_db.get());
+		throw;
+	}
 }
 
 void DatabaseManager::DetachDatabase(ClientContext &context, const Identifier &name, OnEntryNotFound if_not_found,
@@ -303,14 +316,19 @@ void DatabaseManager::DetachDatabase(ClientContext &context, const Identifier &n
 void DatabaseManager::AddPendingTeardown(unique_ptr<ResourceDeleter> deleter) {
 	lock_guard<mutex> guard(pending_teardowns_lock);
 	pending_teardowns.push_back(std::move(deleter));
+	has_pending_teardowns.store(true, std::memory_order_release);
 }
 
 void DatabaseManager::DrainPendingTeardowns() {
+	if (!has_pending_teardowns.load(std::memory_order_acquire)) {
+		return;
+	}
 	vector<unique_ptr<ResourceDeleter>> to_run;
 	{
 		lock_guard<mutex> guard(pending_teardowns_lock);
 		to_run = std::move(pending_teardowns);
 		pending_teardowns.clear();
+		has_pending_teardowns.store(false, std::memory_order_release);
 	}
 	// Best-effort: the statement that owned these resources is gone, so a failure can only be logged.
 	for (auto &deleter : to_run) {
@@ -358,6 +376,9 @@ void DatabaseManager::Alter(ClientContext &context, AlterInfo &info) {
 
 void DatabaseManager::RenameDatabase(ClientContext &context, const Identifier &old_name, const Identifier &new_name,
                                      OnEntryNotFound if_not_found) {
+	if (new_name.empty()) {
+		throw BinderException("Empty database name not supported");
+	}
 	if (AttachedDatabase::NameIsReserved(new_name)) {
 		throw BinderException("Database name %s cannot be used because it is a reserved name", new_name);
 	}

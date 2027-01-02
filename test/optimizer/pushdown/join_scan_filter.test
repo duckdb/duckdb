@@ -1,0 +1,46 @@
+# name: test/optimizer/pushdown/join_scan_filter.test
+# description: Fallible predicates above ordinary joins retain Parquet scan filtering
+# group: [pushdown]
+
+require parquet
+
+statement ok
+CREATE TABLE keys AS SELECT i::INTEGER k FROM range(1000) t(i);
+
+statement ok
+COPY (SELECT k, k::VARCHAR value FROM keys)
+TO '{TEST_DIR}/join_scan_filter.parquet' (FORMAT PARQUET);
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT source.k
+FROM read_parquet('{TEST_DIR}/join_scan_filter.parquet') source
+JOIN keys USING (k)
+WHERE source.value::INTEGER = 42;
+----
+physical_plan	<REGEX>:(?s).*"Function": "READ_PARQUET"[^}]*"Filters": "\(CAST\(value AS INTEGER\) = 42\)".*
+
+query I
+SELECT source.k
+FROM read_parquet('{TEST_DIR}/join_scan_filter.parquet') source
+JOIN keys USING (k)
+WHERE source.value::INTEGER = 42;
+----
+42
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT source.k
+FROM read_parquet('{TEST_DIR}/join_scan_filter.parquet') source
+JOIN keys USING (k)
+WHERE source.value::INTEGER = 42 AND source.k < 900;
+----
+physical_plan	<REGEX>:(?s).*"Function": "READ_PARQUET"[^}]*"Filters":[^}]*CAST\(value AS INTEGER\) = 42[^}]*.*
+
+query I
+SELECT source.k
+FROM read_parquet('{TEST_DIR}/join_scan_filter.parquet') source
+JOIN keys USING (k)
+WHERE source.value::INTEGER = 42 AND source.k < 900;
+----
+42

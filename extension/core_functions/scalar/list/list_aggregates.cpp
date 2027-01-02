@@ -1,3 +1,7 @@
+#include "duckdb/function/aggregate_state.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
 #include "duckdb/main/context.hpp"
 #include "core_functions/aggregate/nested_functions.hpp"

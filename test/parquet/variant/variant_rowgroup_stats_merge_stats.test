@@ -1,0 +1,33 @@
+# name: test/parquet/variant/variant_rowgroup_stats_merge_stats.test
+# description: Issue #30476: a field with real overlay values in one row group is not fully shredded after the merge
+# group: [variant]
+
+require parquet
+
+statement ok
+SET threads=1;
+
+# Row groups 0-1 hold a BIGINT 'a', which does not fit the VARCHAR typed_value and goes to the overlay.
+# Row groups 2-3 hold only VARIANT_NULL in the overlay of 'a'.
+statement ok
+CREATE TABLE src AS SELECT id, CASE
+	WHEN id < 4096 AND id % 10 = 0 THEN {'a': 42::BIGINT}::VARIANT
+	WHEN id >= 4096 AND id % 10 = 0 THEN {'a': NULL}::VARIANT
+	ELSE {'a': 'x'}::VARIANT END AS v
+FROM range(8192) t(id);
+
+statement ok
+COPY src TO '{TEST_DIR}/rg_stats_merge_stats.parquet' (SHREDDING {'v': 'STRUCT(a VARCHAR)'}, ROW_GROUP_SIZE 2048);
+
+statement ok
+COPY (SELECT * FROM src WHERE id >= 4096) TO '{TEST_DIR}/rg_stats_merge_stats_null.parquet' (SHREDDING {'v': 'STRUCT(a VARCHAR)'}, ROW_GROUP_SIZE 2048);
+
+query I
+SELECT stats(v).fully_shredded.a.type FROM read_parquet('{TEST_DIR}/rg_stats_merge_stats.parquet') LIMIT 1;
+----
+NULL
+
+query I
+SELECT stats(v).fully_shredded.a.type FROM read_parquet('{TEST_DIR}/rg_stats_merge_stats_null.parquet') LIMIT 1;
+----
+VARCHAR

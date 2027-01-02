@@ -1,0 +1,21 @@
+# name: test/sql/cte/materialized/materialized_cte_parallel_buffered_scale.test_slow
+# description: Test parallel buffered CTE scans with batch indexes
+# group: [materialized]
+
+set variable rows_per_input 600000
+
+set variable total_rows 1200000
+
+set variable last_row 1199999
+
+set variable offset_rows 750000
+
+set variable last_offset_row 749999
+
+set variable limit_rows 250000
+
+set variable last_limit_row 249999
+
+set variable filtered_rows 1059740
+
+include test/sql/cte/materialized/materialized_cte_parallel_buffered.test_template

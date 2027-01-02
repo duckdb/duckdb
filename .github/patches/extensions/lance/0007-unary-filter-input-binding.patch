@@ -1,0 +1,13 @@
+diff --git a/src/lance_scan.cpp b/src/lance_scan.cpp
+index 7979b7e..2fddd77 100644
+--- a/src/lance_scan.cpp
++++ b/src/lance_scan.cpp
+@@ -664,7 +664,7 @@ static bool TryExtractTakeRowIdsFromFilter(const TableFilter &filter,
+                                            vector<uint64_t> &out_row_ids) {
+   const auto &expression_filter =
+       ExpressionFilter::GetExpressionFilter(filter, "Lance rowid lookup");
+-  return expression_filter.column_indexes.empty() &&
++  return expression_filter.column_indexes.size() <= 1 &&
+          TryExtractTakeRowIdsFromExpression(*expression_filter.expr,
+                                             out_row_ids);
+ }

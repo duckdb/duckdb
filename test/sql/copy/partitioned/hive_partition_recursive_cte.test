@@ -6,7 +6,7 @@ require parquet
 
 # create a table
 statement ok
-CREATE TABLE t AS SELECT 2000+i%10 AS year, 1+i%3 AS month, i%4 AS c, i%5 AS d FROM RANGE(0,20) tbl(i);
+CREATE TABLE t AS SELECT 2000+i%4 AS year, 1+i%3 AS month, i%4 AS c, i%5 AS d FROM RANGE(0,12) tbl(i);
 
 statement ok
 COPY t TO '{TEST_DIR}/partition_rec_cte' (FORMAT PARQUET, PARTITION_BY (year, month));
@@ -16,7 +16,7 @@ CREATE VIEW partitioned_tbl AS FROM '{TEST_DIR}/partition_rec_cte/**/*.parquet';
 
 loop i 0 2
 
-# this recursive CTE iterates over the years (2000...2009) and counts the number of rows in each of the years
+# this recursive CTE iterates over the years (2000...2003) and counts the number of rows in each of the years
 # then at the end we add everything up
 
 query III
@@ -32,7 +32,7 @@ SELECT SUM(count), MIN(selected_year), MAX(selected_year)
 FROM cte
 WHERE count>0
 ----
-20	2000	2009
+12	2000	2003
 
 # retry with union by name
 statement ok

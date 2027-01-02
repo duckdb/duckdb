@@ -4,6 +4,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
@@ -122,6 +123,10 @@ static bool ConstantCastIsInvertible(ClientContext &context, BoundFunctionExpres
 		if (Value::NotDistinctFrom(*roundtrip, constant_value)) {
 			return true;
 		}
+		// only numeric casts round a non-matching constant to an adjacent source value
+		if (!target_type.IsNumeric() || !cast_type.IsNumeric()) {
+			return false;
+		}
 		return CompareWithRoundedConstant(expr, column_ref_left, *roundtrip > constant_value);
 	}
 	if (target_type.id() != LogicalTypeId::DATE || cast_type.id() != LogicalTypeId::TIMESTAMP) {
@@ -166,7 +171,8 @@ static unique_ptr<Expression> SimplifyEqualityCastComparison(ClientContext &cont
                                                              const Value &constant_value, bool column_ref_left,
                                                              bool &changes_made) {
 	D_ASSERT(!constant_value.IsNull());
-	auto source_constant = BoundCastExpression::TryInvertConstant(context, cast_expression, constant_value);
+	auto source_constant = BoundCastExpression::TryInvertConstant(BoundCastExpression::SourceType(cast_expression),
+	                                                              cast_expression.GetReturnType(), constant_value);
 	if (!source_constant) {
 		auto &child = BoundCastExpression::ChildMutable(cast_expression);
 		auto comparison_type = expr.GetExpressionType();
@@ -321,13 +327,20 @@ unique_ptr<Expression> ComparisonSimplificationRule::Apply(LogicalOperator &op, 
 		//! invertible in practice.
 		auto &cast_expression = column_ref_expr.Cast<BoundFunctionExpression>();
 		auto target_type = BoundCastExpression::SourceType(cast_expression);
+		if (BoundCastExpression::IsTryCast(cast_expression) &&
+		    BoundCastExpression::CastCanThrow(target_type, cast_expression.GetReturnType(), false)) {
+			// a TRY_CAST turns failing values into NULL, which is lost when the cast is removed
+			return nullptr;
+		}
+		auto &casts = CastFunctionSet::Get(GetContext());
 		if (!constant_value.IsNull() && IsEqualityComparisonType(expr.GetExpressionType()) &&
-		    BoundCastExpression::CastIsInvertibleForEquality(target_type, cast_expression.GetReturnType())) {
+		    BoundCastExpression::CastIsInvertibleForEquality(casts, target_type, cast_expression.GetReturnType())) {
 			return SimplifyEqualityCastComparison(GetContext(), expr, cast_expression, constant_value, column_ref_left,
 			                                      changes_made);
 		}
-		if (!BoundCastExpression::CastIsInvertible(target_type, cast_expression.GetReturnType()) &&
-		    !BoundCastExpression::CastIsOrderPreserving(target_type, cast_expression.GetReturnType())) {
+		if ((!BoundCastExpression::CastIsInvertible(target_type, cast_expression.GetReturnType()) &&
+		     !BoundCastExpression::CastIsOrderPreserving(target_type, cast_expression.GetReturnType())) ||
+		    casts.CanOverrideDefaultCast(target_type, cast_expression.GetReturnType())) {
 			return nullptr;
 		}
 

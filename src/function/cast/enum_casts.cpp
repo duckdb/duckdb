@@ -51,64 +51,16 @@ static bool EnumToVarcharCast(Vector &source, Vector &result, idx_t count, CastP
 	return true;
 }
 
-struct EnumBoundCastData : public BoundCastData {
-	EnumBoundCastData(BoundCastInfo to_varchar_cast, BoundCastInfo from_varchar_cast)
-	    : to_varchar_cast(std::move(to_varchar_cast)), from_varchar_cast(std::move(from_varchar_cast)) {
-	}
-
-	BoundCastInfo to_varchar_cast;
-	BoundCastInfo from_varchar_cast;
-
-public:
-	unique_ptr<BoundCastData> Copy() const override {
-		return make_uniq<EnumBoundCastData>(to_varchar_cast.Copy(), from_varchar_cast.Copy());
-	}
-};
-
-static unique_ptr<BoundCastData> BindEnumCast(BindCastInput &input, const LogicalType &source,
-                                              const LogicalType &target) {
-	auto to_varchar_cast = input.GetCastFunction(source, LogicalType::VARCHAR);
-	auto from_varchar_cast = input.GetCastFunction(LogicalType::VARCHAR, target);
-	return make_uniq<EnumBoundCastData>(std::move(to_varchar_cast), std::move(from_varchar_cast));
-}
-
-struct EnumCastLocalState : public FunctionLocalState {
-public:
-	unique_ptr<FunctionLocalState> to_varchar_local;
-	unique_ptr<FunctionLocalState> from_varchar_local;
-};
-
-static unique_ptr<FunctionLocalState> InitEnumCastLocalState(CastLocalStateParameters &parameters) {
-	auto &cast_data = parameters.cast_data->Cast<EnumBoundCastData>();
-	auto result = make_uniq<EnumCastLocalState>();
-
-	if (cast_data.from_varchar_cast.HasInitLocalState()) {
-		CastLocalStateParameters from_varchar_params(parameters, cast_data.from_varchar_cast.GetCastData());
-		result->from_varchar_local = cast_data.from_varchar_cast.InitLocalState(from_varchar_params);
-	}
-	if (cast_data.to_varchar_cast.HasInitLocalState()) {
-		CastLocalStateParameters to_varchar_params(parameters, cast_data.to_varchar_cast.GetCastData());
-		result->to_varchar_local = cast_data.to_varchar_cast.InitLocalState(to_varchar_params);
-	}
-	return std::move(result);
-}
+//! ENUM -> ANY casts cast to VARCHAR, and then from VARCHAR to the target
+static constexpr idx_t ENUM_TO_VARCHAR_CAST = 0;
+static constexpr idx_t VARCHAR_TO_TARGET_CAST = 1;
 
 static bool EnumToAnyCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
-	auto &cast_data = parameters.cast_data->Cast<EnumBoundCastData>();
-	auto &lstate = parameters.local_state->Cast<EnumCastLocalState>();
-
 	Vector varchar_cast(LogicalType::VARCHAR, count);
-
-	// cast to varchar
-	CastParameters to_varchar_params(parameters, cast_data.to_varchar_cast.GetCastData(), lstate.to_varchar_local);
-	if (!cast_data.to_varchar_cast.Cast(source, varchar_cast, count, to_varchar_params)) {
+	if (!parameters.CastChild(ENUM_TO_VARCHAR_CAST, source, varchar_cast, count)) {
 		return false;
 	}
-
-	// cast from varchar to the target
-	CastParameters from_varchar_params(parameters, cast_data.from_varchar_cast.GetCastData(),
-	                                   lstate.from_varchar_local);
-	return cast_data.from_varchar_cast.Cast(varchar_cast, result, count, from_varchar_params);
+	return parameters.CastChild(VARCHAR_TO_TARGET_CAST, varchar_cast, result, count);
 }
 
 BoundCastInfo DefaultCasts::EnumCastSwitch(BindCastInput &input, const LogicalType &source, const LogicalType &target) {
@@ -140,7 +92,10 @@ BoundCastInfo DefaultCasts::EnumCastSwitch(BindCastInput &input, const LogicalTy
 		}
 	}
 	// Otherwise, fall back to ANY cast
-	return BoundCastInfo(EnumToAnyCast, BindEnumCast(input, source, target), InitEnumCastLocalState);
+	BoundCastInfo result(EnumToAnyCast);
+	result.AddChildCast(input.GetCastFunction(source, LogicalType::VARCHAR));
+	result.AddChildCast(input.GetCastFunction(LogicalType::VARCHAR, target));
+	return result;
 }
 
 } // namespace duckdb

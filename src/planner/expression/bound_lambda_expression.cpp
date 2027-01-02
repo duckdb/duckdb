@@ -9,6 +9,14 @@ BoundLambdaExpression::BoundLambdaExpression(ExpressionType type_p, LogicalType 
       lambda_expr(std::move(lambda_expr_p)), parameter_count(parameter_count_p) {
 }
 
+LogicalType BoundLambdaExpression::GetCaptureType() const {
+	auto capture_types = vector<LogicalType>::WithCapacity(captures.size());
+	for (auto &capture : captures) {
+		capture_types.push_back(capture->GetReturnType());
+	}
+	return LogicalType::TUPLE(std::move(capture_types));
+}
+
 string BoundLambdaExpression::ToString() const {
 	if (parameter_names.empty()) {
 		// we do not know the parameter names, e.g. for an internally synthesized lambda

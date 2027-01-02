@@ -34,8 +34,8 @@ struct VectorTryCastOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask,
-		                                                     idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); });
 	}
 };
 
@@ -47,8 +47,8 @@ struct VectorTryCastStrictOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.parameters.strict))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask,
-		                                                     idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); });
 	}
 };
 
@@ -60,10 +60,9 @@ struct VectorTryCastErrorOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.parameters))) {
 			return output;
 		}
-		bool has_error = data.parameters.error_message && !data.parameters.error_message->empty();
-		return HandleVectorCastError::Operation<RESULT_TYPE>(
-		    has_error ? *data.parameters.error_message : CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask, idx,
-		    data);
+		// the operation may have recorded its own message, in which case the generic one is not built
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); });
 	}
 };
 
@@ -76,8 +75,8 @@ struct VectorTryCastStringOperator {
 		        OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.result, data.parameters))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(
-		    CastExceptionText<INPUT_TYPE>(input, data.result.GetType()), mask, idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE>(input, data.result.GetType()); });
 	}
 };
 
@@ -99,8 +98,9 @@ struct VectorDecimalCastOperator {
 		if (!VectorDecimalCast::Operation<OP, INPUT_TYPE, RESULT_TYPE>(
 		        input, result_value, data.vector_cast_data.result, data.vector_cast_data.parameters, data.width,
 		        data.scale)) {
-			return HandleVectorCastError::Operation<RESULT_TYPE>("Failed to cast decimal value", mask, idx,
-			                                                     data.vector_cast_data);
+			// the operation may have recorded its own message, in which case the generic one is not built
+			return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+			    mask, idx, data.vector_cast_data, []() { return string("Failed to cast decimal value"); });
 		}
 		return result_value;
 	}
@@ -266,6 +266,12 @@ struct VectorCastHelpers {
 struct VectorStringToList {
 	static idx_t CountPartsList(const string_t &input);
 	static bool SplitStringList(const string_t &input, string_t *child_data, idx_t &child_start, Vector &child);
+	struct ListElementRange {
+		idx_t start;
+		idx_t end;
+	};
+	// Appends raw byte ranges [start, end) including quotes. An empty element has range {0, 0}.
+	DUCKDB_API static bool SplitStringListRanges(const string_t &input, vector<ListElementRange> &ranges);
 	static bool StringToNestedTypeCastLoop(const string_t *source_data, ValidityMask &source_mask, Vector &result,
 	                                       ValidityMask &result_mask, idx_t count, CastParameters &parameters,
 	                                       const SelectionVector *sel);

@@ -16,11 +16,11 @@
 
 namespace duckdb {
 
-//! Returns StructVector::GetEntries(vector) (mutable) without requiring struct_vector.hpp
-//! to be complete in this header. Defined in struct_vector.cpp.
+//! Returns StructVector::GetEntries(vector) (mutable) without including struct_vector.hpp here.
+//! Defined in struct_vector.cpp.
 DUCKDB_API vector<Vector> &VectorWriterGetStructEntries(Vector &vector);
 
-//! List-vector helpers that avoid a circular include with list_vector.hpp.
+//! List-vector helpers that keep list_vector.hpp out of this header's dependencies.
 //! Defined in list_vector.cpp.
 DUCKDB_API Vector &VectorWriterGetListChild(Vector &vector);
 DUCKDB_API idx_t VectorWriterGetListSize(const Vector &vector);
@@ -78,7 +78,10 @@ private:
 
 template <>
 struct VectorWriter<string_t> {
-	VectorWriter(Vector &vector, idx_t count, idx_t offset);
+	VectorWriter(Vector &vector, idx_t count, idx_t offset)
+	    : vector(vector), data(FlatVector::GetDataMutable<string_t>(vector)),
+	      validity(FlatVector::ValidityMutable(vector)), count(offset + count), current_idx(offset) {
+	}
 	VectorWriter(VectorWriter &&other) noexcept
 	    : vector(other.vector), data(other.data), validity(other.validity), heap(other.heap), count(other.count),
 	      current_idx(other.current_idx) {

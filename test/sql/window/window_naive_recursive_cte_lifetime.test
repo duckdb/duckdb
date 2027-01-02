@@ -1,0 +1,38 @@
+# name: test/sql/window/window_naive_recursive_cte_lifetime.test
+# description: Naive window aggregate states outlive their aggregator across recursive CTE reschedules
+# group: [window]
+
+# Without operator caching, rescheduling a recursive CTE iteration replaces the window's sink state
+# (which owns the aggregator) before the previous iteration's source state (which owns the local
+# states), so the local state destructor must not touch the aggregator.
+
+statement ok
+SET enable_caching_operators=false;
+
+# an ordered-argument aggregate is evaluated by the naive window aggregator
+query I
+WITH RECURSIVE t(i, l) AS (
+	SELECT 1, [1]
+	UNION ALL
+	SELECT i + 1, l FROM (
+		SELECT i, approx_top_k(i, 1 ORDER BY i DESC) OVER (ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS l
+		FROM t
+	) s WHERE i < 4 AND len(l) >= 1
+)
+SELECT count(*) FROM t;
+----
+4
+
+# separate mode forces the naive aggregator; mad carries a state destructor
+statement ok
+SET debug_window_mode='separate';
+
+query I
+WITH RECURSIVE t(i) AS (
+	SELECT 1
+	UNION ALL
+	SELECT i + 1 FROM (SELECT i, mad(i) OVER (ORDER BY i) AS m FROM t) s WHERE i < 4 AND m >= 0
+)
+SELECT count(*) FROM t;
+----
+4

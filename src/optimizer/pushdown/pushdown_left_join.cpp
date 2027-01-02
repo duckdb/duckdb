@@ -27,7 +27,7 @@ namespace duckdb {
 using Filter = FilterPushdown::Filter;
 
 static unique_ptr<Expression> ReplaceColRefWithNull(unique_ptr<Expression> root_expr,
-                                                    unordered_set<TableIndex> &right_bindings) {
+                                                    const unordered_set<TableIndex> &right_bindings) {
 	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
 	    root_expr, [&](BoundColumnRefExpression &bound_colref, unique_ptr<Expression> &expr) {
 		    if (right_bindings.find(bound_colref.Binding().table_index) != right_bindings.end()) {
@@ -39,17 +39,18 @@ static unique_ptr<Expression> ReplaceColRefWithNull(unique_ptr<Expression> root_
 	return root_expr;
 }
 
-static bool FilterRemovesNull(ClientContext &context, ExpressionRewriter &rewriter, Expression *expr,
-                              unordered_set<TableIndex> &right_bindings) {
+bool FilterPushdown::FilterRemovesNull(Optimizer &optimizer, const Expression &expr,
+                                       const unordered_set<TableIndex> &right_bindings) {
+	auto &context = optimizer.GetContext();
 	// make a copy of the expression
-	auto copy = expr->Copy();
+	auto copy = expr.Copy();
 	// replace all BoundColumnRef expressions from the RHS with NULL constants in the copied expression
 	copy = ReplaceColRefWithNull(std::move(copy), right_bindings);
 
 	// attempt to flatten the expression by running the expression rewriter on it
 	auto filter = make_uniq<LogicalFilter>();
 	filter->expressions.push_back(std::move(copy));
-	rewriter.VisitOperator(*filter);
+	optimizer.rewriter.VisitOperator(*filter);
 
 	// check if all expressions are foldable
 	for (idx_t i = 0; i < filter->expressions.size(); i++) {
@@ -119,7 +120,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownLeftJoin(unique_ptr<LogicalO
 			// Edit: This is only possible if the bindings match BOTH sides, so the filter can be pushed down to both
 			// children. If the filter can only be applied to the right side, and the filter filters
 			// all tuples, then the inner join cannot be converted.
-			if (FilterRemovesNull(optimizer.context, optimizer.rewriter, filters[i]->filter.get(), right_bindings)) {
+			if (FilterRemovesNull(optimizer, *filters[i]->filter, right_bindings)) {
 				// the filter removes NULL values, turn it into an inner join
 				join.join_type = JoinType::INNER;
 				// now we can do more pushdown

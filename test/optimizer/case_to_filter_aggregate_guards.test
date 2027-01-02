@@ -2,7 +2,7 @@
 # description: f(CASE WHEN c THEN x END) -> f(x) FILTER (WHERE c): one negative test per precondition, results on edge inputs
 # group: [optimizer]
 
-# Every negative test carries two aggregates that violate the same precondition. In the physical plan:
+# Compare how the guards apply to aggregates in the same operator. In the physical plan:
 #   fired:      the aggregate reads `FILTER (WHERE ..)` and the projection below it no longer computes the CASE
 #   not fired:  no FILTER on the aggregates, the projection below still reads `CASE  WHEN (c) THEN ..`
 
@@ -141,10 +141,11 @@ EXPLAIN SELECT g, sum(CASE WHEN c THEN v // 0 END), sum(CASE WHEN c THEN v % 0 E
 ----
 physical_plan	<!REGEX>:(?s).*FILTER.*
 
+# MIN // -1 can overflow, while MIN % -1 is zero. Only the division keeps its CASE.
 query II
 EXPLAIN SELECT g, sum(CASE WHEN c THEN v // -1 END), sum(CASE WHEN c THEN v % -1 END) FROM t GROUP BY g
 ----
-physical_plan	<!REGEX>:(?s).*FILTER.*
+physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*WHEN \(c\) THEN \(\(v // -1\)\).*
 
 query II
 EXPLAIN SELECT g, sum(CASE WHEN q > 0 THEN v // q END), sum(CASE WHEN q > 0 THEN v % q END) FROM t GROUP BY g
@@ -183,10 +184,11 @@ EXPLAIN SELECT g, sum(CASE WHEN c THEN CASE WHEN b THEN i * v ELSE 0 END END), m
 ----
 physical_plan	<!REGEX>:(?s).*FILTER.*
 
+# Nonzero divisors allow both integer operations to use FILTER.
 query II
 EXPLAIN SELECT g, sum(CASE WHEN c THEN v // 2 END), sum(CASE WHEN c THEN v % 3 END) FROM t GROUP BY g
 ----
-physical_plan	<!REGEX>:(?s).*FILTER.*
+physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*FILTER \(WHERE.*
 
 # ... and a volatile THEN, which the FILTER form would evaluate for every row
 query II

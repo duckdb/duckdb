@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/cow_ptr.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
@@ -53,11 +54,16 @@ private:
 		optional_ptr<LogicalOperator> definition;
 	};
 
+	struct MaterializedCTEStatsMap {
+		unique_ptr<MaterializedCTEStatsMap> Copy() const {
+			return make_uniq<MaterializedCTEStatsMap>(*this);
+		}
+
+		unordered_map<TableIndex, MaterializedCTEStats> entries;
+	};
+
 private:
 	ClientContext &context;
-
-	//! manages the query graph, relations, and edges between relations
-	QueryGraphManager query_graph_manager;
 
 	//! The set of filters extracted from the query graph
 	vector<unique_ptr<Expression>> filters;
@@ -69,7 +75,7 @@ private:
 
 	unordered_set<std::string> join_nodes_in_full_plan;
 
-	unordered_map<TableIndex, MaterializedCTEStats> materialized_cte_stats;
+	cow_ptr<MaterializedCTEStatsMap> materialized_cte_stats;
 	//! Stats of Delim Scans of the Delim Join that is currently being optimized
 	optional_ptr<RelationStats> delim_scan_stats;
 	idx_t depth;

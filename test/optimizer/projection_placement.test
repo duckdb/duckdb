@@ -68,6 +68,13 @@ logical_opt	<REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]s[ 
 statement ok
 SET disabled_optimizers = '';
 
+query II
+EXPLAIN SELECT s
+FROM (SELECT i, repeat(v, 10) AS s FROM placement_dimension) d
+JOIN placement_selective USING (i);
+----
+logical_opt	<!REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]s[ ,│].*
+
 # Placement does not depend on column-lifetime projection maps
 statement ok
 SET disabled_optimizers = 'column_lifetime';

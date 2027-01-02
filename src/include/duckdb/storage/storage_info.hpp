@@ -9,9 +9,10 @@
 #pragma once
 
 #include "duckdb/common/constants.hpp"
+#include "duckdb/common/helper.hpp"
 #include "duckdb/common/string.hpp"
+#include "duckdb/common/vector.hpp"
 #include "duckdb/common/vector_size.hpp"
-#include "duckdb/main/context.hpp"
 
 namespace duckdb {
 

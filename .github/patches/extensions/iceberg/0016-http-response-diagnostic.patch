@@ -1,0 +1,166 @@
+diff --git a/src/catalog/rest/api/catalog_api.cpp b/src/catalog/rest/api/catalog_api.cpp
+index 928ec1df1e9fd4d48e2951ef48c82da5fa588055..14df6c02f2adb5f32821748d57167e474d0be813 100644
+--- a/src/catalog/rest/api/catalog_api.cpp
++++ b/src/catalog/rest/api/catalog_api.cpp
+@@ -58,10 +58,9 @@ vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
+ [[noreturn]] void IRCAPI::ThrowException(const string &url, const HTTPResponse &response, const string &method) {
+ 	if (response.HasRequestError()) {
+ 		//! Request error - this means something went wrong performing the request
+-		throw IOException("%s request to endpoint '%s' failed: (ERROR %s)", method, url,
+-		                  response.GetRequestError().ToString());
++		throw IOException("%s request to endpoint '%s' failed: (ERROR %s)", method, url, response.GetDiagnostic());
+ 	}
+-	auto detail = response.GetError();
++	auto detail = response.GetDiagnostic();
+ 	unique_ptr<JSONDocument> error_doc;
+ 	auto error_obj = ICUtils::GetErrorMessage(response.body, error_doc);
+ 	rest_api_objects::IcebergErrorResponse error;
+@@ -443,7 +442,7 @@ IcebergListSchemasResult IcebergListSchemasRequest::Execute(ClientContext &conte
+ static CommitResult BuildCommitResult(ClientContext &context, const unique_ptr<HTTPResponse> &response) {
+ 	CommitResult result;
+ 	result.status = response->status;
+-	result.reason = response->reason;
++	result.reason = response->GetDiagnostic();
+ 	result.body = response->body;
+ 	result.headers = response->headers;
+ 	result.success = response->status == HTTPStatusCode::OK_200 || response->status == HTTPStatusCode::NoContent_204;
+@@ -520,8 +519,8 @@ void IRCAPI::CommitTableDelete(ClientContext &context, IcebergCatalog &catalog,
+ 	// Glue/S3Tables follow spec and return 204, apache/iceberg-rest-fixture docker image returns 200
+ 	if (response->status != HTTPStatusCode::NoContent_204 && response->status != HTTPStatusCode::OK_200) {
+ 		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
+-		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason,
+-		                    response->body);
++		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status),
++		                    response->GetDiagnostic(), response->body);
+ 	}
+ }
+ 
+@@ -538,8 +537,8 @@ void IRCAPI::CommitTableRename(ClientContext &context, IcebergCatalog &catalog,
+ 	// Glue/S3Tables follow spec and return 204, apache/iceberg-rest-fixture docker image returns 200
+ 	if (response->status != HTTPStatusCode::NoContent_204 && response->status != HTTPStatusCode::OK_200) {
+ 		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
+-		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason,
+-		                    response->body);
++		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status),
++		                    response->GetDiagnostic(), response->body);
+ 	}
+ }
+ 
+@@ -553,8 +552,8 @@ void IRCAPI::CommitNamespaceCreate(ClientContext &context, IcebergCatalog &catal
+ 	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
+ 	if (response->status != HTTPStatusCode::OK_200) {
+ 		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
+-		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason,
+-		                    response->body);
++		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status),
++		                    response->GetDiagnostic(), response->body);
+ 	}
+ }
+ 
+@@ -571,8 +570,8 @@ void IRCAPI::CommitNamespaceDrop(ClientContext &context, IcebergCatalog &catalog
+ 	// Glue/S3Tables follow spec and return 204, apache/iceberg-rest-fixture docker image returns 200
+ 	if (response->status != HTTPStatusCode::NoContent_204 && response->status != HTTPStatusCode::OK_200) {
+ 		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
+-		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason,
+-		                    response->body);
++		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status),
++		                    response->GetDiagnostic(), response->body);
+ 	}
+ }
+ 
+@@ -593,8 +592,8 @@ void IRCAPI::CommitNamespacePropertiesUpdate(ClientContext &context, IcebergCata
+ 	auto response = catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, body);
+ 	if (response->status != HTTPStatusCode::OK_200) {
+ 		throw HTTPException(*response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
+-		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason,
+-		                    response->body);
++		                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status),
++		                    response->GetDiagnostic(), response->body);
+ 	}
+ }
+ 
+@@ -621,9 +620,10 @@ rest_api_objects::LoadTableResult IRCAPI::CommitNewTable(ClientContext &context,
+ 		auto response =
+ 		    catalog.auth_handler->Request(RequestType::POST_REQUEST, context, url_builder, headers, create_table_json);
+ 		if (response->status != HTTPStatusCode::OK_200) {
+-			throw HTTPException(
+-			    *response, "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
+-			    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason, response->body);
++			throw HTTPException(*response,
++			                    "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
++			                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status),
++			                    response->GetDiagnostic(), response->body);
+ 		}
+ 		auto doc = ICUtils::APIResultToDoc(response->body);
+ 		auto root = doc->GetRoot();
+@@ -749,7 +749,8 @@ void IRCAPI::CommitNewView(ClientContext &context, IcebergCatalog &catalog, cons
+ 	if (response->status != HTTPStatusCode::OK_200) {
+ 		throw InvalidConfigurationException(
+ 		    "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
+-		    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason, response->body);
++		    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->GetDiagnostic(),
++		    response->body);
+ 	}
+ }
+ 
+@@ -767,7 +768,8 @@ void IRCAPI::CommitViewDelete(ClientContext &context, IcebergCatalog &catalog, c
+ 	if (response->status != HTTPStatusCode::NoContent_204 && response->status != HTTPStatusCode::OK_200) {
+ 		throw InvalidConfigurationException(
+ 		    "Request to '%s' returned a non-200 status code (%s), with reason: %s, body: %s",
+-		    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->reason, response->body);
++		    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status), response->GetDiagnostic(),
++		    response->body);
+ 	}
+ }
+ 
+@@ -785,7 +787,7 @@ rest_api_objects::CatalogConfig IRCAPI::GetCatalogConfig(ClientContext &context,
+ 		// Attach-time config read (not a commit path), so this keeps InvalidConfigurationException.
+ 		throw InvalidConfigurationException("Request to '%s' returned a non-200 status code (%s), with reason: %s",
+ 		                                    url_builder.GetURLEncoded(), EnumUtil::ToString(response->status),
+-		                                    response->reason);
++		                                    response->GetDiagnostic());
+ 	}
+ 	auto doc = ICUtils::APIResultToDoc(response->body);
+ 	auto root = doc->GetRoot();
+diff --git a/src/catalog/rest/api/iceberg_scan_planning.cpp b/src/catalog/rest/api/iceberg_scan_planning.cpp
+index ff6fce4e3c8d777ea1a3f0a7b67138f6cd2240df..fd4884cdc666f5a7ace1e20ab86a825a17b53643 100644
+--- a/src/catalog/rest/api/iceberg_scan_planning.cpp
++++ b/src/catalog/rest/api/iceberg_scan_planning.cpp
+@@ -95,7 +95,7 @@ static HTTPHeaders PlanningHeaders(ClientContext &context) {
+ static void ThrowResponseError(const IRCEndpointBuilder &endpoint, const HTTPResponse &response) {
+ 	throw HTTPException(response,
+ 	                    "Iceberg server-side scan-planning request to '%s' failed (HTTP %n). Reason: %s, body: %s",
+-	                    endpoint.GetURLEncoded(), int(response.status), response.reason, response.body);
++	                    endpoint.GetURLEncoded(), int(response.status), response.GetDiagnostic(), response.body);
+ }
+ 
+ static string GetRequiredString(JSONValue obj, const char *key) {
+diff --git a/src/catalog/rest/storage/authorization/oauth2.cpp b/src/catalog/rest/storage/authorization/oauth2.cpp
+index 75afe0bee5b4619208b7b90ebc9e10f60c1325de..ad21374ce3d4011e5314884597d4927ee3834a6b 100644
+--- a/src/catalog/rest/storage/authorization/oauth2.cpp
++++ b/src/catalog/rest/storage/authorization/oauth2.cpp
+@@ -217,7 +217,7 @@ static rest_api_objects::OAuthTokenResponse FetchOAuth2TokenResponse(ClientConte
+ 	} else {
+ 		// Server error or other status
+ 		throw InvalidConfigurationException("Could not get token from %s: HTTP %s - %s", uri,
+-		                                    EnumUtil::ToString(response->status), response->reason);
++		                                    EnumUtil::ToString(response->status), response->GetDiagnostic());
+ 	}
+ }
+ 
+diff --git a/test/sql/local/native_catalog/error_response.test b/test/sql/local/native_catalog/error_response.test
+index af5b7b8b0f58c1f4aebaa99349be714c71057051..36758ae0e102a9ec8b10598772e091c01342d467 100644
+--- a/test/sql/local/native_catalog/error_response.test
++++ b/test/sql/local/native_catalog/error_response.test
+@@ -40,6 +40,11 @@ SELECT * FROM my_datalake.default.busy;
+ ----
+ "status_code":"503"
+ 
++statement error
++SELECT * FROM my_datalake.default.busy;
++----
++"reason":"Service Unavailable"
++
+ statement error
+ SELECT * FROM my_datalake.default.busy;
+ ----

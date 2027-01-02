@@ -1,0 +1,55 @@
+diff --git a/src/api/glue_http_client.cpp b/src/api/glue_http_client.cpp
+index 6e3cc7b17b807a83e2def57100e94aefd320d4db..dacadd4e7d2b4d38e1b278d720c6c7d098c09bcb 100644
+--- a/src/api/glue_http_client.cpp
++++ b/src/api/glue_http_client.cpp
+@@ -147,20 +147,9 @@ public:
+ 
+ 			unique_ptr<HTTPResponse> response;
+ 			string body_buffer;
+-			string response_body;
+ 			switch (ToDuckDBRequestType(request->GetMethod())) {
+ 			case RequestType::GET_REQUEST: {
+-				GetRequestInfo info(
+-				    url, headers, *params,
+-				    [&](const HTTPResponse &) {
+-					    // Discard partial data when a retry starts a new response.
+-					    response_body.clear();
+-					    return true;
+-				    },
+-				    [&](const_data_ptr_t data, idx_t len) {
+-					    response_body.append(const_char_ptr_cast(data), len);
+-					    return true;
+-				    });
++				GetRequestInfo info(url, headers, *params, nullptr, nullptr);
+ 				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				break;
+@@ -171,10 +160,6 @@ public:
+ 				                     body_buffer.size());
+ 				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+-				if (response) {
+-					aws_response->GetResponseBody().write(info.buffer_out.data(),
+-					                                      NumericCast<int64_t>(info.buffer_out.size()));
+-				}
+ 				break;
+ 			}
+ 			case RequestType::PUT_REQUEST: {
+@@ -212,16 +197,11 @@ public:
+ 				aws_response->SetClientErrorMessage(response->GetError().c_str());
+ 				return aws_response;
+ 			}
+-			if (!response_body.empty()) {
+-				aws_response->GetResponseBody().write(response_body.data(), NumericCast<int64_t>(response_body.size()));
+-			}
+ 			aws_response->SetResponseCode(static_cast<Aws::Http::HttpResponseCode>(static_cast<int>(response->status)));
+ 			for (const auto &header : response->headers) {
+ 				aws_response->AddHeader(header.first.c_str(), header.second.c_str());
+ 			}
+-			// Bodies that did not stream through a handler are copied here
+-			if (!response->body.empty() && response_body.empty() &&
+-			    request->GetMethod() != Aws::Http::HttpMethod::HTTP_POST) {
++			if (!response->body.empty()) {
+ 				aws_response->GetResponseBody().write(response->body.data(),
+ 				                                      NumericCast<int64_t>(response->body.size()));
+ 			}

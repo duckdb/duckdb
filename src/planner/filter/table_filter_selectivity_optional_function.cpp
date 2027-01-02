@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/filter/table_filter_function_helpers.hpp"
@@ -98,6 +99,9 @@ static unique_ptr<FunctionData> SelectivityOptionalFilterDeserialize(Deserialize
 	auto child_filter_expr = deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(200, "child_filter_expr");
 	function.SetErrorMode(child_filter_expr && child_filter_expr->CanThrow() ? FunctionErrors::CAN_THROW_RUNTIME_ERROR
 	                                                                         : FunctionErrors::CANNOT_ERROR);
+	if (child_filter_expr && child_filter_expr->IsVolatile()) {
+		function.SetVolatile();
+	}
 	auto selectivity_threshold =
 	    deserializer.ReadPropertyWithExplicitDefault<float>(201, "selectivity_threshold", 0.5f);
 	auto n_vectors_to_check = deserializer.ReadPropertyWithExplicitDefault<idx_t>(202, "n_vectors_to_check", idx_t(6));

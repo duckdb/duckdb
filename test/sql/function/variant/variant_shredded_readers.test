@@ -1,0 +1,94 @@
+# name: test/sql/function/variant/variant_shredded_readers.test
+# description: Test the functions that read a partially shredded VARIANT without unshredding it
+# group: [variant]
+
+load {TEST_DIR}/variant_shredded_readers.db readwrite v1.5.0
+
+statement ok
+SET variant_minimum_shredding_size = 0;
+
+statement ok
+SET force_variant_shredding = 'STRUCT(a INTEGER, b INTEGER, arr INTEGER[], obj STRUCT(x INTEGER))';
+
+statement ok
+CREATE TABLE t(id INTEGER, v VARIANT);
+
+statement ok
+INSERT INTO t VALUES
+    -- leftover keys at the root and in a typed object, a VARIANT_NULL typed field
+	(1, {'a': 1, 'b': NULL, 'arr': [10, NULL, 30], 'obj': {'x': 7, 'z': 'a string longer than twelve bytes'}, 'z': 9}::VARIANT),
+	-- missing typed fields
+	(2, {'a': 2}::VARIANT),
+	-- typed fields with a different type than the shredded schema, an empty array and object
+	(3, {'a': 3, 'b': 'fallback', 'arr': [], 'obj': {}::VARIANT}::VARIANT),
+	-- root with a different type than the shredded schema
+	(4, 42::VARIANT),
+	-- SQL NULL
+	(5, NULL::VARIANT),
+	-- a leftover key that sorts before the typed fields, a nested leftover array
+	(6, {'b': 5, 'a': 6, 'arr': ['x', 'y'], 'obj': {'z': [1, 2], 'x': NULL}, '0': true}::VARIANT);
+
+statement ok
+CHECKPOINT;
+
+# the same values, unshredded
+
+statement ok
+RESET variant_minimum_shredding_size;
+
+statement ok
+RESET force_variant_shredding;
+
+statement ok
+CREATE TABLE u AS SELECT * FROM t;
+
+statement ok
+CHECKPOINT;
+
+# keep the paths from being pushed into the scan, so the functions read the shredded vector
+
+statement ok
+SET disabled_optimizers = 'unused_columns';
+
+query IIIII
+SELECT id, vector_type(v), variant_typeof(v), variant_typeof(v.arr), variant_typeof(v.obj) FROM t ORDER BY id
+----
+1	SHREDDED_VECTOR	OBJECT(a, arr, b, obj, z)	ARRAY(3)	OBJECT(x, z)
+2	SHREDDED_VECTOR	OBJECT(a)	VARIANT_NULL	VARIANT_NULL
+3	SHREDDED_VECTOR	OBJECT(a, arr, b, obj)	ARRAY(0)	OBJECT()
+4	SHREDDED_VECTOR	INT32	VARIANT_NULL	VARIANT_NULL
+5	SHREDDED_VECTOR	VARIANT_NULL	VARIANT_NULL	VARIANT_NULL
+6	SHREDDED_VECTOR	OBJECT(0, a, arr, b, obj)	ARRAY(2)	OBJECT(x, z)
+
+query IIIIIIII
+SELECT id, v.b, v.z, v.arr[1], v.arr[3], v.arr[4], v.obj.z, v.obj.z[2] FROM t ORDER BY id
+----
+1	NULL	9	10	30	NULL	a string longer than twelve bytes	NULL
+2	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+3	fallback	NULL	NULL	NULL	NULL	NULL	NULL
+4	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+5	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+6	5	NULL	x	NULL	NULL	[1, 2]	2
+
+query II
+SELECT id, variant_normalize(v)::VARCHAR FROM t ORDER BY id
+----
+1	{'a': 1, 'arr': [10, NULL, 30], 'b': NULL, 'obj': {'x': 7, 'z': a string longer than twelve bytes}, 'z': 9}
+2	{'a': 2}
+3	{'a': 3, 'arr': [], 'b': fallback, 'obj': {}}
+4	42
+5	NULL
+6	{'0': true, 'a': 6, 'arr': [x, y], 'b': 5, 'obj': {'x': NULL, 'z': [1, 2]}}
+
+# shredded and unshredded give the same results
+
+query I
+SELECT count(*) FROM t JOIN u USING (id)
+WHERE variant_typeof(t.v) IS DISTINCT FROM variant_typeof(u.v)
+	OR t.v.b IS DISTINCT FROM u.v.b
+	OR t.v.z IS DISTINCT FROM u.v.z
+	OR t.v.arr[3] IS DISTINCT FROM u.v.arr[3]
+	OR t.v.obj.z IS DISTINCT FROM u.v.obj.z
+	OR variant_normalize(t.v)::VARCHAR IS DISTINCT FROM variant_normalize(u.v)::VARCHAR
+----
+0

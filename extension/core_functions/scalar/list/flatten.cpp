@@ -1,3 +1,6 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "core_functions/scalar/list_functions.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"

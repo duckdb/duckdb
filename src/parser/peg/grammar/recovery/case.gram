@@ -1,0 +1,39 @@
+# CASE expressions
+
+# fires: SELECT CASE WHEN a > 1 THEN 1 ELSE IF a > 0 THEN 2 END FROM t
+# valid: SELECT CASE WHEN a > 1 THEN 1 WHEN a > 0 THEN 2 END FROM t
+CaseElseIf <- 'ELSE' @ 'IF' Expression 'THEN' => "CASE has no ELSE IF: a further branch is written WHEN condition THEN result, before ELSE"
+
+# fires: SELECT CASE WHEN a > 1 THEN 1 ELSIF a > 0 THEN 2 END FROM t
+# valid: SELECT CASE WHEN a > 1 THEN 1 WHEN a > 0 THEN 2 END FROM t
+CaseElsif <- 'THEN' Expression @ keyword:('ELSIF' / 'ELSEIF' / 'ELIF') => "CASE has no {keyword}: a further branch is written WHEN condition THEN result"
+
+# fires: SELECT CASE WHEN a > 1 THEN 1 ELSE 2 END CASE FROM t
+# valid: SELECT CASE WHEN a > 1 THEN 1 ELSE 2 END FROM t
+CaseEndCase <- 'END' @ 'CASE' => "a CASE expression ends with END, not END CASE"
+
+# fires: SELECT CASE WHEN a > 1 ELSE 2 END FROM t
+# valid: SELECT CASE WHEN a > 1 THEN 1 ELSE 2 END FROM t
+CaseWhenWithoutThen <- 'WHEN' Expression @ ('ELSE' / 'END' / 'WHEN' / 'DO' / ':') => "WHEN condition must be followed by THEN result"
+
+# fires: SELECT CASE WHEN a > 1 THEN 1, WHEN a > 0 THEN 2 END FROM t
+# valid: SELECT CASE WHEN a > 1 THEN 1 WHEN a > 0 THEN 2 END FROM t
+CaseCommaBetweenBranches <- 'THEN' Expression @ ',' 'WHEN' => "the branches of a CASE expression are not separated by commas"
+
+# fires: SELECT CASE IF a > 1 THEN 1 ELSE 2 END FROM t
+# fires: SELECT CASE IF(a > 1) THEN 1 ELSE 2 END FROM t
+# valid: SELECT CASE WHEN a > 1 THEN 1 ELSE 2 END FROM t
+CaseIf <- 'CASE' @ 'IF' Expression 'THEN' => "CASE takes no IF: a branch is written WHEN condition THEN result"
+
+# fires: SELECT CASE a > 1 THEN 1 ELSE 2 END FROM t
+# valid: SELECT CASE WHEN a > 1 THEN 1 ELSE 2 END FROM t
+CaseWithoutWhen <- 'CASE' Expression @ 'THEN' => "a condition in CASE is introduced by WHEN: CASE WHEN condition THEN result"
+
+# fires: SELECT CASE WHEN a > 1 THEN 1 ELSE 2 ELSE 3 END FROM t
+# valid: SELECT CASE WHEN a > 1 THEN 1 WHEN a > 0 THEN 2 ELSE 3 END FROM t
+CaseTwoElse <- 'ELSE' Expression @ 'ELSE' => "a CASE expression has one ELSE; further branches are written WHEN condition THEN result"
+
+# fires: SELECT CASE WHEN a > 1 THEN 1 END ELSE 2 FROM t
+# valid: SELECT CASE WHEN a > 1 THEN 1 ELSE 2 END FROM t
+# overlaps: SELECT CASE WHEN a THEN CASE WHEN b THEN 1 END ELSE 2 END FROM t -- the span is the one token ELSE and the rule only answers when the parser fails on it; behind the END of a nested CASE the ELSE of the outer one is valid and the parser does not fail there
+CaseElseAfterEnd <- 'END' @ 'ELSE' => "ELSE must come before END: CASE WHEN ... THEN ... ELSE ... END"

@@ -11,6 +11,11 @@ unique_ptr<LogicalOperator> FilterPullup::PullupFilter(unique_ptr<LogicalOperato
 
 	auto &filter = op->Cast<LogicalFilter>();
 	if (can_pullup && !filter.HasProjectionMap()) {
+		for (auto &expression : filter.expressions) {
+			if (expression->CanThrow() || expression->IsVolatile()) {
+				return FinishPullup(std::move(op));
+			}
+		}
 		unique_ptr<LogicalOperator> child = std::move(op->children[0]);
 		child = Rewrite(std::move(child));
 		// moving filter's expressions

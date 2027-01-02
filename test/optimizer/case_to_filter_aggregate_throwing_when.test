@@ -1,0 +1,87 @@
+# name: test/optimizer/case_to_filter_aggregate_throwing_when.test
+# description: f(CASE WHEN c THEN x END) FILTER (WHERE p) is not rewritten when c can throw (issue duckdb/duckdb#28799)
+# group: [optimizer]
+
+# the CASE form evaluates c for every row, the rewritten FILTER (WHERE p AND c) skips c for the rows where p is
+# false: rewriting a throwing c under an existing filter would mask its error
+
+statement ok
+SET explain_output='physical_only'
+
+statement ok
+CREATE TABLE t(s VARCHAR, i INTEGER)
+
+statement ok
+INSERT INTO t VALUES ('x', 1), ('5', 2)
+
+# s converts on every row
+statement ok
+CREATE TABLE nums(s VARCHAR, i INTEGER)
+
+statement ok
+INSERT INTO nums VALUES ('1', 1), ('5', 2), ('-3', 3)
+
+# a throwing condition under an existing filter keeps its CASE and the filter stays the user's filter
+query II
+EXPLAIN SELECT sum(CASE WHEN s::INT >= 0 THEN i END) FILTER (WHERE s <> 'x') FROM t
+----
+physical_plan	<REGEX>:(?s).*CASE.*
+
+query II
+EXPLAIN SELECT sum(CASE WHEN s::INT >= 0 THEN i END) FILTER (WHERE s <> 'x') FROM t
+----
+physical_plan	<!REGEX>:(?s).* AND .*
+
+# without a filter the rewrite fires: the FILTER form evaluates the condition for every row, like the CASE
+query II
+EXPLAIN SELECT sum(CASE WHEN s::INT >= 0 THEN i END) FROM nums
+----
+physical_plan	<!REGEX>:(?s).*CASE.*
+
+# a non-throwing condition under an existing filter is still folded into the aggregate FILTER (the user filter may
+# be extracted and pushed into the scan separately, so the plan need not show the two conditions combined)
+query II
+EXPLAIN SELECT sum(CASE WHEN i > 1 THEN i END) FILTER (WHERE s <> 'x') FROM t
+----
+physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*> 1\).*
+
+query II
+EXPLAIN SELECT sum(CASE WHEN i > 1 THEN i END) FILTER (WHERE s <> 'x') FROM t
+----
+physical_plan	<!REGEX>:(?s).*CASE.*
+
+foreach disabled 'case_to_filter_aggregate' ''
+
+statement ok
+SET disabled_optimizers = {disabled}
+
+# the conversion error of the WHEN condition surfaces although the filter excludes the offending row
+statement error
+SELECT sum(CASE WHEN s::INT >= 0 THEN i END) FILTER (WHERE s <> 'x') FROM t
+----
+<REGEX>:Conversion Error.*
+
+statement error
+SELECT sum(CASE WHEN s::INT >= 0 THEN i END) FILTER (WHERE s <> 'x') FROM t GROUP BY i
+----
+<REGEX>:Conversion Error.*
+
+# ... and without a filter, where both forms evaluate the condition for every row
+statement error
+SELECT sum(CASE WHEN s::INT >= 0 THEN i END) FROM t
+----
+<REGEX>:Conversion Error.*
+
+# a throwing condition that no row trips, with and without a filter
+query II
+SELECT sum(CASE WHEN s::INT >= 0 THEN i END) FILTER (WHERE s <> '1'), sum(CASE WHEN s::INT >= 0 THEN i END) FROM nums
+----
+2	3
+
+# a non-throwing condition under an existing filter
+query II
+SELECT sum(CASE WHEN i > 1 THEN i END) FILTER (WHERE s <> '1'), count(CASE WHEN i > 1 THEN i END) FILTER (WHERE s <> '1') FROM nums
+----
+5	2
+
+endloop

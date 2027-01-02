@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_range_join.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/row_operations/row_operations.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 
@@ -401,8 +403,12 @@ idx_t PhysicalRangeJoin::LocalSortedTable::MergeNulls(Vector &primary, const vec
 	if (all_constant == keys.data.size()) {
 		for (size_t c = 1; c < keys.data.size(); ++c) {
 			// Skip comparisons that accept NULLs
-			if (conditions[c].GetComparisonType() == ExpressionType::COMPARE_DISTINCT_FROM) {
+			switch (conditions[c].GetComparisonType()) {
+			case ExpressionType::COMPARE_DISTINCT_FROM:
+			case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
 				continue;
+			default:
+				break;
 			}
 			const auto &v = keys.data[c];
 			if (ConstantVector::IsNull(v)) {
@@ -419,8 +425,12 @@ idx_t PhysicalRangeJoin::LocalSortedTable::MergeNulls(Vector &primary, const vec
 		D_ASSERT(keys.ColumnCount() == conditions.size());
 		for (size_t c = 1; c < keys.data.size(); ++c) {
 			// Skip comparisons that accept NULLs
-			if (conditions[c].GetComparisonType() == ExpressionType::COMPARE_DISTINCT_FROM) {
+			switch (conditions[c].GetComparisonType()) {
+			case ExpressionType::COMPARE_DISTINCT_FROM:
+			case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
 				continue;
+			default:
+				break;
 			}
 			//	ToUnifiedFormat the rest, as the sort code will do this anyway.
 			const auto &v = keys.data[c];

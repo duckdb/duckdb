@@ -28,9 +28,15 @@ TEST_CASE("Large flat scan filters preserve selected rows and NULL policy", "[dy
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto &context = *con.context;
-	const auto prefix = GENERATE(false, true);
+	using FilterCase = std::pair<bool, PrefixRangeFilterMode>;
+	const auto filter_case = GENERATE(
+	    FilterCase(false, PrefixRangeFilterMode::MATCHES), FilterCase(false, PrefixRangeFilterMode::MATCHES_OR_NULL),
+	    FilterCase(true, PrefixRangeFilterMode::MATCHES), FilterCase(true, PrefixRangeFilterMode::MATCHES_OR_NULL),
+	    FilterCase(true, PrefixRangeFilterMode::EXACT_MISSES));
+	const auto prefix = filter_case.first;
+	const auto mode = filter_case.second;
+	const auto filters_null_values = mode == PrefixRangeFilterMode::MATCHES;
 	const auto optional = GENERATE(false, true);
-	const auto filters_null_values = GENERATE(false, true);
 	const auto pruning_hint = GENERATE(false, true);
 	Vector build_keys(LogicalType::BIGINT, 3);
 	{
@@ -55,8 +61,7 @@ TEST_CASE("Large flat scan filters preserve selected rows and NULL policy", "[dy
 	children.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL));
 	unique_ptr<FunctionData> bind_data;
 	if (prefix) {
-		bind_data =
-		    make_uniq<PrefixRangeFunctionData>(range.get(), filters_null_values, "k", LogicalType::BIGINT, 1.0f, 0ULL);
+		bind_data = make_uniq<PrefixRangeFunctionData>(range.get(), mode, "k", LogicalType::BIGINT, 1.0f, 0ULL);
 	} else {
 		bind_data =
 		    make_uniq<BloomFilterFunctionData>(bloom, filters_null_values, "k", LogicalType::BIGINT, 1.0f, 0ULL);
@@ -126,11 +131,29 @@ TEST_CASE("Large flat scan filters preserve selected rows and NULL policy", "[dy
 						input.SetValue(selected.get_index(i), Value::BIGINT(22));
 					}
 				}
-				CAPTURE(prefix, optional, filters_null_values, pruning_hint, scan_count, selection_type, repeat);
+				CAPTURE(prefix, optional, mode, pruning_hint, scan_count, selection_type, repeat);
+				vector<idx_t> anti_survivors;
+				const bool check_anti_rows = mode == PrefixRangeFilterMode::EXACT_MISSES && !optional;
+				if (check_anti_rows) {
+					for (idx_t i = 0; i < count; i++) {
+						const auto row = selected.get_index(i);
+						const auto key = input.GetValue(row);
+						if (key.IsNull() ||
+						    (key != Value::BIGINT(11) && key != Value::BIGINT(33) && key != Value::BIGINT(77))) {
+							anti_survivors.push_back(row);
+						}
+					}
+				}
 				SelectionVector expected(selected);
 				auto expected_count = count;
 				ColumnSegment::FilterSelection(expected, input, *fallback, scan_count, expected_count);
 				ColumnSegment::FilterSelection(selected, input, *state, scan_count, count);
+				if (check_anti_rows) {
+					REQUIRE(count == anti_survivors.size());
+					for (idx_t i = 0; i < count; i++) {
+						REQUIRE(selected.get_index(i) == anti_survivors[i]);
+					}
+				}
 				REQUIRE(count == expected_count);
 				for (idx_t i = 0; i < count; i++) {
 					REQUIRE(selected.get_index(i) == expected.get_index(i));
@@ -138,6 +161,52 @@ TEST_CASE("Large flat scan filters preserve selected rows and NULL policy", "[dy
 			}
 		}
 	}
+}
+
+TEST_CASE("Prefix range filters preserve earlier scan selections", "[dynamic_filter_groups]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto mode = GENERATE(PrefixRangeFilterMode::MATCHES, PrefixRangeFilterMode::MATCHES_OR_NULL,
+	                           PrefixRangeFilterMode::EXACT_MISSES);
+	const auto &type = LogicalType::BIGINT;
+	Vector build(Value::BIGINT(11), count_t(1));
+	auto prf = PrefixRangeFilter::CreatePrefixRangeFilter(type);
+	prf->Initialize(*con.context, 1, Value::BIGINT(11), Value::BIGINT(11), 1);
+	auto lane = prf->InitializeBuildState(*con.context);
+	prf->InsertKeys(build, *lane);
+	prf->MergeBuildState(std::move(lane));
+
+	vector<unique_ptr<Expression>> args;
+	args.push_back(make_uniq<BoundReferenceExpression>(type, 0ULL));
+	auto expr = make_uniq<BoundFunctionExpression>(
+	    BoundScalarFunction(PrefixRangeScalarFun::GetFunction(type)), std::move(args),
+	    make_uniq<PrefixRangeFunctionData>(prf.get(), mode, "k", type, 0.0f, 0ULL));
+	ExpressionFilterState state(con.context->GetContext(), *expr);
+	REQUIRE(state.fast_executor);
+
+	auto select = [&](bool reverse) {
+		Vector keys(type, 4);
+		auto writer = FlatVector::Writer<int64_t>(keys, 4);
+		for (idx_t i = 0; i < 4; i++) {
+			writer.WriteValue(((i % 2 == 0) != reverse) ? 11 : 22);
+		}
+		SelectionVector rows;
+		idx_t count = 4;
+		ColumnSegment::FilterSelection(rows, keys, state, 4, count);
+		REQUIRE(count == 2);
+		return rows;
+	};
+	Vector payload(type, 4);
+	auto writer = FlatVector::Writer<int64_t>(payload, 4);
+	for (int64_t i = 0; i < 4; i++) {
+		writer.WriteValue(i);
+	}
+	payload.Slice(select(false), 2);
+	const auto next = select(true);
+	const idx_t first = mode == PrefixRangeFilterMode::EXACT_MISSES ? 1 : 0;
+	REQUIRE(next.get_index(0) == 1 - first);
+	REQUIRE(payload.GetValue(0) == Value::BIGINT(first));
+	REQUIRE(payload.GetValue(1) == Value::BIGINT(first + 2));
 }
 
 TEST_CASE("Disjunctive scan filters preserve selection, validity and repeated execution", "[dynamic_filter_groups]") {
@@ -272,9 +341,9 @@ static bool EvaluateGroupTestFilter(ClientContext &context, const TableFilterSet
 			return false;
 		}
 	}
-	for (auto &filter : filters.GetMultiColumnFilters()) {
+	for (auto filter : filters.GetMultiColumnFilters()) {
 		auto &expression_filter = filter->Cast<ExpressionFilter>();
-		if (!evaluate(expression_filter, expression_filter.column_indexes)) {
+		if (!evaluate(expression_filter, expression_filter.GetColumnIndexes())) {
 			return false;
 		}
 	}
@@ -410,24 +479,20 @@ TEST_CASE("Runtime optional IN retains static bounds when bypassing row filterin
 	REQUIRE(static_filters.Equals(*original));
 }
 
-TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dynamic_filter_groups]") {
-	const auto strings = GENERATE(false, true);
-	const auto eligible_targets = GENERATE(false, true);
-	const auto allow_bloom = GENERATE(false, true);
-	const auto wide_span = GENERATE(false, true);
-	const auto multiple_keys = GENERATE(false, true);
-	const auto build_count = GENERATE(idx_t(2), MinValue<idx_t>(102, STANDARD_VECTOR_SIZE));
-	const auto type = strings ? LogicalType::VARCHAR : LogicalType::INTEGER;
+static void CheckRuntimeInPolicy(FilterGroupTest &test, const LogicalType &type, bool eligible_targets,
+                                 bool allow_bloom, bool wide_span, bool multiple_keys, idx_t build_count) {
+	CAPTURE(eligible_targets, allow_bloom, wide_span, multiple_keys, build_count);
+	const auto strings = type.id() == LogicalTypeId::VARCHAR;
 	const auto prf_supported = PrefixRangeFilter::SupportedType(type);
-	FilterGroupTest test(type);
 	auto &context = *test.con.context;
 	auto &allocator = Allocator::Get(context);
+	PhysicalPlan plan(allocator);
 	const vector<Value> values =
 	    strings ? vector<Value> {Value(wide_span ? "a" : "same-a"), Value(wide_span ? "z" : "same-z")}
 	            : vector<Value> {Value::INTEGER(2), Value::INTEGER(wide_span ? 2147483647 : 8)};
 	const vector<LogicalType> key_types = multiple_keys ? vector<LogicalType> {type, type} : vector<LogicalType> {type};
-	auto &probe = test.plan.Make<PhysicalDummyScan>(key_types, 1);
-	auto &build = test.plan.Make<PhysicalDummyScan>(key_types, build_count);
+	auto &probe = plan.Make<PhysicalDummyScan>(key_types, 1);
+	auto &build = plan.Make<PhysicalDummyScan>(key_types, build_count);
 	LogicalComparisonJoin logical(JoinType::SEMI);
 	logical.types = key_types;
 	vector<JoinCondition> conditions;
@@ -435,7 +500,7 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 		conditions.emplace_back(make_uniq<BoundReferenceExpression>(type, column),
 		                        make_uniq<BoundReferenceExpression>(type, column), ExpressionType::COMPARE_EQUAL);
 	}
-	auto &join = test.plan.Make<PhysicalHashJoin>(logical, probe, build, std::move(conditions), JoinType::SEMI, 2)
+	auto &join = plan.Make<PhysicalHashJoin>(logical, probe, build, std::move(conditions), JoinType::SEMI, 2)
 	                 .Cast<PhysicalHashJoin>();
 	auto ht = join.InitializeHashTable(context, 0);
 	auto layout = make_shared_ptr<TupleDataLayout>();
@@ -470,6 +535,10 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 	ht->GetSinkCollection().FlushAppendState(append_state);
 	ht->Unpartition();
 	REQUIRE(ht->Count() == build_count);
+	const bool perfect_bitmap = !allow_bloom && !multiple_keys && !strings && !wide_span;
+	if (perfect_bitmap) {
+		REQUIRE(ht->TryInitializePerfectHashTable());
+	}
 
 	JoinFilterPushdownInfo pushdown;
 	pushdown.join_condition = {0};
@@ -495,15 +564,29 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 	min_max->data[0].SetValue(0, values[0]);
 	min_max->data[1].SetValue(0, values[1]);
 	JoinFilterGlobalState global_state;
-	pushdown.FinalizeFilters(context, join, std::move(min_max), *ht, allow_bloom, true, global_state);
+	pushdown.FinalizeFilters(context, join, std::move(min_max), *ht,
+	                         allow_bloom ? JoinFilterBuildMode::IN_MEMORY : JoinFilterBuildMode::PERFECT_HASH,
+	                         global_state);
 	const auto expect_prf = eligible_targets && !wide_span && prf_supported;
 	const auto expect_bloom = eligible_targets && !expect_prf && allow_bloom;
-	REQUIRE(global_state.deferred_runtime_filters.size() == (expect_prf || expect_bloom ? 2 : 0));
-	for (auto &filter : global_state.deferred_runtime_filters) {
+	REQUIRE_FALSE(global_state.deferred_composite_filter);
+	REQUIRE(global_state.deferred_column_filters.size() == (expect_prf || expect_bloom ? 2 : 0));
+	for (auto &filter : global_state.deferred_column_filters) {
 		REQUIRE(filter.type ==
 		        (expect_prf ? DeferredRuntimeFilterType::PREFIX_RANGE : DeferredRuntimeFilterType::BLOOM_FILTER));
 	}
-	if (expect_prf) {
+	if (expect_prf && perfect_bitmap) {
+		// The scan requested a PRF, but the join has no separate filter to populate.
+		REQUIRE_FALSE(ht->GetPrefixRangeFilter(0));
+		REQUIRE_FALSE(ht->ShouldBuildPrefixRangeFilter());
+		ht->AllocatePointerTable();
+		ht->InitializePointerTable(0, ht->capacity);
+		ht->Finalize(0, ht->GetDataCollection().ChunkCount(), false);
+		auto filter = ht->PublishScanPrefixRangeFilter(0);
+		REQUIRE(filter);
+		SelectionVector matches(build_count);
+		REQUIRE(filter->LookupKeys(keys.data[0], matches, build_count) == build_count);
+	} else if (expect_prf) {
 		REQUIRE(ht->GetPrefixRangeFilter(0));
 		REQUIRE_FALSE(ht->GetPrefixRangeFilter(0)->IsInitialized());
 	} else {
@@ -541,6 +624,24 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 		} else {
 			for (idx_t i = 0; i < count; i++) {
 				REQUIRE(selected.get_index(i) == i);
+			}
+		}
+	}
+}
+
+TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dynamic_filter_groups]") {
+	const auto strings = GENERATE(false, true);
+	const auto type = strings ? LogicalType::VARCHAR : LogicalType::INTEGER;
+	FilterGroupTest test(type);
+	for (bool eligible_targets : {false, true}) {
+		for (bool allow_bloom : {false, true}) {
+			for (bool wide_span : {false, true}) {
+				for (bool multiple_keys : {false, true}) {
+					for (idx_t build_count : {idx_t(2), MinValue<idx_t>(102, STANDARD_VECTOR_SIZE)}) {
+						CheckRuntimeInPolicy(test, type, eligible_targets, allow_bloom, wide_span, multiple_keys,
+						                     build_count);
+					}
+				}
 			}
 		}
 	}

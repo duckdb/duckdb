@@ -1,0 +1,94 @@
+# name: test/sql/window/test_window_qualified_name_not_found.test
+# description: A window call whose name holds a schema that does not exist is refused with a Catalog Error
+# group: [window]
+
+statement ok
+CREATE TABLE tv AS SELECT range AS v FROM range(4);
+
+query I
+SELECT system.main.max(v) OVER () FROM tv LIMIT 1;
+----
+3
+
+# the error names the schema path that was written, not the function of the last schema in it
+statement error
+SELECT system.nosuch.main.max(v) OVER () FROM tv LIMIT 1;
+----
+<REGEX>:Catalog Error.*"nosuch.main.max" does not exist because schema "nosuch.main" does not exist.*
+
+statement error
+SELECT system.nosuch.main.max(v) OVER ();
+----
+<REGEX>:Catalog Error.*"nosuch.main.max" does not exist because schema "nosuch.main" does not exist.*
+
+# the call over a constant needs no table
+statement error
+SELECT system.nosuch.main.max(1) OVER ();
+----
+<REGEX>:Catalog Error.*"nosuch.main.max" does not exist because schema "nosuch.main" does not exist.*
+
+statement error
+SELECT system.a.b.main.max(v) OVER () FROM tv LIMIT 1;
+----
+<REGEX>:Catalog Error.*"a.b.main.max" does not exist because schema "a.b.main" does not exist.*
+
+statement error
+SELECT system.nosuch.main.count(*) FILTER (WHERE v > 1) OVER (PARTITION BY v % 2 ORDER BY v) FROM tv;
+----
+<REGEX>:Catalog Error.*"nosuch.main.count" does not exist because schema "nosuch.main" does not exist.*
+
+statement error
+SELECT v FROM tv QUALIFY system.nosuch.main.max(v) OVER () = v;
+----
+<REGEX>:Catalog Error.*"nosuch.main.max" does not exist because schema "nosuch.main" does not exist.*
+
+statement error
+CREATE VIEW vw AS SELECT system.nosuch.main.max(v) OVER () AS m FROM tv;
+----
+<REGEX>:Catalog Error.*"nosuch.main.max" does not exist because schema "nosuch.main" does not exist.*
+
+# a parameter inside the argument does not put the error off until the definition is used
+statement error
+PREPARE pbad AS SELECT system.nosuch.main.max(v + $1) OVER () FROM tv;
+----
+<REGEX>:Catalog Error.*"nosuch.main.max" does not exist because schema "nosuch.main" does not exist.*
+
+statement error
+CREATE MACRO mbad(x) AS system.nosuch.main.max(x + 1) OVER ();
+----
+<REGEX>:Catalog Error.*"nosuch.main.max" does not exist because schema "nosuch.main" does not exist.*
+
+# a window function under such a name is not found either
+statement error
+SELECT system.nosuch.main.row_number() OVER () FROM tv;
+----
+<REGEX>:Catalog Error.*"nosuch.main.row_number" does not exist because schema "nosuch.main" does not exist.*
+
+# with a schema that exists the errors are the ones of before
+statement error
+SELECT system.main.abs(v) OVER () FROM tv;
+----
+<REGEX>:Catalog Error.*abs is not an aggregate function.*
+
+statement error
+SELECT system.main.nosuchfn(v) OVER () FROM tv;
+----
+<REGEX>:Catalog Error.*Aggregate Function with name nosuchfn does not exist.*
+
+# a window macro of a nested schema is found by its whole name
+statement ok
+ATTACH ':memory:' AS wdb;
+
+statement ok
+CREATE SCHEMA wdb.s1;
+
+statement ok
+CREATE SCHEMA wdb.s1.s2;
+
+statement ok
+CREATE MACRO wdb.s1.s2.wm(x) AS max(x) + 100;
+
+query I
+SELECT wdb.s1.s2.wm(v) OVER () FROM tv LIMIT 1;
+----
+103

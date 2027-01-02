@@ -6,14 +6,20 @@ requires-python = ">=3.12"
 dependencies = []
 
 [dependency-groups]
-generate = [
-    "capigen==0.7.0",
+format = [
     "black==24.*",
     "clang_format==11.0.1",
     "cmake-format",
+    "ruamel.yaml==0.18.16",
+    "mdformat==0.7.22",
+    "typos==1.45.1",
+]
+generate = [
+    "capigen==0.7.0",
+    {include-group = "format"},
     "cxxheaderparser",
     "pcpp",
     "PyYAML",
 ]
-dev = ["clang_format==11.0.1", "cmake-format"]
+dev = [{include-group = "format"}]
 

@@ -1,3 +1,4 @@
+#include "duckdb/planner/expression.hpp"
 #include "duckdb/function/function_binder.hpp"
 
 #include "duckdb/common/exception/binder_exception.hpp"

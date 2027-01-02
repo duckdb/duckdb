@@ -215,9 +215,8 @@ def malloc_shim(tmp_path_factory):
     return str(shim)
 
 
-# the bytes a plain `SELECT 42` run requests through the shim, so the budgets below scale with the build
-@pytest.fixture(scope="module")
-def startup_bytes(request, malloc_shim):
+# a plain `SELECT 42` run with the report on, the tests skip when the shim intercepts nothing under a sanitizer runtime
+def report_run(request, malloc_shim):
     shell = request.config.getoption("--shell-binary")
     if not shell:
         raise ValueError("Please provide a shell binary path to the tester, using '--shell-binary <path_to_cli>'")
@@ -227,15 +226,20 @@ def startup_bytes(request, malloc_shim):
     match = re.search(rb"failmalloc_total_bytes=(\d+)", result.stderr)
     if not match or int(match.group(1)) == 0:
         pytest.skip("the malloc shim does not intercept the allocations of this shell binary")
-    return int(match.group(1))
+    return result, int(match.group(1))
+
+
+# the bytes a plain `SELECT 42` run requests through the shim, so the budgets below scale with the build
+@pytest.fixture(scope="module")
+def startup_bytes(request, malloc_shim):
+    _, total_bytes = report_run(request, malloc_shim)
+    return total_bytes
 
 
 # the requests the main thread makes before it starts the first worker thread: the failures below begin around there
 @pytest.fixture(scope="module")
 def first_thread_calls(request, malloc_shim):
-    shell = request.config.getoption("--shell-binary")
-    result = run_with_malloc_budget(shell, malloc_shim, STARTUP_SQL, report=True)
-    assert result.returncode == 0, result.stderr
+    result, _ = report_run(request, malloc_shim)
     match = re.search(rb"failmalloc_first_thread=(\d+)", result.stderr)
     if not match:
         pytest.skip("this shell binary starts no worker thread")

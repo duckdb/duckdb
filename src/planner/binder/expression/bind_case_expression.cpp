@@ -8,11 +8,12 @@
 
 namespace duckdb {
 
-BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
+BindResult ExpressionBinder::BindExpression(const CaseExpression &expr, idx_t depth) {
 	ErrorData error;
 	unique_ptr<Expression> operand;
 	bool share_operand = false;
-	vector<pair<unique_ptr<Expression>, unique_ptr<Expression>>> checks;
+	auto checks = vector<pair<unique_ptr<Expression>, unique_ptr<Expression>>>::WithCapacity(
+	    expr.SimpleChecks().size() + expr.CaseChecks().size());
 	// A grouped predicate can be NULL when the operand is present in a different grouping set.
 	// Try the complete WHEN condition first, then its individual alternatives.
 	unique_ptr<ParsedExpression> searched;
@@ -21,17 +22,17 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 		searched->Cast<CaseExpression>().ConvertToSearched();
 	}
 	for (idx_t arm_idx = 0; arm_idx < expr.SimpleChecks().size(); arm_idx++) {
-		auto &arm = expr.SimpleChecksMutable()[arm_idx];
-		optional_ptr<ParsedExpression> predicate;
+		auto &arm = expr.SimpleChecks()[arm_idx];
+		optional_ptr<const ParsedExpression> predicate;
 		if (searched) {
 			predicate = searched->Cast<CaseExpression>().CaseChecks()[arm_idx].when_expr.get();
 			auto group = TryBindCasePredicate(*predicate, depth);
 			if (group) {
-				checks.emplace_back(std::move(group), BindChild(arm.then_expr, depth, error));
+				checks.emplace_back(std::move(group), BindChild(*arm.then_expr, depth, error));
 				continue;
 			}
 		}
-		vector<unique_ptr<Expression>> conditions;
+		auto conditions = vector<unique_ptr<Expression>>::WithCapacity(arm.when.size());
 		for (idx_t i = 0; i < arm.when.size(); i++) {
 			if (predicate && arm.when.size() > 1) {
 				auto &alternative = predicate->Cast<ConjunctionExpression>().GetChildren()[i];
@@ -43,7 +44,7 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 			}
 			// Bind the bare operand only if a comparison needs it. It need not be a grouping key itself.
 			if (!operand) {
-				operand = BindChild(expr.CaseOperandMutable(), depth, error);
+				operand = BindChild(*expr.CaseOperand(), depth, error);
 				if (!operand) {
 					return BindResult(std::move(error));
 				}
@@ -51,7 +52,7 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 				share_operand = operand->IsVolatile() || operand->HasSubquery();
 			}
 			auto &test = arm.when[i];
-			auto rhs = BindChild(test.expression, depth, error);
+			auto rhs = BindChild(*test.expression, depth, error);
 			if (!rhs) {
 				return BindResult(std::move(error));
 			}
@@ -69,14 +70,14 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 			conditions.push_back(std::move(comparison));
 		}
 		auto condition = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(conditions));
-		checks.emplace_back(std::move(condition), BindChild(arm.then_expr, depth, error));
+		checks.emplace_back(std::move(condition), BindChild(*arm.then_expr, depth, error));
 	}
-	for (auto &check : expr.CaseChecksMutable()) {
-		auto when_expr = BindChild(check.when_expr, depth, error);
-		auto then_expr = BindChild(check.then_expr, depth, error);
+	for (auto &check : expr.CaseChecks()) {
+		auto when_expr = BindChild(*check.when_expr, depth, error);
+		auto then_expr = BindChild(*check.then_expr, depth, error);
 		checks.emplace_back(std::move(when_expr), std::move(then_expr));
 	}
-	auto else_expr = BindChild(expr.ElseMutable(), depth, error);
+	auto else_expr = BindChild(expr.Else(), depth, error);
 	if (error.HasError()) {
 		return BindResult(std::move(error));
 	}
@@ -95,6 +96,7 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 
 	// bind all the individual components of the CASE statement
 	auto result = make_uniq<BoundCaseExpression>(return_type);
+	result->CaseChecksMutable().reserve(checks.size());
 	for (auto &check : checks) {
 		BoundCaseCheck result_check;
 		result_check.when_expr =

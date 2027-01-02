@@ -74,6 +74,7 @@ class SummarizeClangTidyTest(unittest.TestCase):
 
     def test_preserves_worker_counts_for_success_and_failure(self):
         worker_status = [
+            "Clang-tidy selection: 1000 of 2000 files affected; include graph computed in 1.25s",
             "Running clang-tidy shard 1/1 on 1000 of 1000 files with 32 parallel workers",
         ]
         error_block = [
@@ -87,10 +88,10 @@ class SummarizeClangTidyTest(unittest.TestCase):
             [*worker_status, "No clang-tidy errors found."],
         )
         self.assertEqual(
-            SUMMARIZE_CLANG_TIDY.summarize([*error_block, worker_status[0]], 1),
+            SUMMARIZE_CLANG_TIDY.summarize([*error_block, *worker_status], 1),
             [*worker_status, "Found 1 unique clang-tidy error:", "", *error_block],
         )
-        self.assertEqual(SUMMARIZE_CLANG_TIDY.summarize(worker_status, 2)[:1], worker_status)
+        self.assertEqual(SUMMARIZE_CLANG_TIDY.summarize(worker_status, 2)[:2], worker_status)
 
 
 if __name__ == "__main__":

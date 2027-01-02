@@ -8,6 +8,7 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -15,7 +16,7 @@
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 
 namespace duckdb {
 
@@ -103,23 +104,27 @@ static void NegatePercentileFractions(ClientContext &context, unique_ptr<Express
 	}
 
 	Value value = ExpressionExecutor::EvaluateScalar(context, *bound);
-	// a NULL list stays NULL, the quantile binder rejects it
-	if (value.type().id() == LogicalTypeId::LIST && !value.IsNull()) {
-		vector<Value> values;
-		for (const auto &element_val : ListValue::GetChildren(value)) {
+	// a NULL list or array stays NULL, the quantile binder rejects it
+	const bool is_array = value.type().id() == LogicalTypeId::ARRAY;
+	if ((is_array || value.type().id() == LogicalTypeId::LIST) && !value.IsNull()) {
+		auto &fractions = is_array ? ArrayValue::GetChildren(value) : ListValue::GetChildren(value);
+		auto values = vector<Value>::WithCapacity(fractions.size());
+		for (const auto &element_val : fractions) {
 			values.push_back(NegatePercentileValue(element_val, desc));
 		}
 		if (values.empty()) {
 			throw BinderException("Empty list in percentile not allowed");
 		}
-		bound = make_uniq<BoundConstantExpression>(Value::LIST(values), bound->GetAlias(), bound->GetQueryLocation());
+		bound = make_uniq<BoundConstantExpression>(Value::LIST(std::move(values)), bound->GetAlias(),
+		                                           bound->GetQueryLocation());
 	} else {
 		bound = make_uniq<BoundConstantExpression>(NegatePercentileValue(value, desc), bound->GetAlias(),
 		                                           bound->GetQueryLocation());
 	}
 }
 
-BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFunctionCatalogEntry &func, idx_t depth) {
+BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, AggregateFunctionCatalogEntry &func,
+                                           idx_t depth) {
 	unique_ptr<Expression> presence;
 	auto count_star = TryRewriteQualifiedCountStar(aggr, presence);
 	if (count_star) {
@@ -136,18 +141,7 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 	}
 	// an aggregate is computed over the rows of the query, not over the elements an enclosing lambda is applied to -
 	// so the parameters of the enclosing lambdas can not be referenced in the aggregate
-	struct InaccessibleLambdaBindings {
-		InaccessibleLambdaBindings(ExpressionBinder &binder_p, idx_t count)
-		    : binder(binder_p), previous_count(binder.inaccessible_lambda_binding_count) {
-			binder.inaccessible_lambda_binding_count = count;
-		}
-		~InaccessibleLambdaBindings() {
-			binder.inaccessible_lambda_binding_count = previous_count;
-		}
-		ExpressionBinder &binder;
-		idx_t previous_count;
-	};
-	InaccessibleLambdaBindings inaccessible_lambdas(*this, lambda_bindings ? lambda_bindings->size() : 0);
+	InaccessibleLambdaBindings inaccessible_lambdas(*this, false);
 
 	// first bind the child of the aggregate expression (if any)
 	this->bound_aggregate = true;
@@ -164,7 +158,7 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 	// Now we bind the filter (if any)
 	unique_ptr<Expression> bound_filter_child;
 	if (aggr.Filter()) {
-		bound_filter_child = BindChild(aggr.FilterMutable(), 0, error);
+		bound_filter_child = BindChild(*aggr.Filter(), 0, error);
 	}
 	inside_aggregate_filter = false;
 
@@ -175,10 +169,9 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 	idx_t ordered_set_agg = 0;
 	bool negate_fractions = false;
 	if (aggr.OrderBy() && aggr.OrderBy()->orders.size() == 1) {
-		const auto &func_name = aggr.FunctionName();
-		if (func_name == "mode") {
+		if (func.IsFunctionOrAlias("mode")) {
 			ordered_set_agg = 1;
-		} else if (func_name == "quantile_cont" || func_name == "quantile_disc") {
+		} else if (func.IsFunctionOrAlias("quantile_cont") || func.IsFunctionOrAlias("quantile_disc")) {
 			ordered_set_agg = 2;
 
 			auto &config = DBConfig::GetConfig(context);
@@ -188,26 +181,23 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 		}
 	}
 
-	vector<unique_ptr<Expression>> bound_arguments;
+	auto bound_arguments = vector<unique_ptr<Expression>>::WithCapacity(aggr.GetArguments().size());
 	if (presence) {
 		D_ASSERT(aggr.GetArguments().size() == 1 && !ordered_set_agg);
 		bound_arguments.push_back(std::move(presence));
 	} else {
 		for (idx_t i = 0; i < aggr.GetArguments().size(); ++i) {
-			auto &child = aggr.GetArgumentsMutable()[i];
+			auto &child = aggr.GetArguments()[i];
 			// arguments are aliased by their name, if any (see BindFunction for the rationale)
-			bound_arguments.push_back(BindChild(child.GetExpressionMutable(), 0, error, child.GetName()));
-			// We have to negate the fractions for PERCENTILE_XXXX DESC
-			if (!error.HasError() && ordered_set_agg && i == aggr.GetArguments().size() - 1) {
-				NegatePercentileFractions(context, bound_arguments.back(), negate_fractions);
-			}
+			bound_arguments.push_back(BindChild(child.GetExpression(), 0, error, child.GetName()));
 		}
 	}
 
 	// Bind the ORDER BYs, if any
 	vector<unique_ptr<Expression>> bound_orders;
 	if (aggr.OrderBy() && !aggr.OrderBy()->orders.empty()) {
-		for (auto &order : aggr.OrderByMutable()->orders) {
+		bound_orders.reserve(aggr.OrderBy()->orders.size());
+		for (auto &order : aggr.OrderBy()->orders) {
 			if (order.expression->GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
 				auto &const_expr = order.expression->Cast<ConstantExpression>();
 				if (const_expr.GetLiteral().kind != LiteralKind::INTEGER) {
@@ -221,8 +211,20 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 					}
 				}
 			}
-			bound_orders.push_back(BindChild(order.expression, 0, error));
+			bound_orders.push_back(BindChild(*order.expression, 0, error));
 		}
+	}
+
+	// We have to negate the fractions for PERCENTILE_XXXX DESC, but only an ORDER BY of the input reverses it.
+	// Only the quantiles have a fraction: the last argument of mode is its input.
+	if (!error.HasError() && ordered_set_agg == 2 && !bound_arguments.empty()) {
+		if (negate_fractions && aggr.GetArguments().size() >= ordered_set_agg) {
+			// a bound subquery never equals another one, so equal parsed expressions count as well
+			const auto &order_expr = *aggr.OrderBy()->orders[0].expression;
+			negate_fractions = aggr.GetArguments()[0].GetExpression().Equals(order_expr) ||
+			                   bound_arguments[0]->Equals(*bound_orders[0]);
+		}
+		NegatePercentileFractions(context, bound_arguments.back(), negate_fractions);
 	}
 
 	inside_aggregate = false;
@@ -239,10 +241,16 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 
 	// all children bound successfully - collect them (with their explicit names, if any) into the full argument list.
 	// The positional/named split and (for legacy calls) the alias capture are resolved later, per candidate overload.
-	vector<pair<Identifier, unique_ptr<Expression>>> arguments;
+	auto argument_count = aggr.GetArguments().size();
+	if (argument_count < ordered_set_agg) {
+		argument_count += bound_orders.size();
+	}
+	auto arguments = vector<pair<Identifier, unique_ptr<Expression>>>::WithCapacity(argument_count);
 
+	// an order-insensitive ordered-set aggregate consumes its ORDER BY as an argument
+	bool sort_arguments = !aggr.OrderBy()->orders.empty();
 	if (ordered_set_agg) {
-		const bool order_sensitive = (aggr.FunctionName() == "mode");
+		const bool order_sensitive = func.IsFunctionOrAlias("mode");
 		// Inject missing ordering arguments as positional arguments
 		if (aggr.GetArguments().size() < ordered_set_agg) {
 			for (auto &bound_order : bound_orders) {
@@ -254,12 +262,12 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 			}
 		}
 		if (!order_sensitive) {
-			aggr.OrderByMutable()->orders.clear();
+			sort_arguments = false;
 		}
 	}
 
-	for (idx_t arg_idx = 0; arg_idx < aggr.GetArgumentsMutable().size(); arg_idx++) {
-		auto &arg = aggr.GetArgumentsMutable()[arg_idx];
+	for (idx_t arg_idx = 0; arg_idx < aggr.GetArguments().size(); arg_idx++) {
+		auto &arg = aggr.GetArguments()[arg_idx];
 		auto bound_arg = std::move(bound_arguments[arg_idx]);
 		if (aggr.IsLegacyFunctionCall()) {
 			arguments.emplace_back(Identifier(), std::move(bound_arg));
@@ -270,13 +278,21 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 
 	// Bind any sort columns, unless the aggregate is order-insensitive
 	unique_ptr<BoundOrderModifier> order_bys;
-	if (!aggr.OrderBy()->orders.empty()) {
+	vector<LogicalType> order_collations;
+	if (sort_arguments) {
 		order_bys = make_uniq<BoundOrderModifier>();
+		order_bys->orders.reserve(aggr.OrderBy()->orders.size());
 		auto &config = DBConfig::GetConfig(context);
-		for (idx_t order_idx = 0; order_idx < aggr.OrderByMutable()->orders.size(); order_idx++) {
-			auto &order = aggr.OrderByMutable()->orders[order_idx];
+		for (idx_t order_idx = 0; order_idx < aggr.OrderBy()->orders.size(); order_idx++) {
+			auto &order = aggr.OrderBy()->orders[order_idx];
 			auto order_expr = std::move(bound_orders[order_idx]);
+			auto collated_type =
+			    CollationBinding::GetCollatedType(context, order_expr->GetReturnType(), CollationType::ALL_COLLATIONS);
 			PushCollation(context, order_expr, order_expr->GetReturnType());
+			// only states record their ORDER BY keys, the optimizer may remove the keys of other aggregates
+			if (aggr.ExportState()) {
+				order_collations.push_back(CollationBinding::AddCollations(order_expr->GetReturnType(), collated_type));
+			}
 			const auto sense = config.ResolveOrder(context, order.type);
 			const auto null_order = config.ResolveNullOrder(context, sense, order.null_order);
 			order_bys->orders.emplace_back(sense, null_order, std::move(order_expr));
@@ -331,6 +347,10 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 
 	// attach the ORDER BY before the state export: an ordered aggregate's exported type depends on the ORDER BY keys
 	aggregate->GetOrderBysMutable() = std::move(order_bys);
+	for (idx_t order_idx = 0; order_idx < order_collations.size(); order_idx++) {
+		aggregate->FunctionMutable().SetKeyCollation(aggregate->GetChildren().size() + order_idx,
+		                                             std::move(order_collations[order_idx]));
+	}
 	if (aggr.ExportState()) {
 		aggregate = ExportAggregateFunction::Bind(std::move(aggregate));
 	}
@@ -351,7 +371,7 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 
 	// now create a column reference referring to the aggregate
 	auto colref = make_uniq<BoundColumnRefExpression>(
-	    aggr.GetAlias().empty() ? Identifier(bound_aggr.ToString()) : aggr.GetAlias(), bound_aggr.GetReturnType(),
+	    !aggr.HasAlias() ? Identifier(bound_aggr.ToString()) : aggr.GetAlias(), bound_aggr.GetReturnType(),
 	    ColumnBinding(node.aggregate_index, aggr_index), depth);
 	// move the aggregate expression into the set of bound aggregates
 	return BindResult(std::move(colref));

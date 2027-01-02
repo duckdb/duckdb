@@ -1,10 +1,11 @@
 // A minimal extension built against the V2 C API through the stable C++ API. It exists to exercise the V2 loader
 // end-to-end: the entrypoint, the vtable handed out by get_api, and the context DuckDB lends for the duration of the
-// load. It reads through the context, logs, and registers macro functions, which only an extension can register, and
-// a custom type with a cast function.
+// load. It reads through the context, logs, and registers macro functions, which only an extension can register, a
+// custom type with a cast function, and a log sink, which the listing attributes to the name it was loaded under.
 
 #include "duckdb_cpp_extension.hpp"
 
+#include <memory>
 #include <string>
 
 static constexpr const char *LOG_TYPE = "CppApiDemo";
@@ -22,7 +23,7 @@ static void RegisterRefusedMacro(Extension &extension, Context &context, const s
 	try {
 		extension.Register(macro);
 		context.Log(LogLevel::LOG_INFO, name + " registered", LOG_TYPE);
-	} catch (const Exception &ex) {
+	} catch (const std::exception &ex) {
 		context.Log(LogLevel::LOG_INFO, name + " refused: " + ex.what(), LOG_TYPE);
 	}
 }
@@ -161,6 +162,10 @@ static void RegisterCelsius(Extension &extension, Factory &factory) {
 	register_cast("cpp_demo_celsius_to_variant", celsius, factory.ParseType("VARIANT"), nullptr, CelsiusToVariant);
 }
 
+// The write callback of the demo log sink: the sink exists to be listed, not to store anything.
+static void DropEntry(LogSink::Entry &) {
+}
+
 DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	auto &factory = context.GetFactory();
 
@@ -211,4 +216,19 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	                     [&](MacroFunction &macro) { macro.SetBody("1"); });
 
 	RegisterCelsius(extension, factory);
+
+	// A log sink registered through the extension: duckdb_log_sink_types() attributes it to the extension by the
+	// name it was loaded under, an alias included, the same name duckdb_extensions() reports.
+	auto sink = LogSink::Create(factory);
+	sink.SetName("cpp_api_demo_sink").SetWriteCallback(DropEntry);
+	extension.Register(sink);
+
+	// A file system of empty files, registered under the extension's name.
+	VirtualFileSystem vfs;
+	vfs.SetName("cpp_demo_fs")
+	    .AddPrefix("cppdemo://")
+	    .SetFileOpenCallback([](VirtualFileSystem::OpenInput &) { return std::make_unique<VirtualFile>(); })
+	    .SetFileReadAtCallback(
+	        [](VirtualFileSystem::Info &, VirtualFile &, void *, idx_t, idx_t) -> idx_t { return 0; });
+	vfs.Register(extension);
 }

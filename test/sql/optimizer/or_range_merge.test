@@ -153,12 +153,12 @@ SELECT count(*) FROM t WHERE x BETWEEN 41 AND 60 OR x BETWEEN 1 AND 20 OR x BETW
 ----
 60
 
-# ---- a child that is not a range stays in place ----
+# ---- a child that is not a range remains in the disjunction ----
 
 query II
 EXPLAIN SELECT count(*) FROM t WHERE x BETWEEN 1 AND 20 OR y = 5 OR x BETWEEN 21 AND 40;
 ----
-logical_opt	<REGEX>:.*y = 5.* OR .*x >= 1.*x <= 40.*
+logical_opt	<REGEX>:.*(y = 5.* OR .*x >= 1.*x <= 40|x >= 1.*x <= 40.* OR .*y = 5).*
 
 query I nosort other_child
 SELECT count(*) FROM t WHERE x BETWEEN 1 AND 20 OR y = 5 OR x BETWEEN 21 AND 40;

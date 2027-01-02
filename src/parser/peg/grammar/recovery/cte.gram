@@ -1,0 +1,34 @@
+# Common table expressions
+
+# fires: WITH c (SELECT 1) SELECT * FROM c
+# fires: WITH c (VALUES (1)) SELECT * FROM c
+# valid: WITH c AS (SELECT 1) SELECT * FROM c
+CteWithoutAs <- 'WITH' 'RECURSIVE'? ColIdOrString @ '(' ('SELECT' / 'FROM' / 'VALUES' '(') => "AS is missing: a CTE is written name AS (query)"
+
+# fires: WITH c AS SELECT 1 DELETE FROM t
+# valid: WITH c AS (SELECT 1) DELETE FROM t
+CteWithoutParentheses <- 'WITH' 'RECURSIVE'? ColIdOrString ColumnAliases? 'AS' Materialized? @ ('SELECT' / 'FROM') => "the query of a CTE goes in parentheses: name AS (SELECT ...)"
+
+# fires: WITH c = (SELECT 1) SELECT * FROM c
+# valid: WITH c AS (SELECT 1) SELECT * FROM c
+CteWithEquals <- 'WITH' 'RECURSIVE'? ColIdOrString @ '=' => "a CTE is written name AS (query), with AS and not ="
+
+# fires: WITH c RECURSIVE AS (SELECT 1) SELECT * FROM c
+# valid: WITH RECURSIVE c AS (SELECT 1) SELECT * FROM c
+CteRecursiveAfterName <- 'WITH' ColIdOrString @ 'RECURSIVE' => "RECURSIVE comes right after WITH: WITH RECURSIVE name AS (...)"
+
+# fires: RECURSIVE WITH c AS (SELECT 1) SELECT * FROM c
+# valid: WITH RECURSIVE c AS (SELECT 1) SELECT * FROM c
+CteRecursiveBeforeWith <- ^ @ 'RECURSIVE' 'WITH' => "RECURSIVE follows WITH" -> "WITH RECURSIVE"
+
+# fires: WITH c AS (SELECT 1), WITH d AS (SELECT 2) SELECT * FROM c
+# valid: WITH c AS (SELECT 1), d AS (SELECT 2) SELECT * FROM c
+CteRepeatedWith <- ')' ',' @ 'WITH' => "WITH is written once; further CTEs follow after a comma: WITH a AS (...), b AS (...)"
+
+# fires: WITH c AS (SELECT 1)
+# valid: WITH c AS (SELECT 1) SELECT * FROM c
+CteWithoutStatement <- ^ WithClause @ RecoveryEnd => "a WITH clause must be followed by the statement that uses it, e.g. SELECT ... FROM cte_name"
+
+# fires: WITH c AS (SELECT 1) EXPLAIN SELECT * FROM c
+# valid: EXPLAIN WITH c AS (SELECT 1) SELECT * FROM c
+CteBeforeOtherStatement <- ^ WithClause @ statement:('COPY' / 'CREATE' / 'EXPLAIN') => "a WITH clause belongs to a query and cannot come before {statement}: put it inside, e.g. COPY (WITH ... SELECT ...) TO 'file', CREATE TABLE name AS WITH ... SELECT ..., EXPLAIN WITH ... SELECT ..."

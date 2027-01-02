@@ -1,0 +1,31 @@
+# name: test/sql/join/iejoin/iejoin_not_distinct_from_nulls.test
+# description: Issue #29908: IEJoin drops rows whose IS NOT DISTINCT FROM column is NULL
+# group: [iejoin]
+
+statement ok
+CREATE TABLE t1 AS SELECT range AS a, range * 100 AS b,
+    (CASE WHEN range % 3 = 0 THEN NULL ELSE (range % 5)::INTEGER END) AS c
+FROM range(1, 2000);
+
+statement ok
+CREATE TABLE t2 AS SELECT range * 5 AS a, range * 500 AS b,
+    (CASE WHEN range % 3 = 0 THEN NULL ELSE (range % 5)::INTEGER END) AS c
+FROM range(1, 2000);
+
+# Cross product with explicit predicates (no IEJoin)
+query I
+SELECT count(*) AS cnt
+FROM t1, t2
+WHERE t1.a < t2.a AND t1.b < t2.b AND t1.c IS NOT DISTINCT FROM t2.c;
+----
+719216
+
+statement ok
+SET prefer_range_joins = true;
+
+# IEJoin on the same conditions must produce the same count
+query I
+SELECT count(*) AS cnt
+FROM t1 JOIN t2 ON t1.a < t2.a AND t1.b < t2.b AND t1.c IS NOT DISTINCT FROM t2.c;
+----
+719216

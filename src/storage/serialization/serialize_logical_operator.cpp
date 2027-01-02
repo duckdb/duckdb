@@ -210,6 +210,11 @@ unique_ptr<LogicalOperator> LogicalOperator::Deserialize(Deserializer &deseriali
 	result->children = std::move(children);
 	if (type == LogicalOperatorType::LOGICAL_UPDATE) {
 		LogicalUpdate::RewriteInPlaceUpdates(*result);
+	} else if (type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = result->Cast<LogicalGet>();
+		if (!get.RebindTableFilters(deserializer.Get<ClientContext &>())) {
+			throw SerializationException("Table function %s rejected a serialized multi-column row filter", get.function.GetName());
+		}
 	}
 	return result;
 }

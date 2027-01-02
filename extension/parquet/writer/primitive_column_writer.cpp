@@ -60,7 +60,7 @@ static PageWriteInformation CreateDictionaryPageWriteInformation(PrimitiveColumn
                                                                  idx_t uncompressed_size, idx_t row_count) {
 	PageWriteInformation write_info(state.row_group.columns.get_allocator());
 	auto &hdr = write_info.page_header;
-	hdr.uncompressed_page_size = UnsafeNumericCast<int32_t>(uncompressed_size);
+	hdr.uncompressed_page_size = ColumnWriter::PageHeaderSize(uncompressed_size, "uncompressed");
 	hdr.type = PageType::DICTIONARY_PAGE;
 	hdr.__isset.dictionary_page_header = true;
 
@@ -314,15 +314,11 @@ void PrimitiveColumnWriter::FlushPage(PrimitiveColumnWriterState &state) {
 	}
 
 	// now that we have finished writing the data we know the uncompressed size
-	if (temp_writer.GetPosition() > idx_t(NumericLimits<int32_t>::Maximum())) {
-		throw InternalException("Parquet writer: %d uncompressed page size out of range for type integer",
-		                        temp_writer.GetPosition());
-	}
-	hdr.uncompressed_page_size = UnsafeNumericCast<int32_t>(temp_writer.GetPosition());
+	hdr.uncompressed_page_size = PageHeaderSize(temp_writer.GetPosition(), "uncompressed");
 
 	// compress the data
 	CompressPage(temp_writer, write_info.compressed_size, write_info.compressed_data, write_info.compressed_buf);
-	hdr.compressed_page_size = UnsafeNumericCast<int32_t>(write_info.compressed_size);
+	hdr.compressed_page_size = PageHeaderSize(write_info.compressed_size, "compressed");
 
 	if (write_info.compressed_buf.IsSet()) {
 		// if the data has been compressed, we no longer need the uncompressed data
@@ -557,13 +553,13 @@ void PrimitiveColumnWriter::FinalizeWrite(ColumnWriterState &state_p) {
 		FinalizePageIndex(state, page_index);
 		writer.BufferPageIndex(state.col_idx, std::move(page_index));
 	}
-	if (state.bloom_filter && !HasDictionary(state) &&
-	    state.bloom_filter->Get()->GetLength() * MIN_COMPRESSED_TO_FILTER_RATIO >
-	        NumericCast<idx_t>(column_chunk.meta_data.total_compressed_size)) {
+	const bool fallback = state.bloom_filter && !HasDictionary(state);
+	if (fallback && state.bloom_filter->Get()->GetLength() * MIN_COMPRESSED_TO_FILTER_RATIO >
+	                    NumericCast<idx_t>(column_chunk.meta_data.total_compressed_size)) {
 		state.bloom_filter.reset();
 	}
 	if (state.bloom_filter) {
-		writer.BufferBloomFilter(state.col_idx, std::move(state.bloom_filter));
+		writer.BufferBloomFilter(state.col_idx, std::move(state.bloom_filter), fallback);
 	}
 	// finalize the stats
 	writer.FlushColumnStats(state.col_idx, column_chunk, state.stats_state.get());
@@ -576,7 +572,7 @@ void PrimitiveColumnWriter::AddPageToPageIndex(PrimitiveColumnWriterState &state
 	// OffsetIndex: where the page is, and the first row it holds
 	duckdb_parquet::PageLocation location;
 	location.offset = NumericCast<int64_t>(page_offset);
-	location.compressed_page_size = NumericCast<int32_t>(header_size + write_info.compressed_size);
+	location.compressed_page_size = PageHeaderSize(header_size + write_info.compressed_size, "compressed");
 	location.first_row_index = NumericCast<int64_t>(first_row_index);
 	page_index.offset_index.page_locations.push_back(location);
 	first_row_index += write_info.num_rows;
@@ -653,7 +649,7 @@ void PrimitiveColumnWriter::WriteDictionary(PrimitiveColumnWriterState &state, u
 	// compress the contents of the dictionary page
 	CompressPage(*write_info.temp_writer, write_info.compressed_size, write_info.compressed_data,
 	             write_info.compressed_buf);
-	write_info.page_header.compressed_page_size = UnsafeNumericCast<int32_t>(write_info.compressed_size);
+	write_info.page_header.compressed_page_size = PageHeaderSize(write_info.compressed_size, "compressed");
 
 	if (write_info.compressed_buf.IsSet()) {
 		// if the data has been compressed, we no longer need the uncompressed data
@@ -676,7 +672,7 @@ void PrimitiveColumnWriter::WriteDictionary(PrimitiveColumnWriterState &state,
 	MemoryStream temp_writer(target_data.data.get(), target_data.data.GetSize());
 	temp_writer.SetPosition(target_data.size);
 	CompressPage(temp_writer, write_info.compressed_size, write_info.compressed_data, write_info.compressed_buf);
-	write_info.page_header.compressed_page_size = UnsafeNumericCast<int32_t>(write_info.compressed_size);
+	write_info.page_header.compressed_page_size = PageHeaderSize(write_info.compressed_size, "compressed");
 
 	if (!write_info.compressed_buf.IsSet()) {
 		D_ASSERT(write_info.compressed_data == target_data.data.get());

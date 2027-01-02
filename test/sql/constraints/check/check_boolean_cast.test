@@ -1,0 +1,92 @@
+# name: test/sql/constraints/check/check_boolean_cast.test
+# description: CHECK constraint expressions are cast to BOOLEAN
+# group: [check]
+
+# fractional values are truthy, not rounded to an integer
+statement ok
+CREATE TABLE doubles(x DOUBLE, CHECK(x));
+
+statement ok
+INSERT INTO doubles VALUES (0.4), (0.6), (-0.1), (NULL);
+
+statement error
+INSERT INTO doubles VALUES (0.0);
+----
+<REGEX>:Constraint Error:.*CHECK constraint failed.*
+
+# integers outside of the INT32 range
+statement ok
+CREATE TABLE bigints(x BIGINT, CHECK(x));
+
+statement ok
+INSERT INTO bigints VALUES (10000000000), (-10000000000), (1);
+
+statement error
+INSERT INTO bigints VALUES (0);
+----
+<REGEX>:Constraint Error:.*CHECK constraint failed.*
+
+statement ok
+CREATE TABLE hugeints(x HUGEINT, CHECK(x));
+
+statement ok
+INSERT INTO hugeints VALUES (170141183460469231731687303715884105727);
+
+statement error
+UPDATE hugeints SET x = 0;
+----
+<REGEX>:Constraint Error:.*CHECK constraint failed.*
+
+# boolean strings
+statement ok
+CREATE TABLE strings(s VARCHAR, CHECK(s));
+
+statement ok
+INSERT INTO strings VALUES ('true'), ('t'), ('1'), (NULL);
+
+statement error
+INSERT INTO strings VALUES ('false');
+----
+<REGEX>:Constraint Error:.*CHECK constraint failed.*
+
+statement error
+INSERT INTO strings VALUES ('hello');
+----
+<REGEX>:Constraint Error:.*CHECK constraint failed.*Could not convert string 'hello' to BOOL.*
+
+# constant integer expressions keep working
+statement ok
+CREATE TABLE constants(i INTEGER, CHECK(1), CHECK(NULL));
+
+statement ok
+INSERT INTO constants VALUES (1);
+
+statement ok
+CREATE TABLE always_false(i INTEGER, CHECK(0));
+
+statement error
+INSERT INTO always_false VALUES (1);
+----
+<REGEX>:Constraint Error:.*CHECK constraint failed.*
+
+# types without a BOOLEAN cast only fail on non-NULL values
+statement ok
+CREATE TABLE dates(d DATE, CHECK(d));
+
+statement ok
+INSERT INTO dates VALUES (NULL);
+
+statement error
+INSERT INTO dates VALUES (DATE '2020-01-01');
+----
+<REGEX>:Constraint Error:.*CHECK constraint failed.*Unimplemented type for cast \(DATE -> BOOLEAN\).*
+
+query I
+SELECT count(*) FROM doubles
+----
+4
+
+query I
+SELECT count(*) FROM strings
+----
+4

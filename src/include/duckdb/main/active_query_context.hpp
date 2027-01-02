@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/enums/result_lifetime.hpp"
 #include "duckdb/common/progress_bar/progress_bar.hpp"
@@ -15,6 +16,7 @@
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/main/query_parameters.hpp"
 #include "duckdb/planner/statement_preprocessor.hpp"
+#include "duckdb/storage/block_allocator/query_activity.hpp"
 
 namespace duckdb {
 class BaseQueryResult;
@@ -24,9 +26,12 @@ class QueryResult;
 //! several runs them one after another, each with its own executor, as one query
 struct ActiveQueryContext {
 public:
-	explicit ActiveQueryContext(PreprocessedStatement statements_p) : statements(std::move(statements_p.statements)) {
+	ActiveQueryContext(PreprocessedStatement statements_p, BlockAllocator &allocator)
+	    : allocator_activity(allocator), statements(std::move(statements_p.statements)) {
 	}
 
+	//! Declared first so query-owned allocations are released before activity ends.
+	BlockAllocatorQueryActivity allocator_activity;
 	//! The text of the statement that is running
 	string query;
 	//! Prepared statement data of the statement that is running
@@ -51,6 +56,8 @@ public:
 	bool outside_local_transaction = false;
 	//! Whether the registered states saw the begin of the running statement and not yet its end
 	bool statement_began = false;
+	//! The writes of the statement that is running, which stay in the transaction when the statement fails
+	atomic<idx_t> writes {0};
 
 public:
 	void SetOpenResult(BaseQueryResult &result) {

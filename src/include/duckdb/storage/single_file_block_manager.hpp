@@ -88,8 +88,6 @@ public:
 	block_id_t GetFreeBlockId() override;
 	//! Return the next free block id
 	block_id_t GetFreeBlockIdForCheckpoint() override;
-	//! Check the next free block id - but do not assign or allocate it
-	block_id_t PeekFreeBlockId() override;
 	//! Returns whether or not a specified block is the root block
 	bool IsRootBlock(MetaBlockPointer root) override;
 	//! Mark a block as included in a checkpoint
@@ -102,8 +100,6 @@ public:
 	void MarkBlockAsModified(block_id_t block_id) override;
 	//! Increase the reference count of a block. The block should hold at least one reference
 	void IncreaseBlockReferenceCount(block_id_t block_id) override;
-	//! UnregisterBlock, only accepts non-temporary block ids
-	void UnregisterBlock(block_id_t id) override;
 	//! Unregister the block id if no live handle is registered for it
 	bool UnregisterExpiredBlock(block_id_t id) override;
 	//! Return the meta block id

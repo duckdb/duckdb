@@ -33,6 +33,7 @@ class LogicalProjection;
 class LogicalWindow;
 class RelationStatsExtractor;
 class NodeStatistics;
+struct LogicalExtensionOperator;
 
 struct SemiAntiJoinDomain {
 	CardinalityValue total_domain;
@@ -51,6 +52,15 @@ struct TupleDomainRestrictionEstimate {
 	double groups;
 };
 
+//! Row-local evidence for zip-and-pad UNNEST. Total input elements are used only for costing.
+struct UnnestWidth {
+	idx_t minimum;
+	optional_idx maximum;
+
+	optional_idx Exact() const;
+	void ZipWith(const UnnestWidth &other);
+};
+
 class RelationStatisticsHelper {
 public:
 	static constexpr double DEFAULT_SELECTIVITY = 0.2;
@@ -64,6 +74,9 @@ public:
 	static RelationStats ExtractExpressionGetStats(LogicalExpressionGet &expression_get, ClientContext &context);
 	static RelationStats ExtractColumnDataGetStats(LogicalColumnDataGet &column_data_get, ClientContext &context);
 	static RelationStats ExtractExplainStats(LogicalOperator &op);
+	//! Default statistics: domains of child columns pass through, new columns can be distinct in every row.
+	static RelationStats ExtractExtensionOperatorStats(LogicalExtensionOperator &op, ClientContext &context,
+	                                                   const vector<reference<const RelationStats>> &child_stats);
 	static optional<RelationStats> ExtractOperatorStats(LogicalOperator &op, ClientContext &context,
 	                                                    const vector<reference<const RelationStats>> &child_stats);
 	//! The caller has already validated the child snapshots and resolved the output layout.
@@ -108,6 +121,8 @@ public:
 	static idx_t CardinalityFromDouble(double cardinality);
 	static CardinalityValue EstimateDistinctCardinality(const vector<DistinctCount> &distinct_counts,
 	                                                    CardinalityValue input_cardinality);
+	//! Group direct input columns using structural aliases and available source/UNION bounds.
+	//! The snapshot and group indices use the input operator's output binding order.
 	static CardinalityValue EstimateGroupCardinality(LogicalOperator &input, const RelationStats &input_stats,
 	                                                 vector<idx_t> groups, RelationStatsExtractor &extractor);
 	//! Whether the expression and its children have fully resolved types. Unresolved prepared parameters can leave
@@ -127,6 +142,10 @@ public:
 	static void ApplyCardinality(RelationStats &stats, CardinalityValue output_cardinality);
 	static optional_idx AddCardinalityBounds(optional_idx left, optional_idx right);
 	static optional_idx MultiplyCardinalityBounds(optional_idx left, optional_idx right);
+	static UnnestWidth GetUnnestWidth(const LogicalType &type, optional_ptr<const BaseStatistics> stats);
+	//! Use the bound cast's own statistics rules for an array cast to a list.
+	static unique_ptr<BaseStatistics>
+	DeriveArrayToListStats(Expression &expr, optional_ptr<const BaseStatistics> source_stats, ClientContext &context);
 	static optional_idx JoinCardinalityBound(JoinType type, optional_idx left, optional_idx right);
 	//! Share fallback policy between ordinary statistics and scaled join cardinalities.
 	static CardinalityValue EstimateSemiAntiJoinFallbackCardinality(CardinalityValue preserved_cardinality,

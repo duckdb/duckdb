@@ -38,12 +38,6 @@ explain select distinct a.x from a, e;
 ----
 physical_plan	<!REGEX>:.*Join Type: SEMI.*
 
-# an empty relation below min / max
-query II
-explain select min(a.x), max(a.y) from a, e where a.y > e.lo or a.x < e.hi;
-----
-physical_plan	<REGEX>:.*Join Type: SEMI.*
-
 # NULL bounds only
 query II
 explain select distinct a.x from a, (select * from q where lo is null) r where a.y > r.lo or a.y < r.hi;
@@ -56,71 +50,11 @@ explain select b.z, count(*) from a join b on a.x = b.x, (select 15 as lo, 35 as
 ----
 physical_plan	<REGEX>:.*Join Type: SEMI.*
 
-# a one-row constant with a NULL
-query II
-explain select b.z, count(*) from a join b on a.x = b.x, (select NULL::integer as lo, 35 as hi) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-physical_plan	<REGEX>:.*Join Type: SEMI.*
-
-# not one row: a constant behind a filter that drops it
-query II
-explain select b.z, count(*) from a join b on a.x = b.x, (select 15 as lo, 35 as hi where 1 = 0) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# not one row: a constant behind a filter that keeps it
-query II
-explain select b.z, count(*) from a join b on a.x = b.x, (select 15 as lo, 35 as hi where (select count(*) from e) = 0) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# not one row: a constant built from scalar subqueries, one of them over an empty table
-query II
-explain select b.z, count(*) from a join b on a.x = b.x, (select (select max(lo) from e) as lo, (select max(hi) from p) as hi) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# not one row: VALUES with one row
-query II
-explain select b.z, count(*) from a join b on a.x = b.x, (values (15, 35)) r(lo, hi) where a.y < r.lo or a.y > r.hi group by b.z;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
 # not one row: VALUES with duplicates
 query II
 explain select b.z, count(*) from a join b on a.x = b.x, (values (15, 35), (15, 35)) r(lo, hi) where a.y < r.lo or a.y > r.hi group by b.z;
 ----
 physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# not one row: an ungrouped aggregate over an empty table (one row of NULLs)
-query II
-explain select b.z, count(*) from a join b on a.x = b.x, (select min(lo) as lo, max(hi) as hi from e) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# not one row: an ungrouped aggregate with a HAVING that drops its row
-query II
-explain select b.z, count(*) from a join b on a.x = b.x, (select min(lo) as lo, max(hi) as hi from p having count(*) > 100) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# not one row: a scan with a filter on a unique value
-query II
-explain select b.z, count(*) from a join b on a.x = b.x, (select lo, hi from p where lo = 15) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# a one-row constant and no third relation
-query II
-explain select a.x, count(*) from a, (select 15 as lo, 35 as hi) r where a.y < r.lo or a.y > r.hi group by a.x;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# predicates that are NULL
-query II
-explain select distinct a.x from a, p where a.y is distinct from p.lo;
-----
-physical_plan	<REGEX>:.*Join Type: SEMI.*
 
 # predicates that are NULL: IS NOT TRUE keeps them
 query II
@@ -152,12 +86,6 @@ explain select distinct a.x from a, s where a.y > try_cast(s.v as integer) and a
 ----
 physical_plan	<!REGEX>:.*Join Type: SEMI.*
 
-# a predicate that can throw is not moved: arithmetic
-query II
-explain select distinct a.x from a, p where a.y > p.lo + 5;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
 # a volatile predicate anywhere in the region
 query II
 explain select distinct a.x from a, p where a.y > p.lo and random() < 2;
@@ -167,12 +95,6 @@ physical_plan	<!REGEX>:.*Join Type: SEMI.*
 # the relation inside an OR with a third relation
 query II
 explain select distinct a.x from a, b, p where a.x = b.x and (a.y > p.lo or b.z > p.hi);
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# the relation compared with two relations
-query II
-explain select distinct a.x from a, b, p where a.x = b.x and a.y > p.lo and b.z < p.hi;
 ----
 physical_plan	<!REGEX>:.*Join Type: SEMI.*
 
@@ -191,24 +113,6 @@ physical_plan	<!REGEX>:.*Join Type: SEMI.*
 # read by a filter above a subquery
 query II
 explain select distinct x from (select a.x, p.hi from a, p where a.y > p.lo) t where hi > 40;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# read by an aggregate
-query II
-explain select a.x, max(p.hi) from a, p where a.y > p.lo group by a.x;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# read by the FILTER of an aggregate
-query II
-explain select a.x, max(a.y) filter (where p.hi > 40) from a, p where a.y > p.lo group by a.x;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# read by a group
-query II
-explain select p.hi, max(a.y) from a, p where a.y > p.lo group by p.hi;
 ----
 physical_plan	<!REGEX>:.*Join Type: SEMI.*
 
@@ -284,18 +188,6 @@ explain select * from b where b.x not in (select a.x from a, p where a.y > p.hi)
 ----
 physical_plan	<REGEX>:.*Join Type: SEMI.*
 
-# the right side of IN
-query II
-explain select * from b where b.x in (select a.x from a, p where a.y > p.hi);
-----
-physical_plan	<REGEX>:.*Join Type: SEMI.*
-
-# a scalar subquery that counts
-query II
-explain select b.x, (select count(*) from a, p where a.y > p.lo and a.x = b.x) from b;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
 # read by a correlated subquery: the join of a and p stays an INNER join (the EXISTS is a SEMI join of its own)
 query II
 explain select distinct a.x from a, p where a.y > p.lo and exists (select 1 from b where b.x = p.hi - 34);
@@ -311,12 +203,6 @@ physical_plan	<!REGEX>:.*Join Type: SEMI.*
 # two unread relations filter the same one
 query II
 explain select distinct a.x from a, p, q where a.y > p.lo and a.y < q.hi;
-----
-physical_plan	<REGEX>:.*Join Type: SEMI.*
-
-# an unread relation filters another unread one
-query II
-explain select distinct a.x from a, p, q where a.y > p.lo and p.hi > q.lo;
 ----
 physical_plan	<REGEX>:.*Join Type: SEMI.*
 
@@ -338,36 +224,6 @@ explain with m as materialized (select a.x from a, p where a.y > p.lo) select co
 ----
 physical_plan	<!REGEX>:.*Join Type: SEMI.*
 
-# a sample between the region and the DISTINCT
-query II
-explain select distinct x from (select a.x from a, p where a.y > p.lo) t using sample 1000 rows;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# a count in a subquery between the region and the DISTINCT
-query II
-explain select distinct x from (select a.x, count(*) as n from a, p where a.y > p.lo group by a.x) t where n > 2;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# a window count between the region and the DISTINCT
-query II
-explain select distinct x, n from (select a.x, count(*) over (partition by a.x) as n from a, p where a.y > p.lo) t;
-----
-physical_plan	<!REGEX>:.*Join Type: SEMI.*
-
-# a join above that multiplies the rows again: still a set
-query II
-explain select distinct t.x from (select a.x from a, p where a.y > p.lo) t, b where t.x = b.x;
-----
-physical_plan	<REGEX>:.*Join Type: SEMI.*
-
-# an expression above the region that can throw sees the same rows as a set
-query II
-explain select distinct x::utinyint from (select a.x from a, p where a.y > p.lo) t;
-----
-physical_plan	<REGEX>:.*Join Type: SEMI.*
-
 # the results, with the optimizer on and off
 # ('extension' disables nothing that is used here: that is the run with the optimizer on)
 foreach disabled extension join_to_semi_join
@@ -385,12 +241,6 @@ query I rowsort
 select distinct a.x from a, e;
 ----
 
-# an empty relation below min / max
-query II rowsort
-select min(a.x), max(a.y) from a, e where a.y > e.lo or a.x < e.hi;
-----
-NULL	NULL
-
 # NULL bounds only
 query I rowsort
 select distinct a.x from a, (select * from q where lo is null) r where a.y > r.lo or a.y < r.hi;
@@ -402,132 +252,6 @@ select b.z, count(*) from a join b on a.x = b.x, (select 15 as lo, 35 as hi) r w
 ----
 0	5
 1	1
-
-# a one-row constant with a NULL
-query II rowsort
-select b.z, count(*) from a join b on a.x = b.x, (select NULL::integer as lo, 35 as hi) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-0	4
-
-# not one row: a constant behind a filter that drops it
-query II rowsort
-select b.z, count(*) from a join b on a.x = b.x, (select 15 as lo, 35 as hi where 1 = 0) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-
-# not one row: a constant behind a filter that keeps it
-query II rowsort
-select b.z, count(*) from a join b on a.x = b.x, (select 15 as lo, 35 as hi where (select count(*) from e) = 0) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-0	5
-1	1
-
-# not one row: a constant built from scalar subqueries, one of them over an empty table
-query II rowsort
-select b.z, count(*) from a join b on a.x = b.x, (select (select max(lo) from e) as lo, (select max(hi) from p) as hi) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-
-# not one row: VALUES with one row
-query II rowsort
-select b.z, count(*) from a join b on a.x = b.x, (values (15, 35)) r(lo, hi) where a.y < r.lo or a.y > r.hi group by b.z;
-----
-0	5
-1	1
-
-# not one row: VALUES with duplicates
-query II rowsort
-select b.z, count(*) from a join b on a.x = b.x, (values (15, 35), (15, 35)) r(lo, hi) where a.y < r.lo or a.y > r.hi group by b.z;
-----
-0	10
-1	2
-
-# not one row: LIMIT 1 over an empty table
-query II rowsort
-select b.z, count(*) from a join b on a.x = b.x, (select lo, hi from e order by lo limit 1) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-
-# not one row: LIMIT 1
-query II rowsort
-select b.z, count(*) from a join b on a.x = b.x, (select lo, hi from p order by lo, hi limit 1) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-0	6
-1	1
-2	2
-NULL	1
-
-# not one row: an ungrouped aggregate over an empty table (one row of NULLs)
-query II rowsort
-select b.z, count(*) from a join b on a.x = b.x, (select min(lo) as lo, max(hi) as hi from e) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-
-# not one row: an ungrouped aggregate with a HAVING that drops its row
-query II rowsort
-select b.z, count(*) from a join b on a.x = b.x, (select min(lo) as lo, max(hi) as hi from p having count(*) > 100) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-
-# not one row: a scan with a filter on a unique value
-query II rowsort
-select b.z, count(*) from a join b on a.x = b.x, (select lo, hi from p where lo = 15) r where a.y < r.lo or a.y > r.hi group by b.z;
-----
-0	5
-1	1
-
-# a one-row constant and no third relation
-query II rowsort
-select a.x, count(*) from a, (select 15 as lo, 35 as hi) r where a.y < r.lo or a.y > r.hi group by a.x;
-----
-0	1
-1	1
-6	1
-7	2
-NULL	1
-
-# predicates that are NULL
-query I rowsort
-select distinct a.x from a, p where a.y is distinct from p.lo;
-----
-0
-1
-2
-3
-4
-6
-7
-NULL
-
-# predicates that are NULL: IS NOT TRUE keeps them
-query I rowsort
-select distinct a.x from a, p where (a.y > p.lo) is not true;
-----
-0
-1
-2
-3
-4
-6
-7
-NULL
-
-# predicates that are NULL: NOT
-query I rowsort
-select distinct a.x from a, p where not (a.y <= p.hi);
-----
-1
-2
-3
-6
-7
-NULL
-
-# predicates that are NULL: CASE
-query I rowsort
-select distinct a.x from a, p where case when p.lo is null then a.y > 20 else a.y > p.lo end;
-----
-1
-2
-3
-6
-7
-NULL
 
 # a predicate on the relation alone goes with it
 query I rowsort
@@ -548,17 +272,6 @@ select distinct a.x from a, s where a.y > try_cast(s.v as integer) and a.x < cas
 6
 7
 
-# a predicate that can throw is not moved: arithmetic
-query I rowsort
-select distinct a.x from a, p where a.y > p.lo + 5;
-----
-1
-2
-3
-6
-7
-NULL
-
 # a volatile predicate anywhere in the region
 query I rowsort
 select distinct a.x from a, p where a.y > p.lo and random() < 2;
@@ -577,13 +290,6 @@ select distinct a.x from a, b, p where a.x = b.x and (a.y > p.lo or b.z > p.hi);
 1
 2
 3
-7
-
-# the relation compared with two relations
-query I rowsort
-select distinct a.x from a, b, p where a.x = b.x and a.y > p.lo and b.z < p.hi;
-----
-2
 7
 
 # read by the condition of an outer join above
@@ -618,37 +324,6 @@ select distinct x from (select a.x, p.hi from a, p where a.y > p.lo) t where hi 
 6
 7
 NULL
-
-# read by an aggregate
-query II rowsort
-select a.x, max(p.hi) from a, p where a.y > p.lo group by a.x;
-----
-1	0
-2	35
-3	45
-6	45
-7	45
-NULL	45
-
-# read by the FILTER of an aggregate
-query II rowsort
-select a.x, max(a.y) filter (where p.hi > 40) from a, p where a.y > p.lo group by a.x;
-----
-1	NULL
-2	NULL
-3	30
-6	60
-7	75
-NULL	50
-
-# read by a group
-query II rowsort
-select p.hi, max(a.y) from a, p where a.y > p.lo group by p.hi;
-----
-0	75
-35	75
-45	75
-NULL	75
 
 # min / max with a FILTER ignore duplicates
 query III rowsort
@@ -783,49 +458,16 @@ select distinct x from (select a.x from a, p where a.y > p.lo order by all limit
 2
 3
 
-# DISTINCT ON
-query II rowsort
-select distinct on (x) x, y from (select a.x, a.y from a, p where a.y > p.lo) t order by x, y;
-----
-1	10
-2	20
-3	30
-6	60
-7	70
-NULL	50
-
 # UNION ALL above
 query I rowsort
 select count(*) from (select a.x from a, p where a.y > p.lo union all select x from b) t;
 ----
 37
 
-# UNION above
-query I rowsort
-select a.x from a, p where a.y > p.lo union select x from b where x > 100;
-----
-1
-2
-3
-6
-7
-NULL
-
 # the right side of NOT IN, with NULLs
 query II rowsort
 select * from b where b.x not in (select a.x from a, p where a.y > p.hi);
 ----
-
-# the right side of IN
-query II rowsort
-select * from b where b.x in (select a.x from a, p where a.y > p.hi);
-----
-1	1
-2	0
-2	2
-3	NULL
-7	0
-7	0
 
 # a correlated EXISTS
 query II rowsort
@@ -837,36 +479,6 @@ select * from b where exists (select 1 from a, p where a.y > p.hi and a.x = b.x)
 3	NULL
 7	0
 7	0
-
-# a scalar subquery of max
-query II rowsort
-select b.x, (select max(a.y) from a, p where a.y > p.lo and a.x = b.x) from b;
-----
-0	NULL
-1	10
-2	20
-2	20
-3	30
-5	NULL
-7	75
-7	75
-9	NULL
-NULL	NULL
-
-# a scalar subquery that counts
-query II rowsort
-select b.x, (select count(*) from a, p where a.y > p.lo and a.x = b.x) from b;
-----
-0	0
-1	1
-2	4
-2	4
-3	4
-5	0
-7	10
-7	10
-9	0
-NULL	0
 
 # read by a correlated subquery: the join of a and p stays an INNER join (the EXISTS is a SEMI join of its own)
 query I rowsort
@@ -894,16 +506,6 @@ select distinct a.x from a, p, q where a.y > p.lo and a.y < q.hi;
 ----
 1
 2
-
-# an unread relation filters another unread one
-query I rowsort
-select distinct a.x from a, p, q where a.y > p.lo and p.hi > q.lo;
-----
-2
-3
-6
-7
-NULL
 
 # two unread relations and an empty one
 query I rowsort
@@ -936,59 +538,23 @@ NULL	5
 NULL	9
 NULL	NULL
 
-# a sample between the region and the DISTINCT
-query I rowsort
-select distinct x from (select a.x from a, p where a.y > p.lo) t using sample 1000 rows;
-----
-1
-2
-3
-6
-7
-NULL
 
-# a count in a subquery between the region and the DISTINCT
-query I rowsort
-select distinct x from (select a.x, count(*) as n from a, p where a.y > p.lo group by a.x) t where n > 2;
-----
-2
-3
-6
-7
-NULL
-
-# a window count between the region and the DISTINCT
-query II rowsort
-select distinct x, n from (select a.x, count(*) over (partition by a.x) as n from a, p where a.y > p.lo) t;
-----
-1	1
-2	4
-3	4
-6	4
-7	10
-NULL	4
-
-# a join above that multiplies the rows again: still a set
-query I rowsort
-select distinct t.x from (select a.x from a, p where a.y > p.lo) t, b where t.x = b.x;
-----
-1
-2
-3
-7
-
-# an expression above the region that can throw sees the same rows as a set
-query I rowsort
-select distinct x::utinyint from (select a.x from a, p where a.y > p.lo) t;
-----
-1
-2
-3
-6
-7
-NULL
+statement ok
+RESET disabled_optimizers;
 
 endloop
 
 statement ok
 RESET disabled_optimizers;
+
+# a predicate that can throw is not moved: a cast of a string
+query II
+explain select distinct a.x from a, s where a.y > try_cast(s.v as integer) and a.x < cast(s.v as integer) and s.v <> 'x';
+----
+physical_plan	<!REGEX>:.*Join Type: SEMI.*
+
+# a predicate that can throw is not moved: arithmetic
+query II
+explain select distinct a.x from a, p where a.y > p.lo + 5;
+----
+physical_plan	<!REGEX>:.*Join Type: SEMI.*

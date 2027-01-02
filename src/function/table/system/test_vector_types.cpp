@@ -1,3 +1,5 @@
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
@@ -8,6 +10,7 @@
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

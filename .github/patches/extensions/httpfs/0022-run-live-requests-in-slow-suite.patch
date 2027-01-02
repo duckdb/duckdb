@@ -1,0 +1,348 @@
+diff --git a/test/configs/httpfs_httplib.json b/test/configs/httpfs_httplib.json
+index 858f9ab..555f161 100644
+--- a/test/configs/httpfs_httplib.json
++++ b/test/configs/httpfs_httplib.json
+@@ -12,8 +12,8 @@
+       "reason": "Connection caching is only implemented by the curl client.",
+       "paths": [
+-        "test/sql/connection_caching.test",
+-        "test/sql/connection_caching_default.test",
+-        "test/sql/connection_caching_disable.test",
+-        "test/sql/s3/connection_caching_s3.test"
++        "test/sql/connection_caching.test_slow",
++        "test/sql/connection_caching_default.test_slow",
++        "test/sql/connection_caching_disable.test_slow",
++        "test/sql/s3/connection_caching_s3.test_slow"
+       ]
+     },
+@@ -27,5 +27,5 @@
+       "reason": "The test asserts the curl client's behaviour.",
+       "paths": [
+-        "test/sql/settings/test_disabled_file_system_httpfs.test"
++        "test/sql/settings/test_disabled_file_system_httpfs.test_slow"
+       ]
+     }
+diff --git a/test/sql/attach/attach_remote.test b/test/sql/attach/attach_remote.test_slow
+similarity index 87%
+rename from test/sql/attach/attach_remote.test
+rename to test/sql/attach/attach_remote.test_slow
+index 285a941..41fc49c 100644
+--- a/test/sql/attach/attach_remote.test
++++ b/test/sql/attach/attach_remote.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/attach/attach_remote.test
++# name: test/sql/attach/attach_remote.test_slow
+ # description: Test attaching of remote database
+ # group: [attach]
+diff --git a/test/sql/attach/attach_remote_errors.test b/test/sql/attach/attach_remote_errors.test_slow
+similarity index 95%
+rename from test/sql/attach/attach_remote_errors.test
+rename to test/sql/attach/attach_remote_errors.test_slow
+index 803c7c5..9e9e269 100644
+--- a/test/sql/attach/attach_remote_errors.test
++++ b/test/sql/attach/attach_remote_errors.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/attach/attach_remote_errors.test
++# name: test/sql/attach/attach_remote_errors.test_slow
+ # description: Only a missing remote database is reported as not existing, other errors are propagated
+ # group: [attach]
+diff --git a/test/sql/connection_caching.test b/test/sql/connection_caching.test_slow
+similarity index 97%
+rename from test/sql/connection_caching.test
+rename to test/sql/connection_caching.test_slow
+index e79cf08..baa02a0 100644
+--- a/test/sql/connection_caching.test
++++ b/test/sql/connection_caching.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/connection_caching.test
++# name: test/sql/connection_caching.test_slow
+ # description: Test connection caching behavior
+ # group: [sql]
+diff --git a/test/sql/connection_caching_default.test b/test/sql/connection_caching_default.test_slow
+similarity index 95%
+rename from test/sql/connection_caching_default.test
+rename to test/sql/connection_caching_default.test_slow
+index e304bab..8a8bef6 100644
+--- a/test/sql/connection_caching_default.test
++++ b/test/sql/connection_caching_default.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/connection_caching_default.test
++# name: test/sql/connection_caching_default.test_slow
+ # description: Connection caching is enabled by default (no SET required)
+ # group: [sql]
+diff --git a/test/sql/connection_caching_disable.test b/test/sql/connection_caching_disable.test_slow
+similarity index 95%
+rename from test/sql/connection_caching_disable.test
+rename to test/sql/connection_caching_disable.test_slow
+index 2faf6c2..c70d73c 100644
+--- a/test/sql/connection_caching_disable.test
++++ b/test/sql/connection_caching_disable.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/connection_caching_disable.test
++# name: test/sql/connection_caching_disable.test_slow
+ # description: Connection caching can be turned off via SET httpfs_connection_caching=false
+ # group: [sql]
+diff --git a/test/sql/connection_caching_httplib.test b/test/sql/connection_caching_httplib.test_slow
+similarity index 95%
+rename from test/sql/connection_caching_httplib.test
+rename to test/sql/connection_caching_httplib.test_slow
+index e7843a9..ba8537a 100644
+--- a/test/sql/connection_caching_httplib.test
++++ b/test/sql/connection_caching_httplib.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/connection_caching_httplib.test
++# name: test/sql/connection_caching_httplib.test_slow
+ # description: The httplib backend keeps per-handle connection reuse and never touches the shared pool
+ # group: [sql]
+diff --git a/test/sql/copy/csv/parallel/csv_parallel_httpfs.test b/test/sql/copy/csv/parallel/csv_parallel_httpfs.test_slow
+similarity index 96%
+rename from test/sql/copy/csv/parallel/csv_parallel_httpfs.test
+rename to test/sql/copy/csv/parallel/csv_parallel_httpfs.test_slow
+index 9f1f490..cea04b6 100644
+--- a/test/sql/copy/csv/parallel/csv_parallel_httpfs.test
++++ b/test/sql/copy/csv/parallel/csv_parallel_httpfs.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/copy/csv/parallel/csv_parallel_httpfs.test
++# name: test/sql/copy/csv/parallel/csv_parallel_httpfs.test_slow
+ # description: This test issue #7336 and #7337
+ # group: [parallel]
+diff --git a/test/sql/copy/csv/test_csv_httpfs.test b/test/sql/copy/csv/test_csv_httpfs_network.test_slow
+similarity index 99%
+rename from test/sql/copy/csv/test_csv_httpfs.test
+rename to test/sql/copy/csv/test_csv_httpfs_network.test_slow
+index f282c43..1558775 100644
+--- a/test/sql/copy/csv/test_csv_httpfs.test
++++ b/test/sql/copy/csv/test_csv_httpfs_network.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/copy/csv/test_csv_httpfs.test
++# name: test/sql/copy/csv/test_csv_httpfs_network.test_slow
+ # description: This test triggers the http prefetch mechanism.
+ # group: [csv]
+diff --git a/test/sql/copy/csv/test_csv_httpfs_prepared.test b/test/sql/copy/csv/test_csv_httpfs_prepared.test_slow
+similarity index 97%
+rename from test/sql/copy/csv/test_csv_httpfs_prepared.test
+rename to test/sql/copy/csv/test_csv_httpfs_prepared.test_slow
+index 4b63001..a7650d6 100644
+--- a/test/sql/copy/csv/test_csv_httpfs_prepared.test
++++ b/test/sql/copy/csv/test_csv_httpfs_prepared.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/copy/csv/test_csv_httpfs_prepared.test
++# name: test/sql/copy/csv/test_csv_httpfs_prepared.test_slow
+ # description: CSV Reading From HTTPFS in Prepared Statements
+ # group: [csv]
+diff --git a/test/sql/copy/csv/test_csv_remote.test b/test/sql/copy/csv/test_csv_remote_network.test_slow
+similarity index 96%
+rename from test/sql/copy/csv/test_csv_remote.test
+rename to test/sql/copy/csv/test_csv_remote_network.test_slow
+index a814759..27f3492 100644
+--- a/test/sql/copy/csv/test_csv_remote.test
++++ b/test/sql/copy/csv/test_csv_remote_network.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/copy/csv/test_csv_remote.test
++# name: test/sql/copy/csv/test_csv_remote_network.test_slow
+ # description: Test reading csv files over http
+ # group: [csv]
+diff --git a/test/sql/copy/csv/test_sniff_httpfs.test b/test/sql/copy/csv/test_sniff_httpfs.test_slow
+similarity index 85%
+rename from test/sql/copy/csv/test_sniff_httpfs.test
+rename to test/sql/copy/csv/test_sniff_httpfs.test_slow
+index d3f5739..3ef7d3e 100644
+--- a/test/sql/copy/csv/test_sniff_httpfs.test
++++ b/test/sql/copy/csv/test_sniff_httpfs.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/copy/csv/test_sniff_httpfs.test
++# name: test/sql/copy/csv/test_sniff_httpfs.test_slow
+ # description: Test sniff_csv functions over httpfs with auto-detection on compression
+ # group: [csv]
+diff --git a/test/sql/copy/parquet/test_parquet_remote.test b/test/sql/copy/parquet/test_parquet_remote.test_slow
+similarity index 97%
+rename from test/sql/copy/parquet/test_parquet_remote.test
+rename to test/sql/copy/parquet/test_parquet_remote.test_slow
+index d1c82e0..5d3f26d 100644
+--- a/test/sql/copy/parquet/test_parquet_remote.test
++++ b/test/sql/copy/parquet/test_parquet_remote.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/copy/parquet/test_parquet_remote.test
++# name: test/sql/copy/parquet/test_parquet_remote.test_slow
+ # description: Parquet read from S3/HTTPS
+ # group: [parquet]
+diff --git a/test/sql/copy/parquet/test_parquet_remote_foreign_files.test b/test/sql/copy/parquet/test_parquet_remote_foreign_files.test_slow
+similarity index 99%
+rename from test/sql/copy/parquet/test_parquet_remote_foreign_files.test
+rename to test/sql/copy/parquet/test_parquet_remote_foreign_files.test_slow
+index 0a210b4..c7cdff7 100644
+--- a/test/sql/copy/parquet/test_parquet_remote_foreign_files.test
++++ b/test/sql/copy/parquet/test_parquet_remote_foreign_files.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/copy/parquet/test_parquet_remote_foreign_files.test
++# name: test/sql/copy/parquet/test_parquet_remote_foreign_files.test_slow
+ # description: Test queries on tricky parquet files over http. Note: on GH connection issues, these tests fail silently
+ # group: [parquet]
+diff --git a/test/sql/copy/test_remote_head_forbidden.test b/test/sql/copy/test_remote_head_forbidden.test_slow
+similarity index 78%
+rename from test/sql/copy/test_remote_head_forbidden.test
+rename to test/sql/copy/test_remote_head_forbidden.test_slow
+index 67d2e14..2b4850b 100644
+--- a/test/sql/copy/test_remote_head_forbidden.test
++++ b/test/sql/copy/test_remote_head_forbidden.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/copy/test_remote_head_forbidden.test
++# name: test/sql/copy/test_remote_head_forbidden.test_slow
+ # description: Test Force download with server that doesn't want to give us the head
+ # group: [copy]
+diff --git a/test/sql/dotted_bucket_url.test b/test/sql/dotted_bucket_url.test_slow
+similarity index 94%
+rename from test/sql/dotted_bucket_url.test
+rename to test/sql/dotted_bucket_url.test_slow
+index 799bdeb..1a8da54 100644
+--- a/test/sql/dotted_bucket_url.test
++++ b/test/sql/dotted_bucket_url.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/dotted_bucket_url.test
++# name: test/sql/dotted_bucket_url.test_slow
+ # description: Test getting metadata stats
+ # group: [sql]
+diff --git a/test/sql/httpfs/ca_cert_file.test b/test/sql/httpfs/ca_cert_file.test_slow
+similarity index 96%
+rename from test/sql/httpfs/ca_cert_file.test
+rename to test/sql/httpfs/ca_cert_file.test_slow
+index 01e57d1..930bb81 100644
+--- a/test/sql/httpfs/ca_cert_file.test
++++ b/test/sql/httpfs/ca_cert_file.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/httpfs/ca_cert_file.test
++# name: test/sql/httpfs/ca_cert_file.test_slow
+ # description: Test that invalid ca_cert_file causes SSL connection to fail
+ # group: [httpfs]
+diff --git a/test/sql/httpfs/check_glob_error_message.test b/test/sql/httpfs/check_glob_error_message.test_slow
+similarity index 79%
+rename from test/sql/httpfs/check_glob_error_message.test
+rename to test/sql/httpfs/check_glob_error_message.test_slow
+index 8389bf3..9729230 100644
+--- a/test/sql/httpfs/check_glob_error_message.test
++++ b/test/sql/httpfs/check_glob_error_message.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/httpfs/check_glob_error_message.test
++# name: test/sql/httpfs/check_glob_error_message.test_slow
+ # description: check error message consistency between curl and httplib
+ # group: [httpfs]
+diff --git a/test/sql/httpfs/globbing.test b/test/sql/httpfs/globbing.test_slow
+similarity index 96%
+rename from test/sql/httpfs/globbing.test
+rename to test/sql/httpfs/globbing.test_slow
+index f77c5aa..21d64a0 100644
+--- a/test/sql/httpfs/globbing.test
++++ b/test/sql/httpfs/globbing.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/httpfs/globbing.test
++# name: test/sql/httpfs/globbing.test_slow
+ # description: Test remote globbing
+ # group: [httpfs]
+diff --git a/test/sql/httpfs/internal_issue_2490.test b/test/sql/httpfs/internal_issue_2490.test_slow
+similarity index 83%
+rename from test/sql/httpfs/internal_issue_2490.test
+rename to test/sql/httpfs/internal_issue_2490.test_slow
+index 4aa11f7..ad795db 100644
+--- a/test/sql/httpfs/internal_issue_2490.test
++++ b/test/sql/httpfs/internal_issue_2490.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/httpfs/internal_issue_2490.test
++# name: test/sql/httpfs/internal_issue_2490.test_slow
+ # description: Internal issue 2490 - Wrong URL encoding leads to 404 for redirects with httplib v0.14.3
+ # group: [httpfs]
+diff --git a/test/sql/httpfs/redirect_to_https_ca_bundle.test b/test/sql/httpfs/redirect_to_https_ca_bundle.test_slow
+similarity index 92%
+rename from test/sql/httpfs/redirect_to_https_ca_bundle.test
+rename to test/sql/httpfs/redirect_to_https_ca_bundle.test_slow
+index afe9d15..4259a08 100644
+--- a/test/sql/httpfs/redirect_to_https_ca_bundle.test
++++ b/test/sql/httpfs/redirect_to_https_ca_bundle.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/httpfs/redirect_to_https_ca_bundle.test
++# name: test/sql/httpfs/redirect_to_https_ca_bundle.test_slow
+ # description: An http:// URL that redirects to https:// verifies the https hop with the CA bundle
+ # group: [httpfs]
+diff --git a/test/sql/json/table/read_json.test b/test/sql/json/table/read_json.test_slow
+similarity index 87%
+rename from test/sql/json/table/read_json.test
+rename to test/sql/json/table/read_json.test_slow
+index d20b5ea..81769ff 100644
+--- a/test/sql/json/table/read_json.test
++++ b/test/sql/json/table/read_json.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/json/table/read_json.test
++# name: test/sql/json/table/read_json.test_slow
+ # description: Read json files straight to columnar data
+ # group: [table]
+diff --git a/test/sql/json/table/read_json_objects.test b/test/sql/json/table/read_json_objects.test_slow
+similarity index 92%
+rename from test/sql/json/table/read_json_objects.test
+rename to test/sql/json/table/read_json_objects.test_slow
+index ec49c45..4facd40 100644
+--- a/test/sql/json/table/read_json_objects.test
++++ b/test/sql/json/table/read_json_objects.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/json/table/read_json_objects.test
++# name: test/sql/json/table/read_json_objects.test_slow
+ # description: Read ndjson files
+ # group: [table]
+diff --git a/test/sql/logging/file_system_logging.test b/test/sql/logging/file_system_logging.test_slow
+similarity index 97%
+rename from test/sql/logging/file_system_logging.test
+rename to test/sql/logging/file_system_logging.test_slow
+index 211de17..8051964 100644
+--- a/test/sql/logging/file_system_logging.test
++++ b/test/sql/logging/file_system_logging.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/logging/file_system_logging.test
++# name: test/sql/logging/file_system_logging.test_slow
+ # group: [logging]
+
+diff --git a/test/sql/metadata_stats.test b/test/sql/metadata_stats.test_slow
+similarity index 92%
+rename from test/sql/metadata_stats.test
+rename to test/sql/metadata_stats.test_slow
+index dfe7a26..a048942 100644
+--- a/test/sql/metadata_stats.test
++++ b/test/sql/metadata_stats.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/metadata_stats.test
++# name: test/sql/metadata_stats.test_slow
+ # description: Test getting metadata stats
+ # group: [sql]
+diff --git a/test/sql/s3/connection_caching_s3.test b/test/sql/s3/connection_caching_s3.test_slow
+similarity index 97%
+rename from test/sql/s3/connection_caching_s3.test
+rename to test/sql/s3/connection_caching_s3.test_slow
+index 4f0f3d9..d7aec2b 100644
+--- a/test/sql/s3/connection_caching_s3.test
++++ b/test/sql/s3/connection_caching_s3.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/s3/connection_caching_s3.test
++# name: test/sql/s3/connection_caching_s3.test_slow
+ # description: Test connection caching with S3 on a public bucket
+ # group: [s3]
+diff --git a/test/sql/settings/test_disabled_file_system_httpfs.test b/test/sql/settings/test_disabled_file_system_httpfs.test_slow
+similarity index 93%
+rename from test/sql/settings/test_disabled_file_system_httpfs.test
+rename to test/sql/settings/test_disabled_file_system_httpfs.test_slow
+index fff14ad..af40925 100644
+--- a/test/sql/settings/test_disabled_file_system_httpfs.test
++++ b/test/sql/settings/test_disabled_file_system_httpfs.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/settings/test_disabled_file_system_httpfs.test
++# name: test/sql/settings/test_disabled_file_system_httpfs.test_slow
+ # description: Test disabled file systems with HTTPFS
+ # group: [settings]
+diff --git a/test/sql/storage/external_file_cache/external_file_cache_httpfs.test b/test/sql/storage/external_file_cache/external_file_cache_httpfs.test_slow
+similarity index 97%
+rename from test/sql/storage/external_file_cache/external_file_cache_httpfs.test
+rename to test/sql/storage/external_file_cache/external_file_cache_httpfs.test_slow
+index 0b1e70a..06a3f11 100644
+--- a/test/sql/storage/external_file_cache/external_file_cache_httpfs.test
++++ b/test/sql/storage/external_file_cache/external_file_cache_httpfs.test_slow
+@@ -1,3 +1,3 @@
+-# name: test/sql/storage/external_file_cache/external_file_cache_httpfs.test
++# name: test/sql/storage/external_file_cache/external_file_cache_httpfs.test_slow
+ # description: Test the external file cache for HTTPFS reads
+ # group: [external_file_cache]

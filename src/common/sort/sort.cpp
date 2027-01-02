@@ -1,7 +1,7 @@
 #include "duckdb/common/sorting/sort.hpp"
 #include "duckdb/main/client_context.hpp"
 
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/common/sorting/buffered_merge.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
 #include "duckdb/common/sorting/sorted_run.hpp"

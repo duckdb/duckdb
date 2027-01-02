@@ -1,0 +1,124 @@
+# name: test/sql/sql_export/collated_keys_spelling.test
+# description: The spelling and the type a collated group, DISTINCT ON or partition key returns through SQL export
+# group: [sql_export]
+
+statement ok
+CREATE TABLE words(s VARCHAR COLLATE nocase, a VARCHAR COLLATE noaccent, b VARCHAR COLLATE "C", p VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO words VALUES ('a', 'e', 'a', 'a', 1), ('A', 'é', 'A', 'A', 2), ('b', 'E', 'b', 'b', 3), ('B', 'e', 'B', 'B', 4), (NULL, NULL, NULL, NULL, 5), ('b', 'é', 'b', 'b', 6);
+
+# A group returns the spelling of its first row: one thread reads the rows in the order of the table
+statement ok
+SET threads=1;
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+# the generated statement also goes through plan serialization
+statement ok
+SET debug_verify_serializer=true;
+
+query TTI
+SELECT s, typeof(s), count(*) FROM words GROUP BY s ORDER BY s;
+----
+a	VARCHAR('nocase')	2
+b	VARCHAR('nocase')	3
+NULL	VARCHAR('nocase')	1
+
+# the group of ('B', 'e') and ('b', 'é') returns the row it met first
+query TTTTI
+SELECT s, a, typeof(s), typeof(a), count(*) FROM words GROUP BY s, a ORDER BY s, a;
+----
+a	e	VARCHAR('nocase')	VARCHAR('noaccent')	2
+b	E	VARCHAR('nocase')	VARCHAR('noaccent')	1
+B	e	VARCHAR('nocase')	VARCHAR('noaccent')	2
+NULL	NULL	VARCHAR('nocase')	VARCHAR('noaccent')	1
+
+query TTI
+SELECT a, typeof(a), count(*) FROM words GROUP BY a ORDER BY a;
+----
+E	VARCHAR('noaccent')	1
+e	VARCHAR('noaccent')	4
+NULL	VARCHAR('noaccent')	1
+
+query TTI
+SELECT k, typeof(k), n FROM (SELECT p COLLATE "nocase.noaccent" AS k, count(*) AS n FROM words GROUP BY 1) ORDER BY k;
+----
+a	VARCHAR('nocase.noaccent')	2
+b	VARCHAR('nocase.noaccent')	3
+NULL	VARCHAR('nocase.noaccent')	1
+
+query TTII
+SELECT s, typeof(s), GROUPING(s), count(*) FROM words GROUP BY ROLLUP (s) ORDER BY 3, 1;
+----
+a	VARCHAR('nocase')	0	2
+b	VARCHAR('nocase')	0	3
+NULL	VARCHAR('nocase')	0	1
+NULL	VARCHAR('nocase')	1	6
+
+query TT
+SELECT DISTINCT s, typeof(s) FROM words ORDER BY s;
+----
+a	VARCHAR('nocase')
+b	VARCHAR('nocase')
+NULL	VARCHAR('nocase')
+
+query TT
+SELECT s, typeof(s) FROM words UNION SELECT s, typeof(s) FROM words ORDER BY 1;
+----
+a	VARCHAR('nocase')
+b	VARCHAR('nocase')
+NULL	VARCHAR('nocase')
+
+# DISTINCT ON returns the row the ORDER BY puts first
+query TTI
+SELECT DISTINCT ON (s) s, typeof(s), v FROM words ORDER BY s, v;
+----
+a	VARCHAR('nocase')	1
+b	VARCHAR('nocase')	3
+NULL	VARCHAR('nocase')	5
+
+query TTI
+SELECT DISTINCT ON (s) s, typeof(s), v FROM words ORDER BY s, v DESC;
+----
+A	VARCHAR('nocase')	2
+b	VARCHAR('nocase')	6
+NULL	VARCHAR('nocase')	5
+
+# a partition key is not returned: the rows keep their spelling
+query TTII
+SELECT s, typeof(s), v, row_number() OVER (PARTITION BY s ORDER BY v) FROM words ORDER BY v;
+----
+a	VARCHAR('nocase')	1	1
+A	VARCHAR('nocase')	2	2
+b	VARCHAR('nocase')	3	1
+B	VARCHAR('nocase')	4	2
+NULL	VARCHAR('nocase')	5	1
+b	VARCHAR('nocase')	6	3
+
+# without the rewrites of the optimizer
+statement ok
+PRAGMA disable_optimizer;
+
+query TTI
+SELECT s, typeof(s), count(*) FROM words GROUP BY s ORDER BY s;
+----
+a	VARCHAR('nocase')	2
+b	VARCHAR('nocase')	3
+NULL	VARCHAR('nocase')	1
+
+query TTTTI
+SELECT s, a, typeof(s), typeof(a), count(*) FROM words GROUP BY s, a ORDER BY s, a;
+----
+a	e	VARCHAR('nocase')	VARCHAR('noaccent')	2
+b	E	VARCHAR('nocase')	VARCHAR('noaccent')	1
+B	e	VARCHAR('nocase')	VARCHAR('noaccent')	2
+NULL	NULL	VARCHAR('nocase')	VARCHAR('noaccent')	1
+
+query TTI
+SELECT DISTINCT ON (s) s, typeof(s), v FROM words ORDER BY s, v;
+----
+a	VARCHAR('nocase')	1
+b	VARCHAR('nocase')	3
+NULL	VARCHAR('nocase')	5

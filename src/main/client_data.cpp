@@ -16,6 +16,59 @@
 
 namespace duckdb {
 
+void PreparedStatementMap::Insert(const Identifier &name, shared_ptr<PreparedStatementData> statement) {
+	// swapped into the parameter so a replaced entry is destroyed without holding the lock
+	lock_guard<mutex> guard(lock);
+	statements[name].swap(statement);
+}
+
+shared_ptr<PreparedStatementData> PreparedStatementMap::Find(const Identifier &name) const {
+	lock_guard<mutex> guard(lock);
+	auto entry = statements.find(name);
+	if (entry == statements.end()) {
+		return nullptr;
+	}
+	return entry->second;
+}
+
+void PreparedStatementMap::Erase(const Identifier &name) {
+	// moved out so the entry is destroyed without holding the lock
+	shared_ptr<PreparedStatementData> removed;
+	{
+		lock_guard<mutex> guard(lock);
+		auto entry = statements.find(name);
+		if (entry == statements.end()) {
+			return;
+		}
+		removed = std::move(entry->second);
+		statements.erase(entry);
+	}
+}
+
+void PreparedStatementMap::Clear() {
+	identifier_map_t<shared_ptr<PreparedStatementData>> removed;
+	{
+		lock_guard<mutex> guard(lock);
+		removed = std::move(statements);
+		statements.clear();
+	}
+}
+
+bool PreparedStatementMap::Empty() const {
+	lock_guard<mutex> guard(lock);
+	return statements.empty();
+}
+
+vector<pair<Identifier, shared_ptr<PreparedStatementData>>> PreparedStatementMap::Snapshot() const {
+	lock_guard<mutex> guard(lock);
+	vector<pair<Identifier, shared_ptr<PreparedStatementData>>> result;
+	result.reserve(statements.size());
+	for (auto &entry : statements) {
+		result.emplace_back(entry.first, entry.second);
+	}
+	return result;
+}
+
 ClientData::ClientData(ClientContext &context) : catalog_search_path(make_uniq<CatalogSearchPath>(context)) {
 	auto &db = DatabaseInstance::GetDatabase(context);
 
@@ -30,7 +83,7 @@ ClientData::ClientData(ClientContext &context) : catalog_search_path(make_uniq<C
 ClientData::~ClientData() {
 	// This needs to be destroyed first because PreparedStatementData holds a PhysicalPlan,
 	// and the PhysicalPlan holds objects that might rely on the client file system/buffer manager
-	prepared_statements.clear();
+	prepared_statements.Clear();
 	if (temporary_objects.use_count() == 1) {
 		// otherwise a shared transaction still uses it and the last reference closes it
 		temporary_objects->Close(DatabaseCloseAction::SKIP_CHECKPOINT);

@@ -1,4 +1,5 @@
 #include "duckdb/main/capi/capi_internal.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/logging/log_sink.hpp"
 
@@ -40,6 +41,12 @@ public:
 
 	const string GetSinkName() override {
 		return name;
+	}
+
+	//! Gives up ownership of the extra data: a failed registration leaves it owned by the C API handle
+	void DisownExtraData() {
+		extra_data = nullptr;
+		delete_callback = nullptr;
 	}
 
 private:
@@ -124,11 +131,12 @@ duckdb_state duckdb_register_log_storage(duckdb_database database, duckdb_log_st
 
 	const auto success = db.instance->GetLogManager().RegisterLogSink(log_storage_wrapper->name, storage_ptr);
 	if (!success) {
+		// the handle keeps ownership of the extra data: the rejected sink must not free it on destruction
+		shared_storage_ptr->DisownExtraData();
 		return DuckDBError;
 	}
 
-	// Avoid leaking memory in case of registration failure because
-	// we transfer ownership when creating the shared pointer.
+	// the registered sink now owns the extra data; clear the handle so destroying it does not free the data again
 	log_storage_wrapper->extra_data = nullptr;
 	log_storage_wrapper->delete_callback = nullptr;
 	return DuckDBSuccess;

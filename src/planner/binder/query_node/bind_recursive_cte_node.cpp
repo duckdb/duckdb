@@ -23,6 +23,10 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	// the left side is visited first and is added to the BindContext of the right side
 	D_ASSERT(statement.left);
 	D_ASSERT(statement.right);
+	if (statement.ctename.empty()) {
+		// the node carries the name next to the CTE map, a deserialized statement can hold it empty
+		throw BinderException("Empty CTE name not supported");
+	}
 
 	auto is_using_key = !statement.key_targets.empty();
 
@@ -42,9 +46,6 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	// names are picked from the LHS, unless aliases are explicitly specified
 	result.names = left.names;
 	for (idx_t i = 0; i < statement.aliases.size() && i < result.names.size(); i++) {
-		if (statement.aliases[i].empty()) {
-			throw BinderException("column alias cannot be empty");
-		}
 		result.names[i] = statement.aliases[i];
 	}
 
@@ -53,6 +54,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 
 	// Create temporary binder to bind expressions
 	auto aggregate_binder = Binder::CreateBinder(context, nullptr);
+	aggregate_binder->InheritScopedMacros(*this);
 	FunctionBinder function_binder(*aggregate_binder);
 	aggregate_binder->bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types);
 	ExpressionBinder expression_binder(*aggregate_binder, context);
@@ -73,10 +75,16 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 				                      "In USING KEY, only direct calls to an aggregate function can have an alias.");
 			}
 
-			auto bound_expr = expression_binder.Bind(expr);
+			auto bound_expr = expression_binder.Bind(*expr);
 			auto &bound_ref = bound_expr->Cast<BoundColumnRefExpression>();
 
 			auto column_index = bound_ref.Binding().column_index;
+			if (payload_references.find(column_index) != payload_references.end()) {
+				throw BinderException(expr->GetQueryLocation(),
+				                      "Column %s cannot be used as both key and aggregate in USING KEY clause.\n"
+				                      "Try using an alias for the aggregation.",
+				                      result.names[column_index]);
+			}
 			if (key_references.find(column_index) != key_references.end()) {
 				continue;
 			}
@@ -118,7 +126,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 			}
 			auto &func = entry->Cast<AggregateFunctionCatalogEntry>();
 
-			vector<unique_ptr<Expression>> bound_children;
+			auto bound_children = vector<unique_ptr<Expression>>::WithCapacity(func_expr.GetArguments().size());
 
 			// Bind the children of the aggregate function
 			for (auto &child : func_expr.GetArgumentsMutable()) {
@@ -129,7 +137,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 					throw BinderException(child_location,
 					                      "Subqueries are not yet supported for aggregates in USING KEY");
 				}
-				auto bound_child = expression_binder.Bind(child.GetExpressionMutable());
+				auto bound_child = expression_binder.Bind(child.GetExpression());
 				if (bound_child->HasSubquery()) {
 					throw BinderException(child_location,
 					                      "Subqueries are not yet supported for aggregates in USING KEY");

@@ -89,9 +89,9 @@ class SQLStatement;
 //!  - IS_REMOTE: this catalog represents data hosted on a remote server. Drives generic
 //!    accommodations (e.g. CheckAmbiguousCatalogOrSchema skips schema lookups, database_manager
 //!    counts attached remote catalogs).
-//!  - EXECUTE_QUERY_NODE: `RemoteExecute(QueryNode)` is implemented; the RemotePushdownOptimizer
+//!  - EXECUTE_QUERY_NODE: `RemoteExecute(QueryNode)` is implemented; the RemoteBindAnalyzer
 //!    may push down structured queries to this catalog.
-//!  - EXECUTE_STATEMENT: `RemoteExecute(SQLStatement)` is implemented; the RemotePushdownOptimizer
+//!  - EXECUTE_STATEMENT: `RemoteExecute(SQLStatement)` is implemented; the RemoteBindAnalyzer
 //!    may push down non-query statements (DDL) to this catalog.
 //!  - CONNECT: `RemoteExecute(string)` is implemented; the CONNECT chokepoint may route raw SQL
 //!    to this catalog.

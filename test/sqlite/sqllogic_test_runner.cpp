@@ -9,7 +9,10 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_entries.hpp"
 #include "duckdb/main/extension_helper.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/security.hpp"
+#include "duckdb/main/settings/profiling.hpp"
 #include "sqllogic_parser.hpp"
 #include "test_helpers.hpp"
 #include "test_reporter.hpp"
@@ -29,6 +32,9 @@ SQLLogicTestRunner::SQLLogicTestRunner(string dbpath) : dbpath(std::move(dbpath)
 	config = GetTestConfig();
 	config->SetOptionByName("allow_unredacted_secrets", true);
 	config->options.load_extensions = false;
+#ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE
+	config->SetOptionByName("debug_async_scan_errors", true);
+#endif
 	test_dir_prefix = TestDirectoryPath();
 
 	auto &test_config = TestConfiguration::Get();
@@ -577,6 +583,14 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 #endif
 	}
 
+	if (param == "notdebug") {
+#ifdef DEBUG
+		return RequireResult::MISSING;
+#else
+		return RequireResult::PRESENT;
+#endif
+	}
+
 	if (param == "strinline") {
 #ifdef DUCKDB_DEBUG_NO_INLINE
 		return RequireResult::MISSING;
@@ -671,9 +685,7 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 	}
 
 	if (param == "no_latest_storage") {
-#ifdef DUCKDB_LATEST_STORAGE
-		return RequireResult::MISSING;
-#elif defined(DUCKDB_ALTERNATIVE_VERIFY)
+#ifdef DUCKDB_ALTERNATIVE_VERIFY
 		//! ALTERNATIVE_VERIFY also forces latest storage
 		return RequireResult::MISSING;
 #else
@@ -717,6 +729,9 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 			return RequireResult::PRESENT;
 		}
 		return RequireResult::MISSING;
+	}
+	if (ExtensionHelper::IsBuiltInExtension(param)) {
+		return RequireResult::PRESENT;
 	}
 
 	bool excluded_from_autoloading = true;

@@ -37,6 +37,10 @@ public:
 	LiteralInfo Lookup(const string &text) const {
 		return Lookup(text.data(), text.size());
 	}
+	//! The length of the longest literal: no longer text is one
+	idx_t MaxLiteralLength() const {
+		return max_literal_length;
+	}
 	//! Case-insensitive lookup of a text that need not be a string of its own
 	LiteralInfo Lookup(const char *data, idx_t size) const {
 		// most tokens that are not literals (numbers, strings, long identifiers) are rejected without hashing

@@ -125,12 +125,15 @@ def run_extension_tests(
     if not roots:
         print("No extension SQL tests configured; test extension loaded successfully.", flush=True)
         return 0
+    # Extension batches keep the full default budget at every worker count.
     command = [
         sys.executable,
         str(REPO_ROOT / "scripts" / "ci" / "run_tests.py"),
         str(duckdb),
         "--test-extension",
         str(extension),
+        "--batch-timeout",
+        str(run_tests.DEFAULT_BATCH_TIMEOUT_SECONDS),
         f"--test-flags={test_flags}",
     ]
     for root in roots:

@@ -39,10 +39,10 @@ statement ok
 CREATE TABLE nodes(id INTEGER PRIMARY KEY, k INTEGER);
 
 statement ok
-INSERT INTO nodes SELECT i::INT, i::INT FROM range(100000) t(i);
+INSERT INTO nodes SELECT i::INT, i::INT FROM range(16384) t(i);
 
 statement ok
-CREATE TABLE edges AS SELECT i::INT AS eid, (i % 10000)::INT AS k FROM range(100000) t(i);
+CREATE TABLE edges AS SELECT i::INT AS eid, (i % 2048)::INT AS k FROM range(16384) t(i);
 
 statement ok
 ANALYZE;
@@ -51,41 +51,41 @@ statement ok
 SET explain_output = 'optimized_only';
 
 # DISTINCT ON lowers to Aggregate(GROUP BY id, first(k)): the first() output carries k's
-# domain (100000 distinct) instead of an aggregate-cardinality guess, so the join
-# denominator is max(100000, 10000) and the estimate matches the DISTINCT k control
+# domain (16384 distinct) instead of an aggregate-cardinality guess, so the join
+# denominator is max(16384, 2048) and the estimate matches the DISTINCT k control
 query II
 EXPLAIN SELECT count(*) FROM (SELECT DISTINCT ON (id) k FROM nodes) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~16,384 rows.*
 
 # a handwritten first() gets the same domain forwarding
 query II
 EXPLAIN SELECT count(*) FROM (SELECT first(k) AS k FROM nodes GROUP BY id) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~16,384 rows.*
 
 # DISTINCT ON with an ORDER BY inside the subquery keeps the forwarded domain
 query II
 EXPLAIN SELECT count(*) FROM (SELECT DISTINCT ON (id) k FROM nodes ORDER BY id, k) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~16,384 rows.*
 
 # the DISTINCT k control was already exact and stays exact
 query II
 EXPLAIN SELECT count(*) FROM (SELECT DISTINCT k FROM nodes) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~16,384 rows.*
 
 # the statistics change does not change results
 query I
 SELECT count(*) FROM (SELECT DISTINCT ON (id) k FROM nodes) s JOIN edges e ON s.k = e.k;
 ----
-100000
+16384
 
 query I
 SELECT count(*) FROM (SELECT DISTINCT ON (id) k FROM nodes ORDER BY id, k) s JOIN edges e ON s.k = e.k;
 ----
-100000
+16384
 
 # List-producing overloads create combinations outside their first child's domain.
 statement ok
@@ -221,17 +221,17 @@ JOIN (SELECT first(x ORDER BY p) AS k FROM bit_pairs_right GROUP BY g) r ON l.k 
 query II
 EXPLAIN SELECT count(*) FROM (SELECT arbitrary(k) AS k FROM nodes GROUP BY id) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~16,384 rows.*
 
 query II
 EXPLAIN SELECT count(*) FROM (SELECT last(k) AS k FROM nodes GROUP BY id) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~16,384 rows.*
 
 query II
 EXPLAIN SELECT count(*) FROM (SELECT any_value(k) AS k FROM nodes GROUP BY id) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~16,384 rows.*
 
 # A unique grouping key does not stop arg_min from rejecting a NULL selector.
 query II

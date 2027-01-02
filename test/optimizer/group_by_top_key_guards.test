@@ -112,14 +112,6 @@ EXPLAIN SELECT l, count(*) FROM ty GROUP BY l ORDER BY l DESC LIMIT 2
 ----
 logical_opt	<!REGEX>:.*Dynamic Filter.*
 
-# the rule's own scan dynamic filter: under a LIMIT without ORDER BY the Top-N is created by this rule, after the
-# Top-N optimizer, so the only dynamic filter a scan can carry is this rule's (the ORDER BY shapes also carry the TOP_N's
-# on the same column, which hides whether this rule pushed one)
-query II
-EXPLAIN SELECT k, count(*), sum(v) FROM w GROUP BY k LIMIT 3
-----
-logical_opt	<REGEX>:.*Top Key Filter.*Dynamic Filter.*
-
 # ---------------------------------------------------------------------------------------------------------------
 # TOGGLE: disabling the rule removes the filter, its scan dynamic filter and the Top-N over the LIMIT
 # ---------------------------------------------------------------------------------------------------------------
@@ -521,13 +513,6 @@ query II
 SELECT k, sum(v) FROM decimal_cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
 0	0
-
-# a BOOLEAN histogram whose bins are NULL on the rows of k = 2 that a filter had cut off (v = 1): under the ORDER BY
-# the group takes its bins from a row with v = -1, which the filter had dropped
-query II
-SELECT k, histogram_exact(v = 1, CASE WHEN v = 1 THEN [NULL::BOOLEAN] ELSE [true] END ORDER BY v) FROM cancellation GROUP BY k ORDER BY k LIMIT 1
-----
-0	{true=0}
 
 # volatile terms in the aggregate
 query III

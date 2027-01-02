@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/schema/physical_attach.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
@@ -80,7 +81,7 @@ SourceResultType PhysicalAttach::GetDataInternal(ExecutionContext &context, Data
 		} else {
 			resource_type = external_resource.provider;
 			// The scoped resource is anonymous; label its log entries with the database it backs.
-			resource_name = attach_info->name.GetIdentifierName();
+			resource_name = attach_info->name.IsSet() ? attach_info->name.GetIdentifierName() : string();
 			launched = ProvisionExternalResource(context.client, external_resource.provider, external_resource.params,
 			                                     resource_name);
 			owns_resource = true;

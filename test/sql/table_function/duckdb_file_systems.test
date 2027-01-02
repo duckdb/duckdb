@@ -1,0 +1,25 @@
+# name: test/sql/table_function/duckdb_file_systems.test
+# description: duckdb_file_systems() lists the file systems and the extension that registered each one
+# group: [table_function]
+
+# the default file system is internal, not registered by any extension
+query III
+SELECT name, internal, extension_name FROM duckdb_file_systems() WHERE name = 'LocalFileSystem'
+----
+LocalFileSystem	true	NULL
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+
+# a file system registered through the extension's loader carries that extension as extension_name
+query III
+SELECT name, internal, extension_name FROM duckdb_file_systems() WHERE name = 'DemoFileSystem'
+----
+DemoFileSystem	false	loadable_extension_demo

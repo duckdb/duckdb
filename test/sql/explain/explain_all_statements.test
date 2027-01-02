@@ -5,6 +5,33 @@
 statement ok
 explain PRAGMA enable_checkpoint_on_shutdown
 
+# pragmas that expand into other statements cannot be explained
+statement error
+explain PRAGMA show_tables
+----
+PRAGMA show_tables expands into other statements and cannot be used inside another statement (such as EXPLAIN)
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+ATTACH ':memory:' AS db2;
+
+# COPY FROM DATABASE without a flag expands into PRAGMA copy_database
+statement error
+explain COPY FROM DATABASE db1 TO db2
+----
+PRAGMA copy_database expands into other statements and cannot be used inside another statement (such as EXPLAIN)
+
+statement ok
+explain COPY FROM DATABASE db1 TO db2 (SCHEMA)
+
+statement ok
+DETACH db1;
+
+statement ok
+DETACH db2;
+
 statement ok
 explain CREATE TABLE integers(i INTEGER);
 

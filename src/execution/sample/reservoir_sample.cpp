@@ -161,6 +161,8 @@ unique_ptr<ReservoirChunk> ReservoirSample::CreateNewSampleChunk(vector<LogicalT
 			ConstantVector::SetNull(new_sample_chunk->chunk.data[col_idx], count_t(size));
 		}
 	}
+	// a new sample chunk starts empty
+	new_sample_chunk->chunk.SetChildCardinality(0);
 	return new_sample_chunk;
 }
 
@@ -915,30 +917,25 @@ unique_ptr<BlockingSample> ReservoirSamplePercentage::Copy() const {
 }
 
 void ReservoirSamplePercentage::Finalize() {
-	// need to finalize the current sample, if any
-	// we are finalizing, so we are starting to return chunks. Our last chunk has
-	// sample_percentage * RESERVOIR_THRESHOLD entries that hold samples.
-	// if our current count is less than the sample_percentage * RESERVOIR_THRESHOLD
-	// then we have sampled too much for the current_sample and we need to redo the sample
-	// otherwise we can just push the current sample back
-	// Imagine sampling 70% of 100 rows (so 70 rows). We allocate sample_percentage * RESERVOIR_THRESHOLD
-	// -----------------------------------------
-	auto sampled_more_than_required =
-	    static_cast<double>(current_count) > sample_percentage * RESERVOIR_THRESHOLD || finished_samples.empty();
-	if (current_count > 0 && sampled_more_than_required) {
-		// create a new sample
+	// Subsample the trailing partial batch whenever it holds more rows than the target percentage.
+	if (current_count > 0) {
 		auto new_sample_size = static_cast<idx_t>(round(sample_percentage * static_cast<double>(current_count)));
-		auto new_sample = make_uniq<ReservoirSample>(allocator, new_sample_size, base_reservoir_sample->random());
-		while (true) {
-			auto chunk = current_sample->GetChunk();
-			if (!chunk || chunk->size() == 0) {
-				break;
+		if (new_sample_size < current_sample->GetActiveSampleCount()) {
+			if (new_sample_size > 0) {
+				auto new_sample =
+				    make_uniq<ReservoirSample>(allocator, new_sample_size, base_reservoir_sample->random());
+				while (true) {
+					auto chunk = current_sample->GetChunk();
+					if (!chunk || chunk->size() == 0) {
+						break;
+					}
+					new_sample->AddToReservoir(*chunk);
+				}
+				finished_samples.push_back(std::move(new_sample));
 			}
-			new_sample->AddToReservoir(*chunk);
+		} else {
+			finished_samples.push_back(std::move(current_sample));
 		}
-		finished_samples.push_back(std::move(new_sample));
-	} else {
-		finished_samples.push_back(std::move(current_sample));
 	}
 	// when finalizing, current_sample is null. All samples are now in finished samples.
 	current_sample = nullptr;

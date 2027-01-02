@@ -1,0 +1,44 @@
+# name: test/sql/optimizer/test_rowid_vector_pruning_prefetch_reuse.test_slow
+# description: Scans with row id filters only prefetch the vectors that hold the row ids (duckdblabs/bot-issue-tracker#549)
+# group: [optimizer]
+
+load {TEST_DIR}/rowid_vector_pruning_prefetch.db
+
+statement ok
+SET threads = 1
+
+# a scan state reused for a row group of empty lists keeps the child scan of the earlier row group
+statement ok
+CREATE TABLE reuse AS SELECT CASE WHEN i < 122880 THEN [[i, i + 1]] ELSE [] END AS v, i AS k FROM range(245760) t(i);
+
+statement ok
+CHECKPOINT
+
+foreach depth -1 0
+
+restart
+
+statement ok
+SET threads = 2
+
+statement ok
+PRAGMA verify_parallelism
+
+statement ok
+SET storage_block_prefetch = 'debug_force_always'
+
+statement ok
+SET read_ahead_depth = {depth}
+
+query II
+SELECT count(*), sum(len(v)) FROM reuse WHERE k % 7 = 0
+----
+35109	17555
+
+query II
+SELECT rowid, v FROM reuse WHERE rowid IN (100, 200000) ORDER BY rowid
+----
+100	[[100, 101]]
+200000	[]
+
+endloop

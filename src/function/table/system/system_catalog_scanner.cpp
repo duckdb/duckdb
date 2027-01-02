@@ -1,4 +1,5 @@
 #include "duckdb/function/table/system_catalog_scanner.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/entry_scan_filters.hpp"
@@ -11,9 +12,9 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
-#include "duckdb/optimizer/column_lifetime_analyzer.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <algorithm>
 
@@ -86,21 +87,17 @@ unique_ptr<FunctionData> SystemCatalogScanner::CreateBindData(const vector<Ident
 // pushdown_expression: accept an expression only if the single column it references is an identity column and it
 // cannot throw. The scan evaluates the expression on the names of all catalogs, schemas and entries, including ones
 // the function never returns, so one that fails on such a name raises an error that a filter on the rows would not.
-static bool PushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr) {
-	if (!get.bind_data) {
+static bool PushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expression) {
+	auto column = get.GetExpressionColumn(expression);
+	if (!get.bind_data || !column.IsValid()) {
 		return false;
 	}
-	if (expr.CanThrow()) {
+	if (expression.CanThrow()) {
 		return false;
 	}
 	auto &data = get.bind_data->Cast<SystemCatalogScannerData>();
-	vector<ColumnBinding> bindings;
-	ColumnLifetimeAnalyzer::ExtractColumnBindings(expr, bindings);
-	if (bindings.empty() || bindings[0].table_index != get.table_index) {
-		return false;
-	}
 	auto &column_ids = get.GetColumnIds();
-	auto pos = bindings[0].column_index.GetIndex();
+	auto pos = column.GetIndex();
 	if (pos >= column_ids.size() || !column_ids[pos].HasPrimaryIndex() || column_ids[pos].IsVirtualColumn()) {
 		return false;
 	}

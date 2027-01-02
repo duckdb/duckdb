@@ -21,14 +21,9 @@ INSERT INTO dates VALUES
 ;
 
 statement ok
-CREATE TABLE specifiers (specifier VARCHAR);
-
-foreach specifier era millennium century decade year quarter month day week weekday isodow dayofyear isoyear yearweek
-
-statement ok
-INSERT INTO specifiers VALUES ('{partcode}');
-
-endloop
+CREATE TABLE specifiers AS
+SELECT unnest(['era', 'millennium', 'century', 'decade', 'year', 'quarter', 'month',
+               'day', 'week', 'weekday', 'isodow', 'dayofyear', 'isoyear', 'yearweek']) AS specifier;
 
 # test date_part with different combinations of constant/non-constant columns
 query I
@@ -447,8 +442,8 @@ endloop
 
 # Function-only parts
 query II
-SELECT d, epoch_ns(d) 
-FROM dates 
+SELECT d, epoch_ns(d)
+FROM dates
 WHERE d != '0044-03-15 (BC)' OR d IS NULL
 ORDER BY ALL;
 ----
@@ -620,15 +615,41 @@ FROM specifiers
 WHERE result IS NOT NULL
 ----
 
-foreach unary year month day decade century millennium quarter dayofweek isodow dayofyear week isoyear era timezone timezone_hour timezone_minute epoch microsecond millisecond second minute hour yearweek dayofmonth weekday weekofyear last_day monthname dayname
-
 # Unary functions
 query I
-SELECT {unary}('{special}'::{datatype});
+WITH input(d) AS (VALUES ('{special}'::{datatype}))
+SELECT year(d) IS NULL AND
+       month(d) IS NULL AND
+       day(d) IS NULL AND
+       decade(d) IS NULL AND
+       century(d) IS NULL AND
+       millennium(d) IS NULL AND
+       quarter(d) IS NULL AND
+       dayofweek(d) IS NULL AND
+       isodow(d) IS NULL AND
+       dayofyear(d) IS NULL AND
+       week(d) IS NULL AND
+       isoyear(d) IS NULL AND
+       era(d) IS NULL AND
+       timezone(d) IS NULL AND
+       timezone_hour(d) IS NULL AND
+       timezone_minute(d) IS NULL AND
+       epoch(d) IS NULL AND
+       microsecond(d) IS NULL AND
+       millisecond(d) IS NULL AND
+       second(d) IS NULL AND
+       minute(d) IS NULL AND
+       hour(d) IS NULL AND
+       yearweek(d) IS NULL AND
+       dayofmonth(d) IS NULL AND
+       weekday(d) IS NULL AND
+       weekofyear(d) IS NULL AND
+       last_day(d) IS NULL AND
+       monthname(d) IS NULL AND
+       dayname(d) IS NULL
+FROM input;
 ----
-NULL
-
-endloop
+true
 
 # Struct entries should be NULL
 query I

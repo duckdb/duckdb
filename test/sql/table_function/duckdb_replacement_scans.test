@@ -1,0 +1,78 @@
+# name: test/sql/table_function/duckdb_replacement_scans.test
+# description: duckdb_replacement_scans() lists the replacement scans, in probe order, with the extension that registered each one
+# group: [table_function]
+
+# the two core replacement scans (FROM 'file.csv', FROM 'file.duckdb') are internal, named, no provenance
+query III
+SELECT name, internal, extension_name FROM duckdb_replacement_scans() WHERE internal ORDER BY position
+----
+read_csv	true	NULL
+read_duckdb	true	NULL
+
+# the core scans are probed first
+query I
+SELECT list(name ORDER BY position) FROM duckdb_replacement_scans() WHERE position < 2
+----
+[read_csv, read_duckdb]
+
+# every replacement scan in this build has a name
+query I
+SELECT count(*) FROM duckdb_replacement_scans() WHERE name IS NULL
+----
+0
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+# the demo's claimed name is unknown before the demo is loaded
+statement error
+SELECT * FROM demo_replacement_scan_target
+----
+Table with name demo_replacement_scan_target does not exist
+
+query I
+SELECT count(*) FROM duckdb_replacement_scans() WHERE name = 'demo_replacement_scan'
+----
+0
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+
+# a replacement scan registered through the extension's loader carries a name and that extension as
+# extension_name, and is appended after the previously registered scans
+query III
+SELECT name, internal, extension_name FROM duckdb_replacement_scans()
+WHERE position = (SELECT max(position) FROM duckdb_replacement_scans())
+----
+demo_replacement_scan	false	loadable_extension_demo
+
+# the listed scan is the one the binder consults: it claims demo_replacement_scan_target with range(1)
+query I
+SELECT * FROM demo_replacement_scan_target
+----
+0
+
+# and declines every other name
+statement error
+SELECT * FROM demo_replacement_scan_other
+----
+Table with name demo_replacement_scan_other does not exist
+
+# the in-tree extensions register theirs through their loader: not internal, attributed to the extension
+require parquet
+
+query III
+SELECT name, internal, extension_name FROM duckdb_replacement_scans() WHERE extension_name = 'parquet'
+----
+read_parquet	false	parquet
+
+require json
+
+query III
+SELECT name, internal, extension_name FROM duckdb_replacement_scans() WHERE extension_name = 'json'
+----
+read_json	false	json

@@ -51,47 +51,21 @@ foreach DISABLED_OPTIMIZERS '' 'unused_columns'
 statement ok
 SET disabled_optimizers = {DISABLED_OPTIMIZERS};
 
-# Strings are parsed like a regular cast
-query I
-SELECT v.leading_zero::INTEGER FROM {SOURCE};
+# Fold successful casts into one projection to read each source once.
+query IIIIIIIIIIIIIII
+SELECT v.leading_zero::INTEGER, v.fractional::INTEGER, v.boolean_digit::BOOLEAN,
+       v.leading_zero::DOUBLE, v.datetime::DATE, TRY_CAST(v.fractional AS UTINYINT),
+       v.number_text::JSON, v.timestamp_tz::VARCHAR, v.number_text::INTEGER,
+       v.small_int::INTEGER, v.small_int::BIGINT, v.small_int::DOUBLE,
+       v.decimal_value::INTEGER, v.number_text::VARCHAR, v.small_int::INTEGER + 1
+FROM {SOURCE};
 ----
-1
+1	2	true	1.0	2026-01-01	2	"42"	2026-01-01 12:34:56+00	42	7	7	7.0	2	42	8
 
 query I
-SELECT v.fractional::INTEGER FROM {SOURCE};
+SELECT v.small_int::INTEGER + 1 FROM {SOURCE} WHERE v.small_int::INTEGER = 7;
 ----
-2
-
-query I
-SELECT v.boolean_digit::BOOLEAN FROM {SOURCE};
-----
-true
-
-query R
-SELECT v.leading_zero::DOUBLE FROM {SOURCE};
-----
-1.0
-
-query I
-SELECT v.datetime::DATE FROM {SOURCE};
-----
-2026-01-01
-
-query I
-SELECT TRY_CAST(v.fractional AS UTINYINT) FROM {SOURCE};
-----
-2
-
-# A JSON cast serializes the VARIANT instead of parsing the string
-query I
-SELECT v.number_text::JSON FROM {SOURCE};
-----
-"42"
-
-query I
-SELECT v.timestamp_tz::VARCHAR FROM {SOURCE};
-----
-2026-01-01 12:34:56+00
+8
 
 # Casts that exist for the shredded type but not for VARIANT
 statement error
@@ -103,42 +77,6 @@ statement error
 SELECT CAST(v.union_value AS UNION(a INTEGER)) FROM {SOURCE};
 ----
 Can't convert VARIANT to 'UNION(a INTEGER)'
-
-# Casts that give the same result for the shredded value and for the VARIANT
-query I
-SELECT v.number_text::INTEGER FROM {SOURCE};
-----
-42
-
-query I
-SELECT v.small_int::INTEGER FROM {SOURCE};
-----
-7
-
-query I
-SELECT v.small_int::BIGINT FROM {SOURCE};
-----
-7
-
-query R
-SELECT v.small_int::DOUBLE FROM {SOURCE};
-----
-7.0
-
-query I
-SELECT v.decimal_value::INTEGER FROM {SOURCE};
-----
-2
-
-query T
-SELECT v.number_text::VARCHAR FROM {SOURCE};
-----
-42
-
-query I
-SELECT v.small_int::INTEGER + 1 FROM {SOURCE} WHERE v.small_int::INTEGER = 7;
-----
-8
 
 endloop
 

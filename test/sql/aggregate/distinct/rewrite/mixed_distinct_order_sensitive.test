@@ -1,0 +1,26 @@
+# name: test/sql/aggregate/distinct/rewrite/mixed_distinct_order_sensitive.test
+# description: Avoid a shared CTE for a mixed ungrouped aggregate with an order-sensitive sink
+# group: [rewrite]
+
+statement ok
+CREATE TABLE events AS SELECT (i % 5)::INTEGER AS device, (i % 7)::DOUBLE AS duration FROM range(100) t(i);
+
+statement ok
+SET explain_output='optimized_only';
+
+# The native sink updates the floating-point sum while it collects distinct keys.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(DISTINCT device), sum(duration) FROM events;
+----
+logical_opt	<!REGEX>:.*__aggregate_cte_.*
+
+query IR
+SELECT count(DISTINCT device), sum(duration) FROM events;
+----
+5	295.0
+
+# The order-independent integer sum produces the same result.
+query II
+SELECT count(DISTINCT device), sum(duration::INTEGER) FROM events;
+----
+5	295

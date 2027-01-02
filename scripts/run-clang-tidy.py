@@ -21,6 +21,9 @@ Example invocations.
   set of checks and show warnings in the cpp files and all project headers.
     run-clang-tidy.py $PWD
 
+- Run on changed files and their transitive includers using literal includes.
+    run-clang-tidy.py -p build/tidy --changed-files /tmp/changed-files.txt
+
 - Fix all header guards.
     run-clang-tidy.py -fix -checks=-*,llvm-header-guard
 
@@ -36,17 +39,21 @@ http://clang.llvm.org/docs/HowToSetupToolingForLLVM.html
 from __future__ import print_function
 
 import argparse
+import collections
+import functools
 import glob
 import hashlib
 import json
 import multiprocessing
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 
 try:
@@ -104,6 +111,97 @@ def select_files_for_shard(files, source_root, third_party_path, file_name_re, s
     ]
     selected_files = [name for name in eligible_files if shard_for_file(name, source_root, shard_count) == shard_index]
     return selected_files, len(eligible_files)
+
+
+def requires_full_scan(changed_files, source_root):
+    configuration_files = {
+        'Makefile',
+        'scripts/run-clang-tidy.py',
+        'scripts/ci/run_clang_tidy_check.py',
+        'scripts/ci/image_version.txt',
+        '.github/workflows/Main.yml',
+    }
+    for path in changed_files:
+        relative = os.path.relpath(path, source_root).replace(os.sep, '/')
+        if (
+            relative in configuration_files
+            or os.path.basename(path) in {'.clang-tidy', 'CMakeLists.txt'}
+            or path.endswith(
+                ('.cmake', '.c.in', '.cc.in', '.cpp.in', '.cxx.in', '.h.in', '.hh.in', '.hpp.in', '.hxx.in')
+            )
+        ):
+            return True
+    return False
+
+
+def get_include_directories(database, source_root):
+    directories = set()
+    for entry in database:
+        arguments = iter(entry.get('arguments') or shlex.split(entry.get('command', '')))
+        for argument in arguments:
+            for flag in ('-isystem', '-iquote', '-I'):
+                if argument == flag:
+                    value = next(arguments)
+                elif argument.startswith(flag):
+                    value = argument[len(flag) :]
+                else:
+                    continue
+                path = os.path.realpath(make_absolute(value, entry['directory']))
+                # Compiler system headers are outside the project include graph.
+                if os.path.commonpath([path, source_root]) == source_root:
+                    directories.add(path)
+                break
+    return sorted(directories)
+
+
+def select_affected_files(database, files, changed_files, source_root):
+    """Approximate reverse dependencies using literal includes, without preprocessing."""
+    if not changed_files:
+        return []
+    include_directories = get_include_directories(database, source_root)
+    include_pattern = re.compile(r'^\s*#\s*include\s*[<"]([^>"\r\n]+)[>"]', re.MULTILINE)
+
+    def resolve_candidate(directory, name):
+        path = os.path.normpath(os.path.join(directory, name))
+        if path in changed_files or os.path.isfile(path):
+            return os.path.realpath(path)
+        return None
+
+    @functools.lru_cache(maxsize=None)
+    def resolve_global(name):
+        return {path for directory in include_directories if (path := resolve_candidate(directory, name)) is not None}
+
+    reverse = collections.defaultdict(set)
+    pending = list(files)
+    visited = set()
+    while pending:
+        path = pending.pop()
+        if path in visited:
+            continue
+        visited.add(path)
+        try:
+            with open(path, encoding='utf-8', errors='replace') as source:
+                text = source.read()
+        except FileNotFoundError:
+            continue
+        for name in include_pattern.findall(text):
+            targets = resolve_global(name).copy()
+            local = resolve_candidate(os.path.dirname(path), name)
+            if local is not None:
+                targets.add(local)
+            for target in targets:
+                reverse[target].add(path)
+                if target not in visited:
+                    pending.append(target)
+
+    affected = set(changed_files)
+    pending = list(affected)
+    while pending:
+        for dependent in reverse[pending.pop()]:
+            if dependent not in affected:
+                affected.add(dependent)
+                pending.append(dependent)
+    return [path for path in files if path in affected]
 
 
 def get_tidy_invocation(
@@ -282,6 +380,14 @@ def main():
         help='Additional argument to prepend to the compiler ' 'command line.',
     )
     parser.add_argument('-quiet', action='store_true', help='Run clang-tidy in quiet mode')
+    parser.add_argument(
+        '--changed-files', metavar='PATH', help='newline-delimited changed paths, relative to the source root'
+    )
+    parser.add_argument(
+        '--source-root',
+        default=os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+        help='repository root used to resolve changed paths and project includes',
+    )
     parser.add_argument('--shard-count', type=int, default=1, help='number of shards used to partition the input files')
     parser.add_argument('--shard-index', type=int, default=0, help='zero-based shard to run')
     args = parser.parse_args()
@@ -299,6 +405,57 @@ def main():
         # Find our database
         build_path = find_compilation_database(db_path)
 
+    # Load the database and extract all files.
+    with open(os.path.join(build_path, db_path)) as database_file:
+        database = json.load(database_file)
+    files = list(
+        dict.fromkeys(os.path.realpath(make_absolute(entry['file'], entry['directory'])) for entry in database)
+    )
+    source_root = os.path.realpath(args.source_root)
+    third_party_path = os.path.join(source_root, 'third_party')
+
+    max_task = args.j
+    if max_task == 0:
+        max_task = multiprocessing.cpu_count()
+
+    # Build up a big regexy filter from all command line arguments.
+    file_name_re = re.compile('|'.join(args.files))
+    files, eligible_file_count = select_files_for_shard(files, source_root, third_party_path, file_name_re, 0, 1)
+    if args.changed_files is not None:
+        started = time.monotonic()
+        try:
+            with open(args.changed_files, encoding='utf-8') as manifest:
+                changed_files = {
+                    os.path.realpath(make_absolute(line, source_root)) for line in manifest.read().splitlines() if line
+                }
+            if requires_full_scan(changed_files, source_root):
+                print(
+                    'Clang-tidy selection: checking all files because build or tidy configuration changed', flush=True
+                )
+            else:
+                files = select_affected_files(database, files, changed_files, source_root)
+                print(
+                    'Clang-tidy selection: {} of {} files affected; include graph computed in {:.2f}s'.format(
+                        len(files), eligible_file_count, time.monotonic() - started
+                    ),
+                    flush=True,
+                )
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    selected_files, _ = select_files_for_shard(
+        files, source_root, third_party_path, file_name_re, args.shard_index, args.shard_count
+    )
+    print(
+        'Running clang-tidy shard {}/{} on {} of {} files with {} parallel workers'.format(
+            args.shard_index + 1, args.shard_count, len(selected_files), eligible_file_count, max_task
+        ),
+        flush=True,
+    )
+    if not selected_files:
+        if yaml and args.export_fixes:
+            open(args.export_fixes, 'w').close()
+        return
+
     try:
         invocation = [args.clang_tidy_binary, '-list-checks']
         invocation.append('-p=' + build_path)
@@ -315,32 +472,10 @@ def main():
         print("Unable to run clang-tidy, consider running `pip install clang-tidy`", file=sys.stderr)
         sys.exit(1)
 
-    # Load the database and extract all files.
-    database = json.load(open(os.path.join(build_path, db_path)))
-    files = [make_absolute(entry['file'], entry['directory']) for entry in database]
-    source_root = os.path.commonpath(files)
-    third_party_path = os.path.join(source_root, 'third_party')
-
-    max_task = args.j
-    if max_task == 0:
-        max_task = multiprocessing.cpu_count()
-
     tmpdir = None
     if args.fix or (yaml and args.export_fixes):
         check_clang_apply_replacements_binary(args)
         tmpdir = tempfile.mkdtemp()
-
-    # Build up a big regexy filter from all command line arguments.
-    file_name_re = re.compile('|'.join(args.files))
-    selected_files, eligible_file_count = select_files_for_shard(
-        files, source_root, third_party_path, file_name_re, args.shard_index, args.shard_count
-    )
-    print(
-        'Running clang-tidy shard {}/{} on {} of {} files with {} parallel workers'.format(
-            args.shard_index + 1, args.shard_count, len(selected_files), eligible_file_count, max_task
-        ),
-        flush=True,
-    )
 
     return_code = 0
     try:

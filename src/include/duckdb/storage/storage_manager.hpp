@@ -20,7 +20,10 @@ namespace duckdb {
 struct AttachOptions;
 class ActiveCheckpointWrapper;
 class ParsedExpression;
+class Binder;
 class QueryNode;
+struct CreateInfo;
+struct CreateViewInfo;
 class BlockManager;
 class Catalog;
 class CheckpointWriter;
@@ -153,8 +156,9 @@ public:
 	//! Why a type written to the catalog holds a DECIMAL wider than this storage version stores, empty when it does
 	//! not; the subject names what is stored (columns, index keys)
 	string GetUnsupportedDecimalWidthReason(const LogicalType &type, const string &subject = "columns") const;
-	//! Throws when a type written to the catalog holds a DECIMAL wider than this storage version stores
-	void CheckDecimalWidthIsSupported(const LogicalType &type) const;
+	//! Throws when a type written to the catalog holds a DECIMAL wider than this storage version stores. The subject
+	//! names what is stored (columns, casts).
+	void CheckDecimalWidthIsSupported(const LogicalType &type, const string &subject = "columns") const;
 	//! Throws when a stored expression casts to a DECIMAL wider than this storage version stores: below v2.0.0 a CAST
 	//! serializes its target as a LogicalType, which the engines of that version read as a fixed-size decimal
 	void CheckExpressionDecimalsAreSupported(const ParsedExpression &expression) const;
@@ -165,12 +169,32 @@ public:
 	static constexpr StorageVersion EMPTY_MEMBER_NAMES_VERSION_ADDED = StorageVersion::V2_1_0;
 	//! Whether a type holds a STRUCT with only empty member names
 	static bool ContainsAllEmptyNamesStruct(const LogicalType &type);
-	//! Throws when a type written to the catalog holds a STRUCT with only empty member names this version cannot store
-	void CheckEmptyMemberNamesAreSupported(const LogicalType &type, const string &subject) const;
-	//! Throws when a stored expression holds an empty member or argument name this version cannot store
-	void CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression) const;
-	//! The same check over every expression of a stored query (a view or a table macro)
-	void CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) const;
+	//! Throws when a type written to the catalog holds a STRUCT this version cannot store: one with only empty member
+	//! names, an unbound type with an empty member name, or any empty member name in a type read back as a cast
+	void CheckEmptyMemberNamesAreSupported(const LogicalType &type, const string &subject,
+	                                       bool read_as_cast = false) const;
+	//! Throws when a stored expression holds an empty alias, column, member or argument name this version cannot store,
+	//! or (for expressions that are never bound) a union_extract or struct_extract with an empty literal key
+	void CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression,
+	                                                 bool check_extract_keys = false) const;
+	//! The same check over every expression and column alias list of a stored query (a view or a table macro)
+	void CheckQueryEmptyMemberNamesAreSupported(QueryNode &node, bool check_extract_keys = false) const;
+	//! The same check over a view's column aliases and query
+	void CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo &info, bool check_extract_keys = false) const;
+	//! Throws when the stored definition the binder bound extracts a STRUCT or UNION member by an empty name, which
+	//! older engines reject when binding it
+	void CheckBoundEmptyMemberNamesAreSupported(const Binder &binder) const;
+	//! The storage version from which macros defined in WITH clauses can be stored
+	static constexpr StorageVersion SCOPED_MACROS_VERSION_ADDED = StorageVersion::V2_1_0;
+	//! Throws when the view, macro or trigger to create stores a query with a WITH clause macro this version cannot
+	//! store
+	void CheckScopedMacrosAreSupported(const CreateInfo &info) const;
+	//! Throws the error for an empty name in a stored expression this version cannot store
+	void ThrowEmptyMemberNamesNotSupported() const;
+	//! The storage version from which a stored query can hold a LIMIT BY, which older engines cannot deserialize
+	static constexpr StorageVersion LIMIT_BY_VERSION_ADDED = StorageVersion::V2_1_0;
+	//! Throws when the view, macro or trigger to create stores a query with a LIMIT BY this version cannot store
+	void CheckLimitByIsSupported(const CreateInfo &info) const;
 	bool CompressionIsEnabled() const {
 		return storage_options.compress_in_memory == CompressInMemory::COMPRESS;
 	}

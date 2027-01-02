@@ -8,6 +8,10 @@ CREATE TABLE structs(g VARCHAR, s STRUCT(a INTEGER, b TINYINT));
 statement ok
 INSERT INTO structs VALUES ('keep', {'a': 1, 'b': 1});
 
+# Keep the disjunction in a filter so this test exercises filter reordering.
+statement ok
+SET disabled_optimizers = 'filter_pushdown';
+
 # every name-matched field cast widens, so the cast cannot throw:
 # the heuristics reorder the cheap cast comparison before the LIKE
 query II

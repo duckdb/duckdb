@@ -11,7 +11,7 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 
 namespace duckdb {
 
@@ -19,7 +19,7 @@ struct VectorTypeFun {
 	static constexpr const char *Name = "vector_type";
 	static constexpr const char *Parameters = "col";
 	static constexpr const char *Description = "Returns the VectorType of a given column";
-	static constexpr const char *Example = "vector_type(col)";
+	static constexpr const char *Example = "vector_type(42)";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();

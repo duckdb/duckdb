@@ -13,8 +13,9 @@
 #include "duckdb.hpp"
 #include "duckdb/main/client_context.hpp"
 
-#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 
 namespace duckdb {
@@ -47,23 +48,28 @@ public:
 	explicit DrainWatchdog(Connection &con)
 	    : watcher([this, &con]() {
 		      Deadline deadline;
-		      while (!done.load() && !deadline.Passed()) {
-			      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-		      }
-		      if (!done.load()) {
+		      std::unique_lock<std::mutex> lock {watch_mutex};
+		      if (!wake_up.wait_until(lock, deadline.expiry, [this]() { return done; })) {
+			      lock.unlock();
 			      con.Interrupt();
 		      }
 	      }) {
 	}
 	~DrainWatchdog() {
-		done = true;
+		{
+			std::lock_guard<std::mutex> lock {watch_mutex};
+			done = true;
+		}
+		wake_up.notify_one();
 		watcher.join();
 	}
 	DrainWatchdog(const DrainWatchdog &) = delete;
 	DrainWatchdog &operator=(const DrainWatchdog &) = delete;
 
 private:
-	std::atomic<bool> done {false};
+	std::mutex watch_mutex;
+	std::condition_variable wake_up;
+	bool done = false;
 	std::thread watcher;
 };
 

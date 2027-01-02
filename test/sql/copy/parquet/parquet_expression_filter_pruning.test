@@ -272,42 +272,6 @@ WHERE prefix(s, p) OR prefix(s, 'd')
 ----
 analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 4 / 4.*
 
-# Byte-wise prefix successor should prune across a UTF-8 byte boundary. The first
-# row group mixes chr(254) and chr(255) so it stays inconclusive and is scanned.
-statement ok
-COPY (
-	SELECT CASE WHEN range < 2048 THEN chr((254 + range % 2)::INT) || 'a' ELSE chr(256) || 'a' END AS s
-	FROM range(4096)
-) TO '{TEST_DIR}/expr_prune_prefix_utf8_boundary.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 2048)
-
-query I
-SELECT count(*)
-FROM '{TEST_DIR}/expr_prune_prefix_utf8_boundary.parquet'
-WHERE prefix(s, chr(255)) OR prefix(s, 'zz')
-----
-1024
-
-query II
-EXPLAIN ANALYZE SELECT count(*)
-FROM '{TEST_DIR}/expr_prune_prefix_utf8_boundary.parquet'
-WHERE prefix(s, chr(255)) OR prefix(s, 'zz')
-----
-analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 1 / 2.*
-
-# When min and max of a row group both start with the prefix, the filter is proven true for the whole row group: the count is answered from row group metadata without any scan.
-statement ok
-COPY (
-	SELECT CASE WHEN range < 2048 THEN chr(255) || 'a' ELSE chr(256) || 'a' END AS s
-	FROM range(4096)
-) TO '{TEST_DIR}/expr_prune_prefix_always_true.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 2048)
-
-query I
-SELECT count(*)
-FROM '{TEST_DIR}/expr_prune_prefix_always_true.parquet'
-WHERE prefix(s, chr(255)) OR prefix(s, 'zz')
-----
-2048
-
 # ILIKE uses conservative ASCII bounds while retaining the original filter
 query I
 SELECT count(*)
@@ -418,43 +382,6 @@ WHERE s ILIKE 'İ%'
 ----
 analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 5 / 5.*
 
-# Exact equal Parquet min/max values imply exact string lengths for the row group
-statement ok
-COPY (
-	SELECT
-		repeat('x', CASE WHEN range < 2048 THEN 4 WHEN range < 4096 THEN 20 ELSE 40 END) AS s,
-		repeat('y', CASE WHEN range < 2048 THEN 4 WHEN range < 4096 THEN 20 ELSE 40 END)::BLOB AS b
-	FROM range(6144)
-) TO '{TEST_DIR}/expr_prune_string_length.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 2048)
-
-query I
-SELECT count(*)
-FROM '{TEST_DIR}/expr_prune_string_length.parquet'
-WHERE strlen(s) > 30
-----
-2048
-
-query II
-EXPLAIN ANALYZE SELECT sum(strlen(s))
-FROM '{TEST_DIR}/expr_prune_string_length.parquet'
-WHERE strlen(s) > 30
-----
-analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 1 / 3.*
-
-query I
-SELECT count(*)
-FROM '{TEST_DIR}/expr_prune_string_length.parquet'
-WHERE octet_length(b) > 30
-----
-2048
-
-query II
-EXPLAIN ANALYZE SELECT sum(octet_length(b))
-FROM '{TEST_DIR}/expr_prune_string_length.parquet'
-WHERE octet_length(b) > 30
-----
-analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 1 / 3.*
-
 # Positive nan_count with finite bounds overrides can_have_nan=false during row group pruning
 # The fixture contains FLOAT f and DOUBLE d with [1, NaN, NULL], min=max=1 and nan_count=1.
 foreach column f d
@@ -506,3 +433,25 @@ statement ok
 SET disabled_optimizers=''
 
 endloop
+
+# Byte-wise prefix successor should prune across a UTF-8 byte boundary. The first
+# row group mixes chr(254) and chr(255) so it stays inconclusive and is scanned.
+statement ok
+COPY (
+	SELECT CASE WHEN range < 2048 THEN chr((254 + range % 2)::INT) || 'a' ELSE chr(256) || 'a' END AS s
+	FROM range(4096)
+) TO '{TEST_DIR}/expr_prune_prefix_utf8_boundary.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 2048)
+
+query I
+SELECT count(*)
+FROM '{TEST_DIR}/expr_prune_prefix_utf8_boundary.parquet'
+WHERE prefix(s, chr(255)) OR prefix(s, 'zz')
+----
+1024
+
+query II
+EXPLAIN ANALYZE SELECT count(*)
+FROM '{TEST_DIR}/expr_prune_prefix_utf8_boundary.parquet'
+WHERE prefix(s, chr(255)) OR prefix(s, 'zz')
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 1 / 2.*

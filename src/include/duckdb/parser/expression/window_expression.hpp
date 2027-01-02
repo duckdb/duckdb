@@ -42,6 +42,8 @@ public:
 
 public:
 	WindowExpression(const string &catalog_name, const string &schema, const string &function_name);
+	//! Absent catalog and schema components of the name stay absent
+	explicit WindowExpression(const QualifiedName &name);
 
 public:
 	bool IsWindow() const override {

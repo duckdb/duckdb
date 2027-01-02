@@ -147,13 +147,13 @@ statement error
 SELECT -;
 ----
 syntax error at or near ";"
-Expected one of: "+", "-", "~", an expression
+Expected one of: "+", "-", "OPERATOR", "~", an expression
 
 statement error
 SELECT - -;
 ----
 syntax error at or near ";"
-Expected one of: "+", "-", "~", an expression
+Expected one of: "+", "-", "OPERATOR", "~", an expression
 
 statement error
 SELECT - @;
@@ -177,7 +177,7 @@ statement error
 SELECT @ -;
 ----
 syntax error at or near ";"
-Expected one of: "+", "-", "~", an expression
+Expected one of: "+", "-", "OPERATOR", "~", an expression
 
 statement error
 SELECT 1 + - @;

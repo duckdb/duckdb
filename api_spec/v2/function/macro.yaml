@@ -26,8 +26,8 @@ enums:
 handles:
   macro_function:
     description: |
-      An owned opaque handle to a macro function being built. Created with `[[macro_function_create]]`, configured
-      with `[[macro_function_set_name]]`, `[[macro_function_set_body]]` and the signature obtained via
+      An owned opaque handle to a macro function being built. Created with `[[macro_function_create]]`, configured with
+      `[[macro_function_set_name]]`, `[[macro_function_set_body]]` and the signature obtained via
       `[[macro_function_get_signature]]`, made available with `[[extension_register_macro_function]]`, and destroyed
       with `[[macro_function_destroy]]`.
 
@@ -40,7 +40,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   macro_function_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Creates a new macro function through a factory.
 
@@ -66,7 +66,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -74,7 +75,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   macro_function_set_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Sets the name of the macro function, as SQL calls it.
 
@@ -92,16 +93,18 @@ functions:
         description: The name to set. Borrowed and copied.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   macro_function_set_body:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Sets the body of the macro function, as SQL text.
 
@@ -121,23 +124,25 @@ functions:
         description: The SQL text of the body. Borrowed and copied.
       body_length:
         type: idx
-        description: The length of `body` in bytes. `body` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `body` in bytes. `body` need not be null-terminated and may be NULL only when this is
+          0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   macro_function_get_signature:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Returns the macro function's signature so its parameters can be declared.
 
-      Add parameters with `[[function_signature_add_parameter]]`. A macro's parameters can always be passed by
-      position or by name, so only `FUNCTION_PARAMETER_KIND_STANDARD` parameters are accepted; a macro has no variadic
-      parameters. A parameter of type ANY is untyped, and a parameter with a default value can be omitted by a caller.
-      A macro's result is decided by its body, so the signature cannot set a return type. Registration fails on a
+      Add parameters with `[[function_signature_add_parameter]]`. A macro's parameters can always be passed by position
+      or by name, so only `FUNCTION_PARAMETER_KIND_STANDARD` parameters are accepted; a macro has no variadic
+      parameters. A parameter of type ANY is untyped, and a parameter with a default value can be omitted by a caller. A
+      macro's result is decided by its body, so the signature cannot set a return type. Registration fails on a
       signature that does not follow these rules. The signature is modified in place.
     parameters:
       function:
@@ -153,12 +158,13 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   macro_function_get_docs:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Returns the documentation of the macro function so it can be filled in.
 
@@ -179,7 +185,8 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -187,15 +194,15 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   extension_register_macro_function:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Registers the macro function, making it available for use in SQL queries.
 
       The macro function is registered on the loading extension's database and attributed to the extension. Use this
       from the extension's load callback. Registration requires a name and a body that parses, and a signature that
-      follows the rules of `[[macro_function_get_signature]]`. It fails when a function of the same name already
-      exists: a macro function has a single overload. The macro function must have been created through a factory of
-      the same database. The caller still owns the handle after registration and must destroy it with
+      follows the rules of `[[macro_function_get_signature]]`. It fails when a function of the same name already exists:
+      a macro function has a single overload. The macro function must have been created through a factory of the same
+      database. The caller still owns the handle after registration and must destroy it with
       `[[macro_function_destroy]]`, which does not affect the registered macro function.
     role: method
     belongs_to: extension
@@ -217,13 +224,12 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   macro_function_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-11" ]
+      - ["unstable", "v2.0.0", "2026-10-11"]
     description: |
       Destroys the macro function, releasing its resources.
 
-      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to
-      prevent double-destruction. Destroying the handle after registration does not affect the registered
-      macro function.
+      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+      double-destruction. Destroying the handle after registration does not affect the registered macro function.
     parameters:
       function:
         type: macro_function

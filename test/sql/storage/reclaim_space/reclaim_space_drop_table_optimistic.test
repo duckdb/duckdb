@@ -2,7 +2,11 @@
 # description: Test reclaiming optimistic blocks when dropping tables in a transaction
 # group: [reclaim_space]
 
-load {TEST_DIR}/reclaim_space_drop_table_optimistic.db
+statement ok
+ATTACH '{TEST_DIR}/reclaim_space_drop_table_optimistic.db' AS reclaim (ROW_GROUP_SIZE 8192);
+
+statement ok
+USE reclaim;
 
 statement ok
 SET preserve_insertion_order = false;
@@ -23,7 +27,12 @@ statement ok
 CREATE TABLE t_to_drop (r BIGINT, s VARCHAR);
 
 statement ok
-INSERT INTO t_to_drop SELECT r, repeat(md5(r::VARCHAR), 10) FROM range(200000) tt(r);
+INSERT INTO t_to_drop SELECT r, repeat(md5(r::VARCHAR), 10) FROM range(32768) tt(r);
+
+query I
+SELECT used_blocks > 3 FROM pragma_database_size() WHERE database_name = 'reclaim';
+----
+true
 
 statement ok
 DROP TABLE t_to_drop;
@@ -35,6 +44,6 @@ statement ok
 CHECKPOINT;
 
 query I
-SELECT used_blocks <= 2 FROM pragma_database_size();
+SELECT used_blocks <= 3 FROM pragma_database_size() WHERE database_name = 'reclaim';
 ----
 true

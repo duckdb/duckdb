@@ -384,18 +384,27 @@ class RunTestsScriptTest(unittest.TestCase):
         terminal = run_tests.TEST_EVENT_MARKER + json.dumps(
             {"event": "end", "name": "test/sql/fast.test", "status": "ok", "skip-mode": 2}
         )
-        child = f"import sys; sys.stdin.read(); print({terminal!r}, file=sys.stderr)"
-        with (
-            mock.patch(
-                "scripts.ci.run_tests.test_protocol_command",
-                return_value=[sys.executable, "-c", child],
-            ),
-            mock.patch("scripts.ci.run_tests.read_test_state", return_value=(rows, None)),
-            mock.patch("scripts.ci.run_tests.subprocess.Popen", wraps=run_tests.subprocess.Popen) as popen,
-        ):
-            result = run_tests.run_batch(protocol_config(batch_size=2), test_ids)
+        with tempfile.TemporaryDirectory() as directory:
+            results_file = Path(directory) / "results.jsonl"
+            contents = "\n".join(map(json.dumps, rows))
+            child = (
+                "import sys; from pathlib import Path; sql = sys.stdin.read(); "
+                f"assert 'COPY batch_state.test_results' in sql and {run_tests.sql_string(results_file)!r} in sql; "
+                f"Path({str(results_file)!r}).write_text({contents!r}, encoding='utf8'); "
+                f"print({terminal!r}, file=sys.stderr)"
+            )
+            with (
+                mock.patch("scripts.ci.run_tests.tempfile.mkdtemp", return_value=directory),
+                mock.patch("scripts.ci.run_tests.test_protocol_command", return_value=[sys.executable, "-c", child]),
+                mock.patch("scripts.ci.run_tests.read_test_state") as recover,
+                mock.patch("scripts.ci.run_tests.get_process_rss_bytes") as get_rss,
+                mock.patch("scripts.ci.run_tests.subprocess.Popen", wraps=run_tests.subprocess.Popen) as popen,
+            ):
+                result = run_tests.run_batch(protocol_config(batch_size=2), test_ids)
 
         self.assertFalse(result["failed"], result)
+        recover.assert_not_called()
+        get_rss.assert_not_called()
         self.assertEqual(popen.call_args_list[0].kwargs["stdout"], run_tests.subprocess.DEVNULL)
         self.assertEqual(result["results"], rows)
         skipped, reasons, partial, partial_reasons = run_tests.extract_result_skips(result)
@@ -406,6 +415,32 @@ class RunTestsScriptTest(unittest.TestCase):
         events = run_tests.parse_test_events(result["stderr"])
         self.assertEqual(len(events), 1)
         self.assertEqual((events[0]["event"], events[0]["name"]), ("end", test_ids[0]))
+
+    def test_unusable_batch_results_use_the_durable_state(self):
+        test_id = "sql:test/sql/a.test"
+        passed = {"test_id": test_id, "attempt": 0, "status": "passed"}
+        pending = {**passed, "status": "pending"}
+        wrong_test = {**passed, "test_id": "sql:test/sql/b.test"}
+        for contents, exit_code in (
+            ("invalid JSON", 0),
+            (json.dumps(pending), 0),
+            (json.dumps(wrong_test), 0),
+            (json.dumps(passed), 1),
+        ):
+            with self.subTest(contents=contents, exit_code=exit_code), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / "results.jsonl").write_text(contents, encoding="utf8")
+                child = f"import sys; sys.stdin.read(); sys.exit({exit_code})"
+                with (
+                    mock.patch("scripts.ci.run_tests.tempfile.mkdtemp", return_value=directory),
+                    mock.patch(
+                        "scripts.ci.run_tests.test_protocol_command", return_value=[sys.executable, "-c", child]
+                    ),
+                    mock.patch("scripts.ci.run_tests.read_test_state", return_value=([passed], None)) as recover,
+                ):
+                    result = run_tests.run_batch(protocol_config(), [test_id])
+                recover.assert_called_once()
+                self.assertEqual(result["results"], [passed])
+                self.assertEqual(result["failed"], bool(exit_code))
 
     def test_missing_state_reports_test_ids_and_recovery_cause(self):
         passed_id = "sql:test/sql/passed.test"

@@ -3,7 +3,7 @@
 # group: [optimizer]
 
 statement ok
-CREATE TABLE t AS SELECT printf('%08d', i) AS s, i::BIGINT AS x FROM range(10000000) tbl(i);
+CREATE TABLE t AS SELECT printf('%08d', i) AS s, i::BIGINT AS x FROM range(250123) tbl(i);
 
 statement ok
 CREATE TABLE prefix_cases(s VARCHAR);
@@ -14,15 +14,15 @@ INSERT INTO prefix_cases VALUES ('abc'), ('abcdef'), ('xabc'), ('🦆ab'), (NULL
 # ---- left ----
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE left(s, 5) = '09999';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE left(s, 5) = '00250';
 ----
-analyzed_plan	<REGEX>:.*Filters: s >= '09999'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*Filters: s >= '00250'.*Row Groups Scanned: 1 / 3.*
 
 # reversed equality is rewritten
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE '09999' = left(s, 5);
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE '00250' = left(s, 5);
 ----
-analyzed_plan	<REGEX>:.*Filters: s >= '09999'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*Filters: s >= '00250'.*Row Groups Scanned: 1 / 3.*
 
 # unicode handling
 query I
@@ -32,9 +32,9 @@ SELECT count(*) FROM prefix_cases WHERE left(s, 2) = '🦆a';
 
 # shorter constant can only match the entire input string
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE left(s, 9) = '09999000';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE left(s, 9) = '00250000';
 ----
-analyzed_plan	<REGEX>:.*s = '09999000'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*s = '00250000'.*Row Groups Scanned: 1 / 3.*
 
 query I
 SELECT count(*) FROM prefix_cases WHERE left(s, 5) = 'abc';
@@ -65,30 +65,35 @@ SELECT (left(s, NULL) = 'abc') FROM (VALUES ('abc')) t(s);
 ----
 NULL
 
-# left rejects substring lengths above the supported range, so don't rewrite those
-statement error
+# a count above the supported character range covers any string and compares the entire string
+query I
 SELECT * FROM (VALUES ('a')) t(s) WHERE left(s, 4294967296) = 'a';
 ----
-Out of Range Error: Substring length outside of supported range
+a
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE left(s, 4294967296) = '00250000';
+----
+analyzed_plan	<REGEX>:.*s = '00250000'.*Row Groups Scanned: 1 / 3.*
 
 # ---- substring ----
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE substring(s, 1, 5) = '09999';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE substring(s, 1, 5) = '00250';
 ----
-analyzed_plan	<REGEX>:.*Filters: s >= '09999'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*Filters: s >= '00250'.*Row Groups Scanned: 1 / 3.*
 
 # entire string becomes equality operator
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE substring(s, 1) = '09999000';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE substring(s, 1) = '00250000';
 ----
-analyzed_plan	<REGEX>:.*s = '09999000'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*s = '00250000'.*Row Groups Scanned: 1 / 3.*
 
 # shorter constant can only match the entire input string
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE substring(s, 1, 9) = '09999000';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE substring(s, 1, 9) = '00250000';
 ----
-analyzed_plan	<REGEX>:.*s = '09999000'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*s = '00250000'.*Row Groups Scanned: 1 / 3.*
 
 query I
 SELECT count(*) FROM prefix_cases WHERE substring(s, 1, 5) = 'abc';
@@ -128,9 +133,9 @@ Out of Range Error: Substring length outside of supported range
 # (alias) substr
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE substr(s, 1, 5) = '09999';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE substr(s, 1, 5) = '00250';
 ----
-analyzed_plan	<REGEX>:.*Filters: s >= '09999'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*Filters: s >= '00250'.*Row Groups Scanned: 1 / 3.*
 
 query I
 SELECT count(*) FROM prefix_cases WHERE substr(s, 1, 5) = 'abc';
@@ -140,9 +145,9 @@ SELECT count(*) FROM prefix_cases WHERE substr(s, 1, 5) = 'abc';
 # ---- array_slice ----
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE array_slice(s, 1, 5) = '09999';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE array_slice(s, 1, 5) = '00250';
 ----
-analyzed_plan	<REGEX>:.*Filters: s >= '09999'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*Filters: s >= '00250'.*Row Groups Scanned: 1 / 3.*
 
 query I
 SELECT count(*) FROM prefix_cases WHERE array_slice(s, 1, 5) = 'abc';
@@ -150,9 +155,9 @@ SELECT count(*) FROM prefix_cases WHERE array_slice(s, 1, 5) = 'abc';
 1
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE array_slice(s, 1, 9) = '09999000';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE array_slice(s, 1, 9) = '00250000';
 ----
-analyzed_plan	<REGEX>:.*s = '09999000'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*s = '00250000'.*Row Groups Scanned: 1 / 3.*
 
 query I
 SELECT count(*) FROM prefix_cases WHERE array_slice(s, 1, 2) = 'abc';
@@ -180,9 +185,9 @@ SELECT count(*) FROM (VALUES ('abcx', 3), ('abcx', 2)) t(s, n) WHERE array_slice
 # (alias) list_slice
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE list_slice(s, 1, 5) = '09999';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE list_slice(s, 1, 5) = '00250';
 ----
-analyzed_plan	<REGEX>:.*Filters: s >= '09999'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*Filters: s >= '00250'.*Row Groups Scanned: 1 / 3.*
 
 query I
 SELECT count(*) FROM prefix_cases WHERE list_slice(s, 1, 5) = 'abc';
@@ -198,24 +203,24 @@ SELECT count(*) FROM (VALUES ('abcx', 3), ('abcx', 2)) t(s, n) WHERE list_slice(
 # ---- s[:] ----
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE s[1:5] = '09999';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE s[1:5] = '00250';
 ----
-analyzed_plan	<REGEX>:.*Filters: s >= '09999'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*Filters: s >= '00250'.*Row Groups Scanned: 1 / 3.*
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE s[0:5] = '09999';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE s[0:5] = '00250';
 ----
-analyzed_plan	<REGEX>:.*Filters: s >= '09999'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*Filters: s >= '00250'.*Row Groups Scanned: 1 / 3.*
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE s[:5] = '09999';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE s[:5] = '00250';
 ----
-analyzed_plan	<REGEX>:.*Filters: s >= '09999'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*Filters: s >= '00250'.*Row Groups Scanned: 1 / 3.*
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM t WHERE s[:] = '09999000';
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE s[:] = '00250000';
 ----
-analyzed_plan	<REGEX>:.*s = '09999000'.*Row Groups Scanned: 1 / 82.*
+analyzed_plan	<REGEX>:.*s = '00250000'.*Row Groups Scanned: 1 / 3.*
 
 query I
 SELECT count(*) FROM prefix_cases WHERE s[1:] = 'abc';

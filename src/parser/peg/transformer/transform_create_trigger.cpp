@@ -100,6 +100,7 @@ vector<string> PEGTransformerFactory::TransformTriggerColumnList(PEGTransformer 
 
 TriggerTableReferencingInfo PEGTransformerFactory::TransformReferencingNewTableAs(PEGTransformer &transformer,
                                                                                   const Identifier &col_id) {
+	VerifyNonEmptyName(col_id, "table alias");
 	TriggerTableReferencingInfo info;
 	info.new_table = Identifier(col_id);
 	return info;
@@ -107,6 +108,7 @@ TriggerTableReferencingInfo PEGTransformerFactory::TransformReferencingNewTableA
 
 TriggerTableReferencingInfo PEGTransformerFactory::TransformReferencingOldTableAs(PEGTransformer &transformer,
                                                                                   const Identifier &col_id) {
+	VerifyNonEmptyName(col_id, "table alias");
 	TriggerTableReferencingInfo info;
 	info.old_table = Identifier(col_id);
 	return info;

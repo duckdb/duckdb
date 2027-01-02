@@ -80,12 +80,12 @@ public:
 	}
 
 	//! Obtains a shared lock to the checkpoint lock
-	unique_ptr<StorageLockKey> SharedCheckpointLock();
+	StorageLockKey SharedCheckpointLock();
 	//! Try to obtain an exclusive checkpoint lock
-	unique_ptr<StorageLockKey> TryGetCheckpointLock();
-	unique_ptr<StorageLockKey> TryUpgradeCheckpointLock(StorageLockKey &lock);
-	unique_ptr<StorageLockKey> SharedVacuumLock();
-	unique_ptr<StorageLockKey> TryGetVacuumLock();
+	StorageLockKey TryGetCheckpointLock();
+	StorageLockKey TryUpgradeCheckpointLock(StorageLockKey &lock);
+	StorageLockKey SharedVacuumLock();
+	StorageLockKey TryGetVacuumLock();
 
 	//! Returns the current version of the catalog (incremented whenever anything changes, not stored between restarts)
 	DUCKDB_API idx_t GetCatalogVersion(Transaction &transaction);
@@ -108,28 +108,17 @@ protected:
 private:
 	//! Generates a new commit timestamp
 	transaction_t GetCommitTimestamp();
-	//! Allocates the cleanup info, and reserves the space RemoveTransaction needs to re-home a transaction.
-	//! RemoveTransaction is noexcept, so it cannot do this itself: it must not allocate at all. Call this with
-	//! transaction_lock held, immediately before RemoveTransaction, so that a failure to allocate is reported
-	//! while the transaction lists are still untouched.
-	unique_ptr<DuckCleanupInfo> CreateCleanupInfo();
-	//! Remove the given transaction from the list of active transactions
-	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction,
-	                                              unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
-	//! Remove the given transaction from the list of active transactions
-	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction,
-	                                              unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
-	//! Recompute lowest_visibility_bound over the active transactions, leaving out `exclude`, and
-	//! return its index among them (their count when absent). Caller holds the transaction lock
-	idx_t UpdateLowestVisibilityBound(optional_ptr<DuckTransaction> exclude) noexcept;
+	//! Remove the given transaction from the list of active transactions and return any cleanup work.
+	//! Reserves all required space before mutating the transaction lists so allocation failures leave them intact.
+	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction);
 	//! Move the committed transactions below the cleanup info's lowest visibility bound into it.
-	//! Caller holds the transaction lock; must not allocate (see CreateCleanupInfo)
+	//! Caller holds the transaction lock; must not allocate
 	void SweepCommittedTransactions(DuckCleanupInfo &cleanup_info) noexcept;
 	//! Hand a cleanup to the background cleanup thread, if it has anything to do
 	void QueueCleanup(unique_ptr<DuckCleanupInfo> cleanup_info);
 
 	//! Whether or not we can checkpoint
-	CheckpointDecision CanCheckpoint(DuckTransaction &transaction, unique_ptr<StorageLockKey> &checkpoint_lock,
+	CheckpointDecision CanCheckpoint(DuckTransaction &transaction, StorageLockKey &checkpoint_lock,
 	                                 const UndoBufferProperties &properties);
 	//! Get the checkpoint type of an automatic checkpoint
 	CheckpointDecision GetCheckpointType(DuckTransaction &transaction, const UndoBufferProperties &undo_properties);
@@ -172,16 +161,17 @@ private:
 	atomic<idx_t> active_checkpoint;
 	//! Source of checkpoint identities
 	atomic<idx_t> next_checkpoint_id = {0};
+	//! Declared before transaction containers so locks outlive any DuckTransaction holding a StorageLockKey
+	//! The checkpoint lock
+	StorageLock checkpoint_lock;
+	//! The vacuum lock - necessary to start vacuum operations
+	StorageLock vacuum_lock;
 	//! Set of currently running transactions
 	vector<unique_ptr<DuckTransaction>> active_transactions;
 	//! Set of recently committed transactions
 	vector<unique_ptr<DuckTransaction>> recently_committed_transactions;
 	//! The lock used for transaction operations
 	mutex transaction_lock;
-	//! The checkpoint lock
-	StorageLock checkpoint_lock;
-	//! The vacuum lock - necessary to start vacuum operations
-	StorageLock vacuum_lock;
 	//! Lock necessary to start transactions only - used by FORCE CHECKPOINT to prevent new transactions from starting
 	mutex start_transaction_lock;
 

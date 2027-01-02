@@ -1,4 +1,5 @@
 #include "duckdb/function/function_set.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/function_binder.hpp"
 
 namespace duckdb {

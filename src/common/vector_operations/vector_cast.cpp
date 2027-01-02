@@ -11,13 +11,11 @@ namespace duckdb {
 bool VectorOperations::TryCast(CastFunctionSet &set, GetCastFunctionInput &input, Vector &source, Vector &result,
                                idx_t count, string *error_message, bool strict, const bool nullify_parent) {
 	auto cast_function = set.GetCastFunction(source.GetType(), result.GetType(), input);
-	unique_ptr<FunctionLocalState> local_state;
-	if (cast_function.HasInitLocalState()) {
-		CastLocalStateParameters lparameters(input.client_context, cast_function.GetCastData());
-		local_state = cast_function.InitLocalState(lparameters);
+	unique_ptr<CastLocalState> local_state;
+	if (cast_function.RequiresLocalState()) {
+		local_state = CastLocalState::Initialize(cast_function, input.client_context);
 	}
-	CastParameters parameters(cast_function.GetCastData().get(), strict, error_message, local_state.get(),
-	                          nullify_parent);
+	CastParameters parameters(cast_function, strict, error_message, local_state.get(), nullify_parent);
 	return cast_function.Cast(source, result, count, parameters);
 }
 

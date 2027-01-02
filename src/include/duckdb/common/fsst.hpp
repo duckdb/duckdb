@@ -38,22 +38,32 @@ private:
 		uint64_t extra_space[string_t::INLINE_BYTES];
 	};
 
-	[[noreturn]] static void ThrowInvalidCompressedString();
+	[[noreturn]] DUCKDB_API static void ThrowInvalidCompressedString();
 
 public:
+	//! Extra output capacity so duckdb_fsst_decompress stays on its 8-byte store fast path (posOut + 32 <= size)
+	static constexpr idx_t DECOMPRESS_PADDING = 32;
+
 	static string_t DecompressValue(void *duckdb_fsst_decoder, ArenaAllocator &str_allocator,
 	                                const char *compressed_string, const idx_t compressed_string_len) {
-		const auto max_uncompressed_length = compressed_string_len * 8;
+		if (DUCKDB_UNLIKELY(compressed_string_len == 0)) {
+			return string_t(nullptr, 0);
+		}
+		const auto max_uncompressed_length = compressed_string_len * 8 + DECOMPRESS_PADDING;
 		const auto fsst_decoder = static_cast<duckdb_fsst_decoder_t *>(duckdb_fsst_decoder);
 		const auto compressed_string_ptr = (const unsigned char *)compressed_string; // NOLINT
-		const auto target_ptr = StringVector::AllocateShrinkableBuffer(str_allocator, max_uncompressed_length);
+		const auto target_ptr = str_allocator.Reserve(max_uncompressed_length);
 		const auto decompressed_string_size = duckdb_fsst_decompress(
 		    fsst_decoder, compressed_string_len, compressed_string_ptr, max_uncompressed_length, target_ptr);
-		if (decompressed_string_size == DUCKDB_FSST_DECOMPRESS_INVALID_INPUT) {
+		if (DUCKDB_UNLIKELY(decompressed_string_size == DUCKDB_FSST_DECOMPRESS_INVALID_INPUT)) {
 			ThrowInvalidCompressedString();
 		}
-		return StringVector::FinalizeShrinkableBuffer(str_allocator, target_ptr, max_uncompressed_length,
-		                                              decompressed_string_size);
+		D_ASSERT(decompressed_string_size <= compressed_string_len * 8);
+		auto result = string_t(const_char_ptr_cast(target_ptr), UnsafeNumericCast<uint32_t>(decompressed_string_size));
+		if (decompressed_string_size > string_t::INLINE_LENGTH) {
+			str_allocator.AdvanceHead(decompressed_string_size);
+		}
+		return result;
 	}
 	static string_t DecompressInlinedValue(void *duckdb_fsst_decoder, const char *compressed_string,
 	                                       const idx_t compressed_string_len) {

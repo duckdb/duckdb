@@ -158,6 +158,14 @@ NULL
 endloop
 
 query II
+SELECT 7::HUGEINT // i::HUGEINT, 7::UHUGEINT // i::UHUGEINT FROM numbers ORDER BY i NULLS LAST
+----
+NULL	NULL
+3	3
+1	1
+NULL	NULL
+
+query II
 SELECT divide(7, 0), mod(7, 0)
 ----
 NULL	NULL

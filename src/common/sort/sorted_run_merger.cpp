@@ -1,4 +1,5 @@
 #include "duckdb/common/sorting/sorted_run_merger.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/array_ptr.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -16,6 +17,7 @@
 
 #include "vergesort.h"
 #include "pdqsort.h"
+#include "duckdb/common/enum_util.hpp"
 
 #include <algorithm>
 #include <new>

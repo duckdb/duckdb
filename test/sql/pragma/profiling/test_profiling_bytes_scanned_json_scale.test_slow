@@ -1,0 +1,17 @@
+# name: test/sql/pragma/profiling/test_profiling_bytes_scanned_json_scale.test_slow
+# description: Test query.total_bytes_scanned and operator.bytes_scanned for JSON scans
+# group: [profiling]
+
+set variable row_count 100000
+
+set variable multi_file_rows 20000
+
+require json
+
+statement ok
+COPY (SELECT range AS i, 'value ' || range AS s FROM range(20000)) TO '{TEST_DIR}/bytes_scanned_many_4.json';
+
+statement ok
+COPY (SELECT range AS i, 'value ' || range AS s FROM range(20000)) TO '{TEST_DIR}/bytes_scanned_many_5.json';
+
+include test/sql/pragma/profiling/test_profiling_bytes_scanned_json.test_template

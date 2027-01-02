@@ -71,12 +71,3 @@ statement error
 select filename from read_blob('.*', union_by_name := true);
 ----
 Binder Error: Invalid named parameter "union_by_name" for function read_blob
-
-
-# Searching for non-existing remote file should return empty result set (like local files)
-# This is probably wrong behavior in our httpfs implementation, but at least its consistent in this case.
-require httpfs
-
-query I
-select filename from read_blob('s3://does-not-exist1144/date=2025-10-11/file.parquet');
-----

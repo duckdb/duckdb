@@ -89,8 +89,8 @@ public:
 	//! The logger: connection-scoped for the services of a ClientContext, otherwise the global logger
 	DUCKDB_API Logger &GetLogger() const;
 	//! Re-creates the connection logger (e.g. after the logging configuration changed)
-	DUCKDB_API void SetLogger(shared_ptr<Logger> new_logger);
-	DUCKDB_API const shared_ptr<Logger> &GetLoggerPtr() const;
+	DUCKDB_API void SetLogger(const shared_ptr<Logger> &new_logger);
+	DUCKDB_API shared_ptr<Logger> GetLoggerPtr() const;
 	//! The file system: client-specific for the services of a ClientContext, otherwise the database file system
 	DUCKDB_API FileSystem &GetFileSystem() const;
 	//! The buffer manager wrapper: forwards to the database buffer manager, tracking the allocations of the services

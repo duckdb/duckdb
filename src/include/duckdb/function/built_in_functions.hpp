@@ -12,6 +12,7 @@
 #include "duckdb/catalog/catalog_transaction.hpp"
 
 namespace duckdb {
+struct FileCompressionCodecFunctions;
 
 class BuiltinFunctions {
 public:
@@ -51,10 +52,13 @@ private:
 	void RegisterSQLiteFunctions();
 	void RegisterReadFunctions();
 	void RegisterTableFunctions();
+	void RegisterAutocompleteFunctions();
 	void RegisterArrowFunctions();
 	void RegisterSnifferFunction();
 	void RegisterCopyFunctions();
 	void RegisterEncodingFunctions();
+	void RegisterFileCompressionFunctions();
+	void RegisterFileCompressionCodec(FileCompressionCodecFunctions &codec);
 
 	void RegisterExtensionOverloads();
 

@@ -1,0 +1,13 @@
+diff --git a/src/api/glue_http_client.cpp b/src/api/glue_http_client.cpp
+index dacadd4e7d2b4d38e1b278d720c6c7d098c09bcb..ef9dd290ff79e980fb0b012be26626d523f9f74d 100644
+--- a/src/api/glue_http_client.cpp
++++ b/src/api/glue_http_client.cpp
+@@ -194,7 +194,7 @@ public:
+ 			if (response->HasRequestError()) {
+ 				aws_response->SetResponseCode(Aws::Http::HttpResponseCode::REQUEST_NOT_MADE);
+ 				aws_response->SetClientErrorType(Aws::Client::CoreErrors::NETWORK_CONNECTION);
+-				aws_response->SetClientErrorMessage(response->GetError().c_str());
++				aws_response->SetClientErrorMessage(response->GetDiagnostic().c_str());
+ 				return aws_response;
+ 			}
+ 			aws_response->SetResponseCode(static_cast<Aws::Http::HttpResponseCode>(static_cast<int>(response->status)));

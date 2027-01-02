@@ -369,3 +369,71 @@ ROLLBACK;
 
 statement ok
 PRAGMA enable_optimizer;
+
+# Multi-chunk index-only DELETE with non-indexed nested columns (reuses NULL placeholders across chunks)
+statement ok
+CREATE TABLE delete_sparse_nested(
+	id INTEGER PRIMARY KEY,
+	s VARCHAR,
+	l INTEGER[],
+	st STRUCT(a INTEGER, b VARCHAR),
+	arr INTEGER[3],
+	m MAP(VARCHAR, INTEGER)
+);
+
+statement ok
+INSERT INTO delete_sparse_nested
+SELECT
+	i::INT,
+	'val_' || i::VARCHAR,
+	[i::INT, (i + 1)::INT],
+	{'a': i::INT, 'b': 's_' || i::VARCHAR},
+	[i::INT, (i + 1)::INT, (i + 2)::INT]::INTEGER[3],
+	MAP {'k': i::INT}
+FROM range(5000) t(i);
+
+statement ok
+BEGIN;
+
+# Delete across multiple chunks (2048 + 2048 + partial tail chunk)
+query I
+DELETE FROM delete_sparse_nested WHERE id < 4500;
+----
+4500
+
+# Re-insert keys spanning all three deleted chunks to verify delete-ART tracking
+statement ok
+INSERT INTO delete_sparse_nested
+SELECT
+	i::INT,
+	'new_' || i::VARCHAR,
+	[i::INT],
+	{'a': i::INT, 'b': 'n_' || i::VARCHAR},
+	[i::INT, i::INT, i::INT]::INTEGER[3],
+	MAP {'k': i::INT}
+FROM range(0, 4500, 100) t(i);
+
+# Mixed committed + transaction-local delete exercises slicing NULL placeholders
+query I
+DELETE FROM delete_sparse_nested
+USING (
+	SELECT i FROM range(0, 2500, 100) t(i)
+	UNION ALL
+	SELECT i FROM range(4600, 5000) t(i)
+) d(x)
+WHERE delete_sparse_nested.id = d.x;
+----
+425
+
+# Re-insert a committed key deleted in the mixed batch
+statement ok
+INSERT INTO delete_sparse_nested
+VALUES (4600, 're', [4600], {'a': 4600, 'b': 're'}, [1, 2, 3]::INTEGER[3], MAP {'k': 4600});
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM delete_sparse_nested;
+----
+121

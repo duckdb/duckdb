@@ -7,6 +7,9 @@ load {TEST_DIR}/rle_dictionary.db
 statement ok
 SET threads=1
 
+statement ok
+ATTACH '{TEST_DIR}/rle_dictionary_small_groups.db' AS small (ROW_GROUP_SIZE 8192)
+
 # Forced row fetching and smaller storage blocks change the observed vector layout.
 statement ok
 CREATE MACRO check_rle_representation() AS
@@ -17,16 +20,16 @@ CREATE MACRO check_rle_representation() AS
 
 # Several row groups, runs crossing bitmap/vector boundaries, and a short tail.
 statement ok
-CREATE TABLE input(i INTEGER, k BIGINT USING COMPRESSION RLE, dense BIGINT USING COMPRESSION RLE)
+CREATE TABLE small.input(i INTEGER, k BIGINT USING COMPRESSION RLE, dense BIGINT USING COMPRESSION RLE)
 
 statement ok
-INSERT INTO input
+INSERT INTO small.input
 SELECT i, CASE WHEN i % 257 = 0 THEN NULL ELSE (i // 37) % 8 END,
           CASE WHEN i % 2 = 0 THEN NULL ELSE (i // 65) % 8 END
-FROM range(262211) t(i)
+FROM range(18499) t(i)
 
 statement ok
-CHECKPOINT
+CHECKPOINT small
 
 # Validity compression only supports Roaring from storage version v1.2.0.
 query TTI rowsort
@@ -39,7 +42,7 @@ SELECT DISTINCT column_name, segment_type,
             THEN 'Roaring'
         ELSE 'Uncompressed'
     END
-FROM pragma_storage_info('input') WHERE column_name IN ('k', 'dense')
+FROM pragma_storage_info('small.input') WHERE column_name IN ('k', 'dense')
 ----
 dense	BIGINT	true
 dense	VALIDITY	true
@@ -47,26 +50,43 @@ k	BIGINT	true
 k	VALIDITY	true
 
 query I
-SELECT count(*) >= 2 FROM pragma_storage_info('input') WHERE column_name = 'k' AND compression = 'RLE'
+SELECT count(*) >= 2 FROM pragma_storage_info('small.input') WHERE column_name = 'k' AND compression = 'RLE'
 ----
 true
 
 query II
 SELECT count(*), NOT check_rle_representation() OR
-    (list_sort(list(DISTINCT vector_type(k))) = ['DICTIONARY_VECTOR', 'FLAT_VECTOR'] AND
+    (bool_and(vector_type(k) = 'DICTIONARY_VECTOR') AND
      bool_and(vector_type(dense) = 'DICTIONARY_VECTOR'))
-FROM input
+FROM small.input
 ----
-262211	true
+18499	true
+
+# More than 2048 runs must fall back to a flat vector.
+statement ok
+CREATE TABLE small.many_runs(i INTEGER, k BIGINT USING COMPRESSION RLE)
+
+statement ok
+INSERT INTO small.many_runs SELECT i, i // 3 FROM range(8192) t(i)
+
+statement ok
+CHECKPOINT small
+
+query III
+SELECT count(*), count(*) FILTER (WHERE k IS DISTINCT FROM i // 3),
+    NOT check_rle_representation() OR bool_and(vector_type(k) = 'FLAT_VECTOR')
+FROM small.many_runs
+----
+8192	0	true
 
 statement ok
 CREATE VIEW expected AS
 SELECT i::INTEGER AS i, CASE WHEN i % 257 = 0 THEN NULL ELSE (i // 37) % 8 END AS k,
                        CASE WHEN i % 2 = 0 THEN NULL ELSE (i // 65) % 8 END AS dense
-FROM range(262211) t(i)
+FROM range(18499) t(i)
 
 query I
-WITH actual AS (SELECT sum(k), min(k), max(k), sum(dense), min(dense), max(dense) FROM input),
+WITH actual AS (SELECT sum(k), min(k), max(k), sum(dense), min(dense), max(dense) FROM small.input),
 oracle AS (SELECT sum(k), min(k), max(k), sum(dense), min(dense), max(dense) FROM expected)
 SELECT count(*) FROM (
     (SELECT * FROM actual EXCEPT ALL SELECT * FROM oracle)
@@ -77,23 +97,23 @@ SELECT count(*) FROM (
 0
 
 query II
-SELECT count(k), sum(k) FROM input WHERE k IS NULL
+SELECT count(k), sum(k) FROM small.input WHERE k IS NULL
 ----
 0	NULL
 
 # Compare full rows, including NULLs, across dictionary/segment changes.
 query I
 SELECT count(*) FROM (
-    (SELECT * FROM input EXCEPT ALL SELECT * FROM expected)
+    (SELECT * FROM small.input EXCEPT ALL SELECT * FROM expected)
     UNION ALL
-    (SELECT * FROM expected EXCEPT ALL SELECT * FROM input)
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM small.input)
 )
 ----
 0
 
 # A separate-column filter selects sparse rows before reading the RLE columns.
 query I
-SELECT count(*) FROM input
+SELECT count(*) FROM small.input
 WHERE i % 63 = 0 AND
     (k IS DISTINCT FROM CASE WHEN i % 257 = 0 THEN NULL ELSE (i // 37) % 8 END OR
      dense IS DISTINCT FROM CASE WHEN i % 2 = 0 THEN NULL ELSE (i // 65) % 8 END)
@@ -102,7 +122,7 @@ WHERE i % 63 = 0 AND
 
 # Direct NULL filters read the value and validity streams at the same row offsets.
 query I
-WITH actual AS (SELECT * FROM input WHERE k IS NULL),
+WITH actual AS (SELECT * FROM small.input WHERE k IS NULL),
 oracle AS (SELECT * FROM expected WHERE k IS NULL)
 SELECT count(*) FROM (
     (SELECT * FROM actual EXCEPT ALL SELECT * FROM oracle)
@@ -114,7 +134,7 @@ SELECT count(*) FROM (
 
 # An RLE value filter can follow an already selective filter on another column.
 query I
-WITH actual AS (SELECT * FROM input WHERE i % 63 = 0 AND k % 3 = 1),
+WITH actual AS (SELECT * FROM small.input WHERE i % 63 = 0 AND k % 3 = 1),
 oracle AS (SELECT * FROM expected WHERE i % 63 = 0 AND k % 3 = 1)
 SELECT count(*) FROM (
     (SELECT * FROM actual EXCEPT ALL SELECT * FROM oracle)
@@ -126,7 +146,7 @@ SELECT count(*) FROM (
 
 # Retain selected results across later scans and consume them more than once.
 query I
-WITH saved AS MATERIALIZED (SELECT * FROM input WHERE i % 3 = 0),
+WITH saved AS MATERIALIZED (SELECT * FROM small.input WHERE i % 3 = 0),
 actual AS (SELECT * FROM saved UNION ALL SELECT * FROM saved),
 oracle AS (SELECT * FROM expected WHERE i % 3 = 0 UNION ALL SELECT * FROM expected WHERE i % 3 = 0)
 SELECT count(*) FROM (
@@ -140,7 +160,7 @@ SELECT count(*) FROM (
 # A duplicate build key exercises dictionary probing and duplicate output rows.
 query I
 WITH dim AS (SELECT i % 8 AS k, i AS payload FROM range(16) t(i)),
-actual AS (SELECT f.i, f.dense, d.payload FROM input f JOIN dim d USING (k) WHERE d.payload IN (3, 11)),
+actual AS (SELECT f.i, f.dense, d.payload FROM small.input f JOIN dim d USING (k) WHERE d.payload IN (3, 11)),
 oracle AS (SELECT f.i, f.dense, d.payload FROM expected f JOIN dim d USING (k) WHERE d.payload IN (3, 11))
 SELECT count(*) FROM (
     (SELECT * FROM actual EXCEPT ALL SELECT * FROM oracle)
@@ -152,15 +172,18 @@ SELECT count(*) FROM (
 
 # Alternate sparse and dense selections within the same segment/dictionary.
 statement ok
-CREATE TABLE selection_input(i INTEGER, k BIGINT USING COMPRESSION RLE, pick BOOLEAN)
+CREATE TABLE small.selection_input(i INTEGER, k BIGINT USING COMPRESSION RLE, pick BOOLEAN)
 
 statement ok
-INSERT INTO selection_input SELECT i, dense, i % 4096 < 16 OR (i % 4096 >= 2048 AND i % 3 = 0) FROM input
+INSERT INTO small.selection_input SELECT i, dense, i % 4096 < 16 OR (i % 4096 >= 2048 AND i % 3 = 0) FROM small.input
 
 statement ok
-CHECKPOINT
+CHECKPOINT small
 
 restart
+
+statement ok
+ATTACH '{TEST_DIR}/rle_dictionary_small_groups.db' AS small (ROW_GROUP_SIZE 8192)
 
 statement ok
 SET threads=1
@@ -176,13 +199,13 @@ SET debug_enable_caching_operators=false
 query I
 SELECT NOT check_rle_representation() OR current_setting('debug_disable_optimizer') OR
     bool_and(vector_type(k) = 'FLAT_VECTOR')
-FROM selection_input WHERE pick
+FROM small.selection_input WHERE pick
 ----
 true
 
 query I
 WITH actual AS (
-    SELECT k, count(*) n, sum(i) s FROM selection_input WHERE pick GROUP BY k
+    SELECT k, count(*) n, sum(i) s FROM small.selection_input WHERE pick GROUP BY k
 ), oracle AS (
     SELECT dense AS k, count(*) n, sum(i) s FROM expected
     WHERE i % 4096 < 16 OR (i % 4096 >= 2048 AND i % 3 = 0) GROUP BY dense
@@ -200,7 +223,7 @@ RESET debug_enable_caching_operators
 
 # A safe unary function and single-key aggregation can reuse the dictionaries.
 query I
-WITH actual AS (SELECT hash(k) AS h, count(*) AS n, sum(i) AS s FROM input GROUP BY hash(k)),
+WITH actual AS (SELECT hash(k) AS h, count(*) AS n, sum(i) AS s FROM small.input GROUP BY hash(k)),
 oracle AS (SELECT hash(k) AS h, count(*) AS n, sum(i) AS s FROM expected GROUP BY hash(k))
 SELECT count(*) FROM (
     (SELECT * FROM actual EXCEPT ALL SELECT * FROM oracle)
@@ -321,7 +344,8 @@ CASE WHEN i % 257 = 0 THEN NULL WHEN i % 257 = 1 THEN 99
 0
 
 # The nullable key uses the generic table-filter route. Adaptive feedback must count rows,
-# not equally weight the alternating dictionary entries.
+# not equally weight the alternating dictionary entries. Null-safe equality on the constant
+# w keeps this check specific to single-column filters.
 statement ok
 SET threads=1
 
@@ -354,7 +378,7 @@ RLE
 
 query II
 SELECT count(*), sum(p.n)
-FROM frequency_probe p JOIN frequency_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep
+FROM frequency_probe p JOIN frequency_build b ON p.w IS NOT DISTINCT FROM b.w AND p.d=b.d AND p.k=b.k WHERE b.keep
 ----
 122760	122760
 
@@ -364,6 +388,6 @@ require exact_vector_size 2048
 query TT
 EXPLAIN (ANALYZE, FORMAT JSON)
 SELECT count(*), sum(p.n)
-FROM frequency_probe p JOIN frequency_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep
+FROM frequency_probe p JOIN frequency_build b ON p.w IS NOT DISTINCT FROM b.w AND p.d=b.d AND p.k=b.k WHERE b.keep
 ----
 analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*frequency_probe"[^}]*},\s*"intermediate_rows": 122880,.*

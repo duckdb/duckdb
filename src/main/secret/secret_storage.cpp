@@ -1,4 +1,5 @@
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
@@ -397,7 +398,7 @@ void LocalFileSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConfl
 			fs.CreateDirectoriesRecursive(secret_path);
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
-			if (error.Type() == ExceptionType::IO) {
+			if (error.Type() == ExceptionType::IO || error.Type() == ExceptionType::FILE_NOT_FOUND) {
 				throw IOException("Failed to initialize persistent storage directory. (original error: '%s')",
 				                  error.RawMessage());
 			}
@@ -446,7 +447,7 @@ void LocalFileSecretStorage::RemoveSecret(const string &secret, OnEntryNotFound 
 		fs.RemoveFile(file);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		if (error.Type() == ExceptionType::IO) {
+		if (error.Type() == ExceptionType::IO || error.Type() == ExceptionType::FILE_NOT_FOUND) {
 			throw IOException("Failed to remove secret file '%s', the file may have been removed by another duckdb "
 			                  "instance. (original error: '%s')",
 			                  file, error.RawMessage());

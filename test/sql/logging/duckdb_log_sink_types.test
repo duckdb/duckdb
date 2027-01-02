@@ -1,0 +1,33 @@
+# name: test/sql/logging/duckdb_log_sink_types.test
+# description: duckdb_log_sink_types() lists the built-in log sink types and the ones extensions registered
+# group: [logging]
+
+# the built-in sinks are listed as internal, with no registering extension
+query III
+SELECT name, internal, extension_name FROM duckdb_log_sink_types() ORDER BY name
+----
+file	true	NULL
+memory	true	NULL
+stdout	true	NULL
+
+# the LOAD below is by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+
+# a sink registered through the extension's loader carries that extension as extension_name
+query III
+SELECT name, internal, extension_name FROM duckdb_log_sink_types() WHERE NOT internal ORDER BY name
+----
+demo_log_sink	false	loadable_extension_demo
+
+statement ok
+SET logging_sink='demo_log_sink';
+
+statement ok
+SET logging_sink='memory';

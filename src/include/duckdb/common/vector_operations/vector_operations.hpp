@@ -127,22 +127,11 @@ struct VectorOperations {
 	                                 idx_t count, optional_ptr<SelectionVector> true_sel,
 	                                 optional_ptr<SelectionVector> false_sel,
 	                                 optional_ptr<ValidityMask> null_mask = nullptr);
-	// true := A >= B with nulls being maximal
-	static idx_t DistinctGreaterThanEquals(const Vector &left, const Vector &right,
-	                                       optional_ptr<const SelectionVector> sel, idx_t count,
-	                                       optional_ptr<SelectionVector> true_sel,
-	                                       optional_ptr<SelectionVector> false_sel,
-	                                       optional_ptr<ValidityMask> null_mask = nullptr);
 	// true := A < B with nulls being maximal
 	static idx_t DistinctLessThan(const Vector &left, const Vector &right, optional_ptr<const SelectionVector> sel,
 	                              idx_t count, optional_ptr<SelectionVector> true_sel,
 	                              optional_ptr<SelectionVector> false_sel,
 	                              optional_ptr<ValidityMask> null_mask = nullptr);
-	// true := A <= B with nulls being maximal
-	static idx_t DistinctLessThanEquals(const Vector &left, const Vector &right,
-	                                    optional_ptr<const SelectionVector> sel, idx_t count,
-	                                    optional_ptr<SelectionVector> true_sel, optional_ptr<SelectionVector> false_sel,
-	                                    optional_ptr<ValidityMask> null_mask = nullptr);
 	// true := A > B with nulls being minimal
 	static idx_t DistinctGreaterThanNullsFirst(const Vector &left, const Vector &right,
 	                                           optional_ptr<const SelectionVector> sel, idx_t count,
@@ -159,6 +148,9 @@ struct VectorOperations {
 	//===--------------------------------------------------------------------===//
 	// Hash functions
 	//===--------------------------------------------------------------------===//
+	//! Hash of a NULL element in VectorOperations::Hash and CombineHash.
+	static constexpr hash_t NULL_HASH = 0xbf58476d1ce4e5b9;
+
 	// hashes = HASH(input)
 	// FIXME: this "count" needs to go
 	static void Hash(const Vector &input, Vector &hashes, idx_t count);

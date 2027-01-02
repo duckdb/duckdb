@@ -1,0 +1,17 @@
+# Helper rules for recovery rules. See "Recovery Rules" in src/parser/peg/README.md.
+# A line without => "message" is a helper: it is only visible to recovery rules and never part of the grammar that
+# statements are parsed with.
+
+RecoveryEnd <- ';' / EndOfInput
+RecoveryQueryStart <- 'SELECT' / 'FROM' / 'VALUES'
+RecoveryClauseEnd <- 'WHERE' / 'GROUP' / 'HAVING' / 'QUALIFY' / 'ORDER' / 'LIMIT' / 'UNION' / 'EXCEPT' / 'INTERSECT' / ')' / RecoveryEnd
+RecoveryComparison <- '=' / '<>' / '!=' / '<' / '>' / '<=' / '>='
+RecoveryLiteral <- NumberLiteral / StringLiteral
+RecoveryValue <- NumberLiteral / StringLiteral / Identifier
+RecoveryPredicateEnd <- 'AND' / 'OR' / 'THEN' / RecoveryClauseEnd
+# The start of a window definition up to the unit of its frame: OVER (PARTITION BY a ORDER BY b ROWS
+RecoveryFrameStart <- '(' WindowPartition? OrderByClause? Framing / '(' BaseWindowName WindowPartition? OrderByClause? Framing
+# A query that starts with SELECT and a select list, without a WITH clause; further queries may follow in set operations
+RecoverySelect <- 'SELECT' DistinctClause? TargetList FromClause? WhereClause? GroupByClause? HavingClause? WindowClause? QualifyClause? SelectSampleClause? ((SetopClause / SetIntersectClause) SelectAtom)* ResultModifiers?
+# A statement that starts with a keyword only a statement starts with
+RecoveryNextStatement <- RecoverySelect / InsertStatement / UpdateStatement / DeleteStatement / CreateStatement / DropStatement / AlterStatement / CopyStatement / SetStatement / PragmaStatement / AttachStatement / UseStatement / ExplainStatement / ('BEGIN' / 'COMMIT') 'TRANSACTION'?

@@ -10,7 +10,7 @@
 
 #include "duckdb/catalog/catalog_entry/function_entry.hpp"
 #include "duckdb/function/pragma_function.hpp"
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/pragma_function_set.hpp"
 
 namespace duckdb {
 

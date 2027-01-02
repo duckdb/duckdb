@@ -37,10 +37,22 @@
     },
     {
         "name": "list_value",
-        "parameters": "value,...",
-        "description": "Creates a LIST containing the argument values.",
-        "example": "list_value(4, 5, 6)",
-        "categories": ["list"],
+        "variants": [
+            {
+                "parameters": [],
+                "description": "Creates an empty LIST value.",
+                "example": "list_value()",
+                "categories": ["list"]
+            },
+            {
+                "parameters": [
+                    {"name": "value"}
+                ],
+                "description": "Creates a LIST value containing the argument values.",
+                "example": "list_value(4, 5, 6)",
+                "categories": ["list"]
+            }
+        ],
         "type": "scalar_function_set",
         "aliases": ["list_pack"]
     },
@@ -74,28 +86,93 @@
     },
     {
         "name": "list_sort",
-        "parameters": "list,sort_order,null_order",
-        "description": "Sorts the elements of the list.",
-        "example": "list_sort([3, 6, 1, 2])",
-        "categories": ["list"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "list"}
+                ],
+                "description": "Sorts the elements of the `list` in the order set by `default_order` (ascending unless changed), with NULLs placed as set by `default_null_order` (last unless changed).",
+                "example": "list_sort([3, 6, NULL, 2])",
+                "categories": ["list"]
+            },
+            {
+                "parameters": [
+                    {"name": "list"},
+                    {"name": "sort_order"}
+                ],
+                "description": "Sorts the elements of the `list` in `sort_order`, with NULLs placed as set by `default_null_order` (last unless changed); `sort_order` is 'ASC' or 'DESC'.",
+                "example": "list_sort([3, 6, NULL, 2], 'DESC')",
+                "categories": ["list"]
+            },
+            {
+                "parameters": [
+                    {"name": "list"},
+                    {"name": "sort_order"},
+                    {"name": "null_order"}
+                ],
+                "description": "Sorts the elements of the `list` in `sort_order`, with NULLs placed as `null_order` says; `sort_order` is 'ASC' or 'DESC', `null_order` is 'NULLS FIRST' or 'NULLS LAST'.",
+                "example": "list_sort([3, 6, NULL, 2], 'ASC', 'NULLS FIRST')",
+                "categories": ["list"]
+            }
+        ],
         "type": "scalar_function_set",
         "aliases": ["array_sort"]
     },
     {
         "name": "list_grade_up",
-        "parameters": "list,sort_order,null_order",
-        "description": "Works like list_sort, but the results are the indexes that correspond to the position in the original list instead of the actual values.",
-        "example": "list_grade_up([3, 6, 1, 2])",
-        "categories": ["list"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "list"}
+                ],
+                "description": "Works like `list_sort(list)`, but returns the indexes of the sorted elements in the original `list` instead of the elements.",
+                "example": "list_grade_up([3, 6, NULL, 2])",
+                "categories": ["list"]
+            },
+            {
+                "parameters": [
+                    {"name": "list"},
+                    {"name": "sort_order"}
+                ],
+                "description": "Works like `list_sort(list, sort_order)`, but returns the indexes of the sorted elements in the original `list` instead of the elements.",
+                "example": "list_grade_up([3, 6, NULL, 2], 'DESC')",
+                "categories": ["list"]
+            },
+            {
+                "parameters": [
+                    {"name": "list"},
+                    {"name": "sort_order"},
+                    {"name": "null_order"}
+                ],
+                "description": "Works like `list_sort(list, sort_order, null_order)`, but returns the indexes of the sorted elements in the original `list` instead of the elements.",
+                "example": "list_grade_up([3, 6, NULL, 2], 'ASC', 'NULLS FIRST')",
+                "categories": ["list"]
+            }
+        ],
         "type": "scalar_function_set",
         "aliases": ["array_grade_up", "grade_up"]
     },
     {
         "name": "list_reverse_sort",
-        "parameters": "list,null_order",
-        "description": "Sorts the elements of the list in reverse order.",
-        "example": "list_reverse_sort([3, 6, 1, 2])",
-        "categories": ["list"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "list"}
+                ],
+                "description": "Sorts the elements of the `list` in reverse order, with NULLs placed as set by `default_null_order` (last unless changed).",
+                "example": "list_reverse_sort([3, 6, NULL, 2])",
+                "categories": ["list"]
+            },
+            {
+                "parameters": [
+                    {"name": "list"},
+                    {"name": "null_order"}
+                ],
+                "description": "Sorts the elements of the `list` in reverse order, with NULLs placed as `null_order` says; `null_order` is 'NULLS FIRST' or 'NULLS LAST'.",
+                "example": "list_reverse_sort([3, 6, NULL, 2], 'NULLS FIRST')",
+                "categories": ["list"]
+            }
+        ],
         "type": "scalar_function_set",
         "aliases": ["array_reverse_sort"]
     },
@@ -119,27 +196,94 @@
     },
     {
         "name": "list_reduce",
-        "parameters": "list,lambda,initial_value",
-        "description": "Reduces all elements of the input `list` into a single scalar value by executing the `lambda` function on a running result and the next list element. The `lambda` function has an optional `initial_value` argument.",
-        "example": "list_reduce([1, 2, 3], lambda x, y : x + y)",
-        "categories": ["list", "lambda"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "list"},
+                    {"name": "lambda"}
+                ],
+                "description": "Reduces all elements of the input `list` into a single value by executing the `lambda` function on a running result and the next list element, starting with the first element.",
+                "example": "list_reduce([1, 2, 3], lambda x, y : x + y)",
+                "categories": ["list", "lambda"]
+            },
+            {
+                "parameters": [
+                    {"name": "list"},
+                    {"name": "lambda"},
+                    {"name": "initial_value"}
+                ],
+                "description": "Reduces all elements of the input `list` into a single value by executing the `lambda` function on a running result and the next list element, starting with `initial_value`.",
+                "example": "list_reduce([1, 2, 3], lambda x, y : x + y, 100)",
+                "categories": ["list", "lambda"]
+            }
+        ],
         "type": "scalar_function_set",
         "aliases": ["array_reduce", "reduce"]
     },
     {
         "name": "generate_series",
-        "parameters": "start,stop,step",
-        "description": "Creates a list of values between `start` and `stop` - the stop parameter is inclusive.",
-        "example": "generate_series(2, 5, 3)",
-        "categories": ["list"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "stop"}
+                ],
+                "description": "Creates a list of the values from 0 to `stop`, with `stop` included.",
+                "example": "generate_series(4)",
+                "categories": ["list"]
+            },
+            {
+                "parameters": [
+                    {"name": "start"},
+                    {"name": "stop"}
+                ],
+                "description": "Creates a list of the values from `start` to `stop`, with `stop` included.",
+                "example": "generate_series(2, 5)",
+                "categories": ["list"]
+            },
+            {
+                "parameters": [
+                    {"name": "start"},
+                    {"name": "stop"},
+                    {"name": "step"}
+                ],
+                "description": "Creates a list of the values from `start` to `stop` in increments of `step`, with `stop` included if it is reached.",
+                "example": "generate_series(2, 5, 3)",
+                "categories": ["list"]
+            }
+        ],
         "type": "scalar_function_set"
     },
     {
         "name": "range",
-        "parameters": "start,stop,step",
-        "description": "Creates a list of values between `start` and `stop` - the stop parameter is exclusive.",
-        "example": "range(2, 5, 3)",
-        "categories": ["list"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "stop"}
+                ],
+                "description": "Creates a list of the values from 0 up to `stop`, with `stop` excluded.",
+                "example": "range(4)",
+                "categories": ["list"]
+            },
+            {
+                "parameters": [
+                    {"name": "start"},
+                    {"name": "stop"}
+                ],
+                "description": "Creates a list of the values from `start` up to `stop`, with `stop` excluded.",
+                "example": "range(2, 5)",
+                "categories": ["list"]
+            },
+            {
+                "parameters": [
+                    {"name": "start"},
+                    {"name": "stop"},
+                    {"name": "step"}
+                ],
+                "description": "Creates a list of the values from `start` up to `stop` in increments of `step`, with `stop` excluded.",
+                "example": "range(2, 5, 3)",
+                "categories": ["list"]
+            }
+        ],
         "type": "scalar_function_set",
         "struct": "ListRangeFun"
     },
@@ -147,7 +291,7 @@
         "name": "list_cosine_distance",
         "parameters": "list1,list2",
         "description": "Computes the cosine distance between two same-sized lists.",
-        "example": "list_cosine_distance([1, 2, 3], [1, 2, 3])",
+        "examples": ["list_cosine_distance([1, 2, 3], [1, 2, 3])", "[1, 2, 3] <=> [1, 2, 3]"],
         "categories": ["list"],
         "type": "scalar_function_set",
         "aliases": ["<=>"]
@@ -164,7 +308,7 @@
         "name": "list_distance",
         "parameters": "list1,list2",
         "description": "Calculates the Euclidean distance between two points with coordinates given in two inputs lists of equal length.",
-        "example": "list_distance([1, 2, 3], [1, 2, 5])",
+        "examples": ["list_distance([1, 2, 3], [1, 2, 5])", "[1, 2, 3] <-> [1, 2, 5]"],
         "categories": ["list"],
         "type": "scalar_function_set",
         "aliases": ["<->"]
@@ -208,7 +352,7 @@
         "name": "list_has_all",
         "parameters": "list1,list2",
         "description": "Returns true if all elements of list2 are in list1. NULLs are ignored.",
-        "example": "list_has_all([1, 2, 3], [2, 3])",
+        "examples": ["list_has_all([1, 2, 3], [2, 3])", "[1, 2, 3] @> [2, 3]", "[2, 3] <@ [1, 2, 3]"],
         "categories": ["list"],
         "type": "scalar_function",
         "aliases": ["array_has_all", "@>", "<@"]

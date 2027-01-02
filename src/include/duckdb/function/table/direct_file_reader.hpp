@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
 
@@ -34,6 +35,8 @@ public:
 	};
 
 private:
+	//! Whether a thread has claimed this file - only accessed while the multi-file framework's global lock is held
+	bool claimed;
 	atomic<bool> done;
 	LogicalType type;
 };

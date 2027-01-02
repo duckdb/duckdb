@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/rule/not_comparison_simplification.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
 
@@ -19,6 +20,24 @@ unique_ptr<Expression> NotComparisonSimplificationRule::Apply(LogicalOperator &o
 
 	auto &child = not_expr.GetChildrenMutable()[0];
 
+	const auto type = child->GetExpressionType();
+	if (type == ExpressionType::OPERATOR_IS_NULL || type == ExpressionType::OPERATOR_IS_NOT_NULL) {
+		const auto negated_type = type == ExpressionType::OPERATOR_IS_NULL ? ExpressionType::OPERATOR_IS_NOT_NULL
+		                                                                   : ExpressionType::OPERATOR_IS_NULL;
+		auto &null_check = child->Cast<BoundOperatorExpression>();
+		auto &operand = null_check.GetChildrenMutable()[0];
+		return make_uniq<BoundOperatorExpression>(negated_type, LogicalType::BOOLEAN, std::move(operand));
+	}
+
+	if (op.type == LogicalOperatorType::LOGICAL_FILTER && child->GetExpressionType() == ExpressionType::OPERATOR_NOT) {
+		auto &column = child->Cast<BoundOperatorExpression>().GetChildrenMutable()[0];
+		if (column->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF &&
+		    column->GetReturnType() == LogicalType::BOOLEAN) {
+			// A Boolean equality lets scans check the column bounds.
+			return BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, std::move(column),
+			                                         make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		}
+	}
 	if (!BoundComparisonExpression::IsComparison(*child)) {
 		return nullptr;
 	}

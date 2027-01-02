@@ -7,7 +7,6 @@
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/types/value.hpp"
-#include "duckdb/function/scalar/variant_utils.hpp"
 
 #include <string>
 
@@ -934,12 +933,7 @@ DUCKDB_V2_ERROR duckdb_v2_value_variant_to_value(duckdb_v2_value_handle value, d
 			*out_value = Emit(duckdb::Value());
 			return;
 		}
-		duckdb::Vector vec(v.type());
-		vec.SetValue(0, v);
-		duckdb::RecursiveUnifiedVectorFormat format;
-		duckdb::Vector::RecursiveToUnifiedFormat(vec, format);
-		duckdb::UnifiedVariantVectorData data(format);
-		*out_value = Emit(duckdb::VariantUtils::ConvertVariantToValue(data, 0, 0));
+		*out_value = Emit(duckdb::VariantValue::GetValue(v));
 	});
 }
 

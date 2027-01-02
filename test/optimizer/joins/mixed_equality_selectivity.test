@@ -1,0 +1,237 @@
+# name: test/optimizer/joins/mixed_equality_selectivity.test
+# description: Joint-domain factors and independent equality connections in the same join region
+# group: [joins]
+
+statement ok
+SET explain_output='optimized_only';
+
+statement ok
+CREATE TABLE axes AS
+SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y, ((i//16)%4)::INTEGER z,
+       ((i//64)%2)::INTEGER u, ((i//128)%2)::INTEGER w, i v
+FROM range(256) t(i);
+
+statement ok
+CREATE TABLE tuple_keys AS SELECT (i%2)::INTEGER u, (i//2)::INTEGER w FROM range(4) t(i);
+
+statement ok
+ANALYZE axes;
+
+statement ok
+ANALYZE tuple_keys;
+
+# The scalar cycle shares only relation a with the composite pair.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM axes a JOIN axes b ON a.x=b.x
+JOIN axes c ON b.y=c.y AND c.z=a.z
+JOIN tuple_keys d ON a.u=d.u AND a.w=d.w;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"262144"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM axes a JOIN axes b ON a.x=b.x
+JOIN axes c ON b.y=c.y AND c.z=a.z
+JOIN tuple_keys d ON a.u=d.u AND a.w=d.w;
+----
+262144
+
+# Visiting the composite pair first and repeating an equality preserves the factors.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM tuple_keys d JOIN axes a ON d.u=a.u AND d.w=a.w
+JOIN axes c ON c.z=a.z JOIN axes b ON b.y=c.y AND b.x=a.x AND a.x=b.x;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"262144"\s*}\s*}\s*\]\s*$
+
+# A cycle within one coordinate does not add another equality factor.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM axes a JOIN axes b ON a.x=b.x
+JOIN axes c ON b.x=c.x AND c.x=a.x
+JOIN tuple_keys d ON a.u=d.u AND a.w=d.w;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"1048576"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM axes a JOIN axes b ON a.x=b.x
+JOIN axes c ON b.x=c.x AND c.x=a.x
+JOIN tuple_keys d ON a.u=d.u AND a.w=d.w;
+----
+1048576
+
+# A larger tuple domain makes the composite pair precede the scalar cycle.
+statement ok
+CREATE TABLE wide_axes AS
+SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y, ((i//16)%4)::INTEGER z,
+       (i%8)::INTEGER u, ((i//8)%4)::INTEGER w, i v
+FROM range(256) t(i);
+
+statement ok
+CREATE TABLE wide_keys AS SELECT (i%8)::INTEGER u, (i//8)::INTEGER w FROM range(32) t(i);
+
+statement ok
+ANALYZE wide_axes;
+
+statement ok
+ANALYZE wide_keys;
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM wide_axes a JOIN wide_axes b ON a.x=b.x
+JOIN wide_axes c ON b.y=c.y AND c.z=a.z
+JOIN wide_keys d ON a.u=d.u AND a.w=d.w;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"262144"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM wide_axes a JOIN wide_axes b ON a.x=b.x
+JOIN wide_axes c ON b.y=c.y AND c.z=a.z
+JOIN wide_keys d ON a.u=d.u AND a.w=d.w;
+----
+262144
+
+# Correlated keys distinguish the joint domain of eight from independent scalar factors.
+statement ok
+CREATE TABLE correlated_axes AS
+SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y, ((i//16)%4)::INTEGER z,
+       (16+i%8)::INTEGER u, (16+i%8)::INTEGER w, i v
+FROM range(256) t(i);
+
+statement ok
+CREATE TABLE correlated_keys AS SELECT (i+16)::INTEGER u, (i+16)::INTEGER w FROM range(8) t(i);
+
+statement ok
+ANALYZE correlated_axes;
+
+statement ok
+ANALYZE correlated_keys;
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM correlated_axes a JOIN correlated_axes b ON a.x=b.x
+JOIN correlated_axes c ON b.y=c.y AND c.z=a.z
+JOIN correlated_keys d ON a.u=d.u AND a.w=d.w;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"262144"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM correlated_axes a JOIN correlated_axes b ON a.x=b.x
+JOIN correlated_axes c ON b.y=c.y AND c.z=a.z
+JOIN correlated_keys d ON a.u=d.u AND a.w=d.w;
+----
+262144
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM correlated_keys d JOIN correlated_axes a ON d.u=a.u AND d.w=a.w
+JOIN correlated_axes c ON c.z=a.z JOIN correlated_axes b ON b.y=c.y AND b.x=a.x;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"262144"\s*}\s*}\s*\]\s*$
+
+# The residual keeps its existing factor without suppressing independent equality connections.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.v FROM axes a JOIN axes b ON a.x=b.x
+JOIN axes c ON b.y=c.y AND c.z=a.z
+JOIN tuple_keys d ON a.u=d.u AND a.w=d.w
+WHERE a.x=b.y OR a.y=c.z;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"52428"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM axes a JOIN axes b ON a.x=b.x
+JOIN axes c ON b.y=c.y AND c.z=a.z
+JOIN tuple_keys d ON a.u=d.u AND a.w=d.w
+WHERE a.x=b.y OR a.y=c.z;
+----
+114688
+
+# Inequality and range conditions retain their own selectivity beside an equality.
+statement ok
+CREATE TABLE comparisons AS
+SELECT (i%10)::INTEGER x, ((i//10)%10)::INTEGER y, (i%7)::INTEGER z
+FROM range(100) t(i);
+
+statement ok
+ANALYZE comparisons;
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.x FROM comparisons a JOIN comparisons b ON a.x=b.x AND a.y<>b.y;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"826"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM comparisons a JOIN comparisons b ON a.x=b.x AND a.y<>b.y;
+----
+900
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT a.x FROM comparisons a JOIN comparisons b ON a.x=b.x AND a.y<b.y AND a.z<b.z;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"227"\s*}\s*}\s*\]\s*$
+
+query I
+SELECT count(*) FROM comparisons a JOIN comparisons b ON a.x=b.x AND a.y<b.y AND a.z<b.z;
+----
+207
+
+# Observed evidence on another equality does not disable the fallback cycle bound.
+statement ok
+CREATE TABLE observed_keys AS SELECT i::INTEGER k FROM range(4) t(i);
+
+statement ok
+ANALYZE observed_keys;
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH c AS NOT MATERIALIZED (
+    SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y,
+           ((i//16)%4)::INTEGER z, (i%4)::INTEGER w, i v
+    FROM range(512) t(i)
+)
+SELECT a.v FROM c a JOIN c b ON a.x=b.x
+JOIN c c ON b.y=c.y AND c.z=a.z
+JOIN observed_keys d ON a.w=d.k;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"512"\s*}\s*}\s*\]\s*$
+
+query I
+WITH c AS NOT MATERIALIZED (
+    SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y,
+           ((i//16)%4)::INTEGER z, (i%4)::INTEGER w, i v
+    FROM range(512) t(i)
+)
+SELECT count(*) FROM c a JOIN c b ON a.x=b.x
+JOIN c c ON b.y=c.y AND c.z=a.z
+JOIN observed_keys d ON a.w=d.k;
+----
+2097152
+
+# The unused grouping key v does not supply distinctness for x or z.
+query II
+EXPLAIN (FORMAT JSON)
+WITH c AS NOT MATERIALIZED (
+    SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y,
+           ((i//16)%4)::INTEGER z, i v FROM range(512) t(i)
+), g AS NOT MATERIALIZED (
+    SELECT v, first(x) x, first(z) z FROM c GROUP BY v
+)
+SELECT a.v FROM g a JOIN c b ON a.x=b.x
+JOIN c c ON b.y=c.y AND c.z=a.z;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"512"\s*}\s*}\s*\]\s*$
+
+query I
+WITH c AS NOT MATERIALIZED (
+    SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y,
+           ((i//16)%4)::INTEGER z, i v FROM range(512) t(i)
+), g AS NOT MATERIALIZED (
+    SELECT v, first(x) x, first(z) z FROM c GROUP BY v
+)
+SELECT count(*) FROM g a JOIN c b ON a.x=b.x
+JOIN c c ON b.y=c.y AND c.z=a.z;
+----
+2097152

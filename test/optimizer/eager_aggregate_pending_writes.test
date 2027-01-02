@@ -1,0 +1,141 @@
+# name: test/optimizer/eager_aggregate_pending_writes.test
+# description: Pending writes in row groups the filter rules out do not block eager aggregate execution
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+# Alternative verify disables eager aggregate execution
+require no_alternative_verify
+
+statement ok
+ATTACH '{TEST_DIR}/eager_agg_pending.duckdb' AS db (ROW_GROUP_SIZE 2048)
+
+statement ok
+USE db
+
+# 4 row groups: [0-2047], [2048-4095], [4096-6143], [6144-8191]
+statement ok
+CREATE TABLE t AS SELECT range AS i FROM range(8192);
+
+statement ok
+CHECKPOINT db
+
+# This can be answered from the statistics only
+query II
+EXPLAIN SELECT count(*), min(i), max(i) FROM t WHERE i >= 4096
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+# Uncommitted local insert outside the range of the filter
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO t VALUES (-1)
+
+# Answered from statistics
+query II
+EXPLAIN SELECT count(*), min(i), max(i) FROM t WHERE i >= 4096
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query III
+SELECT count(*), min(i), max(i) FROM t WHERE i >= 4096
+----
+4096	4096	8191
+
+# Uncommitted local insert inside the range of the filter still works
+statement ok
+INSERT INTO t VALUES (9000)
+
+query III
+SELECT count(*), min(i), max(i) FROM t WHERE i >= 4096
+----
+4097	4096	9000
+
+statement ok
+ROLLBACK
+
+# Uncommitted update in a row group the filter rules out
+statement ok
+BEGIN
+
+statement ok
+UPDATE t SET i = 1 WHERE i = 0
+
+query II
+EXPLAIN SELECT count(*), min(i), max(i) FROM t WHERE i >= 4096
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query III
+SELECT count(*), min(i), max(i) FROM t WHERE i >= 4096
+----
+4096	4096	8191
+
+# The updated row group returns the new minimum 1
+query III
+SELECT count(*), min(i), max(i) FROM t WHERE i < 2048
+----
+2048	1	2047
+
+# Pending writes in a kept row group do not block count(*) from statistics
+query II
+EXPLAIN SELECT count(*) FROM t WHERE i < 2048
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query I
+SELECT count(*) FROM t WHERE i < 2048
+----
+2048
+
+# Pending writes in a kept row group block min/max from statistics
+query II
+EXPLAIN SELECT min(i) FROM t WHERE i < 2048
+----
+physical_plan	<REGEX>:.*UNGROUPED_AGGREGATE.*
+
+statement ok
+ROLLBACK
+
+# Uncommitted update that moves a value into the range of the filter
+statement ok
+BEGIN
+
+statement ok
+UPDATE t SET i = 5000 WHERE i = 100
+
+query III
+SELECT count(*), min(i), max(i) FROM t WHERE i >= 4096
+----
+4097	4096	8191
+
+statement ok
+ROLLBACK
+
+# 2 row groups: [0-2047], [2048-4095]
+statement ok
+CREATE TABLE a AS SELECT range AS i FROM range(4096);
+
+statement ok
+CHECKPOINT db
+
+# Keep the committed append below uncheckpointed
+statement ok
+SET checkpoint_threshold = '1GB'
+
+# Committed append that is not checkpointed yet, in a new row group
+statement ok
+INSERT INTO a VALUES (10000)
+
+query II
+EXPLAIN SELECT count(*), min(i), max(i) FROM a WHERE i < 4096
+----
+physical_plan	<!REGEX>:.*UNGROUPED_AGGREGATE.*
+
+query III
+SELECT count(*), min(i), max(i) FROM a WHERE i < 4096
+----
+4096	0	4095

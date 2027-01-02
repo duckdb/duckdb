@@ -1,0 +1,12 @@
+# Subqueries without parentheses
+
+# fires: SELECT * FROM SELECT a FROM t
+# fires: SELECT a FROM t WHERE a > ALL SELECT a FROM t2
+# fires: SELECT a, SELECT b FROM t
+# valid: SELECT * FROM (SELECT a FROM t)
+# overlaps: FROM t, SELECT * -- the span is the one token SELECT and the rule only answers when the parser fails on it; behind the comma that may end the tables of a query that starts with FROM, SELECT is valid and the parser does not fail there
+SubqueryWithoutParentheses <- ('IN' / 'EXISTS' / 'FROM' / 'JOIN' / ',' / RecoveryComparison ('ANY' / 'ALL' / 'SOME')?) @ 'SELECT' => "a subquery goes in parentheses: (SELECT ...)"
+
+# fires: COPY SELECT * FROM t TO 'x.csv'
+# valid: COPY (SELECT * FROM t) TO 'x.csv'
+CopyQueryWithoutParentheses <- 'COPY' @ 'SELECT' => "the query goes in parentheses: COPY (SELECT ...) TO 'file'"

@@ -1,0 +1,29 @@
+# name: test/sql/types/geo/nested_geo_crs_cast_stats.test
+# description: Casting nested geometry and geography retains statistics with the destination CRS
+# group: [geo]
+
+foreach geo GEOMETRY GEOGRAPHY
+
+statement ok
+CREATE TEMP TABLE source_{geo}(v STRUCT(g {geo}));
+
+statement ok
+INSERT INTO source_{geo} VALUES ({'g': 'POINT(1 2)'::{geo}}), ({'g': NULL});
+
+statement ok
+CREATE TEMP TABLE dest_{geo}(v STRUCT(g {geo}('OGC:CRS84')));
+
+statement ok
+INSERT INTO dest_{geo} SELECT v FROM source_{geo};
+
+query II
+SELECT count(*), count(v.g) FROM dest_{geo};
+----
+2	1
+
+query T
+SELECT v.g::VARCHAR FROM dest_{geo} WHERE v.g IS NOT NULL;
+----
+POINT (1 2)
+
+endloop

@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/column/column_data_collection_segment.hpp"
@@ -405,6 +406,113 @@ static void AppendDictionaryChunk(ColumnDataCollection &collection, ColumnDataAp
 	chunk.data[0].Dictionary(std::move(dictionary), sel, count);
 	chunk.CheckCardinality(count);
 	collection.Append(state, chunk);
+}
+
+TEST_CASE("Selected dictionary strings share their heap across repeated rows", "[column_data_compact]") {
+	if (STANDARD_VECTOR_SIZE < 64) {
+		return;
+	}
+	DuckDB db(":memory:");
+	auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
+	ColumnDataCollection collection(buffer_manager, {LogicalType::VARCHAR});
+	const vector<Value> values {Value(LogicalType::VARCHAR), Value(string(128, 'x')), Value(""), Value("short"),
+	                            Value("123456789012"),       Value("1234567890123")};
+	const idx_t count = STANDARD_VECTOR_SIZE * 3 / 4;
+	{
+		auto dictionary = DictionaryVector::CreateReusableDictionary(LogicalType::VARCHAR, values.size());
+		for (idx_t i = 0; i < values.size(); i++) {
+			dictionary->data.SetValue(i, values[i]);
+		}
+		DataChunk input;
+		collection.InitializeScanChunk(input);
+		SelectionVector codes(STANDARD_VECTOR_SIZE);
+		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+			codes.set_index(i, i % values.size());
+		}
+		input.data[0].Dictionary(std::move(dictionary), codes, STANDARD_VECTOR_SIZE);
+		input.CheckCardinality(STANDARD_VECTOR_SIZE);
+
+		// Selected appends bypass compact storage. The second append straddles two output chunks.
+		auto sel = SelectionVector::Incremental(1, count);
+		const auto source_pointer = input.data[0].Values<string_t>()[sel.get_index(0)].GetValue().GetPointer();
+		ColumnDataAppendState state;
+		collection.InitializeAppend(state);
+		collection.Append(state, input, sel, count);
+		collection.Append(state, input, sel, count);
+
+		auto first_chunk = collection.Chunks().begin();
+		auto strings = (*first_chunk).data[0].Values<string_t>();
+		const auto stored_pointer = strings[0].GetValue().GetPointer();
+		REQUIRE((stored_pointer != source_pointer));
+		REQUIRE((stored_pointer == strings[values.size()].GetValue().GetPointer()));
+	}
+
+	idx_t row = 0;
+	for (auto &chunk : collection.Chunks()) {
+		REQUIRE(chunk.data[0].GetVectorType() == VectorType::FLAT_VECTOR);
+		for (idx_t i = 0; i < chunk.size(); i++) {
+			const auto &expected = values[((row + i) % count + 1) % values.size()];
+			REQUIRE(Value::NotDistinctFrom(chunk.GetValue(0, i), expected));
+		}
+		row += chunk.size();
+	}
+	REQUIRE(row == 2 * count);
+}
+
+TEST_CASE("Identity dictionary selections fall back safely for long strings", "[column_data_compact]") {
+	if (STANDARD_VECTOR_SIZE < 4) {
+		return;
+	}
+	DuckDB db(":memory:");
+	auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
+	ColumnDataCollection collection(buffer_manager, {LogicalType::VARCHAR});
+	ColumnDataAppendState state;
+	collection.InitializeAppend(state);
+
+	const idx_t count = STANDARD_VECTOR_SIZE;
+	const auto payload = [](idx_t i) {
+		auto value = to_string(i);
+		value.resize(4096, 'x');
+		return value;
+	};
+	auto dictionary = DictionaryVector::CreateReusableDictionary(LogicalType::VARCHAR, count);
+	dictionary->id.clear();
+	{
+		auto writer = FlatVector::Writer<string_t>(dictionary->data, count);
+		for (idx_t i = 0; i < count; i++) {
+			writer.WriteValue(string_t(payload(i)));
+		}
+	}
+	DataChunk input;
+	collection.InitializeScanChunk(input);
+	input.data[0].Dictionary(std::move(dictionary), SelectionVector(), count);
+	input.CheckCardinality(count);
+
+	idx_t begin = 0;
+	idx_t end = count;
+	SECTION("whole chunk") {
+		collection.Append(state, input);
+	}
+	SECTION("identity selection") {
+		collection.Append(state, input, SelectionVector(), count);
+	}
+	SECTION("batch with a non-zero offset") {
+		begin = count / 4;
+		end = 3 * count / 4;
+		ColumnDataCollection::AppendBatch(input, SelectionVector(), count, {{collection, state, begin, end}});
+	}
+
+	REQUIRE(collection.Count() == end - begin);
+	idx_t row = begin;
+	for (auto &chunk : collection.Chunks()) {
+		REQUIRE(chunk.data[0].GetVectorType() == VectorType::FLAT_VECTOR);
+		for (auto entry : chunk.data[0].Values<string_t>()) {
+			REQUIRE(entry.IsValid());
+			REQUIRE(entry.GetValue().GetString() == payload(row));
+			row++;
+		}
+	}
+	REQUIRE(row == end);
 }
 
 TEST_CASE("Compact string entries survive block relocation", "[column_data_compact]") {
@@ -1905,16 +2013,16 @@ TEST_CASE("Storage created by list_concat spills", "[column_data_compact]") {
 		return;
 	}
 	DBConfig config;
-	config.SetOptionByName("memory_limit", Value("64MB"));
+	config.SetOptionByName("memory_limit", Value("16MB"));
 	config.SetOptionByName("temp_directory", Value(TestCreatePath("concat_list_spill")));
 	DuckDB db(nullptr, &config);
 	Connection con(db);
 	// list_concat references storage of the buffer manager its context uses
 	auto &buffer_manager = con.context->GetContext().GetBufferManager();
 	ListConcatEvaluator concat(con);
-	// each concat creates 16 MiB of storage (the next power of two above 1M + 1 BIGINT entries), 16 exceed the limit
-	const idx_t length = 1024 * 1024;
-	const idx_t rounds = 16;
+	// each concat creates 4 MiB of storage, so the live results exceed the memory limit
+	const idx_t length = 256 * 1024;
+	const idx_t rounds = 8;
 	// one collection per storage, so reading one back pins only its own storage
 	vector<unique_ptr<ColumnDataCollection>> sinks;
 	for (idx_t c = 0; c < rounds; c++) {
@@ -1928,6 +2036,7 @@ TEST_CASE("Storage created by list_concat spills", "[column_data_compact]") {
 		sinks.back()->EnableSharedListChildren();
 		AppendChunk(*sinks.back(), result);
 	}
+	REQUIRE(buffer_manager.GetUsedSwap() > 0);
 	for (idx_t c = 0; c < rounds; c++) {
 		DataChunk chunk;
 		ColumnDataScanState scan_state;

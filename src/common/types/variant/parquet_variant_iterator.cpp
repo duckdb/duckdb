@@ -1,4 +1,5 @@
 #include "duckdb/common/types/variant/parquet_variant_iterator.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 #include "duckdb/common/types/variant/variant_builder.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
@@ -332,11 +333,12 @@ void ShreddedGroupView::Build(Vector &group) {
 			throw InvalidInputException("Variant group can only contain 'value'/'typed_value', not: %s", name);
 		}
 	}
-	if (!value_vec) {
-		throw InvalidInputException("Required column 'value' not found in Variant group");
+	if (!value_vec && !typed_vec) {
+		throw InvalidInputException("Variant group must contain at least one of 'value'/'typed_value'");
 	}
-
-	value = make_uniq<VectorIterator<string_t>>(*value_vec);
+	if (value_vec) {
+		value = make_uniq<VectorIterator<string_t>>(*value_vec);
+	}
 
 	if (!typed_vec) {
 		has_typed_value = false;
@@ -372,6 +374,17 @@ void ShreddedGroupView::Build(Vector &group) {
 		typed_vec->ToUnifiedFormat(leaf_format);
 		break;
 	}
+}
+
+optional_ptr<const string_t> ShreddedGroupView::GetBinaryValue(idx_t row) const {
+	if (!value) {
+		return nullptr;
+	}
+	auto entry = (*value)[row];
+	if (!entry.IsValid()) {
+		return nullptr;
+	}
+	return &entry.GetValue();
 }
 
 //===--------------------------------------------------------------------===//
@@ -419,11 +432,9 @@ ParquetVariantNode ParquetVariantIterator::ResolveGroup(const ShreddedGroupView 
 				//! (Partially) shredded object - the binary 'value', if present, holds the leftover fields
 				const_data_ptr_t overlay = nullptr;
 				const_data_ptr_t overlay_end = nullptr;
-				auto value_entry = (*view.value)[index];
-				if (value_entry.IsValid()) {
-					auto &overlay_blob = value_entry.GetValueUnsafe();
-					auto overlay_data = const_data_ptr_cast(overlay_blob.GetData());
-					overlay_end = overlay_data + overlay_blob.GetSize();
+				if (auto blob = view.GetBinaryValue(index)) {
+					auto overlay_data = const_data_ptr_cast(blob->GetData());
+					overlay_end = overlay_data + blob->GetSize();
 					CheckBinaryRead(overlay_data, 1, overlay_end);
 					if (VariantValueMetadata::FromHeaderByte(overlay_data[0]).basic_type != VariantBasicType::OBJECT) {
 						throw InvalidInputException(
@@ -439,11 +450,9 @@ ParquetVariantNode ParquetVariantIterator::ResolveGroup(const ShreddedGroupView 
 	}
 
 	//! No (valid) shredded value - fall back to the binary 'value'
-	auto value_entry = (*view.value)[index];
-	if (value_entry.IsValid()) {
-		auto &value_blob = value_entry.GetValueUnsafe();
-		auto data = const_data_ptr_cast(value_blob.GetData());
-		auto end = data + value_blob.GetSize();
+	if (auto blob = view.GetBinaryValue(index)) {
+		auto data = const_data_ptr_cast(blob->GetData());
+		auto end = data + blob->GetSize();
 		CheckBinaryRead(data, 1, end);
 		if (view.has_typed_value && view.kind == ParquetGroupKind::OBJECT &&
 		    VariantValueMetadata::FromHeaderByte(data[0]).basic_type == VariantBasicType::OBJECT) {

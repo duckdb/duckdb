@@ -19,6 +19,7 @@ class LogicalCTERef;
 class LogicalFilter;
 class LogicalMaterializedCTE;
 class LogicalOperator;
+class LogicalRecursiveCTE;
 
 //! Consumers borrowed from settled plan regions. Do not rewrite those regions while using this info.
 struct CTEFilterInfo {
@@ -40,7 +41,10 @@ struct CTEFilterInfo {
 	bool ValidateProducerBindings();
 	//! Collect every CTE's consumers once, for a phase that preserves the plan structure.
 	static unordered_map<TableIndex, unique_ptr<CTEFilterInfo>> Collect(LogicalOperator &root);
+	static bool HasExternalCTEReferences(const LogicalOperator &op);
 	static bool ContainsRecursiveCTE(const LogicalOperator &op);
+	//! Output positions on which filters may restrict the seed before recursion.
+	static vector<bool> GetInvariantRecursiveColumns(LogicalRecursiveCTE &cte);
 
 private:
 	static void Collect(LogicalOperator &op, optional_ptr<LogicalOperator> parent,

@@ -26,8 +26,11 @@ select count(*) from (select a, b, sum(v)::bigint as s from grouping_set_cm grou
 ----
 1
 
+statement ok
+CREATE TABLE grouping_set_cm_large AS SELECT a, b, v FROM grouping_set_cm, range(1000)
+
 query II
-explain select a, b, sum(v)::bigint as s from grouping_set_cm group by rollup(a, b)
+explain select a, b, sum(v)::bigint as s from grouping_set_cm_large group by rollup(a, b)
 ----
 logical_opt	<REGEX>:.*CAST.*__internal_decompress.*CAST.*__internal_compress.*
 
@@ -72,13 +75,16 @@ NULL	0.0	48	0
 3	0.0	11	3
 4	0.0	11	4
 
+statement ok
+CREATE TABLE grouping_set_window_large AS SELECT i, j, k FROM grouping_set_window, range(200)
+
 query II
 explain SELECT
 	k,
 	STDDEV_POP(i),
 	SUM(j),
 	COUNT(k) OVER (ORDER BY k NULLS FIRST ROWS UNBOUNDED PRECEDING) cnt_wf
-FROM grouping_set_window
+FROM grouping_set_window_large
 GROUP BY ROLLUP(k)
 ----
 logical_opt	<REGEX>:.*CAST.*

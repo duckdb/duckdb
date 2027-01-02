@@ -23,6 +23,7 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/common/types/decimal.hpp"
+#include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/function/cast/bound_cast_data.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -282,8 +283,9 @@ vector<LogicalType> ReadStoredKeyTypes(const UnboundIndex &unbound_index, const 
 	    ListType::GetChildType(record.type()).id() != LogicalTypeId::TYPE) {
 		throw corrupt(StringUtil::Format("is not a list of types (%s)", record.ToSQLString()));
 	}
-	vector<LogicalType> result;
-	for (auto &stored : ListValue::GetChildren(record)) {
+	auto &stored_types = ListValue::GetChildren(record);
+	auto result = vector<LogicalType>::WithCapacity(stored_types.size());
+	for (auto &stored : stored_types) {
 		if (stored.IsNull()) {
 			throw corrupt("holds a NULL");
 		}
@@ -341,11 +343,26 @@ string DescribeStoredKeyTypeDifference(const UnboundIndex &unbound_index, const 
 			                          keys[i]->ToString(), stored_types[i].ToString(), type.ToString());
 		}
 	}
-	return string();
+	if (unbound_index.GetIndexType() != ART::TYPE_NAME) {
+		return string();
+	}
+	vector<LogicalType> key_types;
+	for (auto &key : keys) {
+		key_types.push_back(key->GetReturnType());
+	}
+	return ART::DescribeVariantKeyEncodingDifference(key_types, storage_info);
 }
 
 void ThrowMismatchedStoredKeyType(const UnboundIndex &unbound_index, const string &difference) {
 	auto &name = unbound_index.GetIndexName();
+	if (unbound_index.GetCreateInfo().internal) {
+		throw BinderException(
+		    "Cannot bind index %s of a constraint on table %s: %s, so the stored keys cannot be matched with the keys "
+		    "this engine computes. Copy the rows into a new table with the constraint; until then writes to the "
+		    "table and writes that check a foreign key against it fail, as does a CHECKPOINT after writes replayed "
+		    "from the write-ahead log",
+		    name, unbound_index.GetTableName(), difference);
+	}
 	throw BinderException(
 	    "Cannot bind index %s on table %s: %s, so the stored keys cannot be matched with the keys this "
 	    "engine computes. DROP INDEX %s and CREATE it again; until then writes to the table fail, as does "
@@ -356,6 +373,13 @@ void ThrowMismatchedStoredKeyType(const UnboundIndex &unbound_index, const strin
 //! The keys of a new index are stored at the storage version of its database: a key the engines of that version
 //! compute otherwise is refused, like a column type they cannot read, so that they compute the stored keys
 void CheckNewKeys(AttachedDatabase &db, const vector<unique_ptr<Expression>> &keys, const IndexKeyBinding &binding) {
+	if (db.HasStorageManager()) {
+		vector<LogicalType> key_types;
+		for (auto &key : keys) {
+			key_types.push_back(key->GetReturnType());
+		}
+		IndexBinder::CheckKeyTypesAreSupported(db, key_types);
+	}
 	if (!KeysPredateWideDecimals(binding.version)) {
 		return;
 	}
@@ -437,6 +461,10 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 		                                "extension that provides this index type before table %s can be modified.",
 		                                unbound_index.GetTableName(), index_type_name, unbound_index.GetTableName());
 	}
+	if (!index_type->create_instance) {
+		throw NotImplementedException("Cannot bind index %s, index type \"%s\" does not support creating indexes",
+		                              unbound_index.GetTableName(), index_type_name);
+	}
 
 	auto &create_info = unbound_index.GetCreateInfo();
 	auto &storage_info = unbound_index.GetStorageInfo();
@@ -453,9 +481,8 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 		IndexKeyBindingScope scope(keys, binding);
 		KeyDecimalWidthScope key_width(binder, binding.version);
 		for (auto &expr : parsed_expressions) {
-			auto copy = expr->Copy();
 			properties.always_require_rebind = false;
-			unbound_expressions.push_back(Bind(copy));
+			unbound_expressions.push_back(Bind(*expr));
 			// Stored keys must satisfy the same requirements as newly created keys.
 			ErrorData error;
 			if (!IsValidIndexExpression(binder, *unbound_expressions.back(), error)) {
@@ -484,9 +511,23 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 
 	CreateIndexInput input(context, unbound_index.table_io_manager, unbound_index.db, create_info.constraint_type,
 	                       create_info.GetIndexName(), create_info.column_ids, unbound_expressions, storage_info,
-	                       create_info.options);
+	                       create_info.options, index_type->index_info);
 
 	return index_type->create_instance(input);
+}
+
+void IndexBinder::CheckKeyTypesAreSupported(AttachedDatabase &db, const vector<LogicalType> &key_types) {
+	auto &storage = db.GetStorageManager();
+	if (!StorageManager::IsPriorToVersion(VARIANT_KEYS_VERSION_ADDED, storage.GetStorageVersion())) {
+		return;
+	}
+	for (auto &type : key_types) {
+		if (type.id() == LogicalTypeId::VARIANT) {
+			// the engines of those versions cannot load an index over VARIANT keys
+			throw InvalidInputException(
+			    storage.GetUnsupportedPriorToVersionReason("VARIANT index keys", VARIANT_KEYS_VERSION_ADDED));
+		}
+	}
 }
 
 void IndexBinder::InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info, const Identifier &schema) {
@@ -496,6 +537,8 @@ void IndexBinder::InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info, co
 
 void IndexBinder::InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info) {
 	auto &column_ids = get.GetColumnIds();
+	info.column_ids.reserve(info.column_ids.size() + column_ids.size());
+	info.scan_types.reserve(info.scan_types.size() + column_ids.size() + 1);
 	for (auto &column_id : column_ids) {
 		if (column_id.IsRowIdColumn()) {
 			throw BinderException("cannot create an index on the rowid");
@@ -543,24 +586,32 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	IndexKeyBinding binding {key_version, false, string()};
 	auto &properties = binder.GetStatementProperties();
 	const auto statement_requires_rebind = properties.always_require_rebind;
+	const auto statement_extracts_empty_member_name = binder.ExtractsEmptyMemberName();
+	binder.ResetExtractsEmptyMemberName();
 	if (db.HasStorageManager()) {
 		// the key expressions are stored with the index
 		for (auto &expr : create_index_info->expressions) {
 			db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(*expr);
 		}
 	}
-	vector<unique_ptr<Expression>> expressions;
+	auto expressions = vector<unique_ptr<Expression>>::WithCapacity(create_index_info->expressions.size());
 	{
 		IndexKeyBindingScope scope(keys, binding);
 		KeyDecimalWidthScope key_width(binder, key_version);
 		for (auto &expr : create_index_info->expressions) {
 			properties.always_require_rebind = false;
-			expressions.push_back(Bind(expr));
+			expressions.push_back(Bind(*expr));
 			ErrorData error;
 			if (!IsValidIndexExpression(binder, *expressions.back(), error)) {
 				error.Throw();
 			}
 		}
+	}
+	if (db.HasStorageManager()) {
+		db.GetStorageManager().CheckBoundEmptyMemberNamesAreSupported(binder);
+	}
+	if (statement_extracts_empty_member_name) {
+		binder.SetExtractsEmptyMemberName();
 	}
 	properties.always_require_rebind = statement_requires_rebind;
 	CheckNewKeys(db, expressions, binding);
@@ -575,8 +626,7 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	return std::move(result);
 }
 
-BindResult IndexBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
-	auto &expr = *expr_ptr;
+BindResult IndexBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	const bool legacy_keys = keys && KeysPredateWideDecimals(keys->version);
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::WINDOW:
@@ -602,7 +652,7 @@ BindResult IndexBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, i
 		Binder &binder;
 		bool previous;
 	} scope(binder);
-	auto result = ExpressionBinder::BindExpression(expr_ptr, depth);
+	auto result = ExpressionBinder::BindExpression(expr, depth);
 	if (legacy_keys && !result.HasError()) {
 		// the casts this node adds are bound now: an enclosing function folds a constant node to its value
 		BindLegacyCasts(result.expression);
@@ -610,7 +660,7 @@ BindResult IndexBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, i
 	return result;
 }
 
-BindResult IndexBinder::BindLegacyConstant(ConstantExpression &expr) {
+BindResult IndexBinder::BindLegacyConstant(const ConstantExpression &expr) {
 	// those engines bind a literal wider than 38 digits to a DOUBLE, the stored keys hold that value
 	return BindResult(make_uniq<BoundConstantExpression>(expr.GetLiteral().ToValue(Decimal::MAX_WIDTH_INT128)));
 }

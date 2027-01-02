@@ -1,3 +1,7 @@
+#include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "core_functions/aggregate/distributive_functions.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
@@ -111,6 +115,15 @@ struct ArgMinMaxSortKeyState : ArgMinMaxState<string_t, string_t> {
 	                                                     OptionalStateType<StateSortKey<StateInputType<1>, ORDER>>>>;
 };
 
+//! Collates the "by" argument
+static void PushKeyCollation(BindAggregateFunctionInput &input) {
+	auto &key = input.GetArguments()[1];
+	// a key without a collation is recorded too, so that states know which argument is the key
+	if (!input.PushKeyCollation(key, 1)) {
+		input.RecordKeyCollation(key->GetReturnType(), 1);
+	}
+}
+
 template <class COMPARATOR>
 struct ArgMinMaxBase {
 	template <class A_TYPE, class B_TYPE, class STATE>
@@ -185,9 +198,12 @@ struct ArgMinMaxBase {
 			return;
 		}
 
-		if (!target.is_set || !target.value_is_valid ||
-		    (source.value_is_valid && COMPARATOR::Operation(source.value, target.value))) {
-			Assign(target, source.arg, source.value, !source.arg_is_valid, false, aggregate_input_data);
+		// a source that only holds a row with a NULL "by" value (the NULLS LAST variants) fills an empty target, but
+		// never replaces a row the target already holds, and the target takes the validity of the source's "by" value
+		if (!target.is_set ||
+		    (source.value_is_valid && (!target.value_is_valid || COMPARATOR::Operation(source.value, target.value)))) {
+			Assign(target, source.arg, source.value, !source.arg_is_valid, !source.value_is_valid,
+			       aggregate_input_data);
 			target.is_set = true;
 		}
 	}
@@ -207,10 +223,9 @@ struct ArgMinMaxBase {
 
 	template <ArgMinMaxNullHandling NULL_HANDLING>
 	static unique_ptr<FunctionData> Bind(BindAggregateFunctionInput &input) {
-		auto &context = input.GetClientContext();
 		auto &function = input.GetBoundFunction();
 		auto &arguments = input.GetArguments();
-		ExpressionBinder::PushCollation(context, arguments[1], arguments[1]->GetReturnType(), input.GetCollationType());
+		PushKeyCollation(input);
 		function.GetArguments()[0] = arguments[0]->GetReturnType();
 		function.GetArguments()[1] = arguments[1]->GetReturnType();
 		function.SetReturnType(arguments[0]->GetReturnType());
@@ -348,8 +363,9 @@ struct VectorArgMinMaxBase : ArgMinMaxBase<COMPARATOR> {
 		if (!source.is_set) {
 			return;
 		}
-		if (!target.is_set || !target.value_is_valid ||
-		    (source.value_is_valid && COMPARATOR::Operation(source.value, target.value))) {
+		// as in ArgMinMaxBase::Combine, a NULL "by" value in the source never replaces a row of the target
+		if (!target.is_set ||
+		    (source.value_is_valid && (!target.value_is_valid || COMPARATOR::Operation(source.value, target.value)))) {
 			target.value_is_valid = source.value_is_valid;
 			if (target.value_is_valid) {
 				target.AssignBy(source.value, aggregate_input_data);
@@ -374,10 +390,9 @@ struct VectorArgMinMaxBase : ArgMinMaxBase<COMPARATOR> {
 
 	template <ArgMinMaxNullHandling NULL_HANDLING>
 	static unique_ptr<FunctionData> Bind(BindAggregateFunctionInput &input) {
-		auto &context = input.GetClientContext();
 		auto &function = input.GetBoundFunction();
 		auto &arguments = input.GetArguments();
-		ExpressionBinder::PushCollation(context, arguments[1], arguments[1]->GetReturnType(), input.GetCollationType());
+		PushKeyCollation(input);
 		function.GetArguments()[0] = arguments[0]->GetReturnType();
 		function.GetArguments()[1] = arguments[1]->GetReturnType();
 		function.SetReturnType(arguments[0]->GetReturnType());
@@ -825,8 +840,20 @@ void SpecializeArgMinMaxNFunction(PhysicalType arg_type, BoundAggregateFunction 
 	case PhysicalType::INT32:
 		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<int32_t>, COMPARATOR>(function);
 		break;
+	case PhysicalType::UINT32:
+		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<uint32_t>, COMPARATOR>(function);
+		break;
 	case PhysicalType::INT64:
 		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<int64_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT64:
+		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<uint64_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::INT128:
+		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<hugeint_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT128:
+		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<uhugeint_t>, COMPARATOR>(function);
 		break;
 	case PhysicalType::FLOAT:
 		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<float>, COMPARATOR>(function);
@@ -844,21 +871,29 @@ void SpecializeArgMinMaxNFunction(PhysicalType arg_type, BoundAggregateFunction 
 template <class COMPARATOR>
 void SpecializeArgMinMaxNFunction(PhysicalType val_type, PhysicalType arg_type, BoundAggregateFunction &function) {
 	switch (val_type) {
+	// Store floating-point payloads directly to preserve the sign of zero.
+	case PhysicalType::FLOAT:
+#if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
+	case PhysicalType::INT32:
+	case PhysicalType::UINT32:
+#endif
+		SpecializeArgMinMaxNFunction<MinMaxFixedPayload<uint32_t>, COMPARATOR>(arg_type, function);
+		break;
+	case PhysicalType::DOUBLE:
+#if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
+	case PhysicalType::INT64:
+	case PhysicalType::UINT64:
+#endif
+		SpecializeArgMinMaxNFunction<MinMaxFixedPayload<uint64_t>, COMPARATOR>(arg_type, function);
+		break;
 #if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
 	case PhysicalType::VARCHAR:
 		SpecializeArgMinMaxNFunction<MinMaxStringValue, COMPARATOR>(arg_type, function);
 		break;
-	case PhysicalType::INT32:
-		SpecializeArgMinMaxNFunction<MinMaxFixedValue<int32_t>, COMPARATOR>(arg_type, function);
-		break;
-	case PhysicalType::INT64:
-		SpecializeArgMinMaxNFunction<MinMaxFixedValue<int64_t>, COMPARATOR>(arg_type, function);
-		break;
-	case PhysicalType::FLOAT:
-		SpecializeArgMinMaxNFunction<MinMaxFixedValue<float>, COMPARATOR>(arg_type, function);
-		break;
-	case PhysicalType::DOUBLE:
-		SpecializeArgMinMaxNFunction<MinMaxFixedValue<double>, COMPARATOR>(arg_type, function);
+	case PhysicalType::INT128:
+	case PhysicalType::UINT128:
+	case PhysicalType::INTERVAL:
+		SpecializeArgMinMaxNFunction<MinMaxFixedPayload<hugeint_t>, COMPARATOR>(arg_type, function);
 		break;
 #endif
 	default:
@@ -892,8 +927,21 @@ void SpecializeArgMinMaxNullNFunction(PhysicalType arg_type, BoundAggregateFunct
 	case PhysicalType::INT32:
 		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<int32_t, NULLS_LAST>, COMPARATOR>(function);
 		break;
+	case PhysicalType::UINT32:
+		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<uint32_t, NULLS_LAST>, COMPARATOR>(function);
+		break;
 	case PhysicalType::INT64:
 		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<int64_t, NULLS_LAST>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT64:
+		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<uint64_t, NULLS_LAST>, COMPARATOR>(function);
+		break;
+	case PhysicalType::INT128:
+		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<hugeint_t, NULLS_LAST>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT128:
+		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<uhugeint_t, NULLS_LAST>, COMPARATOR>(
+		    function);
 		break;
 	case PhysicalType::FLOAT:
 		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<float, NULLS_LAST>, COMPARATOR>(function);
@@ -911,25 +959,28 @@ void SpecializeArgMinMaxNullNFunction(PhysicalType arg_type, BoundAggregateFunct
 template <bool NULLS_LAST, class COMPARATOR>
 void SpecializeArgMinMaxNullNFunction(PhysicalType val_type, PhysicalType arg_type, BoundAggregateFunction &function) {
 	switch (val_type) {
-#if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
-	case PhysicalType::VARCHAR:
-		SpecializeArgMinMaxNullNFunction<MinMaxFallbackValue, NULLS_LAST, COMPARATOR>(arg_type, function);
-		break;
-	case PhysicalType::INT32:
-		SpecializeArgMinMaxNullNFunction<MinMaxFixedValueOrNull<int32_t, NULLS_LAST>, NULLS_LAST, COMPARATOR>(arg_type,
-		                                                                                                      function);
-		break;
-	case PhysicalType::INT64:
-		SpecializeArgMinMaxNullNFunction<MinMaxFixedValueOrNull<int64_t, NULLS_LAST>, NULLS_LAST, COMPARATOR>(arg_type,
-		                                                                                                      function);
-		break;
 	case PhysicalType::FLOAT:
-		SpecializeArgMinMaxNullNFunction<MinMaxFixedValueOrNull<float, NULLS_LAST>, NULLS_LAST, COMPARATOR>(arg_type,
-		                                                                                                    function);
+#if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
+	case PhysicalType::INT32:
+	case PhysicalType::UINT32:
+#endif
+		SpecializeArgMinMaxNullNFunction<MinMaxFixedPayloadOrNull<uint32_t>, NULLS_LAST, COMPARATOR>(arg_type,
+		                                                                                             function);
 		break;
 	case PhysicalType::DOUBLE:
-		SpecializeArgMinMaxNullNFunction<MinMaxFixedValueOrNull<double, NULLS_LAST>, NULLS_LAST, COMPARATOR>(arg_type,
-		                                                                                                     function);
+#if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
+	case PhysicalType::INT64:
+	case PhysicalType::UINT64:
+#endif
+		SpecializeArgMinMaxNullNFunction<MinMaxFixedPayloadOrNull<uint64_t>, NULLS_LAST, COMPARATOR>(arg_type,
+		                                                                                             function);
+		break;
+#if !DUCKDB_SMALLER_BINARY(arg_min_max_n_types)
+	case PhysicalType::INT128:
+	case PhysicalType::UINT128:
+	case PhysicalType::INTERVAL:
+		SpecializeArgMinMaxNullNFunction<MinMaxFixedPayloadOrNull<hugeint_t>, NULLS_LAST, COMPARATOR>(arg_type,
+		                                                                                              function);
 		break;
 #endif
 	default:
@@ -940,7 +991,6 @@ void SpecializeArgMinMaxNullNFunction(PhysicalType val_type, PhysicalType arg_ty
 
 template <ArgMinMaxNullHandling NULL_HANDLING, bool NULLS_LAST, class COMPARATOR>
 unique_ptr<FunctionData> ArgMinMaxNBind(BindAggregateFunctionInput &input) {
-	auto &context = input.GetClientContext();
 	auto &function = input.GetBoundFunction();
 	auto &arguments = input.GetArguments();
 	for (auto &arg : arguments) {
@@ -948,7 +998,7 @@ unique_ptr<FunctionData> ArgMinMaxNBind(BindAggregateFunctionInput &input) {
 			throw ParameterNotResolvedException();
 		}
 	}
-	ExpressionBinder::PushCollation(context, arguments[1], arguments[1]->GetReturnType(), input.GetCollationType());
+	PushKeyCollation(input);
 	function.GetArguments()[0] = arguments[0]->GetReturnType();
 	function.GetArguments()[1] = arguments[1]->GetReturnType();
 

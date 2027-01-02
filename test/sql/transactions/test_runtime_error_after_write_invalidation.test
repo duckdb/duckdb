@@ -1,0 +1,7 @@
+# name: test/sql/transactions/test_runtime_error_after_write_invalidation.test
+# description: A statement that fails while it is writing invalidates the transaction, also for an error type that the invalidation policy lets pass
+# group: [transactions]
+
+set variable rows 8193
+
+include test/sql/transactions/test_runtime_error_after_write_invalidation.test_template

@@ -5,12 +5,17 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/storage_info.hpp"
+#include "duckdb/storage/storage_manager.hpp"
+#include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
+#include "test_helpers.hpp"
 
 namespace duckdb {
 
@@ -419,6 +424,64 @@ TEST_CASE("Test refresh metadata redaction with legacy redaction lists", "[seria
 	auto restored = SecretManager::Get(*db.instance).DeserializeSecret(deserializer);
 	deserializer.End();
 	check_redaction(restored->Cast<KeyValueSecret>());
+}
+
+TEST_CASE("Test lazy SerializationData on Serializer", "[serialization]") {
+	struct InspectableBinarySerializer : public BinarySerializer {
+		using BinarySerializer::BinarySerializer;
+		bool HasData() const {
+			return data != nullptr;
+		}
+	};
+
+	Allocator allocator;
+	MemoryStream stream(allocator);
+	InspectableBinarySerializer serializer(stream);
+	REQUIRE_FALSE(serializer.HasData());
+
+	// Ordinary serialization leaves SerializationData unallocated
+	serializer.Begin();
+	serializer.WriteProperty<uint32_t>(100, "val", 42);
+	serializer.End();
+	REQUIRE_FALSE(serializer.HasData());
+
+	// Lazy allocation via GetSerializationData
+	auto &data = serializer.GetSerializationData();
+	REQUIRE(serializer.HasData());
+	data.Set<ExpressionType>(ExpressionType::COMPARE_EQUAL);
+	REQUIRE(serializer.GetSerializationData().Get<ExpressionType>() == ExpressionType::COMPARE_EQUAL);
+	data.Unset<ExpressionType>();
+
+	// Replacing via SetSerializationData
+	SerializationData other;
+	other.Set<ExpressionType>(ExpressionType::COMPARE_NOTEQUAL);
+	serializer.SetSerializationData(other);
+	REQUIRE(serializer.GetSerializationData().Get<ExpressionType>() == ExpressionType::COMPARE_NOTEQUAL);
+
+	// Setting directly on a fresh serializer without prior GetSerializationData
+	InspectableBinarySerializer fresh_serializer(stream);
+	REQUIRE_FALSE(fresh_serializer.HasData());
+	fresh_serializer.SetSerializationData(other);
+	REQUIRE(fresh_serializer.HasData());
+	REQUIRE(fresh_serializer.GetSerializationData().Get<ExpressionType>() == ExpressionType::COMPARE_NOTEQUAL);
+}
+
+TEST_CASE("The WAL serializes for the storage version of the database", "[serialization]") {
+	auto path = TestCreatePath("wal_storage_version.db");
+	DeleteDatabase(path);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS d (STORAGE_VERSION 'v1.0.0')"));
+	for (idx_t i = 0; i < 2; i++) {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE d.t" + to_string(i) + "(i INTEGER)"));
+		con.BeginTransaction();
+		auto &storage = DatabaseManager::Get(*con.context).GetDatabase(*con.context, "d")->GetStorageManager();
+		auto &options = storage.GetWAL()->GetSerializationOptions();
+		REQUIRE(options.storage_compatibility.storage_version == storage.GetStorageVersion());
+		con.Commit();
+		// The checkpoint replaces the WAL, so the second round checks the new one.
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT d"));
+	}
 }
 
 } // namespace duckdb

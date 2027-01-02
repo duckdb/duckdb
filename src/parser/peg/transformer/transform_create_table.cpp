@@ -1,4 +1,5 @@
 #include "duckdb/parser/peg/ast/column_constraint_entry.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/peg/ast/column_constraints.hpp"
@@ -133,6 +134,7 @@ PEGTransformerFactory::TransformCreateTableAs(PEGTransformer &transformer, optio
 ColumnList PEGTransformerFactory::TransformIdentifierList(PEGTransformer &transformer,
                                                           const vector<Identifier> &identifier) {
 	ColumnList result;
+	result.Reserve(identifier.size());
 	for (auto &name : identifier) {
 		result.AddColumn(ColumnDefinition(name, LogicalType::UNKNOWN));
 	}
@@ -171,6 +173,7 @@ ColumnElements
 PEGTransformerFactory::TransformCreateTableColumnList(PEGTransformer &transformer,
                                                       vector<CreateTableColumnElement> create_table_column_element) {
 	ColumnElements result;
+	result.columns.Reserve(create_table_column_element.size());
 	for (auto &column_element : create_table_column_element) {
 		if (column_element.column_definition) {
 			auto &column_result = *column_element.column_definition;

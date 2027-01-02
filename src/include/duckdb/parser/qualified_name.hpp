@@ -11,7 +11,6 @@
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/identifier.hpp"
-#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/common/vector.hpp"
 
 namespace duckdb {
@@ -168,7 +167,7 @@ private:
 	//! The full path (catalog/schema/name). The name is always the last element; the catalog/schema components that
 	//! are actually present precede it, and the schema part can be a nested chain ([catalog, s1, s2, ..., name]).
 	vector<Identifier> path;
-	//! Always-empty identifier, returned by the accessors when a catalog/schema/name component is absent
+	//! Always-unset identifier, returned by the accessors when a catalog/schema/name component is absent
 	Identifier empty;
 };
 

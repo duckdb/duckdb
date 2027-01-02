@@ -8,6 +8,7 @@
 
 namespace duckdb {
 
+class ArenaAllocator;
 class DictionaryEntry;
 
 namespace dict_fsst {
@@ -63,6 +64,7 @@ private:
 	static SegmentLayout ReadLayout(const BufferHandle &handle, const ColumnSegment &segment);
 	//! With COPY_STRINGS the string is owned by the result instead of pointing into the block
 	string_t FetchStringFromDict(Vector &result, uint32_t dict_offset, idx_t dict_idx,
+	                             optional_ptr<ArenaAllocator> &str_allocator,
 	                             StringScanType string_scan_type = StringScanType::STANDARD);
 	//! Builds the dictionary on first use, returns false if this scan has no dictionary
 	bool EnsureDictionary();
@@ -88,11 +90,12 @@ public:
 
 	//! Decoded lengths for layout.dict_count entries, followed by unpacking padding.
 	//! The NULL length is zero and the total length does not exceed the dictionary size.
-	vector<uint32_t> string_lengths;
+	unsafe_unique_array<uint32_t> string_lengths;
 	//! The last group of string lengths unpacked without unpacking all of them
 	uint32_t string_length_group[BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE];
 	idx_t string_length_group_start = DConstants::INVALID_INDEX;
-	vector<uint32_t> string_offsets;
+	//! Prefix-summed byte offsets in the dictionary for layout.dict_count entries.
+	unsafe_unique_array<uint32_t> string_offsets;
 	//! String lengths summed by GetStringOffset so far
 	idx_t summed_lengths = 0;
 

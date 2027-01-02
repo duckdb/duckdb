@@ -1,0 +1,194 @@
+# name: test/optimizer/pushdown/composite_join_bloom.test
+# description: Complete tuple Bloom filters preserve matches across execution modes
+# group: [pushdown]
+
+require skip_reload
+
+statement ok
+SET memory_limit='2GiB';
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization';
+
+statement ok
+SET dynamic_or_filter_threshold=0;
+
+statement ok
+SET threads=4;
+
+statement ok
+CREATE TABLE tuple_probe AS
+SELECT i id, (i % 256)::INTEGER a, ((i // 256) % 256)::INTEGER b FROM range(131072) t(i);
+
+statement ok
+CREATE TABLE tuple_build AS SELECT i::INTEGER a, i::INTEGER b FROM range(256) t(i);
+
+statement ok
+INSERT INTO tuple_build VALUES (NULL, 1), (1, NULL);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+# Every marginal key occurs in the build, but only diagonal tuples match.
+query I
+SELECT count(*) FROM tuple_probe p JOIN tuple_build b ON p.a=b.a AND p.b=b.b;
+----
+512
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer') OR count(*)=1
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='PublishRuntimeFilter' AND info.kind='composite_bloom';
+----
+true
+
+# A new execution must publish its own complete build set, including transaction-local rows.
+statement ok
+PREPARE tuple_join AS SELECT count(*) FROM tuple_probe p JOIN tuple_build b ON p.a=b.a AND p.b=b.b;
+
+query I
+EXECUTE tuple_join;
+----
+512
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO tuple_build VALUES (1,2), (2,1), (1,1);
+
+query I
+EXECUTE tuple_join;
+----
+518
+
+statement ok
+ROLLBACK;
+
+query I
+EXECUTE tuple_join;
+----
+512
+
+# Force the Sink accumulation path even though this small build can still finish in memory.
+statement ok
+SET debug_force_external=true;
+
+query I
+EXECUTE tuple_join;
+----
+512
+
+statement ok
+SET debug_force_external=false;
+
+# The join checks inequalities after matching the hashed equality keys.
+query I
+SELECT count(*) FROM tuple_probe p JOIN tuple_build b ON p.a=b.a AND p.b=b.b AND p.id>b.a;
+----
+511
+
+# An exact scan predicate and a tuple filter both retain their evaluation obligations.
+query I
+SELECT count(*) FROM tuple_probe p JOIN tuple_build b ON p.a=b.a AND p.b=b.b WHERE p.a<=p.b;
+----
+512
+
+# The outer join preserves probe rows. NULL-safe equality retains its own filter policy.
+query I
+SELECT count(*) FROM tuple_probe p LEFT JOIN tuple_build b ON p.a=b.a AND p.b=b.b;
+----
+131072
+
+query I
+SELECT count(*) FROM tuple_probe p JOIN tuple_build b
+ON p.a IS NOT DISTINCT FROM b.a AND p.b IS NOT DISTINCT FROM b.b;
+----
+512
+
+# Safe exact casts reconstruct the tuple with the same hash types as the join.
+query I
+SELECT count(*) FROM tuple_probe p JOIN tuple_build b ON p.a::BIGINT=b.a::BIGINT AND p.b=b.b;
+----
+512
+
+# Values from a non-dependency payload must stay aligned through two selective stages and deletions.
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM tuple_probe WHERE id%7=0;
+
+query III
+SELECT count(*), sum(p.id), sum(p.a) FROM tuple_probe p JOIN tuple_build b ON p.a=b.a AND p.b=b.b WHERE p.a<=p.b;
+----
+438	28723567	55919
+
+statement ok
+ROLLBACK;
+
+# Sparse integer keys use Bloom filters without prefix-range build state, including forced replica setup.
+statement ok
+CREATE TABLE tuple_sparse_probe AS SELECT a*1000003::BIGINT a,b*1000033::BIGINT b FROM tuple_probe;
+
+statement ok
+CREATE TABLE tuple_sparse_build AS SELECT a*1000003::BIGINT a,b*1000033::BIGINT b FROM tuple_build;
+
+statement ok
+SET debug_force_bloom_filter_replication=true;
+
+query I
+SELECT count(*) FROM tuple_sparse_probe p JOIN tuple_sparse_build b ON p.a=b.a AND p.b=b.b;
+----
+512
+
+statement ok
+SET debug_force_bloom_filter_replication=false;
+
+# With constant key segments, the tuple Bloom lookup must expand a one-row result to the whole vector.
+statement ok
+ATTACH '{TEST_DIR}/composite_bloom_constant.db' AS constant_keys (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE constant_keys.probe AS
+SELECT i AS id, (i // 2048)::INTEGER AS a, (i // 4096)::INTEGER AS b
+FROM range(8192) t(i);
+
+statement ok
+CREATE TABLE constant_build AS SELECT i::INTEGER a, i::INTEGER b FROM range(4) t(i);
+
+statement ok
+CHECKPOINT constant_keys;
+
+query T
+SELECT DISTINCT compression FROM pragma_storage_info('constant_keys.probe')
+WHERE column_name IN ('a', 'b') AND segment_type <> 'VALIDITY';
+----
+Constant
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+query II
+SELECT count(*), sum(p.id) FROM constant_keys.probe p JOIN constant_build b ON p.a=b.a AND p.b=b.b;
+----
+2048	2096128
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer') OR count(*)=1
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='PublishRuntimeFilter' AND info.kind='composite_bloom';
+----
+true
