@@ -51,6 +51,20 @@ public:
 	}
 };
 
+class CountingCreateCollectionFormat : public TestFormat {
+public:
+	explicit CountingCreateCollectionFormat(idx_t max_unit_rows_p) : TestFormat(max_unit_rows_p) {
+	}
+
+	unique_ptr<RetainedResultCollection> CreateCollection(ClientContext &context, ResultFormatGlobalState &gstate,
+	                                                      const ResultFormatContext &format_context) override {
+		collections_created++;
+		return TestFormat::CreateCollection(context, gstate, format_context);
+	}
+
+	atomic<idx_t> collections_created {0};
+};
+
 vector<int64_t> DrainRows(QueryResultStream<TestFormat> &stream, idx_t *unit_count = nullptr) {
 	vector<int64_t> rows;
 	while (auto unit = stream.Fetch()) {
@@ -1022,8 +1036,7 @@ TEST_CASE("A throwing CreateCollection on an empty result surfaces as the result
 		auto handle = con.Submit("SELECT i FROM t WHERE i < 0", make_shared_ptr<ThrowingCreateCollectionFormat>(1024));
 		REQUIRE(!handle->HasError());
 
-		// No chunk ever reaches the sink, so the query finishes on its own, forcing the fallback
-		// CreateCollection call in Finalize rather than the one a producer's Combine would have made.
+		// No chunk ever reaches the sink, so the query finishes on its own and Finalize creates the empty collection.
 		// The format throws, so the terminal state is an error, never FINISHED
 		Deadline deadline;
 		QueryResultState state = QueryResultState::NOT_READY;
@@ -1062,6 +1075,41 @@ TEST_CASE("A zero-row query finishes with the lifetime still undecided and then 
 	handle->Complete();
 	REQUIRE(!handle->HasError());
 	REQUIRE(handle->RowCount() == 0);
+}
+
+TEST_CASE("Retained sink adopts the first producer's collection without creating an extra global one",
+          "[api][query_result_format]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	SECTION("single producer") {
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		auto format = make_shared_ptr<CountingCreateCollectionFormat>(10000);
+		auto result = con.Query("SELECT i FROM range(1000) t(i)", format);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == 1000);
+		REQUIRE(result->FormatState<TestFormat>().local_states == 1);
+		REQUIRE(format->collections_created == 1);
+	}
+	SECTION("multiple producers") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT range i FROM range(500000)"));
+		REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+		auto format = make_shared_ptr<CountingCreateCollectionFormat>(10000);
+		auto result = con.Query("SELECT i FROM t", format);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == 500000);
+		auto producers = result->FormatState<TestFormat>().local_states.load();
+		REQUIRE(producers >= 1);
+		REQUIRE(format->collections_created == producers);
+	}
+	SECTION("empty result") {
+		auto format = make_shared_ptr<CountingCreateCollectionFormat>(10000);
+		auto result = con.Query("SELECT i FROM range(1000) t(i) WHERE false", format);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == 0);
+		REQUIRE(result->FormatState<TestFormat>().local_states == 0);
+		REQUIRE(format->collections_created == 1);
+	}
 }
 
 #endif

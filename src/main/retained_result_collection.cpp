@@ -50,6 +50,9 @@ ChunkRetainedCollection::~ChunkRetainedCollection() {
 }
 
 void ChunkRetainedCollection::Append(DataChunk &chunk, idx_t batch_index) {
+	if (chunk.size() == 0) {
+		return;
+	}
 	if (batch_ordered) {
 		batched->Append(chunk, batch_index);
 		return;
@@ -62,8 +65,23 @@ void ChunkRetainedCollection::Append(DataChunk &chunk, idx_t batch_index) {
 	collection->Append(append_state, chunk);
 }
 
+void ChunkRetainedCollection::Flush() {
+	if (batch_ordered) {
+		if (batched) {
+			batched->FinishAppend();
+		}
+		return;
+	}
+	if (append_initialized) {
+		append_state = ColumnDataAppendState();
+		append_initialized = false;
+	}
+}
+
 void ChunkRetainedCollection::Combine(RetainedResultCollection &local_p) {
+	D_ASSERT(!append_initialized);
 	auto &local = local_p.Cast<ChunkRetainedCollection>();
+	local.Flush();
 	if (batch_ordered) {
 		batched->Merge(*local.batched);
 		return;
@@ -72,6 +90,7 @@ void ChunkRetainedCollection::Combine(RetainedResultCollection &local_p) {
 }
 
 void ChunkRetainedCollection::Finalize() {
+	D_ASSERT(!append_initialized);
 	if (batch_ordered) {
 		collection = batched->FetchCollection();
 		batched.reset();

@@ -28,7 +28,7 @@ public:
 	//! The buffer behind the result. It holds the retention decision and the format
 	shared_ptr<BufferedData> buffered_data;
 	annotated_mutex glock;
-	//! The merged retained deposit, once at least one producer has combined into it
+	//! The merged retained deposit, adopted from the first producer with rows or created empty in Finalize
 	unique_ptr<RetainedResultCollection> collection DUCKDB_GUARDED_BY(glock);
 };
 
@@ -40,8 +40,8 @@ public:
 	idx_t current_batch = 0;
 	//! Created at the first Append, because the lifetime is not settled yet when the local sink state is
 	unique_ptr<ResultFormatLocalState> format_state;
-	//! The producer's own retained deposit, created lazily at the first retained append and merged
-	//! into the global instance in Combine
+	//! The producer's own retained deposit, created lazily at the first retained append and adopted by or
+	//! merged into the global instance in Combine
 	unique_ptr<RetainedResultCollection> collection;
 };
 
@@ -182,7 +182,7 @@ SinkCombineResultType PhysicalResultSink::Combine(ExecutionContext &context, Ope
 		return SinkCombineResultType::BLOCKED;
 	}
 	if (CurrentLifetime(gstate) == ResultLifetime::RETAINED) {
-		return CombineRetained(context.client, gstate, lstate);
+		return CombineRetained(gstate, lstate);
 	}
 	return CombineDraining(gstate, lstate);
 }
@@ -196,18 +196,19 @@ SinkCombineResultType PhysicalResultSink::CombineDraining(ResultSinkGlobalState 
 	return SinkCombineResultType::FINISHED;
 }
 
-SinkCombineResultType PhysicalResultSink::CombineRetained(ClientContext &context, ResultSinkGlobalState &gstate,
+SinkCombineResultType PhysicalResultSink::CombineRetained(ResultSinkGlobalState &gstate,
                                                           ResultSinkLocalState &lstate) const {
-	auto &buffered_data = *gstate.buffered_data;
+	// A producer whose partition held no rows never created its local collection
+	if (!lstate.collection) {
+		return SinkCombineResultType::FINISHED;
+	}
+	// Flush inside this task and outside the global lock so parallel producers flush concurrently and a throwing
+	// format surfaces as the query's error
+	lstate.collection->Flush();
 	annotated_lock_guard<annotated_mutex> l(gstate.glock);
 	if (!gstate.collection) {
-		// Never a producer's own: Combine flushes the producer's partial unit here, inside its task, so a
-		// throwing format surfaces as the query's error
-		gstate.collection = buffered_data.Format().CreateCollection(context, buffered_data.FormatState(),
-		                                                            buffered_data.FormatContext());
-	}
-	// A producer whose partition held no rows never created its local collection
-	if (lstate.collection) {
+		gstate.collection = std::move(lstate.collection);
+	} else {
 		gstate.collection->Combine(*lstate.collection);
 	}
 	return SinkCombineResultType::FINISHED;

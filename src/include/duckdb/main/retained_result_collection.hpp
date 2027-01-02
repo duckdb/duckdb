@@ -20,18 +20,20 @@
 
 namespace duckdb {
 
-//! One instance per producer, merged into one global instance under the sink's lock
+//! One instance per producer, adopted by or merged into one global instance under the sink's lock
 class RetainedResultCollection {
 public:
 	DUCKDB_API virtual ~RetainedResultCollection();
 
 public:
 	virtual void Append(DataChunk &chunk, idx_t batch_index) = 0;
-	//! Flushes the local's partial unit, then merges it in
+	//! Flushes producer-local state so this collection can be adopted as or combined into the global deposit
+	virtual void Flush() = 0;
+	//! Flushes the local's partial unit, then merges it into this flushed (or empty) deposit
 	virtual void Combine(RetainedResultCollection &local) = 0;
-	//! Once, after the last Combine
+	//! Once, after Flush and any Combine
 	virtual void Finalize() = 0;
-	//! Rows stored so far; a format's unfinished partial unit counts once Combine flushes it
+	//! Rows stored so far; a format's unfinished partial unit counts once Flush or Combine flushes it
 	virtual idx_t Count() const = 0;
 
 	template <class TARGET>
@@ -59,6 +61,7 @@ public:
 
 public:
 	DUCKDB_API void Append(DataChunk &chunk, idx_t batch_index) override;
+	DUCKDB_API void Flush() override;
 	DUCKDB_API void Combine(RetainedResultCollection &local) override;
 	DUCKDB_API void Finalize() override;
 	DUCKDB_API idx_t Count() const override;
@@ -123,7 +126,7 @@ public:
 		current_batch = batch_index;
 		has_current_batch = true;
 		if (!local_state) {
-			// On the producer's thread, and only for an instance that receives rows: the global one never does
+			// On the producer's thread, and only for an instance that receives rows
 			local_state = format.InitLocal(gstate);
 		}
 		format.AppendToUnit(gstate, *local_state, chunk);
@@ -132,9 +135,15 @@ public:
 		}
 	}
 
+	void Flush() override {
+		FlushPartial();
+		local_state.reset();
+	}
+
 	void Combine(RetainedResultCollection &local_p) override {
+		D_ASSERT(!local_state);
 		auto &local = local_p.Cast<DefaultRetainedCollection<FORMAT>>();
-		local.FlushPartial();
+		local.Flush();
 		for (auto &entry : local.entries) {
 			entries.push_back(std::move(entry));
 		}
@@ -144,7 +153,7 @@ public:
 	}
 
 	void Finalize() override {
-		// The global instance never receives an append; only a local ever builds a format local state
+		// Producers flush before combining or being adopted, so no format local state remains here
 		D_ASSERT(!local_state);
 		std::stable_sort(entries.begin(), entries.end(),
 		                 [](const Entry &lhs, const Entry &rhs) { return lhs.batch < rhs.batch; });

@@ -45,6 +45,9 @@ public:
 	//! Appends a datachunk with the given batch index to the batched collection
 	DUCKDB_API void Append(DataChunk &input, idx_t batch_index);
 
+	//! Releases the cached append state and pinned buffers, closing the active batch
+	DUCKDB_API void FinishAppend();
+
 	//! Merge the other batched chunk collection into this batched collection
 	DUCKDB_API void Merge(BatchedDataCollection &other);
 
