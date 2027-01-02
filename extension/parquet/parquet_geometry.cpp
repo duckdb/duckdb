@@ -148,6 +148,7 @@ unique_ptr<GeoParquetFileMetadata> GeoParquetFileMetadata::TryRead(const duckdb_
 						size_t crs_json_len = 0;
 						const auto crs_json = yyjson_val_write(crs_val, 0, &crs_json_len);
 						column.projjson = string(crs_json, crs_json_len);
+						column.has_explicit_crs = true;
 
 						// Free the temporary CRS JSON string
 						free(crs_json);

@@ -1,0 +1,22 @@
+# name: test/geoparquet/unknown_crs_error.test
+# description: The CRS error names the file and column
+# group: [geoparquet]
+
+require parquet
+
+statement ok
+COPY (SELECT 'POINT(1 2)'::GEOMETRY AS g) TO '{TEST_DIR}/unknown_crs_error_a.parquet' (GEOPARQUET_VERSION 'NONE');
+
+statement ok
+COPY (SELECT ST_SetCRS('POINT(1 2)'::GEOMETRY, 'srid:32630') AS g) TO '{TEST_DIR}/unknown_crs_error_b.parquet' (GEOPARQUET_VERSION 'NONE');
+
+statement error
+SELECT g FROM '{TEST_DIR}/unknown_crs_error_*.parquet';
+----
+<REGEX>:.*Binder Error: Encountered unrecognized coordinate system 'srid:32630' when trying to create GEOMETRY type for column "g" of file ".*unknown_crs_error_b.parquet".*
+
+# the error of a cast is unchanged
+statement error
+SELECT 'POINT(1 2)'::GEOMETRY('srid:32630');
+----
+<REGEX>:.*when trying to create GEOMETRY type\nThe coordinate system.*

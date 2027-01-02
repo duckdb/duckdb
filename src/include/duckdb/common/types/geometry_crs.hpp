@@ -102,7 +102,8 @@ public:
 	//! Returns nullptr instead if the "ignore_unknown_crs" setting is enabled
 	static unique_ptr<CoordinateReferenceSystem> Identify(ClientContext &context, const string &source_crs,
 	                                                      LogicalTypeId type_id,
-	                                                      QueryLocation error_location = QueryLocation());
+	                                                      QueryLocation error_location = QueryLocation(),
+	                                                      const string &error_source = string());
 
 	//! Try to convert the CRS to another format
 	//! Returns nullptr if no conversion could be performed

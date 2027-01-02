@@ -1,0 +1,65 @@
+# name: test/geoparquet/unknown_crs_bound_schema.test
+# description: bound_schema is exempt from the CRS check
+# group: [geoparquet]
+
+require parquet
+
+foreach geo_type GEOMETRY GEOGRAPHY
+
+statement ok
+COPY (SELECT 42 AS id, ST_SetCRS('POINT(1 2)'::{geo_type}, 'srid:32630') AS g, [{'g': ST_SetCRS('POINT(1 2)'::{geo_type}, 'srid:32630')}] AS l)
+TO '{TEST_DIR}/unknown_crs_bound_schema_{geo_type}.parquet' (GEOPARQUET_VERSION 'NONE');
+
+foreach stats 0 1 2
+
+query II
+SELECT id, ST_AsText(g) FROM read_parquet('{TEST_DIR}/unknown_crs_bound_schema_{geo_type}.parquet', bound_schema={'id': 'INTEGER', 'g': '{geo_type}', 'l': 'STRUCT(g {geo_type})[]'}, hive_partitioning=false, maximum_files_for_stats={stats});
+----
+42	POINT (1 2)
+
+endloop
+
+query I
+SELECT ST_AsText(l[1].g) FROM read_parquet('{TEST_DIR}/unknown_crs_bound_schema_{geo_type}.parquet', bound_schema={'id': 'INTEGER', 'g': '{geo_type}', 'l': 'STRUCT(g {geo_type})[]'}, hive_partitioning=false);
+----
+POINT (1 2)
+
+query I
+SELECT id FROM read_parquet(['{TEST_DIR}/unknown_crs_bound_schema_{geo_type}.parquet', '{TEST_DIR}/unknown_crs_bound_schema_{geo_type}.parquet'], bound_schema={'id': 'INTEGER'}, hive_partitioning=false);
+----
+42
+42
+
+statement ok
+PREPARE p AS SELECT id FROM read_parquet('{TEST_DIR}/unknown_crs_bound_schema_{geo_type}.parquet', bound_schema={'id': 'INTEGER'}, hive_partitioning=false);
+
+query I
+EXECUTE p;
+----
+42
+
+statement ok
+DEALLOCATE p;
+
+statement ok
+SET parquet_metadata_cache=true;
+
+loop i 0 2
+
+query I
+SELECT id FROM read_parquet('{TEST_DIR}/unknown_crs_bound_schema_{geo_type}.parquet', bound_schema={'id': 'INTEGER'}, hive_partitioning=false);
+----
+42
+
+endloop
+
+# the exemption of one scan does not leak into the next one through the cache
+statement error
+SELECT id FROM '{TEST_DIR}/unknown_crs_bound_schema_{geo_type}.parquet';
+----
+Encountered unrecognized coordinate system 'srid:32630'
+
+statement ok
+RESET parquet_metadata_cache;
+
+endloop

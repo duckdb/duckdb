@@ -480,10 +480,12 @@ bool CoordinateReferenceSystem::TryParsePROJJSON(const string &text, CoordinateR
 	}
 
 	// Check that the type is one of the PROJJSON CRS types
-	// There are other (derived CRS) types, but they can not be used as root CRS definitions
 	const string type_str = type_val.GetString();
-	const auto projjson_crs_types = {"GeographicCRS", "GeodeticCRS",    "ProjectedCRS", "CompoundCRS",  "BoundCRS",
-	                                 "VerticalCRS",   "EngineeringCRS", "TemporalCRS",  "ParametricCRS"};
+	const auto projjson_crs_types = {
+	    "GeographicCRS",      "GeodeticCRS",           "ProjectedCRS",       "CompoundCRS",
+	    "BoundCRS",           "VerticalCRS",           "EngineeringCRS",     "TemporalCRS",
+	    "ParametricCRS",      "DerivedGeographicCRS",  "DerivedGeodeticCRS", "DerivedProjectedCRS",
+	    "DerivedVerticalCRS", "DerivedEngineeringCRS", "DerivedTemporalCRS", "DerivedParametricCRS"};
 
 	auto found = false;
 	for (auto &kw : projjson_crs_types) {
@@ -751,21 +753,20 @@ unique_ptr<CoordinateReferenceSystem> CoordinateReferenceSystem::TryIdentify(Cli
 	return make_uniq<CoordinateReferenceSystem>(std::move(source));
 }
 
-unique_ptr<CoordinateReferenceSystem> CoordinateReferenceSystem::Identify(ClientContext &context,
-                                                                          const string &source_crs,
-                                                                          LogicalTypeId type_id,
-                                                                          QueryLocation error_location) {
+unique_ptr<CoordinateReferenceSystem>
+CoordinateReferenceSystem::Identify(ClientContext &context, const string &source_crs, LogicalTypeId type_id,
+                                    QueryLocation error_location, const string &error_source) {
 	auto result = TryIdentify(context, source_crs);
 	if (!result && !Settings::Get<IgnoreUnknownCrsSetting>(context)) {
 		throw BinderException(
 		    error_location,
-		    "Encountered unrecognized coordinate system '%s' when trying to create %s type\n"
+		    "Encountered unrecognized coordinate system '%s' when trying to create %s type%s\n"
 		    "The coordinate system definition may be incomplete or invalid. Your options are as follows:\n"
 		    "* Load an extension that can identify this coordinate system\n"
 		    "* Provide a full coordinate system definition in e.g. \"PROJJSON\" or \"WKT2\" format\n"
 		    "* Set the 'ignore_unknown_crs' configuration option to drop the coordinate system from the resulting "
 		    "type and make this error go away",
-		    source_crs, LogicalTypeIdToString(type_id));
+		    source_crs, LogicalTypeIdToString(type_id), error_source);
 	}
 	return result;
 }

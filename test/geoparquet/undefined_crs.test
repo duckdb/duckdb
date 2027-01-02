@@ -1,0 +1,17 @@
+# name: test/geoparquet/undefined_crs.test
+# description: srid:0 is an undefined CRS
+# group: [geoparquet]
+
+require parquet
+
+foreach geo_type GEOMETRY GEOGRAPHY
+
+statement ok
+COPY (SELECT ST_SetCRS('POINT(1 2)'::{geo_type}, 'srid:0') AS g) TO '{TEST_DIR}/undefined_crs.parquet' (GEOPARQUET_VERSION 'NONE');
+
+query II
+SELECT typeof(g) = '{geo_type}', ST_AsText(g) FROM '{TEST_DIR}/undefined_crs.parquet';
+----
+true	POINT (1 2)
+
+endloop

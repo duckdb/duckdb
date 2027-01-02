@@ -87,6 +87,9 @@ struct GeoParquetColumnMetadata {
 	// The crs of the geometry column (if any) in PROJJSON format
 	string projjson;
 
+	// Whether the file defines the crs, as opposed to the default crs of GeoParquet
+	bool has_explicit_crs = false;
+
 	// The edge interpretation of the column: GEODETIC ("edges": "spherical") columns are GEOGRAPHY
 	GeometryModel geometry_model = GeometryModel::PLANAR;
 
