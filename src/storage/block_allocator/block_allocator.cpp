@@ -11,6 +11,7 @@
 
 #include <new>
 #include <cstring>
+#include <cstdlib>
 
 #if defined(__linux__) && INTPTR_MAX == INT64_MAX
 #include <cinttypes>
@@ -34,6 +35,11 @@
 #endif
 
 namespace duckdb {
+
+#if defined(__linux__) && INTPTR_MAX == INT64_MAX && defined(MADV_HUGEPAGE)
+static idx_t GetHugePageSize();
+#endif
+static void AdviseHugePages(data_ptr_t pointer, idx_t size);
 
 template <class FUNC>
 static data_ptr_t RetryAfterReclaiming(const BlockAllocator &block_allocator, FUNC &&allocate) {
@@ -161,23 +167,50 @@ idx_t AllocatorCacheRetention::Target(const idx_t now_ms) const {
 //===--------------------------------------------------------------------===//
 // Memory Helpers
 //===--------------------------------------------------------------------===//
-static data_ptr_t AllocateVirtualMemory(const idx_t size) {
+static data_ptr_t AllocateVirtualMemory(const idx_t size, const idx_t alignment = 0) {
 #if INTPTR_MAX == INT32_MAX
 	// Disable on 32-bit
 	return nullptr;
 #endif
 
 #if defined(_WIN32)
+	(void)alignment;
 	// This returns nullptr on failure
 	return data_ptr_t(VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS));
 #else
+	if (alignment != 0 && size > NumericLimits<idx_t>::Maximum() - alignment) {
+		return nullptr;
+	}
+	const auto map_size = size + alignment;
 	auto flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #if defined(__linux__)
 	// Reserve address space without charging the entire pool against the commit limit.
 	flags |= MAP_NORESERVE;
 #endif
-	const auto ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, flags, -1, 0);
-	return ptr == MAP_FAILED ? nullptr : data_ptr_cast(ptr);
+	const auto ptr = mmap(nullptr, map_size, PROT_READ | PROT_WRITE, flags, -1, 0);
+	if (ptr == MAP_FAILED) {
+		return nullptr;
+	}
+	if (alignment == 0) {
+		return data_ptr_cast(ptr);
+	}
+	const auto base = reinterpret_cast<uintptr_t>(ptr);
+	if (base > NumericLimits<uintptr_t>::Maximum() - (alignment - 1)) {
+		munmap(ptr, map_size);
+		return nullptr;
+	}
+	const auto aligned = (base + alignment - 1) & ~(alignment - 1);
+	const auto head = aligned - base;
+	const auto tail = map_size - head - size;
+	if (head != 0 && munmap(reinterpret_cast<void *>(base), head) != 0) {
+		munmap(ptr, map_size);
+		return nullptr;
+	}
+	if (tail != 0 && munmap(reinterpret_cast<void *>(aligned + size), tail) != 0) {
+		munmap(reinterpret_cast<void *>(aligned), map_size - head);
+		return nullptr;
+	}
+	return data_ptr_cast(reinterpret_cast<void *>(aligned));
 #endif
 }
 
@@ -256,6 +289,93 @@ static bool DisableHugePages(data_ptr_t pointer, idx_t size) {
 #else
 	return false;
 #endif
+}
+
+static idx_t PoolHugePageSize() {
+#if defined(__linux__) && INTPTR_MAX == INT64_MAX && defined(MADV_HUGEPAGE)
+	static const auto size = GetHugePageSize();
+	return size;
+#else
+	return 0;
+#endif
+}
+
+static bool PoolThpRequested() {
+#ifdef DUCKDB_HUGE_PAGES
+	return true;
+#else
+	static const bool enabled = [] {
+		const auto *value = std::getenv("DUCKDB_POOL_THP");
+		return value && value[0] == '1' && value[1] == '\0';
+	}();
+	return enabled;
+#endif
+}
+
+static bool PoolAlignmentRequested() {
+	static const bool enabled = [] {
+		const auto *value = std::getenv("DUCKDB_POOL_ALIGN");
+		return value && value[0] == '1' && value[1] == '\0';
+	}();
+	return enabled;
+}
+
+static bool PoolFreshRequested() {
+	static const bool enabled = [] {
+		const auto *value = std::getenv("DUCKDB_POOL_FRESH");
+		return value && value[0] == '1' && value[1] == '\0';
+	}();
+	return enabled;
+}
+
+static bool PoolWindowDiscardRequested() {
+	static const bool enabled = [] {
+		const auto *value = std::getenv("DUCKDB_POOL_WINDOW_DISCARD");
+		return value && value[0] == '1' && value[1] == '\0';
+	}();
+#if defined(__linux__) && INTPTR_MAX == INT64_MAX && defined(MADV_DONTNEED)
+	return enabled;
+#else
+	return false;
+#endif
+}
+
+static bool PoolAlignmentSupported(const bool fixed_block_pool, const idx_t block_size, const idx_t pool_size,
+                                   const idx_t shard_count, const idx_t huge_page_size) {
+#if defined(__linux__) && INTPTR_MAX == INT64_MAX
+	if (!fixed_block_pool || !PoolAlignmentRequested() || block_size == 0 || huge_page_size == 0 ||
+	    block_size > huge_page_size || huge_page_size % block_size != 0 || shard_count == 0) {
+		return false;
+	}
+	const auto blocks_per_window = huge_page_size / block_size;
+	if (blocks_per_window > BlockAllocatorConfig::BATCH_SIZE) {
+		return false;
+	}
+	const auto blocks_per_shard = (pool_size / block_size) / shard_count;
+	return blocks_per_shard >= blocks_per_window * 2;
+#else
+	(void)fixed_block_pool;
+	(void)block_size;
+	(void)pool_size;
+	(void)shard_count;
+	(void)huge_page_size;
+	return false;
+#endif
+}
+
+static idx_t AdjustPoolSize(const idx_t requested_size, const idx_t block_size, const idx_t shard_count,
+                            const idx_t huge_page_size, const bool align_pool) {
+	if (block_size == 0) {
+		return 0;
+	}
+	const auto block_aligned_size = requested_size - requested_size % block_size;
+	if (!align_pool || shard_count == 0 || huge_page_size == 0 || huge_page_size % block_size != 0) {
+		return block_aligned_size;
+	}
+	const auto blocks_per_window = huge_page_size / block_size;
+	auto blocks_per_shard = (block_aligned_size / block_size) / shard_count;
+	blocks_per_shard -= blocks_per_shard % blocks_per_window;
+	return blocks_per_shard * shard_count * block_size;
 }
 
 //===--------------------------------------------------------------------===//
@@ -383,6 +503,7 @@ public:
 						throw;
 					}
 				}
+				block_allocator->pool->MarkBlockAllocated(block);
 				return pointer;
 			}
 		}
@@ -392,7 +513,9 @@ public:
 	}
 
 	void Free(const data_ptr_t pointer) {
-		touched.push_back(block_allocator->pool->GetBlockID(pointer));
+		const auto block_id = block_allocator->pool->GetBlockID(pointer);
+		touched.push_back(block_id);
+		block_allocator->pool->MarkBlockFreed(block_id);
 		block_allocator->pool->UpdateCachedBlocks(1, cache_slot);
 		if (touched.size() < BlockAllocatorConfig::FREE_THRESHOLD) {
 			return;
@@ -498,14 +621,18 @@ private:
 			}
 		}
 		if (!touched.empty()) {
+			const auto block_id = touched.back();
 			const auto pointer = block_allocator->pool->GetPointer(touched.back());
 			touched.pop_back();
 			block_allocator->pool->UpdateCachedBlocks(-1, cache_slot);
+			block_allocator->pool->MarkBlockAllocated(block_id);
 			return pointer;
 		}
 		if (!untouched.empty()) {
+			const auto block_id = untouched.back();
 			const auto pointer = block_allocator->pool->GetPointer(untouched.back());
 			OnFirstAllocation(pointer, block_allocator->block_size);
+			block_allocator->pool->MarkBlockAllocated(block_id);
 			untouched.pop_back();
 			return pointer;
 		}
@@ -519,8 +646,17 @@ private:
 	bool TryGetBatch(vector<uint32_t> &local, BlockQueue &global) {
 		D_ASSERT(local.empty());
 		local.resize(BlockAllocatorConfig::BATCH_SIZE);
-		const auto size =
-		    global.queues.Get(preferred_shard).TryDequeueBulk(local.begin(), BlockAllocatorConfig::BATCH_SIZE);
+		auto size = global.queues.Get(preferred_shard).TryDequeueBulk(local.begin(), BlockAllocatorConfig::BATCH_SIZE);
+		if (size == 0 && RefersToSameObject(global, *block_allocator->pool->untouched) &&
+		    block_allocator->pool->use_pool_fresh) {
+			while (size < BlockAllocatorConfig::BATCH_SIZE) {
+				idx_t fresh_count = 0;
+				if (!block_allocator->pool->TryReserveFreshBlocks(preferred_shard, local.data() + size, fresh_count)) {
+					break;
+				}
+				size += fresh_count;
+			}
+		}
 		local.resize(size);
 		if (size > 0 && RefersToSameObject(global, *block_allocator->pool->touched)) {
 			OnSharedReuse(size);
@@ -1013,6 +1149,82 @@ idx_t BlockAllocatorPool::GetUsableBlockCount() const {
 	return DivBlockSize(pool_size) - GetGuardBlockCount();
 }
 
+bool BlockAllocatorPool::TryReserveFreshBlocks(const idx_t shard, uint32_t *block_ids, idx_t &count) const {
+	count = 0;
+	if (!use_pool_fresh || !fresh_cursors || shard >= GetShardCount()) {
+		return false;
+	}
+	const auto blocks_per_window = huge_page_size / block_size;
+	const auto total_blocks = DivBlockSize(pool_size);
+	const auto shard_start = shard * touched->blocks_per_shard;
+	auto shard_end = MinValue(total_blocks, shard_start + touched->blocks_per_shard);
+	if (shard < GetGuardBlockCount()) {
+		// Keep the shard's protected guard block out of every fresh allocation window.
+		shard_end--;
+	}
+	const auto shard_usable_blocks = shard_end - shard_start;
+	const auto offset = fresh_cursors[shard].fetch_add(blocks_per_window, std::memory_order_relaxed);
+	if (offset >= shard_usable_blocks) {
+		return false;
+	}
+	count = MinValue(blocks_per_window, shard_usable_blocks - offset);
+	for (idx_t i = 0; i < count; i++) {
+		block_ids[i] = NumericCast<uint32_t>(shard_start + offset + i);
+	}
+	return true;
+}
+
+void BlockAllocatorPool::MarkBlockAllocated(const uint32_t block_id) const {
+	if (!use_pool_window_discard || !pool_window_states) {
+		return;
+	}
+	const auto blocks_per_window = huge_page_size / block_size;
+	const auto window_id = block_id / blocks_per_window;
+	D_ASSERT(window_id < pool_window_count);
+	auto &window = pool_window_states[window_id];
+	annotated_lock_guard<annotated_mutex> guard(window.lock);
+	window.live_blocks++;
+	window.pending.store(false, std::memory_order_relaxed);
+}
+
+void BlockAllocatorPool::MarkBlockFreed(const uint32_t block_id) const {
+	if (!use_pool_window_discard || !pool_window_states) {
+		return;
+	}
+	const auto blocks_per_window = huge_page_size / block_size;
+	const auto window_id = block_id / blocks_per_window;
+	D_ASSERT(window_id < pool_window_count);
+	auto &window = pool_window_states[window_id];
+	annotated_lock_guard<annotated_mutex> guard(window.lock);
+	if (window.live_blocks == 0) {
+		D_ASSERT(window.live_blocks != 0);
+		return;
+	}
+	window.live_blocks--;
+	window.pending.store(window.live_blocks == 0, std::memory_order_relaxed);
+}
+
+void BlockAllocatorPool::RetryPendingWindowDiscards() const {
+	if (!use_pool_window_discard || !pool_window_states) {
+		return;
+	}
+#if defined(__linux__) && INTPTR_MAX == INT64_MAX && defined(MADV_DONTNEED)
+	for (idx_t window_id = 0; window_id < pool_window_count; window_id++) {
+		auto &window = pool_window_states[window_id];
+		if (!window.pending.load(std::memory_order_relaxed)) {
+			continue;
+		}
+		annotated_lock_guard<annotated_mutex> guard(window.lock);
+		if (!window.pending.load(std::memory_order_relaxed) || window.live_blocks != 0) {
+			continue;
+		}
+		const auto address = reinterpret_cast<uintptr_t>(pool_base) + window_id * huge_page_size;
+		const auto advice_failed = madvise(reinterpret_cast<void *>(address), huge_page_size, MADV_DONTNEED) != 0;
+		window.pending.store(advice_failed, std::memory_order_relaxed);
+	}
+#endif
+}
+
 BlockAllocator::BlockAllocator(Allocator &allocator_p, const idx_t block_size_p, const idx_t pool_size_p)
     : BlockAllocator(allocator_p, block_size_p, pool_size_p, AllocatorShardCount()) {
 }
@@ -1021,7 +1233,7 @@ BlockAllocator::BlockAllocator(Allocator &allocator_p, const idx_t block_size_p,
                                const idx_t shard_count)
     : uuid(UUID::GenerateRandomUUID()), allocator(allocator_p),
       pool(make_uniq<BlockAllocatorPool>(block_size_p, pool_size_p, shard_count,
-                                         BlockAllocatorPool::BackingPolicy::FULL_SLOT)),
+                                         BlockAllocatorPool::BackingPolicy::FULL_SLOT, true)),
       block_size(block_size_p),
       allocation_cache(make_uniq<AllocationCache>(allocator, block_size,
                                                   pool->pool_state.load(std::memory_order_relaxed) ==
@@ -1032,10 +1244,18 @@ BlockAllocator::BlockAllocator(Allocator &allocator_p, const idx_t block_size_p,
 }
 
 BlockAllocatorPool::BlockAllocatorPool(const idx_t block_size_p, const idx_t pool_size_p, const idx_t shard_count,
-                                       const BackingPolicy backing_policy)
+                                       const BackingPolicy backing_policy, const bool fixed_block_pool)
     : block_size(block_size_p), block_size_div_shift(CountZeros<idx_t>::Trailing(block_size)),
       backing_granularity(BackingGranularity(block_size, backing_policy)),
-      pool_size(sizeof(void *) == 8 ? pool_size_p - pool_size_p % block_size : 0),
+      huge_page_size(fixed_block_pool ? PoolHugePageSize() : 0),
+      use_pool_huge_pages(fixed_block_pool && PoolThpRequested()),
+      use_pool_align(PoolAlignmentSupported(fixed_block_pool, block_size_p, pool_size_p, shard_count, huge_page_size)),
+      use_pool_fresh(fixed_block_pool && use_pool_align && PoolFreshRequested()),
+      use_pool_window_discard(fixed_block_pool && use_pool_align && PoolWindowDiscardRequested()),
+      pool_size(sizeof(void *) == 8
+                    ? AdjustPoolSize(pool_size_p, block_size_p, shard_count, huge_page_size, use_pool_align)
+                    : 0),
+      pool_window_count(use_pool_window_discard ? pool_size / huge_page_size : 0),
       pool_state(pool_size != 0 && DivBlockSize(pool_size) <= NumericLimits<uint32_t>::Maximum()
                      ? PoolState::UNINITIALIZED
                      : PoolState::UNAVAILABLE),
@@ -1105,25 +1325,36 @@ bool BlockAllocatorPool::InitializePool() const {
 		queue = make_unsafe_uniq<BlockQueue>(DivBlockSize(pool_size), touched->queues.Count());
 		queue->ReserveOverflow(DivBlockSize(pool_size));
 		touched->ReserveOverflow(DivBlockSize(pool_size));
+		if (use_pool_fresh) {
+			fresh_cursors = unique_array<atomic<idx_t>>(new atomic<idx_t>[queue->queues.Count()]);
+			for (idx_t shard = 0; shard < queue->queues.Count(); shard++) {
+				fresh_cursors[shard].store(0, std::memory_order_relaxed);
+			}
+		}
+		if (use_pool_window_discard) {
+			pool_window_states = unique_array<PoolWindowState>(new PoolWindowState[pool_window_count]);
+		}
 		uint32_t block_ids[STANDARD_VECTOR_SIZE];
 		const auto count = DivBlockSize(pool_size);
 		const auto guard_block_count = GetGuardBlockCount();
-		for (idx_t shard = 0; shard < queue->queues.Count(); shard++) {
-			const auto start = shard * queue->blocks_per_shard;
-			auto end = MinValue(count, start + queue->blocks_per_shard);
-			if (shard < guard_block_count) {
-				// Skip the last slot: ProtectPoolGuards uses it to separate adjacent shard mappings.
-				end--;
-			}
-			for (idx_t block_id = start; block_id < end; block_id += STANDARD_VECTOR_SIZE) {
-				const auto next = MinValue<idx_t>(end - block_id, STANDARD_VECTOR_SIZE);
-				for (idx_t i = 0; i < next; i++) {
-					block_ids[i] = NumericCast<uint32_t>(block_id + i);
+		if (!use_pool_fresh) {
+			for (idx_t shard = 0; shard < queue->queues.Count(); shard++) {
+				const auto start = shard * queue->blocks_per_shard;
+				auto end = MinValue(count, start + queue->blocks_per_shard);
+				if (shard < guard_block_count) {
+					// Skip the last slot: ProtectPoolGuards uses it to separate adjacent shard mappings.
+					end--;
 				}
-				if (!queue->queues.Get(shard).EnqueueBulk(block_ids, next)) {
-					touched->ReleaseOverflow();
-					pool_state.store(PoolState::UNAVAILABLE, std::memory_order_release);
-					return false;
+				for (idx_t block_id = start; block_id < end; block_id += STANDARD_VECTOR_SIZE) {
+					const auto next = MinValue<idx_t>(end - block_id, STANDARD_VECTOR_SIZE);
+					for (idx_t i = 0; i < next; i++) {
+						block_ids[i] = NumericCast<uint32_t>(block_id + i);
+					}
+					if (!queue->queues.Get(shard).EnqueueBulk(block_ids, next)) {
+						touched->ReleaseOverflow();
+						pool_state.store(PoolState::UNAVAILABLE, std::memory_order_release);
+						return false;
+					}
 				}
 			}
 		}
@@ -1133,14 +1364,22 @@ bool BlockAllocatorPool::InitializePool() const {
 		return false;
 	}
 
-	const auto pointer = AllocateVirtualMemory(pool_size);
-	if (!pointer || (backing_granularity < block_size && !DisableHugePages(pointer, pool_size)) ||
-	    !ProtectPoolGuards(pointer)) {
+	const auto pointer = AllocateVirtualMemory(pool_size, use_pool_align ? huge_page_size : 0);
+	if (!pointer || (backing_granularity < block_size && !DisableHugePages(pointer, pool_size))) {
 		touched->ReleaseOverflow();
 		pool_state.store(PoolState::UNAVAILABLE, std::memory_order_release);
 		if (pointer) {
 			FreeVirtualMemory(pointer, pool_size);
 		}
+		return false;
+	}
+	if (use_pool_huge_pages) {
+		AdviseHugePages(pointer, pool_size);
+	}
+	if (!ProtectPoolGuards(pointer)) {
+		touched->ReleaseOverflow();
+		pool_state.store(PoolState::UNAVAILABLE, std::memory_order_release);
+		FreeVirtualMemory(pointer, pool_size);
 		return false;
 	}
 	untouched = std::move(queue);
@@ -1331,9 +1570,11 @@ data_ptr_t BlockAllocatorPool::TryAllocate(idx_t size) const {
 }
 
 void BlockAllocatorPool::Free(data_ptr_t pointer, idx_t cache_slot) const {
+	const auto block_id = GetBlockID(pointer);
+	MarkBlockFreed(block_id);
 	UpdateCachedBlocks(1, cache_slot);
 	retention.Return(1, GetUsableBlockCount(), RetentionTimeMillis());
-	touched->Enqueue(GetBlockID(pointer));
+	touched->Enqueue(block_id);
 }
 
 idx_t BlockAllocatorPool::GetCachedPoolMemory() const {
@@ -1709,6 +1950,7 @@ void BlockAllocator::TrimCachedMemory(const CacheTrimBudget &budget, optional_id
 	try {
 		ReturnThreadLocalBlocks();
 		pool->FreeBatches(pool_block_limit, optional_idx(), ReclaimMode::FORCE, get_pool_limit);
+		pool->RetryPendingWindowDiscards();
 	} catch (...) {
 		// Failed reclamation leaves blocks available for reuse.
 	}
@@ -1786,8 +2028,10 @@ void BlockAllocator::FlushFallbackAllocator(const idx_t deallocated) const noexc
 idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const optional_idx task_limit,
                                        const ReclaimMode mode, const optional_idx cache_limit,
                                        idx_t *freed_blocks) const {
-	return FreeBatches(
+	const auto remaining = FreeBatches(
 	    block_limit, task_limit, mode, [&]() { return cache_limit; }, freed_blocks);
+	RetryPendingWindowDiscards();
+	return remaining;
 }
 
 template <class GET_CACHE_LIMIT>
