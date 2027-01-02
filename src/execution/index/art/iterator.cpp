@@ -344,8 +344,7 @@ bool Iterator::Next() {
 			continue;
 		}
 
-		current_key.Pop(1);
-		current_key.Push(top.byte);
+		current_key[current_key.Size() - 1] = top.byte;
 		if (status == GateStatus::GATE_SET) {
 			row_id[nested_depth - 1] = top.byte;
 		}
