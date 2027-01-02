@@ -845,6 +845,15 @@ public:
 	atomic<idx_t> rows_scanned;
 };
 
+void PhysicalInsert::InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const {
+	if (!return_chunk) {
+		// emits a single count row
+		chunk.Initialize(allocator, types, 1);
+		return;
+	}
+	PhysicalOperator::InitializeOutputChunk(allocator, chunk);
+}
+
 unique_ptr<GlobalSourceState> PhysicalInsert::GetGlobalSourceState(ClientContext &context) const {
 	return make_uniq<InsertSourceState>(*this);
 }
