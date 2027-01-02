@@ -246,8 +246,8 @@ void AddFilteredCountArgument(BoundWindowExpression &wexpr) {
 	if (!aggregate || !wexpr.Filter() || !wexpr.GetChildren().empty()) {
 		return;
 	}
-	//	COUNT() is bound as COUNT(*), but keeps its own name
-	if (aggregate->GetName() != CountStarFun::Name && aggregate->GetName() != CountFun::Name) {
+	//	Compare the function and not its name: an extension can have a COUNT of its own
+	if (*aggregate != BoundAggregateFunction(CountStarFun::GetFunction())) {
 		return;
 	}
 	aggregate = make_uniq<BoundAggregateFunction>(CountFunctionBase::GetFunction());
