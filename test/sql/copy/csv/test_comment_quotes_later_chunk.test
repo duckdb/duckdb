@@ -234,3 +234,47 @@ query II
 SELECT max(name), count(*) FROM read_csv('{TEST_DIR}/comment_quotes_inside.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, unescaped_quote = 'ignore');
 ----
 the "Bus" stop	3000
+
+# texts with apostrophes behind the first rows do not hide the rows between them, also below a comment line
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 2100 THEN '2100,''til dawn' WHEN 2900 THEN '2900,rockin''' ELSE i || ',pen' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_apostrophes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options header=false comment='#' comment='#',ignore_errors=true comment='#',store_rejects=true
+
+query III
+SELECT count(*), min(name), max(name) FROM read_csv('{TEST_DIR}/comment_quotes_apostrophes.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, {options});
+----
+2999	'til dawn	rockin'
+
+endloop
+
+# double quotes that do not belong together are text if errors are ignored
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 2070 THEN '2070,"til dawn' WHEN 2114 THEN '2114,6"' ELSE i || ',pen' END FROM range(2156) t(i)) TO '{TEST_DIR}/comment_quotes_unpaired.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options ignore_errors=true store_rejects=true
+
+query III
+SELECT count(*), min(name), max(name) FROM read_csv('{TEST_DIR}/comment_quotes_unpaired.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, comment = '#', {options});
+----
+2155	"til dawn	pen
+
+endloop
+
+# a delimiter behind the last value of each row changes nothing
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 2100 THEN '2100,''til dawn,' WHEN 2900 THEN '2900,rockin'',' ELSE i || ',pen,' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_apostrophes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT count(*), min(name), max(name) FROM read_csv('{TEST_DIR}/comment_quotes_apostrophes.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, comment = '#');
+----
+2999	'til dawn	rockin'
+
+# quotes around a line break hide no row
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 2500 THEN '2500,''red' || chr(10) || 'blue'',' ELSE i || ',pen,' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_quotes_line_break.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT count(*), count(*) FILTER (name = 'red' || chr(10) || 'blue') FROM read_csv('{TEST_DIR}/comment_quotes_line_break.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, comment = '#');
+----
+2999	1

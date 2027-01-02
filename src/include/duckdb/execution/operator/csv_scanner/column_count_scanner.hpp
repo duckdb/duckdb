@@ -108,6 +108,9 @@ public:
 
 	unique_ptr<StringValueScanner> UpgradeToStringValueScanner();
 
+	//! If comments stand in front of the first row
+	bool comments_in_front = false;
+
 private:
 	void Initialize() override;
 

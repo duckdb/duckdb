@@ -474,6 +474,28 @@ bool CSVSniffer::SkipsLinesWithoutQuotes(const ColumnCountScanner &candidate) co
 	return quoted.buffer_idx == unquoted.buffer_idx && quoted.buffer_pos == unquoted.buffer_pos;
 }
 
+//! If the quotes are text in different rows and hide the rows in between, which a candidate without quotes finds
+static bool QuotesHideRows(ColumnCountScanner &candidate, ColumnCountScanner &unquoted) {
+	auto &machine = candidate.GetStateMachine();
+	// Double quotes are only taken for text if errors are ignored
+	const bool can_be_text = machine.state_machine_options.quote == '\'' || machine.options.ignore_errors.GetValue();
+	// As many values as most rows have, with a delimiter at their end that is one more than the columns
+	const idx_t column_count = unquoted.GetResult().GetMostFrequentColumnCount();
+	if (column_count < 2 || unquoted.ever_quoted || !candidate.ever_quoted || !can_be_text) {
+		return false;
+	}
+	const auto count_rows = [&](ColumnCountScanner &scanner) {
+		auto &rows = scanner.GetResult().rows_per_column_count;
+		const auto full_rows = rows.find(column_count);
+		return full_rows == rows.end() ? idx_t(0) : full_rows->second;
+	};
+	const idx_t rows = count_rows(candidate);
+	const idx_t unquoted_rows = count_rows(unquoted);
+	// With as many rows, the one that needs more bytes for them has hidden rows
+	return unquoted_rows > rows ||
+	       (unquoted_rows == rows && IsBefore(unquoted.GetIteratorPosition(), candidate.GetIteratorPosition()));
+}
+
 void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner, CandidateStats &stats,
                                          vector<unique_ptr<ColumnCountScanner>> &successful_candidates) {
 	// The sniffed_column_counts variable keeps track of the number of columns found for each row
@@ -598,6 +620,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	}
 
 	sniffed_column_counts.state_machine.dialect_options.has_comments = comment_rows > 0;
+	scanner->comments_in_front = dirty_notes > dirty_notes_minus_comments;
 	if (sniffed_column_counts.state_machine.options.dialect_options.skip_rows.IsSetByUser()) {
 		sniffed_column_counts.state_machine.dialect_options.rows_until_header +=
 		    sniffed_column_counts.state_machine.options.dialect_options.skip_rows.GetValue();
@@ -908,6 +931,8 @@ bool CSVSniffer::RefineCandidates() {
 	auto &first_options = candidates[0]->GetStateMachine().dialect_options;
 	const bool same_columns = only_quoted || (options.ColumnsTellComments() &&
 	                                          first_options.rows_until_header > first_options.skip_rows.GetValue());
+	// Behind comments in front of the first row, other candidates than the first one are kept because of their quotes
+	const bool behind_comments = set_columns.IsSet() && candidates[0]->comments_in_front;
 	for (idx_t i = 1; i <= options.sample_size_chunks; i++) {
 		vector<unique_ptr<ColumnCountScanner>> successful_candidates;
 		bool done = candidates.empty();
@@ -936,6 +961,17 @@ bool CSVSniffer::RefineCandidates() {
 		candidates = std::move(successful_candidates);
 		if (done) {
 			break;
+		}
+	}
+	if (behind_comments && first_quotes.empty()) {
+		for (idx_t i = 0; i < candidates.size();) {
+			if (std::any_of(candidates.begin(), candidates.end(), [&](const unique_ptr<ColumnCountScanner> &candidate) {
+				    return QuotesHideRows(*candidates[i], *candidate);
+			    })) {
+				candidates.erase(candidates.begin() + NumericCast<int64_t>(i));
+			} else {
+				i++;
+			}
 		}
 	}
 	// Doubled quotes can follow behind the sample, the first candidate gives an error there
