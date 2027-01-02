@@ -244,6 +244,14 @@ unique_ptr<BaseStatistics> ArrayColumnData::GetUpdateStatistics() {
 	return nullptr;
 }
 
+idx_t ArrayColumnData::MaxBulkFetchRun() {
+	const auto child_run = child_column->MaxBulkFetchRun();
+	if (child_run == 0 || child_run == NumericLimits<idx_t>::Maximum()) {
+		return child_run;
+	}
+	return MaxValue<idx_t>(child_run / ArrayType::GetSize(type), 1);
+}
+
 void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,
                                 const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
                                 idx_t result_offset) {
@@ -260,6 +268,25 @@ void ArrayColumnData::FetchRows(TransactionData transaction, ColumnFetchState &s
 	auto &child_vec = ArrayVector::GetChildMutable(result);
 	auto &child_type = ArrayType::GetChildType(type);
 	auto array_size = ArrayType::GetSize(type);
+
+	if (array_size <= child_column->MaxBulkFetchRun()) {
+		// fetch the elements of all arrays at once
+		if (state.child_states.size() < 2) {
+			state.child_states.push_back(make_uniq<ColumnFetchState>(state.context));
+		}
+		vector<idx_t> child_offsets;
+		child_offsets.reserve(fetch_count * array_size);
+		for (idx_t idx = 0; idx < fetch_count; idx++) {
+			const auto child_offset = offsets[sel.get_index(idx)] * array_size;
+			for (idx_t i = 0; i < array_size; i++) {
+				child_offsets.push_back(child_offset + i);
+			}
+		}
+		child_column->FetchRows(transaction, *state.child_states[1], StorageIndex(0), child_offsets.data(),
+		                        *FlatVector::IncrementalSelectionVector(), child_offsets.size(), child_vec,
+		                        result_offset * array_size);
+		return;
+	}
 
 	for (idx_t idx = 0; idx < fetch_count; idx++) {
 		// We need to fetch between [row_id * array_size, (row_id + 1) * array_size)

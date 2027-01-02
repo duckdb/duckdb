@@ -1,0 +1,18 @@
+# name: benchmark/micro/index/point/index_scan_nested_list.benchmark
+# description: Fetch nested lists of integers through an index scan
+# group: [point]
+
+name Index scan of nested lists
+group art
+
+storage persistent
+
+load
+CREATE TABLE nested (id BIGINT PRIMARY KEY, col BIGINT[][]);
+INSERT INTO nested SELECT i, list_transform(range(500), lambda x: [i, x, -x]) FROM range(3000) r(i);
+CHECKPOINT;
+SET threads = 1;
+SET dynamic_or_filter_threshold = 1000;
+
+run
+SELECT sum(hash(col)) FROM nested WHERE id IN (SELECT range * 6 FROM range(500));

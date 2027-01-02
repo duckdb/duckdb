@@ -374,7 +374,32 @@ void CompressedStringScanState::Select(Vector &result, idx_t result_offset, idx_
 	const idx_t start_offset = layout.mode == DictFSSTMode::FSST_ONLY ? start + 1 : 0;
 
 	auto result_data = FlatVector::Writer<string_t>(result, sel_count, result_offset);
-	if (string_scan_type == StringScanType::COPY_STRINGS) {
+	if (string_scan_type == StringScanType::COPY_STRINGS && layout.mode != DictFSSTMode::FSST_ONLY &&
+	    sel_count >= layout.dict_count) {
+		// strings repeat, so decode each selected entry into the result once
+		LoadStringLengths();
+		auto selected = make_unsafe_uniq_array<bool>(layout.dict_count);
+		for (idx_t i = 0; i < sel_count; i++) {
+			selected[selvec.get_index(start_offset + sel.get_index(i))] = true;
+		}
+		auto strings = make_unsafe_uniq_array_uninitialized<string_t>(layout.dict_count);
+		optional_ptr<ArenaAllocator> str_allocator;
+		uint32_t offset = 0;
+		for (idx_t i = 0; i < layout.dict_count; i++) {
+			if (selected[i]) {
+				strings[i] = FetchStringFromDict(result, offset, i, str_allocator, StringScanType::COPY_STRINGS);
+			}
+			offset += string_lengths[i];
+		}
+		for (idx_t i = 0; i < sel_count; i++) {
+			const auto string_number = selvec.get_index(start_offset + sel.get_index(i));
+			if (string_number == 0) {
+				result_data.WriteNull();
+				continue;
+			}
+			result_data.WriteStringRef(strings[string_number]);
+		}
+	} else if (string_scan_type == StringScanType::COPY_STRINGS) {
 		// a select of many rows unpacks every length up front and computes all offsets on its first step back
 		const bool few_rows = sel_count < BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 		if (!few_rows) {

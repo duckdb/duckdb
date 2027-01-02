@@ -2,6 +2,7 @@
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
@@ -336,6 +337,18 @@ unique_ptr<BaseStatistics> StructColumnData::GetUpdateStatistics() {
 	return stats.ToUnique();
 }
 
+idx_t StructColumnData::MaxBulkFetchRun() {
+	idx_t max_run = 0;
+	for (auto &sub_column : sub_columns) {
+		const auto sub_run = sub_column->MaxBulkFetchRun();
+		if (sub_run == 0) {
+			return 0;
+		}
+		max_run = MaxValue<idx_t>(max_run, sub_run);
+	}
+	return max_run;
+}
+
 void StructColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state,
                                  const StorageIndex &storage_index, const idx_t *offsets, const SelectionVector &sel,
                                  idx_t fetch_count, Vector &result, idx_t result_offset) {
@@ -369,10 +382,46 @@ void StructColumnData::FetchRows(TransactionData transaction, ColumnFetchState &
 	}
 
 	auto &child_entries = StructVector::GetEntries(result);
-	// fetch the sub-column states
+	// split the rows into runs of consecutive rows
+	vector<idx_t> rows(fetch_count);
+	vector<idx_t> run_ends;
+	for (idx_t idx = 0; idx < fetch_count; idx++) {
+		rows[idx] = offsets[sel.get_index(idx)];
+		if (idx > 0 && (idx % STANDARD_VECTOR_SIZE == 0 || rows[idx] != rows[idx - 1] + 1)) {
+			run_ends.push_back(idx);
+		}
+	}
+	run_ends.push_back(fetch_count);
+	// a scan does not see updates, which only exist if every field can be updated in place
+	const bool can_scan = !type.SupportsRegularUpdate();
 	for (idx_t i = 0; i < child_entries.size(); i++) {
-		sub_columns[i]->FetchRows(transaction, state, storage_index, offsets, sel, fetch_count, child_entries[i],
-		                          result_offset);
+		auto &sub_column = *sub_columns[i];
+		const auto max_run = sub_column.MaxBulkFetchRun();
+		idx_t fetch_start = 0;
+		auto fetch_until = [&](idx_t fetch_end) {
+			if (fetch_start < fetch_end) {
+				sub_column.FetchRows(transaction, state, storage_index, rows.data() + fetch_start,
+				                     *FlatVector::IncrementalSelectionVector(), fetch_end - fetch_start,
+				                     child_entries[i], result_offset + fetch_start);
+			}
+		};
+		idx_t run_start = 0;
+		for (const auto run_end : run_ends) {
+			const auto run_count = run_end - run_start;
+			if (can_scan && max_run > 0 && run_count > max_run) {
+				// the run is longer than the limit of this field, so scan it
+				fetch_until(run_start);
+				ColumnScanState scan_state(nullptr, state.context);
+				scan_state.Initialize(state.context, sub_column.type, nullptr);
+				sub_column.InitializeScanWithOffset(scan_state, rows[run_start]);
+				Vector scan_vector(sub_column.type, run_count);
+				sub_column.ScanCount(scan_state, scan_vector, run_count);
+				VectorOperations::Copy(scan_vector, child_entries[i], run_count, 0, result_offset + run_start);
+				fetch_start = run_end;
+			}
+			run_start = run_end;
+		}
+		fetch_until(fetch_count);
 	}
 }
 

@@ -1,0 +1,182 @@
+# name: test/sql/index/art/scan/test_art_scan_list_fetch.test
+# description: Fetching nested LIST columns through an index scan matches a sequential scan
+# group: [scan]
+
+load {TEST_DIR}/art_scan_list_fetch.db
+
+statement ok
+CREATE TABLE tbl (
+	id BIGINT PRIMARY KEY,
+	strings VARCHAR[],
+	structs STRUCT(a VARCHAR, b BIGINT[])[],
+	nested VARCHAR[][],
+	arrays VARCHAR[2][],
+	fixed VARCHAR[][2],
+	variants VARIANT[],
+	long_ints BIGINT[],
+	long_structs STRUCT(a BIGINT, b DOUBLE)[],
+	wide INTEGER[260],
+	array_structs STRUCT(a BIGINT, b INTEGER[128])[],
+	plain STRUCT(a BIGINT, b BIGINT)
+);
+
+statement ok
+INSERT INTO tbl
+SELECT i,
+	CASE WHEN i % 7 = 0 THEN NULL
+	     WHEN i % 11 = 0 THEN []
+	     ELSE ['a long repeated string number ' || (i % 100), NULL, 'short', 'a long unique string number ' || i] END,
+	CASE WHEN i % 5 = 0 THEN NULL
+	     ELSE [{'a': 'a long struct string number ' || (i % 50), 'b': [i, NULL, i + 1]}, NULL, {'a': NULL, 'b': []}] END,
+	CASE WHEN i % 3 = 0 THEN [NULL, []]
+	     ELSE [['a long nested string number ' || (i % 30)], ['x', 'a long nested string number ' || i]] END,
+	[['a long array string number ' || (i % 20), NULL], NULL],
+	[['a long fixed string number ' || (i % 20)], NULL],
+	[('a long variant string number ' || (i % 10))::VARIANT, i::VARIANT],
+	CASE WHEN i % 13 = 0 THEN NULL ELSE range(i % 300) END,
+	CASE WHEN i % 19 = 0 THEN NULL ELSE list_transform(range(i % 300), lambda x: {'a': x + i, 'b': x / 2}) END,
+	CASE WHEN i % 17 = 0 THEN NULL ELSE list_transform(range(260), lambda x: x + i)::INTEGER[260] END,
+	list_transform(range(i % 5), lambda x: {'a': x + i, 'b': list_transform(range(128), lambda y: x + y + i)}),
+	{'a': i, 'b': i + 1}
+FROM range(2100) t(i);
+
+statement ok
+CHECKPOINT;
+
+# a committed update on top of the checkpointed data
+statement ok
+UPDATE tbl SET strings = ['an updated string that is not inlined ' || id] WHERE id % 1000 = 3;
+
+statement ok
+CREATE TABLE lookup AS SELECT range * 4 + 500 AS id FROM range(400);
+
+statement ok
+SET index_scan_max_count=0;
+
+statement ok
+SET index_scan_percentage=0;
+
+statement ok
+CREATE TABLE expected AS FROM tbl WHERE id IN (SELECT id FROM lookup);
+
+statement ok
+CREATE TABLE expected_few AS FROM tbl WHERE id IN (0, 1, 3, 2047, 2048, 2099);
+
+statement ok
+SET index_scan_max_count=5000;
+
+statement ok
+SET dynamic_or_filter_threshold=1000;
+
+query II
+EXPLAIN ANALYZE SELECT * FROM tbl WHERE id IN (SELECT id FROM lookup);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+statement ok
+CREATE TABLE actual AS FROM tbl WHERE id IN (SELECT id FROM lookup);
+
+statement ok
+CREATE TABLE actual_few AS FROM tbl WHERE id IN (0, 1, 3, 2047, 2048, 2099);
+
+query II
+EXPLAIN ANALYZE SELECT * FROM tbl WHERE id IN (0, 1, 3, 2047, 2048, 2099);
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+query I
+SELECT count(*) FROM expected;
+----
+400
+
+query I
+SELECT count(*) FROM (FROM actual EXCEPT ALL FROM expected);
+----
+0
+
+query I
+SELECT count(*) FROM (FROM expected EXCEPT ALL FROM actual);
+----
+0
+
+query I
+SELECT count(*) FROM (FROM actual_few EXCEPT ALL FROM expected_few);
+----
+0
+
+query I
+SELECT count(*) FROM actual_few;
+----
+6
+
+query II
+SELECT id, strings FROM tbl WHERE id = 1003;
+----
+1003	[an updated string that is not inlined 1003]
+
+# repeat the comparison with uncommitted updates of half of the looked up rows
+statement ok
+BEGIN;
+
+statement ok
+UPDATE tbl SET strings = ['an uncommitted string that is not inlined ' || id], long_ints = range(id % 300)
+WHERE id % 8 = 4;
+
+statement ok
+SET index_scan_max_count=0;
+
+statement ok
+CREATE TABLE expected_uncommitted AS FROM tbl WHERE id IN (SELECT id FROM lookup);
+
+statement ok
+SET index_scan_max_count=5000;
+
+query II
+EXPLAIN ANALYZE SELECT * FROM tbl WHERE id IN (SELECT id FROM lookup);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+statement ok
+CREATE TABLE actual_uncommitted AS FROM tbl WHERE id IN (SELECT id FROM lookup);
+
+query I
+SELECT count(*) FROM actual_uncommitted WHERE strings[1] LIKE 'an uncommitted string%';
+----
+200
+
+query I
+SELECT count(*) FROM (FROM actual_uncommitted EXCEPT ALL FROM expected_uncommitted);
+----
+0
+
+query I
+SELECT count(*) FROM (FROM expected_uncommitted EXCEPT ALL FROM actual_uncommitted);
+----
+0
+
+statement ok
+ROLLBACK;
+
+# fetch a long run of neighboring rows of a struct with uncommitted updates
+statement ok
+BEGIN;
+
+statement ok
+UPDATE tbl SET plain = {'a': -id, 'b': id} WHERE id % 2 = 0;
+
+statement ok
+CREATE TABLE neighbors AS SELECT range + 500 AS id FROM range(600);
+
+query II
+EXPLAIN ANALYZE SELECT id, plain FROM tbl WHERE id IN (SELECT id FROM neighbors);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query III
+SELECT count(*), count(*) FILTER (plain.a = -id AND plain.b = id), count(*) FILTER (plain.a = id AND plain.b = id + 1)
+FROM tbl WHERE id IN (SELECT id FROM neighbors);
+----
+600	300	300
+
+statement ok
+ROLLBACK;

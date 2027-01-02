@@ -845,6 +845,20 @@ void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetc
 	}
 }
 
+idx_t ColumnData::MaxBulkFetchRun() {
+	const auto function = compression.get();
+	if (function && function->type == CompressionType::COMPRESSION_UNCOMPRESSED &&
+	    !TypeIsConstantSize(type.InternalType())) {
+		// uncompressed strings have no dictionary, so starting a scan is cheap for them as well
+		return STANDARD_VECTOR_SIZE / 32;
+	}
+	if (!TypeIsConstantSize(type.InternalType())) {
+		return NumericLimits<idx_t>::Maximum();
+	}
+	// starting a scan of fixed-size values is cheap, so long runs are faster to scan
+	return STANDARD_VECTOR_SIZE / 8;
+}
+
 void ColumnData::FetchScannedRows(ColumnScanState &state, const SelectionVector &sel, idx_t count, Vector &result,
                                   idx_t result_offset) {
 	vector<idx_t> offsets(count);

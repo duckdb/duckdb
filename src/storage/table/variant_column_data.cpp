@@ -517,6 +517,11 @@ unique_ptr<BaseStatistics> VariantColumnData::GetUpdateStatistics() {
 	return nullptr;
 }
 
+idx_t VariantColumnData::MaxBulkFetchRun() {
+	// VARIANT fetches one value at a time
+	return 0;
+}
+
 void VariantColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state,
                                   const StorageIndex &storage_index, const idx_t *offsets, const SelectionVector &sel,
                                   idx_t fetch_count, Vector &result, idx_t result_offset) {

@@ -134,6 +134,10 @@ void GeoColumnData::RevertAppend(row_t new_count) {
 // Fetch
 //----------------------------------------------------------------------------------------------------------------------
 
+idx_t GeoColumnData::MaxBulkFetchRun() {
+	return base_column->MaxBulkFetchRun();
+}
+
 void GeoColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,
                               const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
                               idx_t result_offset) {
