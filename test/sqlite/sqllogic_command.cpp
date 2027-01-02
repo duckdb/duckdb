@@ -6,6 +6,7 @@
 #include "result_helper.hpp"
 #include "duckdb/main/connection_manager.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/result_format.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
