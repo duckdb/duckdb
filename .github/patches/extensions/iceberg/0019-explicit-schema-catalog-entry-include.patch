@@ -1,0 +1,12 @@
+diff --git a/src/common/iceberg_fixed_type.cpp b/src/common/iceberg_fixed_type.cpp
+index ac7a8429..47a0d752 100644
+--- a/src/common/iceberg_fixed_type.cpp
++++ b/src/common/iceberg_fixed_type.cpp
+@@ -8,6 +8,7 @@
+ #include "duckdb/function/type_constructor.hpp"
+ #include "duckdb/main/extension/extension_loader.hpp"
+ #include "duckdb/catalog/catalog.hpp"
++#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+ #include "duckdb/common/type_visitor.hpp"
+ #include "duckdb/parser/parsed_data/alter_table_info.hpp"
+ #include "duckdb/parser/parsed_data/create_table_info.hpp"
