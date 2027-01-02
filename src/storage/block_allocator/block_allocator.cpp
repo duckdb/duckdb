@@ -341,7 +341,7 @@ static bool PoolWindowDiscardRequested() {
 }
 
 static bool PoolAlignmentSupported(const bool fixed_block_pool, const idx_t block_size, const idx_t pool_size,
-	                               const idx_t shard_count, const idx_t huge_page_size) {
+                                   const idx_t shard_count, const idx_t huge_page_size) {
 #if defined(__linux__) && INTPTR_MAX == INT64_MAX
 	if (!fixed_block_pool || !PoolAlignmentRequested() || block_size == 0 || huge_page_size == 0 ||
 	    block_size > huge_page_size || huge_page_size % block_size != 0 || shard_count == 0) {
@@ -364,7 +364,7 @@ static bool PoolAlignmentSupported(const bool fixed_block_pool, const idx_t bloc
 }
 
 static idx_t AdjustPoolSize(const idx_t requested_size, const idx_t block_size, const idx_t shard_count,
-	                        const idx_t huge_page_size, const bool align_pool) {
+                            const idx_t huge_page_size, const bool align_pool) {
 	if (block_size == 0) {
 		return 0;
 	}
@@ -2028,7 +2028,8 @@ void BlockAllocator::FlushFallbackAllocator(const idx_t deallocated) const noexc
 idx_t BlockAllocatorPool::FreeInternal(const optional_idx block_limit, const optional_idx task_limit,
                                        const ReclaimMode mode, const optional_idx cache_limit,
                                        idx_t *freed_blocks) const {
-	const auto remaining = FreeBatches(block_limit, task_limit, mode, [&]() { return cache_limit; }, freed_blocks);
+	const auto remaining = FreeBatches(
+	    block_limit, task_limit, mode, [&]() { return cache_limit; }, freed_blocks);
 	RetryPendingWindowDiscards();
 	return remaining;
 }
