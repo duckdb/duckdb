@@ -102,7 +102,8 @@ RowGroupCollection::GetVacuumIndexStrategy(AttachedDatabase &attached,
 // Row Group Segment Tree
 //===--------------------------------------------------------------------===//
 RowGroupSegmentTree::RowGroupSegmentTree(RowGroupCollection &collection, idx_t base_row_id)
-    : SegmentTree<RowGroup, true>(base_row_id), collection(collection), current_row_group(0), max_row_group(0) {
+    : SegmentTree<RowGroup, true>(base_row_id), collection(collection), current_row_group(0), max_row_group(0),
+      reverted_end(make_shared_ptr<RevertedEnd>()) {
 }
 RowGroupSegmentTree::~RowGroupSegmentTree() {
 }
@@ -2325,6 +2326,7 @@ void RowGroupCollection::InstallCheckpoint(CollectionCheckpointResult result, Ta
 		if (live_count > result.checkpointed_row_group_count) {
 			// the appends and reverts that ran meanwhile kept next_row_id up to date
 			result.next_row_id = next_row_id.load();
+			new_row_groups->ShareRevertedEnd(*live_row_groups);
 		}
 	}
 	{
@@ -2484,6 +2486,8 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AddColumn(ClientContext &cont
 	auto result = make_shared_ptr<RowGroupCollection>(info, block_manager, std::move(new_types),
 	                                                  row_groups->GetBaseRowId(), total_rows.load(), row_group_size);
 	result->next_row_id = next_row_id.load();
+	auto result_row_groups = result->GetRowGroups();
+	result_row_groups->SetRevertedEndSource(row_groups);
 
 	result->stats.InitializeAddColumn(stats, new_column.GetType());
 	auto lock = result->stats.GetLock();
@@ -2491,7 +2495,6 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AddColumn(ClientContext &cont
 
 	// fill the column with its DEFAULT value, or NULL if none is specified
 	auto new_stats = make_uniq<SegmentStatistics>(new_column.GetType());
-	auto result_row_groups = result->GetRowGroups();
 	for (auto &node : row_groups->SegmentNodes()) {
 		auto &current_row_group = node.GetNode();
 		auto new_row_group = current_row_group.AddColumn(*result, new_column, default_executor, new_column_stats);
@@ -2513,12 +2516,13 @@ shared_ptr<RowGroupCollection> RowGroupCollection::RemoveColumn(idx_t col_idx) {
 	auto result = make_shared_ptr<RowGroupCollection>(info, block_manager, std::move(new_types),
 	                                                  row_groups->GetBaseRowId(), total_rows.load(), row_group_size);
 	result->next_row_id = next_row_id.load();
+	auto result_row_groups = result->GetRowGroups();
+	result_row_groups->SetRevertedEndSource(row_groups);
 	result->stats.InitializeRemoveColumn(stats, col_idx);
 
 	auto result_lock = result->stats.GetLock();
 	result->stats.DestroyTableSample(*result_lock);
 
-	auto result_row_groups = result->GetRowGroups();
 	for (auto &node : row_groups->SegmentNodes()) {
 		auto &current_row_group = node.GetNode();
 		auto new_row_group = current_row_group.RemoveColumn(*result, col_idx);
@@ -2540,6 +2544,8 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 	auto result = make_shared_ptr<RowGroupCollection>(info, block_manager, std::move(new_types),
 	                                                  row_groups->GetBaseRowId(), total_rows.load(), row_group_size);
 	result->next_row_id = next_row_id.load();
+	auto result_row_groups = result->GetRowGroups();
+	result_row_groups->SetRevertedEndSource(row_groups);
 	result->stats.InitializeAlterType(stats, changed_idx, target_type);
 
 	vector<LogicalType> scan_types;
@@ -2556,13 +2562,12 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 	TableScanState scan_state;
 	scan_state.Initialize(bound_columns);
 	scan_state.table_state.Initialize(context, GetTypes());
+	scan_state.table_state.row_groups = row_groups;
 	scan_state.table_state.max_row = row_groups->GetBaseRowId() + next_row_id.load();
 
 	// now alter the type of the column within all of the row_groups individually
 	auto lock = result->stats.GetLock();
 	auto &changed_stats = result->stats.GetStats(*lock, changed_idx);
-	auto result_row_groups = result->GetRowGroups();
-
 	for (auto &node : row_groups->SegmentNodes()) {
 		auto &current_row_group = node.GetNode();
 		auto new_row_group =

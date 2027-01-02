@@ -228,6 +228,82 @@ TEST_CASE("A filtered scan stops at the reverted append when a LIST column grows
 	reader.Commit();
 }
 
+TEST_CASE("ALTER TABLE keeps the scan lock of shared columns", "[storage]") {
+	const string alter = GENERATE("ADD COLUMN k INTEGER", "DROP COLUMN j", "ALTER j TYPE BIGINT");
+	DuckDB db(nullptr);
+	Connection reader(db), writer(db), current(db);
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE t AS SELECT [42] AS l, 1 AS j"));
+	reader.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*reader.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"));
+	auto old_group = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0);
+
+	REQUIRE_NO_FAIL(writer.Query("ALTER TABLE t " + alter));
+	auto &storage = StartAppend(current, writer, "INSERT INTO t (l) VALUES ([99])");
+	auto group = storage.GetRowGroupCollection()->GetRowGroup(0);
+	REQUIRE_FALSE(RefersToSameObject(*old_group, *group));
+	REQUIRE(RefersToSameObject(old_group->GetRawColumnData(0), group->GetRawColumnData(0)));
+	CHECK(RefersToSameObject(old_group->GetScanLock(), group->GetScanLock()));
+
+	FailCommit(writer, false);
+	auto result = reader.Query("SELECT l[1] FROM t");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	CHECK(result->RowCount() == 1);
+}
+
+TEST_CASE("A type change in an altered table skips the reverted append", "[storage]") {
+	DuckDB db(nullptr);
+	Connection writer(db), other(db);
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE t AS SELECT 'committed' AS s"));
+	StartAppend(other, writer, "INSERT INTO t SELECT 'reverted' FROM range(4096)");
+	REQUIRE_NO_FAIL(other.Query("ALTER TABLE t ADD COLUMN k INTEGER"));
+	REQUIRE_THROWS_WITH(writer.Commit(), Catch::Contains("another transaction has altered"));
+
+	REQUIRE_NO_FAIL(other.Query("ALTER TABLE t ALTER s TYPE VARCHAR USING "
+	                            "CASE WHEN s = 'committed' THEN s ELSE error('read a row that is gone') END"));
+}
+
+TEST_CASE("A scan of an altered table stops at the reverted append", "[storage]") {
+	const string alter = GENERATE("ADD COLUMN k INTEGER", "DROP COLUMN j", "ALTER j TYPE VARCHAR");
+	DuckDB db(nullptr);
+	Connection writer(db), reader(db);
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE t AS SELECT [i] AS l, i AS j FROM range(1) r(i)"));
+	StartAppend(reader, writer, "INSERT INTO t SELECT [i], i FROM range(4096) r(i)");
+	REQUIRE_NO_FAIL(reader.Query("ALTER TABLE t " + alter));
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*reader.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"));
+	auto &storage = table.GetStorage();
+	auto &tx = DuckTransaction::Get(*reader.context, storage.GetAttached());
+	TableScanState scan;
+	storage.InitializeScan(*reader.context, tx, scan, {StorageIndex(0)});
+	DataChunk result;
+	result.Initialize(Allocator::DefaultAllocator(), {storage.GetTypes()[0]});
+	storage.Scan(tx, result, scan);
+	REQUIRE(result.size() == 1);
+
+	REQUIRE_THROWS_WITH(writer.Commit(), Catch::Contains("another transaction has altered"));
+	result.Reset();
+	REQUIRE_NOTHROW(storage.Scan(tx, result, scan));
+	CHECK(result.size() == 0);
+}
+
+TEST_CASE("A failed insert in an ALTER copy does not shorten later scans", "[storage]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT [0] AS l, 0 AS k"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("ALTER TABLE t ADD COLUMN j INTEGER"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT [i], i, i FROM range(1, 11) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_force_commit_failure = true"));
+	REQUIRE_THROWS_WITH(con.Commit(), Catch::Contains("Forced commit failure"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_force_commit_failure = false"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT [i], i FROM range(1, 11) r(i)"));
+
+	auto result = con.Query("SELECT count(DISTINCT k) FROM t");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {11}));
+}
+
 TEST_CASE("Read-ahead and deferred scans stop at a reverted append", "[storage]") {
 	auto path = TestCreatePath("reverted_scan_io.db");
 	DeleteDatabase(path);
