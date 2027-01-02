@@ -493,7 +493,7 @@ static void AsGeoJSONFunction(DataChunk &args, ExpressionState &state, Vector &r
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](const string_t &wkb) {
 		documents.NextRow();
 		documents.CountInput(wkb.GetSize());
-		auto doc = JSONCommon::CreateDocument(documents.GetYYAlc());
+		auto doc = documents.GetMutableDocument();
 		return JSONCommon::WriteVal<yyjson_mut_val>(JSONGeometry::ToGeoJSON(wkb, doc), alc);
 	});
 

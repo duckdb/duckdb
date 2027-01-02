@@ -94,11 +94,11 @@ SET threads=1
 
 statement ok
 CREATE TABLE padded_documents AS
-SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE '{"a":' || i || ',"s":"string_' || i || '_padding","l":[' || i || ',2],"pad":"' || repeat('p', 1000) || '"}' END AS j
+SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE '{"a":' || i || ',"s":"string_' || i || '_padding","l":[' || i || ',2],"pad":"' || repeat('p', 3000) || '"}' END AS j
 FROM range(2048) t(i)
 
 query IIIIII
-SELECT count(*), count(x), sum(x.a), sum(list_sum(x.l)), bool_and(x.s = 'string_' || i || '_padding'), bool_and(length(x.pad) = 1000)
+SELECT count(*), count(x), sum(x.a), sum(list_sum(x.l)), bool_and(x.s = 'string_' || i || '_padding'), bool_and(length(x.pad) = 3000)
 FROM (SELECT i, json_transform(j, '{"a":"BIGINT","s":"VARCHAR","l":["BIGINT"],"pad":"VARCHAR"}') x FROM padded_documents)
 ----
 2048	1755	1796682	1800192	true	true
@@ -112,7 +112,7 @@ FROM (SELECT i, j::JSON::STRUCT(a BIGINT, s VARCHAR, l BIGINT[], pad VARCHAR) x 
 # Rows that fail in the first and in a later batch of one vector. TRY_CAST and json_transform go on past both; strict
 # functions and casts report the error of the first failing batch
 statement ok
-UPDATE padded_documents SET j = '{"a":"' || CASE WHEN i = 10 THEN 'first_bad' ELSE 'second_bad' END || '","pad":"' || repeat('p', 1000) || '"}' WHERE i IN (10, 1500)
+UPDATE padded_documents SET j = '{"a":"' || CASE WHEN i = 10 THEN 'first_bad' ELSE 'second_bad' END || '","pad":"' || repeat('p', 3000) || '"}' WHERE i IN (10, 1500)
 
 query II
 SELECT count(x.a), sum(x.a)

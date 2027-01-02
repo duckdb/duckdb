@@ -1257,8 +1257,10 @@ static bool TransformRows(const UnifiedVectorFormat &input_data, const idx_t off
 	return JSONTransform::Transform(vals, alc, result, count, options, nullptr);
 }
 
-//! Above this much JSON text, a vector is transformed in batches of about this much text, so that it does not hold
-//! the parsed documents of every row at once
+//! Up to this much JSON text, a vector is transformed in one go: copying the batches costs more than they save
+static constexpr idx_t TRANSFORM_DIRECT_SIZE = 4194304;
+//! A larger vector is transformed in batches of about this much text, so that it does not hold the parsed documents of
+//! every row at once
 static constexpr idx_t TRANSFORM_BATCH_SIZE = 1048576;
 
 static bool TransformFunctionInternal(const Vector &input, const idx_t count, Vector &result,
@@ -1269,13 +1271,14 @@ static bool TransformFunctionInternal(const Vector &input, const idx_t count, Ve
 	options.numbers_as_raw = JSONCommon::NumbersAsRaw(result.GetType());
 
 	idx_t input_size = 0;
-	for (idx_t i = 0; i < count && input_size <= TRANSFORM_BATCH_SIZE; i++) {
-		auto idx = input_data.sel->get_index(i);
+	idx_t direct_count = 0;
+	for (; direct_count < count && input_size <= TRANSFORM_DIRECT_SIZE; direct_count++) {
+		auto idx = input_data.sel->get_index(direct_count);
 		if (input_data.validity.RowIsValid(idx)) {
 			input_size += inputs[idx].GetSize();
 		}
 	}
-	if (input_size <= TRANSFORM_BATCH_SIZE) {
+	if (direct_count == count) {
 		// Strings of the result point into the documents, so the result vector holds them
 		lstate.json_allocator->Reset();
 		auto alc = lstate.json_allocator->GetYYAlc();
