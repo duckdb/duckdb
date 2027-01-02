@@ -218,6 +218,7 @@ struct AlpCompression {
 
 		unordered_map<AlpEncodingIndices, uint64_t, AlpEncodingIndicesHash, AlpEncodingIndicesEquality>
 		    best_k_combinations_hash;
+
 		// For each vector sampled
 		for (auto &sampled_vector : vectors_sampled) {
 			idx_t n_samples = sampled_vector.size();
@@ -230,8 +231,9 @@ struct AlpCompression {
 
 			// N of appearances is irrelevant at this phase; we search for the best compression for the vector
 			AlpCombination best_combination = {best_encoding_indices, 0, best_total_bits};
-			//! We try all combinations in search for the one which minimize the compression size
-			for (int8_t exp_idx = AlpTypedConstants<T>::MAX_EXPONENT; exp_idx >= 0; exp_idx--) {
+			// Find the combination with the smallest estimated size.
+			for (int8_t exp_idx = AlpTypedConstants<T>::MAX_EXPONENT;
+			     exp_idx >= 0 && best_combination.estimated_compression_size != 0; exp_idx--) {
 				for (int8_t factor_idx = exp_idx; factor_idx >= 0; factor_idx--) {
 					AlpEncodingIndices current_encoding_indices = {(uint8_t)exp_idx, (uint8_t)factor_idx};
 					uint64_t estimated_compression_size =
@@ -239,6 +241,11 @@ struct AlpCompression {
 					AlpCombination current_combination = {current_encoding_indices, 0, estimated_compression_size};
 					if (CompareALPCombinations(current_combination, best_combination)) {
 						best_combination = current_combination;
+
+						// We try larger exponents and factors first, so the first zero-bit estimate wins all ties.
+						if (estimated_compression_size == 0) {
+							break;
+						}
 					}
 				}
 			}
