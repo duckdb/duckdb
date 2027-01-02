@@ -417,6 +417,10 @@ void ListColumnData::FetchRows(TransactionData transaction, ColumnFetchState &st
 			for (idx_t child_offset = start_offset; child_offset < end_offset; child_offset++) {
 				child_offsets.push_back(child_offset);
 			}
+			// smaller batches keep the offsets in the cache
+			if (child_offsets.size() >= 16 * STANDARD_VECTOR_SIZE) {
+				fetch_pending();
+			}
 			continue;
 		}
 		// seek the scan towards the specified position and read [length] entries
