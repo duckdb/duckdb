@@ -206,12 +206,12 @@ public:
 	void MergeCheckpointDeltas(optional_idx checkpoint_id);
 	//! Adds the required transaction-local delete and append indexes.
 	void InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const;
+	//! Appends this index's physical column IDs if it enforces a unique (or primary key) constraint.
+	bool AppendUniqueColumnIds(vector<column_t> &column_ids) const;
 	//! Takes the deltas of a building entry; later commits create new ones
 	IndexBuildDeltas TakeBuildDeltas();
 	//! Merges taken deltas into the built index, checking its constraint
 	static void MergeBuildDeltas(BoundIndex &index, IndexBuildDeltas &deltas, const vector<LogicalType> &table_types);
-	//! Installs the built index, making it visible to readers
-	void FinishBuild(unique_ptr<BoundIndex> index, idx_t index_oid, ConstraintCheckMode check_mode);
 
 public:
 	//! Acquire shared access to a stable physical index.
@@ -263,10 +263,13 @@ public:
 	}
 
 private:
+	friend class TableIndexList;
 	template <class>
 	friend class IndexReadHandle;
 	template <class>
 	friend class IndexWriteHandle;
+	//! Installs the built index, making it visible to readers (called through TableIndexList::FinishBuild)
+	void FinishBuild(unique_ptr<BoundIndex> index, idx_t index_oid, ConstraintCheckMode check_mode);
 	//! Records an error of a building entry, rethrowing errors that invalidate the database
 	void RecordBuildError(std::exception &ex);
 	//! Buffers a change of a building entry whose index type has no deltas

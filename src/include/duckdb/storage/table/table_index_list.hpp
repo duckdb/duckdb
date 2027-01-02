@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/enums/index_removal_type.hpp"
 #include "duckdb/common/optional_ptr.hpp"
@@ -60,12 +61,18 @@ public:
 	shared_ptr<IndexEntry> FindBuildingIndex(transaction_t build_transaction, idx_t build_query) const;
 	//! Removes the entry if it is still being built
 	void RemoveBuildingIndex(const IndexEntry &entry);
+	//! Installs the built index into its building entry, making it visible to readers
+	void FinishBuild(IndexEntry &entry, unique_ptr<BoundIndex> index, idx_t index_oid, ConstraintCheckMode check_mode);
 	//! Returns the number of indexes that are not being built
 	idx_t CountBuiltIndexes() const;
-	//! Initializes the transaction-local delete and append indexes.
-	void InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const;
+	//! Initializes the transaction-local delete and append indexes and returns the index change version observed.
+	uint64_t InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const;
 	//! Removes the transaction-local indexes of the indexes that are no longer in this list.
 	void RemoveDroppedLocalIndexes(TableIndexList &local_indexes) const;
+	//! Returns a monotonic version incremented on every change to the index list.
+	uint64_t GetIndexChangeVersion() const {
+		return index_change_version.load(std::memory_order_acquire);
+	}
 	//! Appends a table chunk with generated row IDs, using delete and checkpoint indexes where required.
 	ErrorData Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
 	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
@@ -109,7 +116,9 @@ public:
 	//! Returns true if an unbound index has buffered WAL operations.
 	bool HasBufferedReplays() const;
 	//! Returns true, if there are unique indexes.
-	bool HasUniqueIndexes() const;
+	bool HasUniqueIndexes() const {
+		return unique_column_mask.load(std::memory_order_acquire) != 0;
+	}
 	//! Verifies all unique ART indexes that are not deferred, optionally recording conflicts.
 	void VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
 	                         optional_ptr<ConflictManager> manager) const;
@@ -139,6 +148,11 @@ public:
 		index_entries = std::move(other.index_entries);
 		unbound_count = other.unbound_count;
 		other.unbound_count = 0;
+		const auto moved_mask = other.unique_column_mask.load(std::memory_order_relaxed);
+		other.unique_column_mask.store(0, std::memory_order_release);
+		unique_column_mask.store(moved_mask, std::memory_order_release);
+		index_change_version.fetch_add(1, std::memory_order_release);
+		other.index_change_version.fetch_add(1, std::memory_order_release);
 	}
 	//! Merge any changes added to deltas during a checkpoint back into the main indexes
 	void MergeCheckpointDeltas(optional_idx checkpoint_id) const;
@@ -154,8 +168,12 @@ public:
 	unordered_set<column_t> GetIndexedColumns(VisibilityBound bound = VisibilityBound::IncludingUncommitted()) const;
 	//! Returns the column sets of unique indexes matching the conflict target.
 	vector<unordered_set<column_t>> GetConflictTargetColumns(const ConflictInfo &conflict_info) const;
+	//! Returns true if every physical column of every unique index is present in sorted_columns.
+	bool AllUniqueColumnsIn(const vector<column_t> &sorted_columns) const;
 	//! Get the combined column ids of the unique indexes.
 	unordered_set<column_t> GetUniqueIndexColumns() const;
+	//! Get the sorted, deduplicated column ids of the unique indexes.
+	vector<column_t> GetSortedUniqueIndexColumns() const;
 	//! Serializes the index matching the OID for the write-ahead log, if it exists.
 	unique_ptr<IndexStorageInfo> SerializeToWAL(idx_t index_oid, const StorageVersion version);
 
@@ -168,6 +186,12 @@ public:
 	                                vector<StorageIndex> &mapped_column_ids);
 
 private:
+	static constexpr column_t UNIQUE_COLUMN_MASK_LIMIT = 63;
+	static constexpr uint64_t UNIQUE_COLUMN_OVERFLOW = uint64_t(1) << UNIQUE_COLUMN_MASK_LIMIT;
+
+	static uint64_t ComputeUniqueColumnMask(const Index &index);
+	void RecomputeUniqueColumnMask() DUCKDB_REQUIRES(index_entries_lock);
+
 	template <class>
 	friend class TableIndexIterationHelper;
 
@@ -180,6 +204,10 @@ private:
 	vector<shared_ptr<IndexEntry>> index_entries DUCKDB_GUARDED_BY(index_entries_lock);
 	//! Contains the number of unbound indexes.
 	idx_t unbound_count DUCKDB_GUARDED_BY(index_entries_lock) = 0;
+	//! Monotonic version incremented under index_entries_lock on every index list change.
+	atomic<uint64_t> index_change_version {0};
+	//! Bitmask of physical columns (< 63) covered by unique indexes; bit 63 marks overflow (>= 63 or empty).
+	atomic<uint64_t> unique_column_mask {0};
 };
 
 template <class T>

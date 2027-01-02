@@ -49,6 +49,8 @@ struct LocalStorageIndexes {
 	TableIndexList append_indexes;
 	//! The set of delete indexes.
 	TableIndexList delete_indexes;
+	//! The table's index_change_version when dropped indexes were last pruned (guarded by append_lock).
+	uint64_t synced_index_version = 0;
 };
 
 class LocalTableStorage : public enable_shared_from_this<LocalTableStorage> {
@@ -131,7 +133,7 @@ public:
 	//! Removes the rows of this storage that were appended to the indexes of the table at [row_start, row_end)
 	ErrorData RevertAppendToIndexes(DuckTransaction &transaction, row_t row_start, row_t row_end);
 	void AppendToDeleteIndexes(Vector &row_ids, DataChunk &delete_chunk);
-	//! Removes the transaction-local indexes of the indexes that have left the table
+	//! Removes the transaction-local indexes of the indexes that have left the table (requires append_lock).
 	void RemoveDroppedIndexes();
 
 	//! Create an optimistic row group collection for this table.

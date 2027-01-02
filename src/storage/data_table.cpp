@@ -512,7 +512,7 @@ shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckT
 		auto deltas = entry->TakeBuildDeltas();
 		if (deltas.changed_rows <= INDEX_BUILD_LOCKED_ROWS) {
 			IndexEntry::MergeBuildDeltas(*index, deltas, row_groups->GetTypes());
-			entry->FinishBuild(std::move(index), index_oid, check_mode);
+			info->indexes.FinishBuild(*entry, std::move(index), index_oid, check_mode);
 			return entry;
 		}
 		if (rounds > 0) {
@@ -1532,19 +1532,10 @@ void DataTable::AppendToDeleteIndexes(TableDeleteState &state, ClientContext &co
 	if (!HasUniqueIndexes()) {
 		return;
 	}
+	auto storage = local_storage.GetOrCreateStorage(context.GetContext(), *this);
 	// The statement was planned with the unique indexes of that time. The keys of an index it does not know, which
 	// another connection sharing the transaction created since, are fetched by row id.
-	auto unique_columns = info->indexes.GetUniqueIndexColumns();
-	bool chunk_complete = delete_chunk != nullptr;
-	for (auto column : unique_columns) {
-		if (!chunk_complete) {
-			break;
-		}
-		chunk_complete =
-		    std::binary_search(state.delete_chunk_columns.begin(), state.delete_chunk_columns.end(), column);
-	}
-	auto storage = local_storage.GetOrCreateStorage(context.GetContext(), *this);
-	if (chunk_complete) {
+	if (delete_chunk && info->indexes.AllUniqueColumnsIn(state.delete_chunk_columns)) {
 		if (offset == 0 && count == delete_chunk->size()) {
 			storage->AppendToDeleteIndexes(row_ids, *delete_chunk);
 			return;
@@ -1555,8 +1546,7 @@ void DataTable::AppendToDeleteIndexes(TableDeleteState &state, ClientContext &co
 		storage->AppendToDeleteIndexes(row_ids, batch_chunk);
 		return;
 	}
-	vector<column_t> sorted_columns(unique_columns.begin(), unique_columns.end());
-	std::sort(sorted_columns.begin(), sorted_columns.end());
+	auto sorted_columns = info->indexes.GetSortedUniqueIndexColumns();
 	auto types = GetTypes();
 	vector<StorageIndex> column_ids;
 	vector<LogicalType> fetch_types;
