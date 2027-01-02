@@ -246,3 +246,22 @@ query I
 SELECT currval('degenerate_seq');
 ----
 3
+
+# Volatile window function arguments are evaluated once per row, even with multiple window functions
+statement ok
+CREATE SEQUENCE default_seq;
+
+query III
+SELECT x, lag(x, 1, nextval('default_seq')) OVER w, row_number() OVER w
+FROM range(1, 4) t(x)
+WINDOW w AS (ORDER BY x)
+ORDER BY x;
+----
+1	1	1
+2	1	2
+3	2	3
+
+query I
+SELECT currval('default_seq');
+----
+3
