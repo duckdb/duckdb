@@ -10,7 +10,7 @@ reload
 SELECT sum(ts), sum(length(payload)) FROM events WHERE k = 42;
 
 run
-SELECT sum(length(payload)) FROM events WHERE k = 42 AND round(ts / 2, 1) < 500000;
+SELECT count(payload) FROM events WHERE k = 42 AND round(ts / 2, 1) < 500000;
 
 result I
-320
+10

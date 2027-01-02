@@ -239,9 +239,12 @@ ORDER BY id
 
 endloop
 
-# With the function check paused, the sorted IN list must keep the third group and can rule out the fourth.
+# Reading the nested column bypasses the cached-row shortcut and lets the function check pause.
+foreach col id details.value
+
+# The sorted IN list must keep the third group and can rule out the fourth.
 query I
-SELECT id FROM pruning.sparse
+SELECT {col} FROM pruning.sparse
 WHERE id IN (42, 2090, 4138, 6186) AND round(event_time / 2, 1) <> 0.5
   AND event_time IN (0, 42, 2090, 4138, 9000)
 ORDER BY id
@@ -249,6 +252,8 @@ ORDER BY id
 42
 2090
 4138
+
+endloop
 
 # A range inside OR cannot independently rule out the last group.
 query I
@@ -261,9 +266,11 @@ ORDER BY id
 2090
 6186
 
-# A computed multi-column filter still rejects the last candidate after its statistics checks pause.
+# The multi-column filter must still reject the last candidate when its statistics checks pause.
+foreach col id details.value
+
 query IT
-SELECT id, payload FROM pruning.sparse
+SELECT {col}, payload FROM pruning.sparse
 WHERE id IN (42, 2090, 4138, 6186)
   AND round(event_time / 100, 1) < lookup_key AND lookup_key <= event_time
 ORDER BY id
@@ -271,6 +278,8 @@ ORDER BY id
 42	row-42
 2090	row-2090
 4138	row-4138
+
+endloop
 
 # The updates widen the time bounds of group 0 and the string bounds of group 1 independently.
 statement ok

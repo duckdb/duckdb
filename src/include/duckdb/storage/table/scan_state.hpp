@@ -191,6 +191,8 @@ struct ColumnFetchState {
 
 //! Worker-local sampling for one expensive ART pruning predicate.
 struct FetchFilterState {
+	//! Cached rows can skip function evaluation at the statistics bounds.
+	bool calls_function = false;
 	SelectivityOptionalFilterState::SelectivityStats stats {2, 1.0f};
 	//! Direct range conjuncts can still prune while the full predicate is paused.
 	vector<reference<const Expression>> bounds;
@@ -341,7 +343,7 @@ private:
 	friend class TableScanState;
 	friend class RowGroup;
 	bool CheckPruningFilters(optional_ptr<ClientContext> context, const RowGroup &row_group, idx_t row_start,
-	                         optional<array_ptr<const idx_t>> offsets = {});
+	                         optional<array_ptr<const idx_t>> offsets = {}, bool cached = false);
 	idx_t RowFilterPosition(const vector<idx_t> &column_order) const;
 	idx_t SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count);
 	//! Drop retained input vectors and function state before a reader returns to the pool.
@@ -351,7 +353,7 @@ private:
 	shared_ptr<const PreparedScanFilters> prepared_filters;
 	//! The ART lookup predicate is only rechecked after fetching.
 	optional_ptr<const TableFilter> index_filter;
-	bool has_expensive_fetch_filters = false;
+	bool has_fetch_functions = false;
 	//! Reuse storage for the statistics of one multi-column predicate at a time.
 	vector<BaseStatistics> pruning_stats;
 	//! ART workers sample each expensive multi-column predicate independently.

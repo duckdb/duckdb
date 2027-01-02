@@ -761,12 +761,12 @@ static BaseStatistics CreateRowIdStats(idx_t row_start, array_ptr<const idx_t> o
 }
 
 bool ScanFilterInfo::CheckPruningFilters(optional_ptr<ClientContext> context, const RowGroup &row_group,
-                                         idx_t row_start, optional<array_ptr<const idx_t>> offsets) {
+                                         idx_t row_start, optional<array_ptr<const idx_t>> offsets, bool cached) {
 	const auto &filters = GetPruningFilters();
 	const auto candidate_count = offsets ? offsets->size() : 0;
 	for (idx_t i = 0; i < filters.size(); i++) {
 		optional_ptr<FetchFilterState> state = pruning_filter_states.empty() ? nullptr : pruning_filter_states[i].get();
-		if (state && (!context || state->TrySkip())) {
+		if (state && (!context || (cached && state->calls_function) || state->TrySkip())) {
 			continue;
 		}
 		const auto &filter = filters[i];
@@ -835,33 +835,32 @@ idx_t ScanFilterInfo::PruneFetchOffsets(optional_ptr<ClientContext> context, con
 	D_ASSERT(!offsets.empty());
 	// For a few cached rows, use context-free zonemaps instead of evaluating functions at their bounds.
 	constexpr idx_t MAX_CACHED_FETCH_ROWS = 32;
-	if (has_expensive_fetch_filters && offsets.size() <= MAX_CACHED_FETCH_ROWS &&
-	    row_group.FetchBlocksLoaded(column_ids, offsets[0], offsets[offsets.size() - 1])) {
-		context = nullptr;
-	}
+	const bool cached = has_fetch_functions && offsets.size() <= MAX_CACHED_FETCH_ROWS &&
+	                    row_group.FetchBlocksLoaded(column_ids, offsets[0], offsets[offsets.size() - 1]);
 	for (const auto &filter : filter_list) {
 		const auto before = offsets.size();
 		if (&filter.filter == index_filter.get() || filter.IsAlwaysTrue() || filter.TrySkipFetchCheck(before)) {
 			continue;
 		}
 		const auto &index = filter.table_column_index;
+		auto filter_context = cached && filter.fetch_filter && filter.fetch_filter->calls_function ? nullptr : context;
 		if (index.IsRowIdColumn()) {
 			auto result = filter.CheckStatistics(nullptr, CreateRowIdStats(row_start, offsets), before);
 			if (ScanFilter::CanPrune(result)) {
 				offsets = offsets.SubArray(0, 0);
 			}
 		} else {
-			offsets = row_group.GetRawColumnData(index).PruneFetchOffsets(context, filter, offsets);
+			offsets = row_group.GetRawColumnData(index).PruneFetchOffsets(filter_context, filter, offsets);
 		}
 		// A context-free check cannot measure the selectivity of the full predicate.
-		if (filter.fetch_filter && context) {
+		if (filter.fetch_filter && filter_context) {
 			filter.fetch_filter->stats.Update(offsets.size(), before);
 		}
 		if (offsets.empty()) {
 			return 0;
 		}
 	}
-	return CheckPruningFilters(context, row_group, row_start, offsets) ? offsets.size() : 0;
+	return CheckPruningFilters(context, row_group, row_start, offsets, cached) ? offsets.size() : 0;
 }
 
 bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {

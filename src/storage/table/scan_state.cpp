@@ -2,6 +2,7 @@
 
 #include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/execution/scan_filter_executor.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -170,6 +171,24 @@ static bool IsExpensiveFetchFilter(const Expression &expr) {
 	return expensive;
 }
 
+static bool FetchFilterCallsFunction(const Expression &expr) {
+	if (ExpressionFilter::GetOptionalFilterChild(expr)) {
+		return false;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    !BoundComparisonExpression::IsComparison(expr) && expr.GetExpressionType() != ExpressionType::COMPARE_BETWEEN &&
+	    !BoundCastExpression::IsCast(expr)) {
+		return true;
+	}
+	bool found = false;
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+		if (!found && child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			found = FetchFilterCallsFunction(child);
+		}
+	});
+	return found;
+}
+
 static bool CanMatchSortedIn(const BoundOperatorExpression &in, const BaseStatistics &stats) {
 	if (!stats.CanHaveNoNull()) {
 		return false;
@@ -320,7 +339,7 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
 void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const TableScanInput &input,
                                 optional_ptr<const TableFilter> index_filter_p) {
 	index_filter = index_filter_p;
-	has_expensive_fetch_filters = false;
+	has_fetch_functions = false;
 	auto filters = input.filters;
 	const auto &column_ids = input.column_ids;
 	ReleaseInputs();
@@ -344,6 +363,12 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const Table
 		adaptive_filter = make_uniq<AdaptiveFilter>(*filters);
 		adaptive_filter->SetLogger(context->GetContext().GetLoggerPtr());
 	}
+	auto make_fetch_state = [&](const Expression &expr) {
+		auto state = make_uniq<FetchFilterState>();
+		state->calls_function = FetchFilterCallsFunction(expr);
+		has_fetch_functions |= state->calls_function;
+		return state;
+	};
 	filter_list.reserve(filters->ColumnFilterCount());
 	for (auto &entry : filters->ColumnFilters()) {
 		filter_list.emplace_back(*context, entry.GetIndex(), column_ids, entry.Filter());
@@ -360,8 +385,7 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const Table
 		}
 		const auto &predicate = filter.sorted_in ? *filter.row_filter : expr;
 		if ((!filter.row_filter && filter.optional_in_count > 0) || IsExpensiveFetchFilter(predicate)) {
-			filter.fetch_filter = make_uniq<FetchFilterState>();
-			has_expensive_fetch_filters |= predicate.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION;
+			filter.fetch_filter = make_fetch_state(predicate);
 			filter.fetch_filter->bounds = std::move(bounds);
 		}
 	}
@@ -370,8 +394,7 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, const Table
 		for (idx_t i = 0; i < pruning_filters.size(); i++) {
 			if (IsExpensiveFetchFilter(*pruning_filters[i].expression)) {
 				pruning_filter_states.resize(pruning_filters.size());
-				pruning_filter_states[i] = make_uniq<FetchFilterState>();
-				has_expensive_fetch_filters = true;
+				pruning_filter_states[i] = make_fetch_state(*pruning_filters[i].expression);
 			}
 		}
 	}
