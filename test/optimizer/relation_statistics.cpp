@@ -833,8 +833,20 @@ static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary
 			op = std::move(filter);
 			return true;
 		}
-		for (auto &child : op->children) {
+		// Inserted boundaries can shift child bindings (e.g. LogicalGet prepends its own columns), so keep ancestor
+		// maps valid.
+		for (idx_t child_index = 0; child_index < op->children.size(); child_index++) {
+			auto &child = op->children[child_index];
+			auto projection_map = LogicalOperatorVisitor::GetProjectionMap(*op, child_index);
+			vector<ColumnBinding> old_child_bindings;
+			if (projection_map && !projection_map->empty()) {
+				old_child_bindings = child->GetColumnBindings();
+			}
 			if (self(self, child)) {
+				if (projection_map && !projection_map->empty()) {
+					LogicalOperatorVisitor::RemapProjectionMap(*projection_map, old_child_bindings,
+					                                           child->GetColumnBindings());
+				}
 				return true;
 			}
 		}
