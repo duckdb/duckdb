@@ -3,6 +3,7 @@
 
 #include "duckdb/common/file_buffer.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/parallel/async_result.hpp"
 #include "duckdb/storage/block.hpp"
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
@@ -31,6 +32,7 @@ BlockMemory::BlockMemory(BufferManager &buffer_manager, block_id_t block_id_p, M
 
 BlockMemory::~BlockMemory() { // NOLINT: allow internal exceptions
 	D_ASSERT(!GetBuffer() || GetBuffer()->GetBufferType() == GetBufferType());
+	D_ASSERT(!running_prefetch);
 	if (HasLiveQueueEntry() && GetBufferType() != FileBufferType::TINY_BUFFER) {
 		// The block still has a live entry in the eviction queue. That entry is now dead;
 		// account for it. (No lock needed: the destructor has exclusive ownership.)
@@ -151,6 +153,28 @@ unique_ptr<FileBuffer> BlockMemory::UnloadAndTakeBlock(BlockLock &l) {
 void BlockMemory::Unload(BlockLock &l, Context &context) {
 	auto block = UnloadAndTakeBlock(l, context);
 	block.reset();
+}
+
+bool BlockMemory::TryStartPrefetch(const shared_ptr<AsyncTaskCompletion> &waiter) {
+	auto l = GetLock();
+	if (GetState() == BlockState::BLOCK_LOADED) {
+		return false;
+	}
+	if (!running_prefetch) {
+		running_prefetch = make_uniq<RunningPrefetch>();
+		return true;
+	}
+	if (waiter) {
+		running_prefetch->waiters.push_back(waiter);
+	}
+	return false;
+}
+
+void BlockMemory::FinishPrefetch() {
+	// destroyed after the lock is released, this can wake up scans
+	unique_ptr<RunningPrefetch> finished;
+	auto l = GetLock();
+	finished = std::move(running_prefetch);
 }
 
 BlockHandle::BlockHandle(BlockManager &block_manager, block_id_t block_id_p, MemoryTag tag_p)

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/enums/operator_result_type.hpp"
@@ -31,10 +32,20 @@ enum class AsyncResultsExecutionMode : uint8_t {
 	TASK_EXECUTOR //! BLOCKED is allowed
 };
 
+//! An async task is done, and its data can be used, when the last reference to its completion is released
+class AsyncTaskCompletion {
+public:
+	virtual ~AsyncTaskCompletion() = default;
+};
+
 class AsyncTask {
 public:
 	virtual ~AsyncTask() {};
 	virtual void Execute() = 0;
+	//! Like Execute, but other tasks can still be reading a part of the data afterwards: they keep the completion
+	virtual void ExecuteWithCompletion(const shared_ptr<AsyncTaskCompletion> &completion) {
+		Execute();
+	}
 	//! The number of bytes this task reads, when known (used to budget I/O scheduled ahead by the read-ahead)
 	virtual idx_t GetIOSize() const {
 		return 0;

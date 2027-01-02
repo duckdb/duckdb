@@ -294,6 +294,12 @@ void TaskExecutor::DetachFromQuery(Executor &executor) {
 	}
 }
 
+void TaskExecutor::AddExternalTask() {
+	const annotated_lock_guard<annotated_mutex> lk(token->producer_lock);
+	D_ASSERT(completed_tasks < total_tasks);
+	++total_tasks;
+}
+
 void TaskExecutor::FinishTask() {
 	const annotated_lock_guard<annotated_mutex> lk(token->producer_lock);
 	++completed_tasks;

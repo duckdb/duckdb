@@ -1,0 +1,91 @@
+# name: test/sql/storage/prefetch/prefetch_shared_blocks.test
+# description: Concurrent prefetches read a block that their row groups share only once
+# group: [prefetch]
+
+require vector_size 2048
+
+require block_size 262144
+
+# small row groups, so most blocks hold column data of several row groups
+statement ok
+ATTACH '{TEST_DIR}/prefetch_shared_blocks.db' AS shared_db (ROW_GROUP_SIZE 20480)
+
+statement ok
+CREATE TABLE shared_db.t AS SELECT i, (i * 7919) % 1009 AS a, (i * 7907) % 1009 AS b, (i * 7901) % 1009 AS c, (i * 7883) % 1009 AS d, (i * 7879) % 1009 AS e, (i * 7877) % 1009 AS f FROM range(1000000) t(i)
+
+query I nosort expected
+SELECT sum(a + b + c + d + e + f) FROM shared_db.t
+
+statement ok
+DETACH shared_db
+
+statement ok
+SET async_threads=4
+
+statement ok
+SET storage_block_prefetch='debug_force_always'
+
+statement ok
+CALL enable_logging('FileSystem', level='trace')
+
+foreach threads 1 4 16
+
+statement ok
+SET threads={threads}
+
+# re-attach so the blocks begin cold
+statement ok
+ATTACH '{TEST_DIR}/prefetch_shared_blocks.db' AS shared_db (READ_ONLY)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I nosort expected
+SELECT sum(a + b + c + d + e + f) FROM shared_db.t
+
+# a block in the middle of a run may be read again, that is cheaper than splitting the run
+query II
+SELECT count(*) > 20, count(*) < 1.1 * count(DISTINCT block) FROM (SELECT unnest(range(pos // 262144, (pos + bytes) // 262144)) AS block FROM duckdb_logs_parsed('FileSystem') WHERE op = 'READ' AND bytes >= 262144 AND contains(path, 'prefetch_shared_blocks'))
+----
+true	true
+
+statement ok
+DETACH shared_db
+
+# the same when the scan starts at the end of the table
+statement ok
+ATTACH '{TEST_DIR}/prefetch_shared_blocks.db' AS shared_db (READ_ONLY)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I nosort expected_max
+SELECT max(a + b + c + d + e + f) FROM (SELECT * FROM shared_db.t ORDER BY i DESC LIMIT 900000)
+
+query II
+SELECT count(*) > 20, count(*) < 1.1 * count(DISTINCT block) FROM (SELECT unnest(range(pos // 262144, (pos + bytes) // 262144)) AS block FROM duckdb_logs_parsed('FileSystem') WHERE op = 'READ' AND bytes >= 262144 AND contains(path, 'prefetch_shared_blocks'))
+----
+true	true
+
+statement ok
+DETACH shared_db
+
+endloop
+
+# prefetches that find no memory for their read leave the blocks to the scan
+statement ok
+SET threads=1
+
+statement ok
+ATTACH '{TEST_DIR}/prefetch_shared_blocks.db' AS shared_db (READ_ONLY)
+
+statement ok
+SELECT count(*) FROM pragma_storage_info('shared_db.t')
+
+statement ok
+SET memory_limit='1MB'
+
+query I
+SELECT count(a) FROM shared_db.t
+----
+1000000

@@ -15,12 +15,15 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/shared_ptr.hpp"
+#include "duckdb/common/vector.hpp"
 #include "duckdb/storage/buffer/buffer_pool_reservation.hpp"
 #include "duckdb/storage/storage_info.hpp"
 
 namespace duckdb {
 
 // Forward declaration.
+class AsyncTaskCompletion;
 class Context;
 class BlockManager;
 class BufferHandle;
@@ -229,9 +232,19 @@ public:
 	unique_ptr<FileBuffer> UnloadAndTakeBlock(BlockLock &l);
 	void Unload(BlockLock &l, Context &context);
 	void Unload(BlockLock &l);
+	//! Claims the block for a prefetch unless it is loaded or being read, a running read keeps the waiter
+	bool TryStartPrefetch(const shared_ptr<AsyncTaskCompletion> &waiter);
+	//! Releases the claim of TryStartPrefetch and the waiters.
+	void FinishPrefetch();
 
 private:
 	friend class BlockHandle;
+
+	//! A prefetch that is reading the block
+	struct RunningPrefetch {
+		//! The tasks that wait for this read
+		vector<shared_ptr<AsyncTaskCompletion>> waiters;
+	};
 
 	//! A reference to the buffer manager.
 	BufferManager &buffer_manager;
@@ -267,6 +280,8 @@ private:
 	BufferPoolReservation memory_charge;
 	//! The eviction queue index, currently only FileBufferType::MANAGED_BUFFER.
 	atomic<idx_t> eviction_queue_idx;
+	//! Set while a prefetch is reading this block. Guarded by the block lock.
+	unique_ptr<RunningPrefetch> running_prefetch;
 };
 
 class BlockHandle : public enable_shared_from_this<BlockHandle> {
