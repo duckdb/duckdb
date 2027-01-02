@@ -638,11 +638,9 @@ SettingLookupResult DBConfig::TryGetDefaultValue(const Identifier &key, optional
 	if (option) {
 		return TryGetDefaultValue(option, result);
 	}
-	ExtensionOption extension_option;
-	if (!TryGetExtensionOption(key, extension_option) || extension_option.default_value.IsNull()) {
+	if (!user_settings.TryGetExtensionDefaultValue(key, result)) {
 		return SettingLookupResult();
 	}
-	result = extension_option.default_value;
 	return SettingLookupResult(SettingScope::GLOBAL);
 }
 
@@ -654,6 +652,9 @@ SettingLookupResult DBConfig::TryGetCurrentSetting(const Identifier &key, Value 
 		if (lookup_result) {
 			return lookup_result;
 		}
+	}
+	if (!option && !setting_index.IsValid()) {
+		return SettingLookupResult();
 	}
 	return TryGetDefaultValue(key, option, result);
 }

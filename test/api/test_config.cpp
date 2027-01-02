@@ -379,6 +379,48 @@ TEST_CASE("Repeated settings still invoke setting callbacks", "[api][settings]")
 
 #endif
 
+TEST_CASE("Global settings cache extension defaults without retaining option info", "[api][settings]") {
+	struct DummySettingInfo : public ExtensionOptionInfo {
+		void OnSet(ClientContext &, SetScope, Value &, bool) const override {
+		}
+	};
+
+	weak_ptr<ExtensionOptionInfo> weak_info;
+	{
+		GlobalUserSettings settings;
+		Value default_val;
+		REQUIRE_FALSE(settings.HasExtensionOption("my_ext_opt"));
+		REQUIRE_FALSE(settings.TryGetExtensionSettingIndex("my_ext_opt").IsValid());
+		REQUIRE_FALSE(settings.TryGetExtensionDefaultValue("my_ext_opt", default_val));
+
+		auto info = make_shared_ptr<DummySettingInfo>();
+		weak_info = info;
+		ExtensionOption with_default("desc", LogicalType::VARCHAR, nullptr, Value("utc"), SetScope::SESSION, false,
+		                             false);
+		with_default.info = std::move(info);
+		const auto idx = settings.AddExtensionOption("my_ext_opt", std::move(with_default));
+
+		REQUIRE(settings.HasExtensionOption("MY_EXT_OPT"));
+		REQUIRE(settings.TryGetExtensionSettingIndex("MY_EXT_OPT") == idx);
+		REQUIRE(settings.TryGetExtensionDefaultValue("MY_EXT_OPT", default_val));
+		REQUIRE(default_val == Value("utc"));
+		REQUIRE_FALSE(settings.IsSet(idx));
+
+		settings.SetUserSetting(idx, Value("pst"));
+		REQUIRE(settings.IsSet(idx));
+		settings.ClearSetting(idx);
+		REQUIRE_FALSE(settings.IsSet(idx));
+
+		ExtensionOption without_default("desc", LogicalType::BOOLEAN, nullptr, Value(), SetScope::SESSION, false,
+		                                false);
+		const auto null_idx = settings.AddExtensionOption("my_null_opt", std::move(without_default));
+		REQUIRE(settings.HasExtensionOption("my_null_opt"));
+		REQUIRE(settings.TryGetExtensionSettingIndex("my_null_opt") == null_idx);
+		REQUIRE_FALSE(settings.TryGetExtensionDefaultValue("my_null_opt", default_val));
+	}
+	REQUIRE(weak_info.expired());
+}
+
 class FileCleaner {
 public:
 	FileCleaner(FileSystem *fs, string file) : fs(*fs), file(std::move(file)) {
