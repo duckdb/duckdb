@@ -53,7 +53,15 @@ void BatchedDataCollection::Append(DataChunk &input, idx_t batch_index) {
 	collection->Append(last_collection.append_state, input);
 }
 
+void BatchedDataCollection::FinishAppend() {
+	if (!last_collection.collection) {
+		return;
+	}
+	last_collection = CachedCollection();
+}
+
 void BatchedDataCollection::Merge(BatchedDataCollection &other) {
+	other.FinishAppend();
 	for (auto &entry : other.data) {
 		if (data.find(entry.first) != data.end()) {
 			throw InternalException(
@@ -98,6 +106,7 @@ void BatchedDataCollection::Scan(BatchedChunkScanState &state, DataChunk &output
 }
 
 unique_ptr<ColumnDataCollection> BatchedDataCollection::FetchCollection() {
+	FinishAppend();
 	unique_ptr<ColumnDataCollection> result;
 	for (auto &entry : data) {
 		if (!result) {

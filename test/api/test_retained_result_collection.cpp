@@ -321,4 +321,126 @@ TEST_CASE("ChunkRetainedCollection::FetchRaw skips empty initialized chunks", "[
 	REQUIRE(retained.FetchRaw() == nullptr);
 }
 
+TEST_CASE("DefaultRetainedCollection::Flush enables direct adoption and subsequent Combine",
+          "[api][retained_collection]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	TestFormat format(1000000);
+	auto format_context = MakeFormatContext(con.context->GetClientProperties(), ResultOrdering::BATCH_INDEX_ORDERED);
+	auto gstate = format.InitGlobal(format_context);
+
+	DefaultRetainedCollection<TestFormat> adopted(format, *gstate);
+	auto c1 = MakeChunk(200, 5);
+	adopted.Append(*c1, 2);
+	auto c2 = MakeChunk(100, 5);
+	adopted.Append(*c2, 0);
+	// c1 was flushed at the batch change, while c2 is still partial
+	REQUIRE(adopted.Count() == 5);
+
+	adopted.Flush();
+	REQUIRE(adopted.Count() == 10);
+	// Flushing a second time is a no-op
+	adopted.Flush();
+	REQUIRE(adopted.Count() == 10);
+
+	DefaultRetainedCollection<TestFormat> other(format, *gstate);
+	auto c3 = MakeChunk(150, 5);
+	other.Append(*c3, 1);
+	other.Flush();
+
+	adopted.Combine(other);
+	adopted.Finalize();
+
+	REQUIRE(adopted.Count() == 15);
+	REQUIRE(gstate->Cast<TestFormatGlobalState>().local_states == 2);
+	auto &payloads = adopted.Get();
+	REQUIRE(payloads.size() == 3);
+	REQUIRE(PayloadValues(*payloads[0]) == Ascending(100, 5));
+	REQUIRE(PayloadValues(*payloads[1]) == Ascending(150, 5));
+	REQUIRE(PayloadValues(*payloads[2]) == Ascending(200, 5));
+}
+
+TEST_CASE("ChunkRetainedCollection::Flush enables direct adoption without leaking pins", "[api][retained_collection]") {
+	vector<LogicalType> types {LogicalType::BIGINT, LogicalType::VARCHAR};
+
+	bool batch_ordered = false;
+	QueryResultMemoryType memory_type = QueryResultMemoryType::IN_MEMORY;
+	SECTION("unordered, in memory") {
+		batch_ordered = false;
+		memory_type = QueryResultMemoryType::IN_MEMORY;
+	}
+	SECTION("unordered, buffer managed") {
+		batch_ordered = false;
+		memory_type = QueryResultMemoryType::BUFFER_MANAGED;
+	}
+	SECTION("batch ordered, in memory") {
+		batch_ordered = true;
+		memory_type = QueryResultMemoryType::IN_MEMORY;
+	}
+	SECTION("batch ordered, buffer managed") {
+		batch_ordered = true;
+		memory_type = QueryResultMemoryType::BUFFER_MANAGED;
+	}
+
+	auto db = make_uniq<DuckDB>(nullptr);
+	auto con = make_uniq<Connection>(*db);
+	ChunkRetainedCollection adopted(*con->context, types, memory_type, batch_ordered);
+
+	auto c1 = MakeChunk(10, 5);
+	adopted.Append(*c1, batch_ordered ? 2 : 0);
+	auto c2 = MakeChunk(0, 4);
+	adopted.Append(*c2, batch_ordered ? 1 : 0);
+
+	adopted.Flush();
+
+	vector<int64_t> expected;
+	if (batch_ordered) {
+		expected = Ascending(0, 4);
+		auto second = Ascending(10, 5);
+		expected.insert(expected.end(), second.begin(), second.end());
+	} else {
+		expected = Ascending(10, 5);
+		auto second = Ascending(0, 4);
+		expected.insert(expected.end(), second.begin(), second.end());
+	}
+
+	SECTION("single producer") {
+		adopted.Finalize();
+	}
+	SECTION("combined with another producer") {
+		ChunkRetainedCollection other(*con->context, types, memory_type, batch_ordered);
+		auto c3 = MakeChunk(20, 3);
+		other.Append(*c3, 0);
+		other.Flush();
+
+		adopted.Combine(other);
+		adopted.Finalize();
+
+		auto third = Ascending(20, 3);
+		if (batch_ordered) {
+			expected.insert(expected.begin(), third.begin(), third.end());
+		} else {
+			expected.insert(expected.end(), third.begin(), third.end());
+		}
+	}
+
+	REQUIRE(adopted.Count() == expected.size());
+	{
+		// Read through a scoped scan rather than FetchRaw so adopted.scan_state does not keep db alive past reset
+		vector<int64_t> rows;
+		for (auto &row : adopted.Get().GetRows()) {
+			rows.push_back(row.GetValue(0).GetValue<int64_t>());
+		}
+		REQUIRE(rows == expected);
+	}
+
+	con.reset();
+	db.reset();
+	if (memory_type == QueryResultMemoryType::BUFFER_MANAGED) {
+		REQUIRE_THROWS_WITH(adopted.Get().GetRows(), Catch::Contains("after the database instance has been closed"));
+	} else {
+		REQUIRE(adopted.Get().Count() == expected.size());
+	}
+}
+
 #endif
