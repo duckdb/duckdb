@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/common/assert.hpp"
+#include "duckdb/common/likely.hpp"
 #include "duckdb/storage/block_packable.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
@@ -64,7 +66,7 @@ private:
 
 	//! Returns true, if the buffer is in-memory
 	bool InMemory() const {
-		return buffer_handle.IsValid();
+		return in_memory_ptr.load(std::memory_order_acquire) != nullptr;
 	}
 
 	//! Returns true, if the block is on-disk
@@ -92,12 +94,30 @@ private:
 	void SetAllocationSize(const idx_t available_segments, const idx_t segment_size, const idx_t bitmask_offset);
 	idx_t GetNewAllocationSize(const idx_t available_segments, const idx_t segment_size, const idx_t bitmask_offset);
 
+	void IncrementReaders() {
+#ifdef D_ASSERT_IS_ENABLED
+		readers.fetch_add(1, std::memory_order_relaxed);
+#endif
+	}
+	void DecrementReaders() {
+#ifdef D_ASSERT_IS_ENABLED
+		readers.fetch_sub(1, std::memory_order_release);
+#endif
+	}
+	void AssertNoReaders() const {
+#ifdef D_ASSERT_IS_ENABLED
+		D_ASSERT(readers.load(std::memory_order_acquire) == 0);
+#endif
+	}
+
 private:
 	//! Block manager of the database instance
 	BlockManager &block_manager;
 
+#ifdef D_ASSERT_IS_ENABLED
 	//! The number of active segments.
-	atomic<idx_t> readers;
+	atomic<idx_t> readers {0};
+#endif
 
 	//! The number of allocated segments
 	idx_t segment_count;
@@ -115,6 +135,8 @@ private:
 
 	//! Partial block id and offset
 	BlockPointer block_pointer;
+	//! Cached pointer to the pinned in-memory buffer data (null until loaded; never cleared before destruction).
+	atomic<data_ptr_t> in_memory_ptr;
 	//! The buffer handle of the in-memory buffer
 	BufferHandle buffer_handle;
 	//! The block handle of the on-disk buffer
@@ -126,13 +148,21 @@ private:
 class SegmentHandle {
 public:
 	SegmentHandle() = delete;
-	SegmentHandle(FixedSizeBuffer &buffer_p, const idx_t offset);
+	SegmentHandle(FixedSizeBuffer &buffer_p, const idx_t offset) : buffer_ptr(buffer_p), ptr(nullptr) {
+		auto base_ptr = buffer_ptr->in_memory_ptr.load(std::memory_order_acquire);
+		if (DUCKDB_LIKELY(base_ptr != nullptr)) {
+			buffer_ptr->IncrementReaders();
+			ptr = base_ptr + offset;
+			return;
+		}
+		InitSlow(offset);
+	}
 
 	~SegmentHandle() {
 		if (!buffer_ptr) {
 			return;
 		}
-		buffer_ptr->readers--;
+		buffer_ptr->DecrementReaders();
 		buffer_ptr = nullptr;
 		ptr = nullptr;
 
@@ -151,7 +181,7 @@ public:
 		if (this != &other) {
 			// Decrement reader count for existing handle if it exists
 			if (buffer_ptr) {
-				buffer_ptr->readers--;
+				buffer_ptr->DecrementReaders();
 			}
 			buffer_ptr = other.buffer_ptr;
 			ptr = other.ptr;
@@ -186,6 +216,9 @@ public:
 		lock_guard<mutex> l(buffer_ptr->lock);
 		buffer_ptr->dirty = true;
 	}
+
+private:
+	void InitSlow(const idx_t offset);
 
 private:
 	optional_ptr<FixedSizeBuffer> buffer_ptr;

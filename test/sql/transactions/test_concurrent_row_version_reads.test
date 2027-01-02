@@ -1,0 +1,131 @@
+# name: test/sql/transactions/test_concurrent_row_version_reads.test
+# description: Test concurrent visibility scans and fetches alongside concurrent DML on shared row version vectors
+# group: [transactions]
+
+load {TEST_DIR}/test_concurrent_row_version_reads.db
+
+statement ok
+CREATE TABLE tbl (id INTEGER PRIMARY KEY, val BIGINT);
+
+statement ok
+INSERT INTO tbl SELECT i, i * 10 FROM range(4096) t(i);
+
+# Append rows in separate transactions so vector 2 has per-row insert ids
+loop j 0 8
+
+statement ok
+INSERT INTO tbl VALUES (4096 + {j}, (4096 + {j}) * 10);
+
+endloop
+
+# Hold an older snapshot open so version ids stay uncompressed across concurrent operations
+statement ok old_snap
+BEGIN;
+
+query II old_snap
+SELECT count(*), sum(val) FROM tbl;
+----
+4104	84193560
+
+# Move vector 0 into DeleteIdState::ARRAY (two distinct delete transactions) and vector 1 into MASKED
+statement ok
+DELETE FROM tbl WHERE id = 900;
+
+statement ok
+DELETE FROM tbl WHERE id = 901;
+
+statement ok
+DELETE FROM tbl WHERE id = 2048;
+
+# Concurrent sequential scans, index point lookups, updates, inserts, and deletes on the same hot vectors
+concurrentloop threadid 0 8
+
+loop i 0 15
+
+query II
+SELECT count(*), sum(val) FROM tbl WHERE id >= 1000 AND id < 2048;
+----
+1048	15966280
+
+query I
+SELECT val = (1000 + {threadid} * 50 + {i}) * 10 FROM tbl WHERE id = 1000 + {threadid} * 50 + {i};
+----
+true
+
+query I
+SELECT val = (4096 + {threadid}) * 10 FROM tbl WHERE id = 4096 + {threadid};
+----
+true
+
+query I
+SELECT count(*) FROM tbl WHERE id = 2048;
+----
+0
+
+query I
+SELECT val = (2049 + {threadid} * 50 + {i}) * 10 FROM tbl WHERE id = 2049 + {threadid} * 50 + {i};
+----
+true
+
+statement ok
+UPDATE tbl SET val = val + 1 WHERE id = {threadid} * 100 + {i};
+
+statement ok
+INSERT INTO tbl VALUES (100000 + {threadid} * 1000 + {i}, {i});
+
+statement ok
+DELETE FROM tbl WHERE id = 100000 + {threadid} * 1000 + {i};
+
+endloop
+
+endloop
+
+query II
+SELECT count(*), sum(val) FROM tbl;
+----
+4101	84155190
+
+query II old_snap
+SELECT count(*), sum(val) FROM tbl;
+----
+4104	84193560
+
+statement ok old_snap
+COMMIT;
+
+# Checkpoint and reload to exercise deserialized version info under concurrent reads and writes
+statement ok
+CHECKPOINT;
+
+restart
+
+concurrentloop threadid 0 8
+
+loop i 0 10
+
+query II
+SELECT count(*), sum(val) FROM tbl WHERE id >= 1000 AND id < 2048;
+----
+1048	15966280
+
+query I
+SELECT val = (1000 + {threadid} * 50 + {i}) * 10 FROM tbl WHERE id = 1000 + {threadid} * 50 + {i};
+----
+true
+
+query I
+SELECT count(*) FROM tbl WHERE id = 900;
+----
+0
+
+statement ok
+UPDATE tbl SET val = val + 1 WHERE id = {threadid} * 100 + {i};
+
+endloop
+
+endloop
+
+query II
+SELECT count(*), sum(val) FROM tbl;
+----
+4101	84155270
