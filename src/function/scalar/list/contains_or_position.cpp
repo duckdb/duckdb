@@ -1,3 +1,4 @@
+#include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/function/scalar/list_functions.hpp"
 #include "duckdb/function/scalar/nested_functions.hpp"
@@ -65,7 +66,40 @@ static bool ListSearchNeverMatches(optional_ptr<const BaseStatistics> list_stats
 	       zonemap == FilterPropagateResult::FILTER_FALSE_OR_NULL;
 }
 
+//! Whether the list argument can throw. list_transform sets fallible unconditionally for its lambda.
+static bool ListArgCanThrow(const Expression &expr) {
+	if (!expr.CanThrow()) {
+		return false;
+	}
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return true;
+	}
+	auto &func = expr.Cast<BoundFunctionExpression>();
+	if (!func.Function().HasBindLambdaCallback() || !func.BindInfo() || func.GetChildren().size() != 2) {
+		return true;
+	}
+	auto &name = func.Function().GetName();
+	if (name != "list_transform" && name != "array_transform" && name != "list_apply" && name != "apply") {
+		return true;
+	}
+	auto lambda_expr = func.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+	if (!lambda_expr || lambda_expr->CanThrow()) {
+		return true;
+	}
+	for (auto &child : func.GetChildren()) {
+		if (ListArgCanThrow(*child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static FilterPropagateResult ListContainsFilterPrune(const FunctionStatisticsPruneInput &input) {
+	auto &children = input.function.GetChildren();
+	if (children.size() < 2 || children[0]->IsVolatile() || ListArgCanThrow(*children[0]) ||
+	    children[1]->IsVolatile() || children[1]->CanThrow()) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
 	auto list_stats = input.ChildStats(0);
 	auto needle_stats = input.ChildStats(1);
 	if (!ListSearchNeverMatches(list_stats, needle_stats, false)) {
