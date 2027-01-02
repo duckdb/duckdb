@@ -289,11 +289,6 @@ jobs:
           path: ${{ runner.temp }}/changed-tidy-files.txt
           if-no-files-found: error
 
-      - name: Test CI job selection and version resolution
-        run: |
-          python3 scripts/ci/test_job_stages.py
-          python3 scripts/ci/test_version.py
-
       - name: Run prepare checks
         timeout-minutes: 10
         run: |
@@ -314,9 +309,17 @@ jobs:
           echo "::endgroup::"
 
       - name: Run Python CI tests
-        if: steps.changed.outputs.python_any_modified == 'true'
         timeout-minutes: 10
-        run: make test_ci
+        shell: bash
+        env:
+          PYTHON_FILES_CHANGED: ${{ steps.changed.outputs.python_any_modified }}
+        run: |
+          if [[ "$PYTHON_FILES_CHANGED" == "true" ]]; then
+            make test_ci
+          else
+            # NightlyTests runs the two slowest modules on every nightly run.
+            make test_ci T="--exclude-module test_function_header_dependencies --exclude-module test_extension_linkage"
+          fi
 
  linux-relassert:
     name: Linux Relassert
