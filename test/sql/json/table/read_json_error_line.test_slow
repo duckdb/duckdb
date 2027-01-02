@@ -4,7 +4,8 @@
 
 require json
 
-# A scan reads a file in buffers of 16777212 bytes, and line 300000 is in the third one
+# A parallel scan reads buffers of 16777212 bytes, and line 300000 is in the third one
+# A single thread reads buffers of 33554428 bytes, and line 300000 is in the second one
 foreach threads 1 4
 
 statement ok
