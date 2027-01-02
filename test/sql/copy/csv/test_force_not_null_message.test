@@ -1,0 +1,47 @@
+# name: test/sql/copy/csv/test_force_not_null_message.test
+# description: The error of a missing force_not_null value that is not text names the value and the type
+# group: [csv]
+
+require skip_reload
+
+# an empty line of a file with a single column
+statement ok
+COPY (SELECT unnest(['1', '', '3'])) TO '{TEST_DIR}/force_not_null_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# an empty value and a value that null_padding fills
+statement ok
+COPY (SELECT unnest(['1,2', '3,', '5'])) TO '{TEST_DIR}/force_not_null_value.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# a quoted value that the end of its line cuts off
+statement ok
+COPY (SELECT unnest(['1,2', '3,"4', '5,6'])) TO '{TEST_DIR}/force_not_null_quote.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/force_not_null_line.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER'}, force_not_null = ['a']);
+----
+Error when converting column "a". Could not convert string "" to 'INTEGER'
+
+foreach type SMALLINT DOUBLE BOOLEAN
+
+statement error
+FROM read_csv('{TEST_DIR}/force_not_null_line.csv', auto_detect = false, header = false, columns = {'a': '{type}'}, force_not_null = ['a']);
+----
+Error when converting column "a". Could not convert string "" to '
+
+endloop
+
+query II
+FROM read_csv('{TEST_DIR}/force_not_null_value.csv', auto_detect = false, header = false, delim = ',', columns = {'a': 'INTEGER', 'b': 'INTEGER'}, force_not_null = ['b'], null_padding = true, store_rejects = true);
+----
+1	2
+
+query III
+SELECT line, column_name, error_message FROM reject_errors ORDER BY line;
+----
+2	b	Error when converting column "b". Could not convert string "" to 'INTEGER'
+3	b	Error when converting column "b". Could not convert string "" to 'INTEGER'
+
+statement error
+FROM read_csv('{TEST_DIR}/force_not_null_quote.csv', auto_detect = false, header = false, delim = ',', quote = '"', escape = '"', columns = {'a': 'INTEGER', 'b': 'INTEGER'}, force_not_null = ['b'], unterminated_quote = 'null_at_line_end');
+----
+Error when converting column "b". Could not convert string "" to 'INTEGER'

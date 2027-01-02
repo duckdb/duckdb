@@ -149,7 +149,8 @@ static void ReplaceNames(vector<Identifier> &detected_names, CSVStateMachine &st
 
 // If our columns were set by the user, we verify if their names match with the first row
 bool CSVSniffer::DetectHeaderWithSetColumn(ClientContext &context, vector<HeaderValue> &best_header_row,
-                                           const SetColumns &set_columns, CSVReaderOptions &options) {
+                                           const SetColumns &set_columns, CSVReaderOptions &options,
+                                           const DialectOptions &dialect_options, const bool strict) {
 	bool has_header = true;
 
 	std::ostringstream error;
@@ -185,14 +186,14 @@ bool CSVSniffer::DetectHeaderWithSetColumn(ClientContext &context, vector<Header
 				all_varchar = false;
 				// The types were set by the user, so the first row is data if the scan would accept it, and the scan
 				// casts BOOLEAN non-strictly.
-				if (!CSVSniffer::CanYouCastIt(context, best_header_row[col].value, sql_type, options.dialect_options,
+				if (!CSVSniffer::CanYouCastIt(context, best_header_row[col].value, sql_type, dialect_options,
 				                              best_header_row[col].IsNull(), options.decimal_separator[0],
-				                              options.thousands_separator, false)) {
+				                              options.thousands_separator, false, strict)) {
 					first_row_consistent = false;
 				}
 			}
 		}
-		if (!first_row_consistent) {
+		if (!first_row_consistent && strict) {
 			options.sniffer_user_mismatch_error += error.str();
 		}
 		if (all_varchar) {
@@ -256,12 +257,17 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 		auto error =
 		    CSVError::HeaderSniffingError(options, best_header_row, best_sql_types_candidates_per_column_idx.size(),
 		                                  state_machine.dialect_options.state_machine_options.delimiter.GetValue());
-		error_handler.Error(error);
+		// the handler ignores errors when an earlier sniff of the file was not conclusive
+		error_handler.Error(error, true);
 	}
 	bool has_header;
 
 	if (set_columns.IsSet()) {
-		has_header = DetectHeaderWithSetColumn(context, best_header_row, set_columns, options);
+		has_header =
+		    DetectHeaderWithSetColumn(context, best_header_row, set_columns, options, options.dialect_options, true);
+		dialect_options.header_undecided =
+		    has_header && !options.ignore_errors.GetValue() &&
+		    !DetectHeaderWithSetColumn(context, best_header_row, set_columns, options, dialect_options, false);
 	} else {
 		bool first_row_consistent = true;
 		bool all_varchar = true;
@@ -351,6 +357,11 @@ void CSVSniffer::DetectHeader() {
 	auto &sniffer_state_machine = best_candidate->GetStateMachine();
 	names = DetectHeaderInternal(buffer_manager->context, best_header_row, sniffer_state_machine, set_columns,
 	                             best_sql_types_candidates_per_column_idx, options, file_options, *error_handler);
+	auto &dialect_options = sniffer_state_machine.dialect_options;
+	if (dialect_options.header_undecided && !options.dialect_options.header.IsSetByUser() &&
+	    !options.needs_own_dialect && dialect_options.has_comments && set_columns.Size() > 1) {
+		throw HeaderUndecided("Its first row");
+	}
 	if (EmptyOrOnlyHeader()) {
 		// This file only contains a header, lets default to the lowest type of all.
 		detected_types.clear();

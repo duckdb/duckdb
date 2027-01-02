@@ -1,0 +1,67 @@
+# name: test/sql/copy/csv/test_later_file_header_error.test
+# description: The errors for a later file whose header cannot be told from its rows
+# group: [csv]
+
+statement ok
+COPY (SELECT unnest(['# exported', 'name,place', 'pen,Rome'])) TO '{TEST_DIR}/header_error_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['', 'item,city', 'ink,Bonn'])) TO '{TEST_DIR}/header_error_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# a comment that the sniffer found or the user gave is no fix
+foreach option parallel=true maximum_sample_files=1 comment='#' comment='#',maximum_sample_files=1
+
+statement error
+FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_later.csv'], columns = {'name': 'VARCHAR', 'place': 'VARCHAR'}, {option});
+----
+<REGEX>:.*Possible fixes:\s+\* Read the file on its own.*
+
+endloop
+
+query II
+FROM read_csv('{TEST_DIR}/header_error_later.csv', columns = {'name': 'VARCHAR', 'place': 'VARCHAR'}, comment = '#');
+----
+ink	Bonn
+
+# a comment line in the later file alone is read with the comment that the error advises
+statement ok
+COPY (SELECT unnest(['name,place', 'pen,Rome'])) TO '{TEST_DIR}/header_error_plain.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# exported', 'item,city', 'ink,Bonn'])) TO '{TEST_DIR}/header_error_later.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/header_error_plain.csv', '{TEST_DIR}/header_error_later.csv'], columns = {'name': 'VARCHAR', 'place': 'VARCHAR'});
+----
+<REGEX>:.*Possible fixes:\s+\* Set comment .*\* Read the file on its own.*
+
+query II
+FROM read_csv(['{TEST_DIR}/header_error_plain.csv', '{TEST_DIR}/header_error_later.csv'], columns = {'name': 'VARCHAR', 'place': 'VARCHAR'}, comment = '#') ORDER BY name;
+----
+ink	Bonn
+pen	Rome
+
+# the scan would skip the line above the given names as the header, and read the names as a row
+foreach line # Stock_in_May
+
+statement ok
+COPY (SELECT unnest(['{line}', 'name,place', 'ink,Apt #5'])) TO '{TEST_DIR}/header_error_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/header_error_first.csv', '{TEST_DIR}/header_error_line.csv'], columns = {'name': 'VARCHAR', 'place': 'VARCHAR'}, maximum_sample_files = 1);
+----
+<REGEX>:.*Error when sniffing file.*header_error_line.csv.*
+
+endloop
+
+# the first row of the first file can be both, the later file has a dialect of its own
+statement ok
+COPY (SELECT unnest(['007,pen', '8,ink'])) TO '{TEST_DIR}/header_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# note', '9;cup', '10;jar'])) TO '{TEST_DIR}/header_own_last.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/header_rows.csv', '{TEST_DIR}/header_own_last.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
+----
+The first row of the first file can be the header or data

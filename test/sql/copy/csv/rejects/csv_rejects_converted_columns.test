@@ -1,0 +1,89 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_converted_columns.test
+# description: Rejects of the columns that are converted after a chunk of rows is parsed
+# group: [rejects]
+
+require skip_reload
+
+# a value with an invalid byte is a reject like any other
+statement ok
+COPY (SELECT '00000000-0000-0000-0000-000000000000\x0Ax\xAC\x0Ay\x0Az\xAC\x0A'::BLOB) TO '{TEST_DIR}/rejects_invalid_byte.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv('{TEST_DIR}/rejects_invalid_byte.csv', auto_detect = false, header = false, columns = {'a': 'UUID'}, store_rejects = true);
+----
+00000000-0000-0000-0000-000000000000
+
+query IIIII
+SELECT line, line_byte_position, column_name, error_type, error_message FROM reject_errors ORDER BY line;
+----
+2	38	a	CAST	Error when converting column "a". Could not convert string "x?" to 'UUID'
+3	41	a	CAST	Error when converting column "a". Could not convert string "y" to 'UUID'
+4	43	a	CAST	Error when converting column "a". Could not convert string "z?" to 'UUID'
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+statement error
+FROM read_csv('{TEST_DIR}/rejects_invalid_byte.csv', auto_detect = false, header = false, columns = {'a': 'UUID'});
+----
+CSV Error on Line: 2
+
+# every reject names the full type
+statement ok
+COPY (SELECT unnest(['{''a'': 1}', 'x', 'y'])) TO '{TEST_DIR}/rejects_struct.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+FROM read_csv('{TEST_DIR}/rejects_struct.csv', auto_detect = false, header = false, columns = {'s': 'STRUCT(a INTEGER)'}, store_rejects = true);
+----
+{'a': 1}
+
+query II
+SELECT line, error_message FROM reject_errors ORDER BY line;
+----
+2	Error when converting column "s". Could not convert string "x" to 'STRUCT(a INTEGER)'
+3	Error when converting column "s". Could not convert string "y" to 'STRUCT(a INTEGER)'
+
+# a chunk in which every row is rejected does not end the scan
+statement ok
+COPY (SELECT CASE WHEN i < 2048 THEN 'x' ELSE '00000000-0000-0000-0000-000000000000' END FROM range(10000) t(i)) TO '{TEST_DIR}/rejects_chunk.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT 'x' FROM range(10000)) TO '{TEST_DIR}/rejects_all.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT 'x' FROM range(10000)) TO '{TEST_DIR}/rejects_all.csv.gz' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach parallel true false
+
+foreach buffer_size 4096 32768
+
+query I
+SELECT count(a) FROM read_csv('{TEST_DIR}/rejects_chunk.csv', auto_detect = false, header = false, columns = {'a': 'UUID'}, buffer_size = {buffer_size}, max_line_size = 4096, parallel = {parallel}, ignore_errors = true);
+----
+7952
+
+query I
+SELECT count(a) FROM read_csv('{TEST_DIR}/rejects_chunk.csv', auto_detect = false, header = false, columns = {'a': 'UUID'}, buffer_size = {buffer_size}, max_line_size = 4096, parallel = {parallel}, store_rejects = true, rejects_table = 'chunk_{parallel}_{buffer_size}', rejects_scan = 'scan_{parallel}_{buffer_size}');
+----
+7952
+
+query III
+SELECT count(*), min(line), max(line) FROM chunk_{parallel}_{buffer_size};
+----
+2048	1	2048
+
+foreach extension csv csv.gz
+
+query I
+SELECT count(a) FROM read_csv('{TEST_DIR}/rejects_all.{extension}', auto_detect = false, header = false, columns = {'a': 'UUID'}, buffer_size = {buffer_size}, max_line_size = 4096, parallel = {parallel}, ignore_errors = true);
+----
+0
+
+endloop
+
+endloop
+
+endloop

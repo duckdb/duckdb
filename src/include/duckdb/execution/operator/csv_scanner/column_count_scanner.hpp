@@ -23,10 +23,16 @@ struct ColumnCount {
 	idx_t number_of_columns = 0;
 	//! If all values from this row onwards are null
 	bool last_value_always_empty = true;
+	//! If the last value of this row is empty
+	bool last_value_empty = false;
 	//! If this row is potentially a comment
 	bool is_comment = false;
 	//! If this row is potentially a mid-line comment
 	bool is_mid_comment = false;
+	//! If the comment of this row starts where a value starts
+	bool comment_starts_value = false;
+	//! If the comment of this row starts behind a closing quote
+	bool comment_behind_quote = false;
 	//! Number of empty lines before this value
 	idx_t empty_lines = 0;
 };
@@ -53,6 +59,14 @@ public:
 	CSVErrorHandler &error_handler;
 	map<idx_t, shared_ptr<CSVBufferHandle>> buffer_handles;
 	idx_t empty_lines = 0;
+	//! If the comment of the current line starts where a value starts
+	bool comment_starts_value = false;
+	//! If the comment of the current line starts behind a closing quote
+	bool comment_behind_quote = false;
+	//! If a comment line was told from the rows, in this file or in a sampled one of the scan
+	bool has_comment_line;
+	//! If a quoted value of the current row has a line break
+	bool has_line_break = false;
 	//! Adds a Value to the result
 	static inline void AddValue(ColumnCountResult &result, idx_t buffer_pos);
 	//! Adds a Row to the result
@@ -71,6 +85,14 @@ public:
 	//! Returns the column count
 	idx_t GetMostFrequentColumnCount() const;
 
+	//! If this is a full chunk of comment lines
+	bool OnlyComments() const;
+
+	//! If comments stand in front of the first row
+	bool HasLeadingComments() const;
+	//! Removes the comments in front of the first row and returns their number
+	idx_t RemoveLeadingComments();
+
 	inline void InternalAddRow();
 };
 
@@ -85,7 +107,13 @@ public:
 
 	ColumnCountResult &GetResult() override;
 
+	//! Reads more rows in place of the comments in front of the first row and returns the number of these comments
+	idx_t ReadPastComments();
+
 	unique_ptr<StringValueScanner> UpgradeToStringValueScanner();
+
+	//! If comments stand in front of the first row
+	bool comments_in_front = false;
 
 private:
 	void Initialize() override;

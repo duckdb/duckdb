@@ -49,6 +49,18 @@ idx_t CSVIterator::BytesPerThread(const CSVReaderOptions &reader_options) {
 	return bytes_per_thread;
 }
 
+idx_t CSVIterator::LastBoundaryStart(const CSVReaderOptions &reader_options) {
+	const idx_t buffer_size = reader_options.buffer_size_option.GetValue();
+	const idx_t bytes_per_thread = BytesPerThread(reader_options);
+	return buffer_size < 2 * bytes_per_thread ? 0 : (buffer_size / bytes_per_thread - 1) * bytes_per_thread;
+}
+
+void CSVIterator::SetBoundaryEnd(const CSVReaderOptions &reader_options) {
+	const bool is_last = boundary.buffer_pos >= LastBoundaryStart(reader_options);
+	const idx_t end_of_buffer = reader_options.buffer_size_option.GetValue();
+	boundary.end_pos = is_last ? end_of_buffer : boundary.buffer_pos + BytesPerThread(reader_options);
+}
+
 bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options) {
 	if (!is_set) {
 		return false;
@@ -83,7 +95,8 @@ bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions 
 	if (is_last_buffer && boundary.buffer_pos + bytes_per_thread > buffer_actual_size) {
 		// 1) We are done with the current file
 		return false;
-	} else if (boundary.buffer_pos + bytes_per_thread >= buffer_actual_size) {
+	} else if (boundary.buffer_pos + bytes_per_thread >= buffer_actual_size ||
+	           boundary.buffer_pos >= LastBoundaryStart(reader_options)) {
 		// 2) We still have data to scan in this file, we set the iterator accordingly.
 		// We must move the buffer
 		boundary.buffer_idx++;
@@ -107,7 +120,7 @@ bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions 
 		// 3) We are not done with the current buffer, hence we just move where we start within the buffer
 		boundary.buffer_pos += bytes_per_thread;
 	}
-	boundary.end_pos = boundary.buffer_pos + bytes_per_thread;
+	SetBoundaryEnd(reader_options);
 	SetCurrentPositionToBoundary();
 	return true;
 }
@@ -140,13 +153,9 @@ void CSVIterator::SetCurrentBoundaryToPosition(bool single_threaded, const CSVRe
 	const auto bytes_per_thread = BytesPerThread(reader_options);
 
 	boundary.buffer_idx = pos.buffer_idx;
-	if (pos.buffer_pos == 0) {
-		boundary.end_pos = bytes_per_thread;
-	} else {
-		boundary.end_pos = ((pos.buffer_pos + bytes_per_thread - 1) / bytes_per_thread) * bytes_per_thread;
-	}
-
-	boundary.buffer_pos = boundary.end_pos - bytes_per_thread;
+	boundary.buffer_pos = pos.buffer_pos == 0 ? 0 : (pos.buffer_pos - 1) / bytes_per_thread * bytes_per_thread;
+	boundary.buffer_pos = MinValue<idx_t>(boundary.buffer_pos, LastBoundaryStart(reader_options));
+	SetBoundaryEnd(reader_options);
 	is_set = true;
 }
 

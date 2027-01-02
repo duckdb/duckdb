@@ -1,0 +1,213 @@
+# name: test/sql/copy/csv/test_header_given_types.test
+# description: With the types given, a header can have names that only the cast of the scan takes as a value
+# group: [csv]
+
+foreach name 01 2023_24 1e5 +8
+
+statement ok
+COPY (SELECT unnest(['city,{name},{name}', 'Rome,10,12', 'Bonn,7,9'])) TO '{TEST_DIR}/header_types.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach type SMALLINT INTEGER BIGINT HUGEINT UTINYINT USMALLINT UINTEGER UBIGINT UHUGEINT
+
+# one of the given names stands in the file
+query III
+FROM read_csv('{TEST_DIR}/header_types.csv', columns = {'city': 'VARCHAR', 'january': '{type}', 'february': '{type}'});
+----
+Rome	10	12
+Bonn	7	9
+
+# all given names are other ones
+statement ok
+CREATE OR REPLACE TABLE header_types(town VARCHAR, january {type}, february {type});
+
+statement ok
+COPY header_types FROM '{TEST_DIR}/header_types.csv';
+
+query III
+FROM header_types;
+----
+Rome	10	12
+Bonn	7	9
+
+endloop
+
+endloop
+
+statement ok
+COPY (SELECT unnest(['city,2024-01-15T10:06:00Z', 'Rome,2024-02-03 08:00:00'])) TO '{TEST_DIR}/header_types.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/header_types.csv', columns = {'city': 'VARCHAR', 'seen': 'TIMESTAMP'});
+----
+Rome	2024-02-03 08:00:00
+
+# below a comment line, or next to one in a later file with its own delimiter, such a first row can be both
+statement ok
+COPY (SELECT unnest(['#_note', '007,pen', '8,ink'])) TO '{TEST_DIR}/header_note_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['#_note', '1,cup'])) TO '{TEST_DIR}/header_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['007;pen', '8;ink'])) TO '{TEST_DIR}/header_own_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach files '{TEST_DIR}/header_note_rows.csv' ['{TEST_DIR}/header_first.csv','{TEST_DIR}/header_own_rows.csv']
+
+statement error
+FROM read_csv({files}, columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
+----
+<REGEX>:.*Its first row can be the header or data.*header = true.*header = false.*
+
+query II
+SELECT * FROM read_csv({files}, columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = false) WHERE id > 1 ORDER BY id;
+----
+7	pen
+8	ink
+
+endloop
+
+query II
+FROM read_csv('{TEST_DIR}/header_note_rows.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true);
+----
+8	ink
+
+# the header = false of the user counts for both files
+statement ok
+COPY (SELECT unnest(['9;cup', '10;jar'])) TO '{TEST_DIR}/header_own_last.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/header_note_rows.csv', '{TEST_DIR}/header_own_last.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = false) ORDER BY id;
+----
+7	pen
+8	ink
+9	cup
+10	jar
+
+# the header of the first file stands for a comment line as well
+statement ok
+COPY (SELECT unnest(['id,name', '1,cup'])) TO '{TEST_DIR}/header_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/header_names.csv', '{TEST_DIR}/header_note_rows.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, maximum_sample_files = 1) ORDER BY id;
+----
+1	cup
+7	pen
+8	ink
+
+query II
+FROM read_csv(['{TEST_DIR}/header_names.csv', '{TEST_DIR}/header_note_rows.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true) ORDER BY id;
+----
+1	cup
+8	ink
+
+# behind the sampled files only the first file tells the header
+foreach option parallel=true header=true
+
+query II
+FROM read_csv(['{TEST_DIR}/header_names.csv', '{TEST_DIR}/header_names.csv', '{TEST_DIR}/header_note_rows.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, maximum_sample_files = 2, {option}) ORDER BY id;
+----
+1	cup
+1	cup
+7	pen
+8	ink
+
+endloop
+
+# an empty line below the comment line stands for the header as well
+statement ok
+COPY (SELECT replace('id,qty/1,10/', '/', chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/header_first_crlf.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT unnest(['#_note', '', '3,30', '4,40'])) TO '{TEST_DIR}/header_note_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/header_first_crlf.csv', '{TEST_DIR}/header_note_empty.csv'], columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, comment = '#') ORDER BY id;
+----
+1	10
+3	30
+4	40
+
+# a comment line in the first file, with the comment guessed or given
+statement ok
+COPY (SELECT unnest(['#_note', 'id,name', '1,cup'])) TO '{TEST_DIR}/header_note_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['', '007,pen', '8,ink'])) TO '{TEST_DIR}/header_empty_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach option parallel=true maximum_sample_files=1 comment='#' comment='#',maximum_sample_files=1
+
+statement error
+FROM read_csv(['{TEST_DIR}/header_note_first.csv', '{TEST_DIR}/header_empty_rows.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, {option});
+----
+<REGEX>:.*Its first row can be the header or data.*header = true.*header = false.*
+
+query II
+FROM read_csv(['{TEST_DIR}/header_note_first.csv', '{TEST_DIR}/header_empty_rows.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true, {option}) ORDER BY id;
+----
+1	cup
+8	ink
+
+endloop
+
+# the header stands behind the comment character, so the first row is none
+statement ok
+COPY (SELECT unnest(['#id_name', '007,pen', '8,ink'])) TO '{TEST_DIR}/header_commented.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/header_commented.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, header = true);
+----
+<REGEX>:.*Error when sniffing file.*
+
+statement ok
+COPY (SELECT unnest(['#_note', 'city,01,02', 'Rome,10,12'])) TO '{TEST_DIR}/header_note_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['#_note', 'city,january,february', 'Oslo,1,2'])) TO '{TEST_DIR}/header_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['city;01;02', 'Rome;10;12'])) TO '{TEST_DIR}/header_own_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach files '{TEST_DIR}/header_note_names.csv' ['{TEST_DIR}/header_first.csv','{TEST_DIR}/header_own_names.csv']
+
+statement error
+FROM read_csv({files}, columns = {'city': 'VARCHAR', 'january': 'INTEGER', 'february': 'INTEGER'});
+----
+<REGEX>:.*Its first row can be the header or data.*header = true.*header = false.*
+
+query III
+SELECT * FROM read_csv({files}, columns = {'city': 'VARCHAR', 'january': 'INTEGER', 'february': 'INTEGER'}, header = true) WHERE city <> 'Oslo';
+----
+Rome	10	12
+
+# the given names tell
+query III
+SELECT * FROM read_csv({files}, columns = {'city': 'VARCHAR', '01': 'INTEGER', '02': 'INTEGER'}) WHERE city <> 'Oslo';
+----
+Rome	10	12
+
+endloop
+
+# with errors ignored the strict cast decides
+query III
+FROM read_csv('{TEST_DIR}/header_note_names.csv', columns = {'city': 'VARCHAR', 'january': 'INTEGER', 'february': 'INTEGER'}, ignore_errors = true);
+----
+Rome	10	12
+
+query III
+FROM read_csv('{TEST_DIR}/header_note_names.csv', columns = {'city': 'VARCHAR', 'january': 'INTEGER', 'february': 'INTEGER'}, header = false);
+----
+city	1	2
+Rome	10	12
+
+# a name that no cast takes is a header
+foreach name 7th seven
+
+statement ok
+COPY (SELECT unnest(['#_note', '{name},pen', '8,ink'])) TO '{TEST_DIR}/header_note_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/header_note_names.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
+----
+8	ink
+
+endloop

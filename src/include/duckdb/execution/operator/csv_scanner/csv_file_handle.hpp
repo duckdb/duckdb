@@ -64,6 +64,8 @@ public:
 	FileCompressionType compression_type;
 
 	double GetProgress() const;
+	//! Whether the file is decompressed or decoded, so its size does not tell how many bytes the buffers hold
+	bool DecodesFile() const;
 	//! The reader of a compressed file that is read in blocks, nullptr if the file is read as a stream
 	optional_ptr<CompressedFileReader> GetCompressedReader() const {
 		return compressed_reader.get();
@@ -97,6 +99,8 @@ private:
 	atomic<idx_t> stored_bytes_untaken {0};
 	//! How far into the stored file sequential reads have counted, so a read again after a seek is not counted twice
 	idx_t stored_bytes_counted = 0;
+	//! How far into the stored file an encoding other than utf-8 is decoded
+	atomic<idx_t> stored_bytes_decoded {0};
 
 	idx_t file_size = 0;
 

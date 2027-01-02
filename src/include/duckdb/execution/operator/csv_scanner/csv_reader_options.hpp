@@ -33,6 +33,11 @@ struct DialectOptions {
 	//! How many leading rows to skip
 	CSVOption<idx_t> skip_rows = 0;
 	idx_t rows_until_header = 0;
+	bool rows_end_with_delimiter = false;
+	//! If a comment line stands in front of or between the first rows
+	bool has_comments = false;
+	//! If the first row was taken for the header, but the scan can read it as data
+	bool header_undecided = false;
 };
 
 struct CSVReaderOptions {
@@ -83,6 +88,10 @@ struct CSVReaderOptions {
 	vector<Identifier> name_list;
 	//! If the names and types were set by the columns parameter
 	bool columns_set = false;
+	//! If this is a later file of a scan that the dialect of the first file does not fit
+	bool needs_own_dialect = false;
+	//! If a sampled file of the scan has comment lines
+	bool sampled_comments = false;
 	//! Types considered as candidates for auto-detection ordered by ascending specificity (~ from low to high)
 	vector<LogicalType> auto_type_candidates = {LogicalType::VARCHAR,   LogicalType::DOUBLE, LogicalType::BIGNUM,
 	                                            LogicalType::HUGEINT,   LogicalType::BIGINT, LogicalType::TIMESTAMP_TZ,
@@ -179,6 +188,8 @@ struct CSVReaderOptions {
 
 	//! If we can safely ignore errors (i.e., they are being ignored and not being stored in a rejects table)
 	bool IgnoreErrors() const;
+	//! If the given columns tell comments from rows, with ignore_errors only for a given comment
+	bool ColumnsTellComments() const;
 
 	void SetNewline(const string &input);
 	void SetNewlineTerminators(const vector<string> &terminators);

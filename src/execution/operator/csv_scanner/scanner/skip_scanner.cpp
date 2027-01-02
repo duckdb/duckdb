@@ -8,11 +8,12 @@ SkipResult::SkipResult(CSVStates &states, CSVStateMachine &state_machine, idx_t 
 }
 
 void SkipResult::AddValue(SkipResult &result, const idx_t buffer_pos) {
-	// nop
+	result.current_column_count++;
 }
 
 inline void SkipResult::InternalAddRow() {
 	row_count++;
+	current_column_count = 0;
 }
 
 void SkipResult::QuotedNewLine(SkipResult &result) {
@@ -20,9 +21,15 @@ void SkipResult::QuotedNewLine(SkipResult &result) {
 }
 
 void SkipResult::SetComment(SkipResult &result, idx_t buffer_pos) {
+	if (result.comment && result.state_machine.options.ColumnsTellComments()) {
+		// The last byte of a buffer is still part of the same comment
+		return;
+	}
 	// The rule of the sniffer, which counts the lines to skip: a comment behind a delimiter does not start the line
-	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
-	    !result.states.IsDelimiterBytes()) {
+	// In the lines that the user skips, a line with a value counts
+	const idx_t column_count = result.row_count < result.given_rows_to_skip ? NumericLimits<idx_t>::Maximum()
+	                                                                        : result.current_column_count + 1;
+	if (result.CommentStartsLine(column_count)) {
 		result.cur_line_starts_as_comment = true;
 	}
 	result.comment = true;
@@ -36,6 +43,7 @@ bool SkipResult::UnsetComment(SkipResult &result, idx_t buffer_pos) {
 	}
 	result.comment = false;
 	result.cur_line_starts_as_comment = false;
+	result.current_column_count = 0;
 	return done;
 }
 
@@ -49,7 +57,7 @@ bool SkipResult::AddRow(SkipResult &result, const idx_t buffer_pos) {
 }
 
 void SkipResult::InvalidState(SkipResult &result) {
-	// nop
+	result.error = true;
 }
 
 bool SkipResult::EmptyLine(SkipResult &result, const idx_t buffer_pos) {
@@ -57,9 +65,13 @@ bool SkipResult::EmptyLine(SkipResult &result, const idx_t buffer_pos) {
 }
 
 SkipScanner::SkipScanner(shared_ptr<CSVBufferManager> buffer_manager, const shared_ptr<CSVStateMachine> &state_machine,
-                         shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip)
-    : BaseScanner(std::move(buffer_manager), state_machine, std::move(error_handler)),
+                         shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip, const CSVIterator &start)
+    : BaseScanner(std::move(buffer_manager), state_machine, std::move(error_handler), false, nullptr, start),
       result(states, *state_machine, rows_to_skip) {
+	auto &skip_rows = this->state_machine->options.dialect_options.skip_rows;
+	if (skip_rows.IsSetByUser() && start.pos.buffer_idx == 0 && start.pos.buffer_pos == 0) {
+		result.given_rows_to_skip = skip_rows.GetValue();
+	}
 }
 
 SkipResult &SkipScanner::ParseChunk() {

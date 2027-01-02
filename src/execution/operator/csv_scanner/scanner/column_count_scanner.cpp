@@ -4,7 +4,8 @@ namespace duckdb {
 
 ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_machine, idx_t result_size,
                                      CSVErrorHandler &error_handler)
-    : ScannerResult(states, state_machine, result_size), error_handler(error_handler) {
+    : ScannerResult(states, state_machine, result_size), error_handler(error_handler),
+      has_comment_line(state_machine.options.sampled_comments) {
 	column_counts.resize(result_size);
 }
 
@@ -16,6 +17,12 @@ inline void ColumnCountResult::InternalAddRow() {
 	const idx_t column_count = current_column_count + 1;
 	column_counts[result_position].number_of_columns = column_count;
 	column_counts[result_position].empty_lines = empty_lines;
+	column_counts[result_position].comment_starts_value = comment && comment_starts_value;
+	column_counts[result_position].comment_behind_quote = comment && comment_behind_quote;
+	// the entries are reused for every chunk of rows
+	column_counts[result_position].is_comment = false;
+	column_counts[result_position].is_mid_comment = false;
+	column_counts[result_position].last_value_always_empty = true;
 	rows_per_column_count[column_count]++;
 	current_column_count = 0;
 }
@@ -40,6 +47,27 @@ idx_t ColumnCountResult::GetMostFrequentColumnCount() const {
 	return column_count;
 }
 
+bool ColumnCountResult::OnlyComments() const {
+	return !error && result_position == result_size &&
+	       std::all_of(column_counts.begin(), column_counts.end(),
+	                   [](const ColumnCount &row) { return row.is_comment; });
+}
+
+bool ColumnCountResult::HasLeadingComments() const {
+	return !error && result_position > 0 && column_counts[0].is_comment;
+}
+
+idx_t ColumnCountResult::RemoveLeadingComments() {
+	idx_t comments = 0;
+	while (comments < result_position && column_counts[comments].is_comment) {
+		comments++;
+	}
+	column_counts.erase(column_counts.begin(), column_counts.begin() + NumericCast<int64_t>(comments));
+	column_counts.resize(result_size);
+	result_position -= comments;
+	return comments;
+}
+
 bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 	const LinePosition cur_position(result.cur_buffer_idx, buffer_pos + 1, result.current_buffer_size);
 	if (cur_position - result.last_position > result.state_machine.options.maximum_line_size.GetValue() &&
@@ -59,7 +87,22 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 	}
 	result.InternalAddRow();
 	result.last_position = cur_position;
-	if (!result.states.EmptyLastValue()) {
+	bool empty_last_value = result.states.EmptyLastValue();
+	if (result.state_machine.options.columns_set) {
+		// A comment line does not tell how the rows end, a given comment can stand behind the last delimiter
+		auto &comment = result.state_machine.options.dialect_options.state_machine_options.comment;
+		const bool comment_for_value = comment.IsSetByUser() && result.comment && result.comment_starts_value;
+		const bool comment_line =
+		    result.cur_line_starts_as_comment && result.state_machine.options.ColumnsTellComments();
+		result.has_comment_line |= comment_line;
+		// With comment lines in the scan a file can end behind a delimiter, with one column only if the row is one line
+		const bool file_ends_row = result.has_comment_line && result.states.IsState(CSVState::DELIMITER) &&
+		                           (!result.has_line_break || result.state_machine.options.name_list.size() > 1);
+		empty_last_value = empty_last_value || comment_line || comment_for_value || file_ends_row;
+	}
+	result.has_line_break = false;
+	result.column_counts[result.result_position].last_value_empty = empty_last_value;
+	if (!empty_last_value) {
 		idx_t col_count_idx = result.result_position;
 		for (idx_t i = 0; i < result.result_position + 1; i++) {
 			if (!result.column_counts[col_count_idx].last_value_always_empty) {
@@ -77,9 +120,18 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 }
 
 void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) {
-	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
-	    !result.states.IsDelimiterBytes()) {
+	if (result.comment && result.state_machine.options.ColumnsTellComments()) {
+		// The last byte of a buffer is still part of the same comment
+		return;
+	}
+	if (result.CommentStartsLine(result.current_column_count + 1)) {
 		result.cur_line_starts_as_comment = true;
+	}
+	if (!result.comment) {
+		result.comment_starts_value =
+		    result.current_column_count > 0 &&
+		    (result.states.WasState(CSVState::DELIMITER) || result.states.WasState(CSVState::EMPTY_SPACE));
+		result.comment_behind_quote = result.states.IsUnquoted();
 	}
 	result.comment = true;
 }
@@ -111,7 +163,7 @@ bool ColumnCountResult::EmptyLine(ColumnCountResult &result, idx_t buffer_pos) {
 }
 
 void ColumnCountResult::QuotedNewLine(ColumnCountResult &result) {
-	// nop
+	result.has_line_break = true;
 }
 
 ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manager,
@@ -124,7 +176,7 @@ ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manag
 	idx_t actual_size = 0;
 	if (cur_buffer_handle) {
 		actual_size = cur_buffer_handle->actual_size;
-		result.buffer_handles[0] = cur_buffer_handle;
+		result.buffer_handles[cur_buffer_handle->buffer_idx] = cur_buffer_handle;
 	}
 	result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, actual_size};
 	result.current_buffer_size = actual_size;
@@ -155,6 +207,12 @@ ColumnCountResult &ColumnCountScanner::ParseChunk() {
 
 ColumnCountResult &ColumnCountScanner::GetResult() {
 	return result;
+}
+
+idx_t ColumnCountScanner::ReadPastComments() {
+	const idx_t comments = result.RemoveLeadingComments();
+	ParseChunkInternal(result);
+	return comments;
 }
 
 void ColumnCountScanner::Initialize() {

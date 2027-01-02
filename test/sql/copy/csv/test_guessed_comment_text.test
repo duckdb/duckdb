@@ -1,0 +1,112 @@
+# name: test/sql/copy/csv/test_guessed_comment_text.test
+# description: Next to comment lines, a guessed comment cuts no text of the given columns
+# group: [csv]
+
+statement ok
+CREATE TABLE addresses(id INTEGER, street VARCHAR);
+
+statement ok
+COPY (SELECT unnest(['# exported', '1,Main St', '2,Apt #5'])) TO '{TEST_DIR}/comment_text.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+COPY addresses FROM '{TEST_DIR}/comment_text.csv' (HEADER false);
+----
+Error when sniffing file
+
+query II
+SELECT id, street || '|' FROM read_csv('{TEST_DIR}/comment_text.csv', header = false, columns = {'id': 'INTEGER', 'street': 'VARCHAR'}, comment = '#');
+----
+1	Main St|
+2	Apt |
+
+query II
+FROM read_csv('{TEST_DIR}/comment_text.csv', header = false, columns = {'id': 'INTEGER', 'street': 'VARCHAR'}, null_padding = true, ignore_errors = true, comment = '') WHERE id = 2;
+----
+2	Apt #5
+
+query II
+FROM read_csv('{TEST_DIR}/comment_text.csv', header = false, columns = {'id': 'INTEGER', 'street': 'VARCHAR'}, null_padding = true, ignore_errors = true) WHERE id = 2;
+----
+2	Apt #5
+
+# the text can stand in every column and behind the first 2,048 lines, an underscore stands for a space
+foreach line pen_#5,2,ink pen#5,2,ink pen,2,ink_#5 pen,2,ink# pen,2,#5 pen,2,_#5 pen,_#5,ink
+
+foreach row 1 5 3000
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# note' WHEN {row} THEN replace('{line}', '_', ' ') ELSE 'pad,' || i || ',cup' END FROM range({row} + 2) t(i)) TO '{TEST_DIR}/comment_text_places.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_text_places.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER', 'c': 'VARCHAR'});
+----
+Error when sniffing file
+
+endloop
+
+endloop
+
+# a last line without a line end
+statement ok
+COPY (SELECT array_to_string(['# note', '1,Main St', '#', '2,Apt #5'], '\x0A')::BLOB) TO '{TEST_DIR}/comment_text_end.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_text_end.csv', header = false, columns = {'id': 'INTEGER', 'street': 'VARCHAR'});
+----
+Error when sniffing file
+
+# with only comments in the first 2,048 lines, also when errors are ignored
+statement ok
+COPY (SELECT CASE WHEN i < 2100 THEN '# exported' WHEN i = 2149 THEN '2,Apt #5' ELSE '1,Main St' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_text_notes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options ignore_errors=false ignore_errors=true store_rejects=true
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_text_notes.csv', header = false, columns = {'id': 'INTEGER', 'street': 'VARCHAR'}, {options});
+----
+Error when sniffing file
+
+endloop
+
+# behind a number and behind a closed quote it is a comment, the last line has no line end
+statement ok
+COPY (SELECT array_to_string(['# note', 'pen,2 # half', 'ink,3# half', '"cup",4 #', 'pad,5#'], '\x0A')::BLOB) TO '{TEST_DIR}/comment_text_numbers.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/comment_text_numbers.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'});
+----
+pen	2
+ink	3
+cup	4
+pad	5
+
+statement ok
+COPY (SELECT unnest(['# note', '2,"pen" # half', '3,"ink"', '# end', '4,cup'])) TO '{TEST_DIR}/comment_text_quoted.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_text_quoted.csv', header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'});
+----
+2	pen
+3	ink
+4	cup
+
+# with errors ignored, a guessed comment that cuts the last line is refused when this line has no line end
+statement ok
+COPY (SELECT '# note\x0A1|#ink|'::BLOB) TO '{TEST_DIR}/comment_text_last.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT '# note\x0A1|#ink|\x0A'::BLOB) TO '{TEST_DIR}/comment_text_last_end.csv' (FORMAT BLOB);
+
+foreach options ignore_errors=true store_rejects=true
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_text_last.csv', header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, {options});
+----
+Error when sniffing file
+
+query II
+FROM read_csv('{TEST_DIR}/comment_text_last_end.csv', header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, {options});
+----
+1	NULL
+
+endloop

@@ -1,0 +1,194 @@
+# name: test/sql/copy/csv/test_trailing_delimiter_given_columns.test
+# description: Rows with a delimiter at their end are read with given columns, also next to comments
+# group: [csv]
+
+# one column behind a comment
+statement ok
+COPY (SELECT unnest(['# note', 'x,', 'y,'])) TO '{TEST_DIR}/trailing_one.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement ok
+CREATE TABLE names(name VARCHAR);
+
+statement ok
+COPY names FROM '{TEST_DIR}/trailing_one.csv' (HEADER false, COMMENT '#');
+
+query I
+FROM names;
+----
+x
+y
+
+query I
+FROM read_csv('{TEST_DIR}/trailing_one.csv', header = false, columns = {'name': 'VARCHAR'}, comment = '#', ignore_errors = true);
+----
+x
+y
+
+# the first line is a row, no header
+statement ok
+COPY (SELECT unnest(['# note', '2024-01-01,', '2024-01-02,'])) TO '{TEST_DIR}/trailing_date.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+query I
+FROM read_csv('{TEST_DIR}/trailing_date.csv', columns = {'d': 'DATE'}, comment = '#');
+----
+2024-01-01
+2024-01-02
+
+# several columns, no row is skipped for the comment
+statement ok
+COPY (SELECT unnest(['# note', '"x",1,', '"7",2,', '"8",3,'])) TO '{TEST_DIR}/trailing_two.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+foreach options comment='#' comment='#',ignore_errors=true
+
+query II
+FROM read_csv('{TEST_DIR}/trailing_two.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, {options});
+----
+x	1
+7	2
+8	3
+
+endloop
+
+# the comment is no line to skip without given columns either
+statement ok
+COPY (SELECT unnest(['# note', '"h1",h2', '"x",1', '2,3'])) TO '{TEST_DIR}/comment_header.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+query II
+SELECT h1, h2 FROM read_csv('{TEST_DIR}/comment_header.csv', comment = '#');
+----
+x	1
+2	3
+
+# a header without the delimiter, rows with it in several chunks
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN 'a|b' ELSE i || '|2|' END FROM range(3000) t(i)) TO '{TEST_DIR}/trailing_header.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+query III
+SELECT count(*), min(a), max(a) FROM read_csv('{TEST_DIR}/trailing_header.csv', columns = {'a': 'INTEGER', 'b': 'INTEGER'});
+----
+2999	1	2999
+
+# a comment between or behind the rows does not tell how the rows end
+foreach lines '1|2|','#_note','3|4|' '1|2|','3|4|','#_note' '#_note','a|b','1|2|','3|4|' 'a|b','1|2|','#_note','#_note','3|4|'
+
+statement ok
+COPY (SELECT unnest([{lines}])) TO '{TEST_DIR}/trailing_comment.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+query II
+FROM read_csv('{TEST_DIR}/trailing_comment.csv', columns = {'a': 'INTEGER', 'b': 'INTEGER'}, comment = '#');
+----
+1	2
+3	4
+
+query II
+FROM read_csv('{TEST_DIR}/trailing_comment.csv', columns = {'a': 'INTEGER', 'b': 'INTEGER'});
+----
+1	2
+3	4
+
+endloop
+
+statement ok
+COPY (SELECT unnest(['x,', '# note', 'y,'])) TO '{TEST_DIR}/trailing_comment_text.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+query I
+FROM read_csv('{TEST_DIR}/trailing_comment_text.csv', header = false, columns = {'name': 'VARCHAR'}, comment = '#');
+----
+x
+y
+
+# only the header has the delimiter, and all rows start with the character of a comment
+statement ok
+COPY (SELECT unnest(['a|b|', '#1|2', '#3|4'])) TO '{TEST_DIR}/trailing_only_header.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+foreach options header=true null_padding=true
+
+statement error
+FROM read_csv('{TEST_DIR}/trailing_only_header.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, {options});
+----
+Error when sniffing file
+
+endloop
+
+# the file ends behind the delimiter of a quoted value
+statement ok
+COPY (SELECT '# note\x0Aa|b\x0A1|"x|y"|\x0A2|"z"|'::BLOB) TO '{TEST_DIR}/trailing_quoted_end.csv' (FORMAT BLOB);
+
+foreach options comment='#' comment='#',ignore_errors=true
+
+query II
+FROM read_csv('{TEST_DIR}/trailing_quoted_end.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, {options});
+----
+1	x|y
+2	z
+
+endloop
+
+# the file ends behind the delimiter of a value over two lines
+statement ok
+COPY (SELECT '# note\x0Aa|b\x0A1|ink|\x0A2|"pen\x0A3|cup"|'::BLOB) TO '{TEST_DIR}/trailing_two_lines.csv' (FORMAT BLOB);
+
+query II
+SELECT a, replace(b, chr(10), ' ')
+FROM read_csv('{TEST_DIR}/trailing_two_lines.csv', columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, comment = '#');
+----
+1	ink
+2	pen 3|cup
+
+# one column, the comment stands between the rows
+statement ok
+COPY (SELECT 'name\x0Aink,\x0A# note\x0A"a,b",'::BLOB) TO '{TEST_DIR}/trailing_quoted_one.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv('{TEST_DIR}/trailing_quoted_one.csv', columns = {'name': 'VARCHAR'}, comment = '#', ignore_errors = true);
+----
+ink
+a,b
+
+# inch marks at the start and at the end of two values do not merge their rows
+statement ok
+COPY (SELECT '"5,\x0A5",'::BLOB) TO '{TEST_DIR}/trailing_marks.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT '# note\x0A"5,\x0A5",'::BLOB) TO '{TEST_DIR}/trailing_marks_comment.csv' (FORMAT BLOB);
+
+foreach file trailing_marks trailing_marks_comment
+
+query I
+FROM read_csv('{TEST_DIR}/{file}.csv', header = false, columns = {'name': 'VARCHAR'}, comment = '#');
+----
+"5
+5"
+
+endloop
+
+statement ok
+COPY (SELECT 'a|b\x0A1|"5|\x0A2|6"|'::BLOB) TO '{TEST_DIR}/trailing_marks_header.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/trailing_marks_header.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+1	"5
+2	6"
+
+# a comment line of one file tells how the rows of the other one end
+statement ok
+COPY (SELECT '# note\x0Aname,id\x0Acup,30\x0A'::BLOB) TO '{TEST_DIR}/trailing_list_comment.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT '"pen","10",\x0A"ink","20",'::BLOB) TO '{TEST_DIR}/trailing_list_plain.csv' (FORMAT BLOB);
+
+foreach first,second trailing_list_comment,trailing_list_plain trailing_list_plain,trailing_list_comment
+
+foreach option auto_detect=true comment='#'
+
+query II
+FROM read_csv(['{TEST_DIR}/{first}.csv', '{TEST_DIR}/{second}.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}, {option}) ORDER BY id;
+----
+pen	10
+ink	20
+cup	30
+
+endloop
+
+endloop

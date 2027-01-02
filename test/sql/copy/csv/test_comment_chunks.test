@@ -1,0 +1,72 @@
+# name: test/sql/copy/csv/test_comment_chunks.test
+# description: Files that start with more comment lines than the sniffer reads at once
+# group: [csv]
+
+statement ok
+CREATE TABLE notes(a INTEGER, b VARCHAR);
+
+foreach comments 2047 2048 2049 5000
+
+# no header, the first row is no name
+statement ok
+COPY (SELECT CASE WHEN i < {comments} THEN '# note' ELSE i || ',x' END FROM range({comments} + 2) t(i)) TO '{TEST_DIR}/comment_chunks.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options comment='#' comment='#',header=false comment='#',ignore_errors=true comment='#',null_padding=true header=false delim=','
+
+query III
+SELECT count(*), min(a) - {comments}, max(b) FROM read_csv('{TEST_DIR}/comment_chunks.csv', columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, {options});
+----
+2	0	x
+
+endloop
+
+# without given columns
+query III
+SELECT count(*), min(column0) - {comments}, max(column1) FROM read_csv('{TEST_DIR}/comment_chunks.csv', comment = '#');
+----
+2	0	x
+
+statement ok
+COPY notes FROM '{TEST_DIR}/comment_chunks.csv' (HEADER false);
+
+# with a header
+statement ok
+COPY (SELECT CASE WHEN i < {comments} THEN '# note' WHEN i = {comments} THEN 'a,b' ELSE i || ',x' END FROM range({comments} + 3) t(i)) TO '{TEST_DIR}/comment_chunks_header.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options comment='#',columns={'a':'INTEGER','b':'VARCHAR'} header=true,columns={'a':'INTEGER','b':'VARCHAR'} comment='#' comment='#',header=true
+
+query III
+SELECT count(*), min(a) - {comments}, max(b) FROM read_csv('{TEST_DIR}/comment_chunks_header.csv', {options});
+----
+2	1	x
+
+endloop
+
+# the rows behind the comments tell which quotes the file has
+statement ok
+COPY (SELECT CASE WHEN i < {comments} THEN '# note' WHEN i = {comments} THEN 'a,b' ELSE i || ',"x,y"' END FROM range({comments} + 3) t(i)) TO '{TEST_DIR}/comment_chunks_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options comment='#' comment='#',ignore_errors=true comment='#',null_padding=true header=true
+
+query III
+SELECT count(*), min(a) - {comments}, max(b) FROM read_csv('{TEST_DIR}/comment_chunks_quotes.csv', columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, {options});
+----
+2	1	x,y
+
+endloop
+
+endloop
+
+query II
+SELECT count(*), max(a) FROM notes;
+----
+8	5001
+
+# the comments count for the line of an error
+statement ok
+COPY (SELECT CASE WHEN i < 5000 THEN '# note' WHEN i = 5002 THEN 'pen,x' ELSE i || ',x' END FROM range(5004) t(i)) TO '{TEST_DIR}/comment_chunks_error.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_chunks_error.csv', header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, comment = '#');
+----
+CSV Error on Line: 5003

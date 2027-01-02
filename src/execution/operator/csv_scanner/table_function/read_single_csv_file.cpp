@@ -281,8 +281,10 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 	}
 	optional_ptr<const ReadSingleCSVFileData> first_file;
 	CSVSchema best_schema;
+	bool sampled_comments = false;
 	for (auto &bind_data : input.bind_data) {
 		auto &csv_data = bind_data.get().Cast<ReadSingleCSVFileData>();
+		sampled_comments |= csv_data.options.dialect_options.has_comments;
 		if (csv_data.csv_schema.Empty()) {
 			// the schema of this file was not sniffed - fall back to combining the types
 			return nullptr;
@@ -318,6 +320,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 	// the options that were sniffed on the first file are the starting point for every file of the scan. The
 	// columns are not set on them - they are carried by the CSV schema, which each file is reconciled with
 	result->options = first_file->options;
+	result->options.sampled_comments = sampled_comments;
 	result->options.dialect_options.num_cols = names.size();
 	// the buffer manager of the first file is kept, like the multi-file sniffer does - it tells the scan whether
 	// the files can be read ahead, and the first file does not need to be opened again

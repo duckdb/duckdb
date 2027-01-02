@@ -71,7 +71,14 @@ double CSVFileHandle::GetProgress() const {
 	if (compressed_reader) {
 		return static_cast<double>(compressed_reader->GetProgress());
 	}
+	if (!compression_type.IsCompressed()) {
+		return static_cast<double>(stored_bytes_decoded.load(std::memory_order_relaxed));
+	}
 	return static_cast<double>(file_handle->GetProgress());
+}
+
+bool CSVFileHandle::DecodesFile() const {
+	return compression_type.IsCompressed() || encoder.encoding_name != "utf-8";
 }
 
 bool CSVFileHandle::CanSeek() const {
@@ -100,6 +107,7 @@ void CSVFileHandle::Reset() {
 	}
 	stored_bytes_untaken = 0;
 	stored_bytes_counted = 0;
+	stored_bytes_decoded = 0;
 	encoder.Reset();
 	finished = false;
 	requested_bytes = 0;
@@ -142,6 +150,7 @@ idx_t CSVFileHandle::Read(void *buffer, idx_t nr_bytes) {
 		bytes_read = static_cast<idx_t>(file_handle->Read(context, buffer, nr_bytes));
 	} else {
 		bytes_read = encoder.Encode(*file_handle, static_cast<char *>(buffer), nr_bytes);
+		stored_bytes_decoded.store(encoder.EncodedBytesDecoded(), std::memory_order_relaxed);
 	}
 	// the position in the stored file: the compressed bytes consumed for a compressed file (a gzip header included),
 	// and the bytes before decoding for an encoding other than utf-8

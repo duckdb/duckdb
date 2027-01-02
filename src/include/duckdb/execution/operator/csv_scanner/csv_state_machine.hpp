@@ -110,6 +110,11 @@ struct CSVStates {
 		return states[1] == CSVState::QUOTED || states[1] == CSVState::QUOTED_NO_FIELD ||
 		       states[1] == CSVState::QUOTED_NEW_LINE || states[1] == CSVState::QUOTED_CARRIAGE_RETURN;
 	}
+	//! Whether the last character was read inside quotes, where an escape and a toggling quote have their own state
+	inline bool EndsInsideQuotes(const bool toggle_quotes) const {
+		return IsQuotedCurrent() || IsState(CSVState::ESCAPE) || IsState(CSVState::ESCAPE_NO_FIELD) ||
+		       (toggle_quotes && IsState(CSVState::FIELD_QUOTE));
+	}
 	inline bool IsState(const CSVState state) const {
 		return states[1] == state;
 	}

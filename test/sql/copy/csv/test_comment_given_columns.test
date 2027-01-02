@@ -1,0 +1,56 @@
+# name: test/sql/copy/csv/test_comment_given_columns.test
+# description: The dialect of a file with comment lines is detected when the columns are given
+# group: [csv]
+
+statement ok
+CREATE TABLE target (a INTEGER, b VARCHAR);
+
+# comment lines in front of the rows, between them and behind them
+foreach lines ('#_note'),('1,x'),('2,y') ('1,x'),('#_note'),('2,y') ('1,x'),('2,y'),('#_note') ('#_note'),('#'),('1,x'),('#,,'),('2,y'),('#_note')
+
+statement ok
+COPY (SELECT * FROM (VALUES {lines}) t(line)) TO '{TEST_DIR}/comment_given_columns.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_given_columns.csv', columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, comment = '#');
+----
+1	x
+2	y
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_given_columns.csv', columns = {'a': 'INTEGER', 'b': 'VARCHAR'});
+----
+1	x
+2	y
+
+statement ok
+COPY target FROM '{TEST_DIR}/comment_given_columns.csv' (COMMENT '#');
+
+query II
+SELECT * FROM target;
+----
+1	x
+2	y
+
+statement ok
+TRUNCATE target;
+
+endloop
+
+# the first line of a later chunk of the sample is a comment
+statement ok
+COPY (SELECT CASE i WHEN 2049 THEN '# note' ELSE i || ',"x"' END FROM range(1, 5001) t(i)) TO '{TEST_DIR}/comment_given_columns_large.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT count(*), sum(a) FROM read_csv('{TEST_DIR}/comment_given_columns_large.csv', columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, comment = '#');
+----
+4999	12500451
+
+# a row with other columns is still refused
+statement ok
+COPY (SELECT * FROM (VALUES ('# note'), ('1,x'), ('2,y,z')) t(line)) TO '{TEST_DIR}/comment_given_columns_wrong.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/comment_given_columns_wrong.csv', columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, comment = '#');
+----
+Error when sniffing file

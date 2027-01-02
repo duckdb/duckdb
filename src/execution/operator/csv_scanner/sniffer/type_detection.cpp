@@ -109,12 +109,12 @@ bool CSVSniffer::EmptyOrOnlyHeader() const {
 	return (single_row_file && best_candidate->state_machine->dialect_options.header.GetValue()) || lines_sniffed == 0;
 }
 
-bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size) {
+bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size, const bool strict) {
 	while (value_size > 0 && StringUtil::CharacterIsSpace(*value_ptr)) {
 		value_ptr++;
 		value_size--;
 	}
-	if (value_size == 0 || *value_ptr == '+') {
+	if (value_size == 0 || (strict && *value_ptr == '+')) {
 		return false;
 	}
 	auto trimmed_size = value_size;
@@ -128,14 +128,14 @@ bool CSVSniffer::CanYouCastBignum(const char *value_ptr, idx_t value_size) {
 	if (digit_pos == trimmed_size) {
 		return false;
 	}
-	if (!StringUtil::CharacterIsDigit(value_ptr[digit_pos])) {
+	if (strict && !StringUtil::CharacterIsDigit(value_ptr[digit_pos])) {
 		return false;
 	}
-	if (digit_pos + 1 < trimmed_size && value_ptr[digit_pos] == '0' &&
+	if (strict && digit_pos + 1 < trimmed_size && value_ptr[digit_pos] == '0' &&
 	    StringUtil::CharacterIsDigit(value_ptr[digit_pos + 1])) {
 		return false;
 	}
-	for (idx_t pos = digit_pos + 1; pos < trimmed_size; pos++) {
+	for (idx_t pos = digit_pos + 1; strict && pos < trimmed_size; pos++) {
 		if (!StringUtil::CharacterIsDigit(value_ptr[pos])) {
 			return false;
 		}
@@ -158,7 +158,7 @@ static bool TryParseDecimal(const char *value_ptr, idx_t value_size, uint32_t wi
 
 bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, const LogicalType &type,
                               const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
-                              const char thousands_separator, const bool strict_boolean) {
+                              const char thousands_separator, const bool strict_boolean, const bool strict) {
 	if (is_null) {
 		return true;
 	}
@@ -182,51 +182,51 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 	}
 	case LogicalTypeId::SMALLINT: {
 		int16_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::INTEGER: {
 		int32_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::BIGINT: {
 		int64_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::HUGEINT: {
 		hugeint_t dummy_value;
 		return TryCast::Operation<string_t, hugeint_t>(string_t(value_ptr, NumericCast<uint32_t>(value_size)),
-		                                               dummy_value, true);
+		                                               dummy_value, strict);
 	}
 	case LogicalTypeId::UTINYINT: {
 		uint8_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::USMALLINT: {
 		uint16_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::UINTEGER: {
 		uint32_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::UBIGINT: {
 		uint64_t dummy_value;
-		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, true);
+		return TrySimpleIntegerCast(value_ptr, value_size, dummy_value, strict);
 	}
 	case LogicalTypeId::UHUGEINT: {
 		uhugeint_t dummy_value;
 		return TryCast::Operation<string_t, uhugeint_t>(string_t(value_ptr, NumericCast<uint32_t>(value_size)),
-		                                                dummy_value, true);
+		                                                dummy_value, strict);
 	}
 	case LogicalTypeId::BIGNUM:
-		return CanYouCastBignum(value_ptr, value_size);
+		return CanYouCastBignum(value_ptr, value_size, strict);
 	case LogicalTypeId::DOUBLE: {
 		double dummy_value;
-		return TryDoubleCast<double>(value_ptr, value_size, dummy_value, true, decimal_separator);
+		return TryDoubleCast<double>(value_ptr, value_size, dummy_value, strict, decimal_separator);
 	}
 	case LogicalTypeId::FLOAT: {
 		float dummy_value;
-		return TryDoubleCast<float>(value_ptr, value_size, dummy_value, true, decimal_separator);
+		return TryDoubleCast<float>(value_ptr, value_size, dummy_value, strict, decimal_separator);
 	}
 	case LogicalTypeId::DATE: {
 		if (!dialect_options.date_format.find(LogicalTypeId::DATE)->second.GetValue().Empty()) {
@@ -239,7 +239,8 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 		idx_t pos;
 		bool special;
 		date_t dummy_value;
-		return Date::TryConvertDate(value_ptr, value_size, pos, dummy_value, special, true) == DateCastResult::SUCCESS;
+		return Date::TryConvertDate(value_ptr, value_size, pos, dummy_value, special, strict) ==
+		       DateCastResult::SUCCESS;
 	}
 	case LogicalTypeId::TIMESTAMP: {
 		timestamp_t dummy_value;
@@ -249,13 +250,13 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 			    ->second.GetValue()
 			    .TryParseTimestamp(value, dummy_value, error_message);
 		}
-		return Timestamp::TryConvertTimestamp(value_ptr, value_size, dummy_value, false, nullptr, true) ==
+		return Timestamp::TryConvertTimestamp(value_ptr, value_size, dummy_value, false, nullptr, strict) ==
 		       TimestampCastResult::SUCCESS;
 	}
 	case LogicalTypeId::TIME: {
 		idx_t pos;
 		dtime_t dummy_value;
-		return Time::TryConvertTime(value_ptr, value_size, pos, dummy_value, true);
+		return Time::TryConvertTime(value_ptr, value_size, pos, dummy_value, strict);
 	}
 	case LogicalTypeId::DECIMAL: {
 		uint32_t width, scale;
@@ -285,7 +286,7 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 		// We do Value Try Cast for non-basic types.
 		string error_message;
 		Value str_value(value);
-		auto new_value = str_value.TryCastAs(context, type, &error_message, true);
+		auto new_value = str_value.TryCastAs(context, type, &error_message, strict);
 		return new_value.has_value() && error_message.empty();
 	}
 	}

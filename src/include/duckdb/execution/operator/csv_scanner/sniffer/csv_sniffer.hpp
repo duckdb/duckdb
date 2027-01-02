@@ -64,6 +64,14 @@ struct DialectCandidates {
 	vector<QuoteEscapeCombination> quote_escape_candidates;
 };
 
+//! What a row holds, compared with the given columns
+enum class SetColumnsRow {
+	NAMES,  //! The given names
+	VALUES, //! Values of the given types, which are not all text
+	TEXT,   //! Values or other names, the given types are all text
+	UNKNOWN //! None of these, or this cannot be told
+};
+
 //! Struct used to know if we have a date or timestamp type already identified in this CSV File
 struct HasType {
 	bool date = false;
@@ -100,10 +108,19 @@ public:
 
 	//! If a string_t value can be cast to a type. Type sniffing keeps strict_boolean on so that values like `y` or
 	//! `on` don't make a column BOOLEAN, but user-provided BOOLEAN columns accept all values the non-strict cast does.
+	//! Without strict, every type accepts the values that the scan casts.
 	static bool CanYouCastIt(ClientContext &context, const string_t value, const LogicalType &type,
 	                         const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
-	                         const char thousands_separator, const bool strict_boolean = true);
-	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size);
+	                         const char thousands_separator, const bool strict_boolean = true,
+	                         const bool strict = true);
+	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size, const bool strict = true);
+	//! If a line that starts with a guessed comment has the given number of columns when it is read without the
+	//! comment, or a quoted text that goes on in the next lines
+	static bool IsRowWithoutComment(const CSVStateMachine &uncommented, string line, CSVBufferManager &buffer_manager,
+	                                const LinePosition &line_end, idx_t num_cols, bool rows_end_with_delimiter,
+	                                CSVStateMachineCache &state_machine_cache);
+	//! If the text that a guessed comment takes can be a part of a value of this type
+	static bool CanHoldText(const LogicalType &type);
 
 	idx_t LinesSniffed() const;
 
@@ -133,8 +150,45 @@ private:
 	shared_ptr<CSVErrorHandler> detection_error_handler;
 	//! Number of lines sniffed in this sniffer
 	idx_t lines_sniffed;
+	//! Whether the first lines of the file end with the line break of these options, or can end with it when it is
+	//! inherited
+	bool StartReadsWith(CSVStateMachineOptions machine_options, bool inherited) const;
+	//! Replaces the line break of the options, which comes from another file, when it does not fit this file
+	bool AdaptNewLine(DialectOptions &dialect) const;
 	//! Sets the result options
 	void SetResultOptions() const;
+	//! If the first rows of this file have the given columns with the dialect of the first file
+	bool DialectFitsSetColumns();
+	//! If the given names stand behind the line that the scan would skip as the header of this file
+	bool names_behind_header = false;
+	//! If the scan takes the rows of the sample with this dialect, has_rows if there are rows behind the header
+	bool ScanTakesRows(const DialectOptions &dialect, const bool has_rows = true) const;
+	//! The error for a first row that can be the header or data
+	InvalidInputException HeaderUndecided(const string &row) const;
+	//! If the rows of the sample have the given columns with this dialect
+	bool ReadsSetColumns(const DialectOptions &dialect) const;
+	//! If the scan would skip a row of this file as the header, which the dialect of the first file reads
+	bool SkipsRowAsHeader(const DialectOptions &first_file) const;
+	//! If the lines that were found in front of the first file, or its header, take a row of this one
+	bool FoundLinesTakeRow(const DialectOptions &first_file) const;
+	//! Sets quotes that are not those of the first file but hold delimiters or line breaks of this one
+	void SetQuotesThatChangeRows(DialectOptions &dialect) const;
+	//! Takes this dialect of the first file with the line break and the quotes of this one if the scan reads the rows
+	bool TakesRowsWith(const DialectOptions &dialect);
+	//! If the scan takes rows with more values than the one given column, another dialect would only find whole lines
+	bool ScanTakesMoreValues();
+	//! The same for the first file with quotes, which are set then
+	bool TakesMoreValuesWithQuotes(const CSVStateMachine &quoted_machine, const idx_t found_lines);
+	//! If only the header of this file has quotes, so that its rows are the same without them
+	bool OnlyHeaderHasQuotes(const shared_ptr<CSVStateMachine> &quoted_machine) const;
+	//! Takes the quotes of the first file, or double quotes, if they leave no fewer rows with the given columns
+	void SetQuotesOfLaterFile(const CSVStateMachineOptions &first_file);
+	//! If the comment that was guessed for the first file takes rows or text of this file
+	bool FirstCommentTakesRows();
+	//! If that comment goes, and the given names stand behind the line that the scan then skips as the header
+	bool NamesBehindComment();
+	//! Runs the full sniffer for a file that the dialect of the first file does not fit, returns if a dialect fits
+	bool SniffLaterFile(const DialectOptions &first_file);
 
 	//! ------------------------------------------------------//
 	//! ----------------- Dialect Detection ----------------- //
@@ -149,11 +203,24 @@ private:
 	//! 2. Analyzes if a dialect candidate is a good candidate to be considered, if so, it adds it to the candidates
 	void AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner>, CandidateStats &stats,
 	                             vector<unique_ptr<ColumnCountScanner>> &successful_candidates);
-	//! 3. Refine Candidates over remaining chunks
-	void RefineCandidates();
+	//! If the quotes of a candidate do not change which lines "skip" leaves out
+	bool SkipsLinesWithoutQuotes(const ColumnCountScanner &candidate) const;
+	//! 3. Refine Candidates over remaining chunks, returns if one of them fits every chunk
+	bool RefineCandidates();
 
 	//! Checks if candidate still produces good values for the next chunk
-	bool RefineCandidateNextChunk(ColumnCountScanner &candidate) const;
+	bool RefineCandidateNextChunk(ColumnCountScanner &candidate, const bool same_columns) const;
+
+	//! If a guessed comment stands where it can be a part of a value in a given text column
+	bool GuessedCommentTakesText(const ColumnCountResult &result, const bool first_chunk) const;
+
+	//! If a guessed comment takes a line of the sample that has the given columns without it, or text of another line
+	bool GuessedCommentTakesRows(const ColumnCountScanner &candidate, const CSVIterator &start,
+	                             const bool skips_header) const;
+
+	//! Compares the row behind the given number of lines with the given columns, the lines count from the start given
+	SetColumnsRow CompareWithSetColumns(const CSVStateMachine &state_machine, const idx_t lines_in_front,
+	                                    const bool strict = true, const CSVIterator &start = {}) const;
 
 	//! ------------------------------------------------------//
 	//! ------------------- Type Detection ------------------ //
@@ -207,7 +274,8 @@ private:
 	//! ------------------------------------------------------//
 	void DetectHeader();
 	static bool DetectHeaderWithSetColumn(ClientContext &context, vector<HeaderValue> &best_header_row,
-	                                      const SetColumns &set_columns, CSVReaderOptions &options);
+	                                      const SetColumns &set_columns, CSVReaderOptions &options,
+	                                      const DialectOptions &dialect_options, const bool strict);
 	static vector<Identifier>
 	DetectHeaderInternal(ClientContext &context, vector<HeaderValue> &best_header_row, CSVStateMachine &state_machine,
 	                     const SetColumns &set_columns,

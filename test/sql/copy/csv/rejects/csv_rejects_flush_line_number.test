@@ -1,0 +1,76 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_flush_line_number.test
+# description: The line number of a cast error counts the lines in front of it that hold no row
+# group: [rejects]
+
+require skip_reload
+
+# a UUID is read as text and converted after the rows are parsed
+statement ok
+COPY (SELECT * FROM (VALUES ('1,a'), ('x,00000000-0000-0000-0000-000000000000'), ('3,zz'), (''), ('# 5'), ('6,yy'), ('7'), ('8,ww')) t(line)) TO '{TEST_DIR}/flush_line_number.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/flush_line_number.csv', auto_detect = false, header = false, delim = ',', comment = '#', columns = {'a': 'INTEGER', 'b': 'UUID'}, store_rejects = true);
+----
+
+query IIII
+SELECT line, column_name, error_type, csv_line FROM reject_errors ORDER BY line;
+----
+1	b	CAST	1,a
+2	a	CAST	x,00000000-0000-0000-0000-000000000000
+3	b	CAST	3,zz
+6	b	CAST	6,yy
+7	b	MISSING COLUMNS	7
+8	b	CAST	8,ww
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# more empty lines than one chunk has rows
+statement ok
+COPY (SELECT CASE WHEN i % 5 = 0 THEN '1,x' || i WHEN i % 5 = 2 THEN '1,00000000-0000-0000-0000-000000000000' ELSE '' END FROM range(1, 20001) t(i)) TO '{TEST_DIR}/flush_line_number_large.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach parallel true false
+
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/flush_line_number_large.csv', auto_detect = false, header = false, delim = ',', columns = {'a': 'INTEGER', 'b': 'UUID'}, buffer_size = 40000, parallel = {parallel}, store_rejects = true);
+----
+4000
+
+query II
+SELECT count(*), count(*) FILTER (csv_line = '1,x' || line) FROM reject_errors;
+----
+4000	4000
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop
+
+# an empty line that is a row of its own
+statement ok
+COPY (SELECT * FROM (VALUES (''), ('zz'), (''), ('00000000-0000-0000-0000-000000000000'), ('yy')) t(line)) TO '{TEST_DIR}/flush_line_number_single.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/flush_line_number_single.csv', auto_detect = false, header = false, delim = ',', columns = {'a': 'UUID'}, store_rejects = true);
+----
+NULL
+NULL
+00000000-0000-0000-0000-000000000000
+
+query III
+SELECT line, error_type, csv_line FROM reject_errors ORDER BY line;
+----
+2	CAST	zz
+5	CAST	yy
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;

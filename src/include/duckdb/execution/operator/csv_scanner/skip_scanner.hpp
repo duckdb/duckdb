@@ -24,6 +24,12 @@ public:
 
 	idx_t row_count = 0;
 	idx_t rows_to_skip;
+	//! How many of the rows to skip the user gave, if the scan starts at the start of the file
+	idx_t given_rows_to_skip = 0;
+	//! How many values of the current line end with a delimiter
+	idx_t current_column_count = 0;
+	//! If a line to skip cannot be read with the dialect
+	bool error = false;
 
 	//! Adds a Value to the result
 	static inline void AddValue(SkipResult &result, const idx_t buffer_pos);
@@ -47,7 +53,7 @@ public:
 class SkipScanner : public BaseScanner {
 public:
 	SkipScanner(shared_ptr<CSVBufferManager> buffer_manager, const shared_ptr<CSVStateMachine> &state_machine,
-	            shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip);
+	            shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip, const CSVIterator &start = {});
 
 	SkipResult &ParseChunk() override;
 

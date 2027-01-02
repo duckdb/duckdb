@@ -1,0 +1,19 @@
+# name: test/sql/copy/csv/test_multi_file_header_error.test
+# description: A later file whose header cannot be detected gives the same error as the file by itself
+# group: [csv]
+
+statement ok
+COPY (SELECT 'x' AS a, 'y' AS b, 'z' AS c, 'w' AS d) TO '{TEST_DIR}/header_error_1.csv' (HEADER false);
+
+statement ok
+COPY (SELECT '"a,b,e",''c,d' || chr(39)) TO '{TEST_DIR}/header_error_2.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/header_error_2.csv');
+----
+It was not possible to detect the CSV Header, due to the header having less columns than expected
+
+statement error
+SELECT * FROM read_csv(['{TEST_DIR}/header_error_1.csv', '{TEST_DIR}/header_error_2.csv'], maximum_sample_files = 1);
+----
+It was not possible to detect the CSV Header, due to the header having less columns than expected

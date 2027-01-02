@@ -1,0 +1,48 @@
+# name: test/sql/copy/csv/test_guessed_comment_next_buffer.test
+# description: The quoted text of a row that starts with a guessed comment goes on in the next buffer
+# group: [csv]
+
+foreach threads 1 8
+
+statement ok
+SET threads = {threads};
+
+foreach suffix csv csv.gz
+
+# the buffer ends in the second line of the quoted text
+statement ok
+COPY (SELECT unnest(['# stock'] || [format('item {:02d},red,1', i) FOR i IN range(30)] || ['#12 bolt,"red', 'green,blue",7'] || [format('item {:02d},red,1', i) FOR i IN range(30, 60)]))
+TO '{TEST_DIR}/next_buffer.{suffix}' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/next_buffer.{suffix}', columns = {'name': 'VARCHAR', 'color': 'VARCHAR', 'n': 'INTEGER'}, header = false, buffer_size = 448, max_line_size = 40);
+----
+<REGEX>:.*Error when sniffing file.*next_buffer.*
+
+# the row stands behind the sample, and a buffer ends with its first line
+statement ok
+COPY (SELECT unnest(['# stock'] || [format('item {:04d},red,1', i) FOR i IN range(4000)] || ['#12 bolt,"red', 'green,blue",7'] || [format('item {:04d},red,1', i) FOR i IN range(4000, 5000)]))
+TO '{TEST_DIR}/next_buffer.{suffix}' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/next_buffer.{suffix}', columns = {'name': 'VARCHAR', 'color': 'VARCHAR', 'n': 'INTEGER'}, header = false, sample_size = 1, buffer_size = 32011, max_line_size = 40);
+----
+<REGEX>:.*The sniffer guessed that '#' starts a comment.*
+
+# a note with a quote that does not end, in front of the next buffer and at the end of the file
+foreach rows 30 60
+
+statement ok
+COPY (SELECT unnest(['# stock'] || [format('item {:02d},red,1', i) FOR i IN range(30)] || ['# 6" nail'] || [format('item {:02d},red,1', i) FOR i IN range(30, {rows})]))
+TO '{TEST_DIR}/next_buffer.{suffix}' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+SELECT count(*) = {rows} FROM read_csv('{TEST_DIR}/next_buffer.{suffix}', columns = {'name': 'VARCHAR', 'color': 'VARCHAR', 'n': 'INTEGER'}, header = false, buffer_size = 438, max_line_size = 40);
+----
+true
+
+endloop
+
+endloop
+
+endloop

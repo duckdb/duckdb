@@ -19,6 +19,7 @@
 #include "duckdb/execution/operator/csv_scanner/csv_file_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_value_parser.hpp"
 #include "duckdb/execution/operator/csv_scanner/skip_scanner.hpp"
+#include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "utf8proc_wrapper.hpp"
@@ -171,6 +172,7 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 	parse_chunk.Initialize(buffer_allocator, logical_types, result_size);
 	// one slot more, the cast error search of Flush can stop one past the last row
 	line_positions_per_row.resize(result_size + 1);
+	line_numbers_per_row.resize(result_size + 1);
 	for (auto &col : parse_chunk.data) {
 		vector_ptr.push_back(FlatVector::GetDataMutable(col));
 		validity_mask.push_back(&FlatVector::ValidityMutable(col));
@@ -188,6 +190,18 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 	timestamp_format = state_machine.options.dialect_options.date_format.at(LogicalTypeId::TIMESTAMP).GetValue();
 	decimal_separator = state_machine.options.decimal_separator[0];
 
+	auto uncommented = state_machine.state_machine_options;
+	if (csv_file_scan && !sniffing && scan_id != StringValueScanner::LINE_FINDER_ID && !ignore_errors &&
+	    state_machine.options.columns_set && uncommented.comment != '\0' && !uncommented.comment.IsSetByUser()) {
+		uncommented.comment.Set('\0', false);
+		if (uncommented.quote == '\0' && !uncommented.quote.IsSetByUser()) {
+			// The lines that start with the comment can be the only ones with quotes
+			uncommented.quote.Set('\"', false);
+			uncommented.escape.Set('\"', false);
+		}
+		uncommented_machine = make_uniq<CSVStateMachine>(
+		    csv_file_scan->options, uncommented, CSVStateMachineCache::Get(csv_file_scan->buffer_manager->context));
+	}
 	if (iterator.first_one) {
 		lines_read +=
 		    state_machine.dialect_options.skip_rows.GetValue() + state_machine.dialect_options.header.GetValue();
@@ -253,7 +267,51 @@ void StringValueResult::SetComment(StringValueResult &result, idx_t buffer_pos) 
 	}
 }
 
+void StringValueResult::CheckGuessedComment(const idx_t line_end) {
+	FullLinePosition line;
+	line.begin = current_line_position.end;
+	line.end = {iterator.pos.buffer_idx, line_end, buffer_size};
+	bool first_nl = false;
+	auto text = line.ReconstructCurrentLine(first_nl, buffer_handles, true);
+	text.erase(0, text.find_first_not_of("\r\n"));
+	CSVStates text_states;
+	text_states.Initialize();
+	idx_t column = 0;
+	idx_t value_start = 0;
+	idx_t text_pos = 0;
+	for (; text_pos < text.size() && !text_states.IsComment(); text_pos++) {
+		state_machine.Transition(text_states, text[text_pos]);
+		if (text_states.NewValue()) {
+			column++;
+			value_start = text_pos + 1;
+		}
+	}
+	if (!text_states.IsComment() || line.end.buffer_idx > line.begin.buffer_idx + 1) {
+		// A part of the line is not at hand
+		return;
+	}
+	const auto &types = csv_file_scan->GetTypes();
+	bool takes_data = column < types.size() && CSVSniffer::CanHoldText(types[column]) &&
+	                  (text_states.WasStandard() || text_states.WasState(CSVState::DELIMITER));
+	if (text.find_first_not_of(' ', value_start) + 1 == text_pos && (column == 0 || value_start + 1 < text_pos)) {
+		// The scan leaves out the whole line
+		const bool rows_end_with_delimiter = state_machine.options.dialect_options.rows_end_with_delimiter;
+		auto &buffer_manager = *csv_file_scan->buffer_manager;
+		takes_data = column > 0 || CSVSniffer::IsRowWithoutComment(*uncommented_machine, text, buffer_manager, line.end,
+		                                                           types.size(), rows_end_with_delimiter,
+		                                                           CSVStateMachineCache::Get(buffer_manager.context));
+	}
+	if (takes_data) {
+		error_handler.Error(CSVError::GuessedCommentError(
+		    state_machine.options, LinesPerBoundary(iterator.GetBoundaryIdx(), lines_read), text,
+		    line.begin.GetGlobalPosition(requested_size, first_nl), path));
+	}
+}
+
 bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos) {
+	if (result.uncommented_machine) {
+		result.CheckGuessedComment(buffer_pos);
+	}
 	bool done = false;
 	if (result.last_position.buffer_pos < result.position_before_comment) {
 		bool all_empty = true;
@@ -353,18 +411,7 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 				is_null = IsValueNull(null_str_ptr[i], value_ptr, size);
 			}
 			if (is_null) {
-				bool empty = false;
-				if (chunk_col_id < state_machine.options.force_not_null.size()) {
-					empty = state_machine.options.force_not_null[chunk_col_id];
-				}
-				if (empty) {
-					if (parse_types[chunk_col_id].type_id != LogicalTypeId::VARCHAR) {
-						// If it is not a varchar, empty values are not accepted, we must error.
-						current_errors.Insert(CAST_ERROR, cur_col_id, chunk_col_id, last_position);
-					} else {
-						static_cast<string_t *>(vector_ptr[chunk_col_id])[number_of_rows] = string_t();
-					}
-				} else {
+				if (!AddForcedNotNull(cur_col_id, chunk_col_id, last_position)) {
 					if (chunk_col_id == number_of_columns) {
 						// We check for a weird case, where we ignore an extra value, if it is a null value
 						return;
@@ -656,20 +703,31 @@ void StringValueResult::AddUnterminatedQuoteNull() {
 		cur_col_id++;
 		return;
 	}
-	bool empty = false;
-	if (cur_col_id < state_machine.options.force_not_null.size()) {
-		empty = state_machine.options.force_not_null[cur_col_id];
-	}
-	if (empty && parse_types[chunk_col_id].type_id == LogicalTypeId::VARCHAR) {
-		static_cast<string_t *>(vector_ptr[chunk_col_id])[number_of_rows] = string_t();
-	} else if (empty) {
-		// a forced empty string does not convert into another type
-		current_errors.Insert(CAST_ERROR, cur_col_id, chunk_col_id, last_position);
-	} else {
+	if (!AddForcedNotNull(cur_col_id, chunk_col_id, last_position)) {
 		validity_mask[chunk_col_id]->SetInvalid(static_cast<idx_t>(number_of_rows));
 	}
 	cur_col_id++;
 	chunk_col_id++;
+}
+
+bool StringValueResult::AddForcedNotNull(const idx_t col_idx, const idx_t chunk_idx,
+                                         const LinePosition &error_position) {
+	const auto &options = state_machine.options;
+	if (col_idx >= options.force_not_null.size() || !options.force_not_null[col_idx]) {
+		return false;
+	}
+	const auto type_id = parse_types[chunk_idx].type_id;
+	if (type_id == LogicalTypeId::VARCHAR) {
+		static_cast<string_t *>(vector_ptr[chunk_idx])[number_of_rows] = string_t();
+		return true;
+	}
+	// a forced empty string does not convert into another type
+	current_errors.Insert(CAST_ERROR, col_idx, chunk_idx, error_position);
+	if (!options.IgnoreErrors()) {
+		current_errors.ModifyErrorMessageOfLastError("Could not convert string \"\" to '" +
+		                                             LogicalTypeIdToString(type_id) + "'");
+	}
+	return true;
 }
 
 void StringValueResult::AddOpenQuotedValue(const idx_t buffer_pos) {
@@ -976,10 +1034,23 @@ void StringValueResult::InvalidateUnwrittenColumns(idx_t first_unwritten_col) {
 	}
 }
 
+void StringValueResult::CheckForceNotNullPadding() {
+	const auto &force_not_null = state_machine.options.force_not_null;
+	idx_t chunk_idx = chunk_col_id;
+	for (idx_t col_idx = cur_col_id; col_idx < number_of_columns && col_idx < force_not_null.size(); col_idx++) {
+		if (projecting_columns && !projected_columns[col_idx]) {
+			continue;
+		}
+		AddForcedNotNull(col_idx, chunk_idx, last_position);
+		chunk_idx++;
+	}
+}
+
 void StringValueResult::StoreLinePosition() {
 	// a removed row leaves number_of_rows at -1, nothing reads a position for it
 	if (number_of_rows >= 0) {
 		line_positions_per_row[static_cast<idx_t>(number_of_rows)] = current_line_position;
+		line_numbers_per_row[static_cast<idx_t>(number_of_rows)] = lines_read;
 	}
 }
 
@@ -1000,6 +1071,8 @@ bool StringValueResult::AddRowInternal(LinePosition line_end) {
 		for (idx_t col_idx = cur_col_id; col_idx < number_of_columns; col_idx++) {
 			current_errors.Insert(TOO_FEW_COLUMNS, col_idx - 1, chunk_col_id, last_position);
 		}
+	} else {
+		CheckForceNotNullPadding();
 	}
 
 	const auto chunk_col_id_before = chunk_col_id;
@@ -1034,7 +1107,7 @@ bool StringValueResult::AddRowInternal(LinePosition line_end) {
 						continue;
 					}
 				}
-				if (empty) {
+				if (empty && parse_types[chunk_col_id].type_id == LogicalTypeId::VARCHAR) {
 					static_cast<string_t *>(vector_ptr[chunk_col_id])[number_of_rows] = string_t();
 				} else {
 					validity_mask[chunk_col_id]->SetInvalid(static_cast<idx_t>(number_of_rows));
@@ -1177,6 +1250,7 @@ void StringValueResult::StartLineAfterEmptyLine() {
 
 bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_pos) {
 	// We care about empty lines if this is a single column csv file
+	const LinePosition line_start = result.last_position;
 	result.last_position = {result.iterator.pos.buffer_idx, result.iterator.pos.buffer_pos + 1, result.buffer_size};
 	if (result.CarriageReturnPair()) {
 		result.last_position.buffer_pos++;
@@ -1188,15 +1262,16 @@ bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_
 			empty_is_null = result.null_str_size[i] == 0;
 		}
 		if (empty_is_null) {
-			bool empty = false;
-			if (!result.state_machine.options.force_not_null.empty()) {
-				empty = result.state_machine.options.force_not_null[0];
-			}
-			if (empty) {
-				static_cast<string_t *>(result.vector_ptr[0])[result.number_of_rows] = string_t();
-			} else {
+			if (!result.AddForcedNotNull(0, 0, line_start)) {
 				result.validity_mask[0]->SetInvalid(static_cast<idx_t>(result.number_of_rows));
+			} else if (result.parse_types[0].type_id != LogicalTypeId::VARCHAR) {
+				if (result.current_errors.HandleErrors(result)) {
+					result.InvalidateUnwrittenColumns(0);
+				} else {
+					result.validity_mask[0]->SetInvalid(static_cast<idx_t>(result.number_of_rows));
+				}
 			}
+			result.StoreLinePosition();
 			result.number_of_rows++;
 		}
 		if (static_cast<idx_t>(result.number_of_rows) >= result.result_size) {
@@ -1285,9 +1360,7 @@ void StringValueScanner::ResumeParse() {
 }
 
 void StringValueScanner::Flush(DataChunk &insert_chunk) {
-	bool continue_processing;
 	do {
-		continue_processing = false;
 		auto &process_result = ParseChunk();
 		if (IsSuspended()) {
 			// Suspended on a buffer load
@@ -1330,84 +1403,43 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 				result_vector.Reinterpret(parse_vector);
 			} else {
 				string error_message;
-				idx_t line_error = 0;
 				if (VectorOperations::TryCast(buffer_manager->context, parse_vector, result_vector, parse_chunk.size(),
 				                              &error_message, false, true)) {
 					continue;
 				}
-				// An error happened, to propagate it we need to figure out the exact line where the casting failed.
+				// An error happened, to propagate it we need to figure out the exact lines where the casting failed.
 				auto inserted_validity = result_vector.Validity();
 				auto parse_validity = parse_vector.Validity();
-
-				for (; line_error < parse_chunk.size(); line_error++) {
-					if (!inserted_validity.IsValid(line_error) && parse_validity.IsValid(line_error)) {
-						break;
+				const auto parse_values = FlatVector::GetData<string_t>(parse_vector);
+				for (idx_t line_error = 0; line_error < parse_chunk.size(); line_error++) {
+					if (inserted_validity.IsValid(line_error) || !parse_validity.IsValid(line_error)) {
+						continue;
 					}
+					result.borked_rows.insert(line_error);
+					if (state_machine->options.IgnoreErrors()) {
+						continue;
+					}
+					LinesPerBoundary lines_per_batch(iterator.GetBoundaryIdx(),
+					                                 result.line_numbers_per_row[line_error]);
+					bool first_nl = false;
+					auto &line_position = result.line_positions_per_row[line_error];
+					auto borked_line =
+					    line_position.ReconstructCurrentLine(first_nl, result.buffer_handles, result.PrintErrorLine());
+					// The value can hold invalid UTF-8, the message with its bytes is sanitized
+					string error_msg = "Could not convert string \"" + parse_values[line_error].GetString() +
+					                   "\" to \'" + type.ToString() + "\'";
+					FullLinePosition::SanitizeError(error_msg);
+					idx_t row_byte_pos = 0;
+					if (!(line_position.begin == line_position.end)) {
+						row_byte_pos = line_position.begin.GetGlobalPosition(result.requested_size, first_nl);
+					}
+					auto csv_error = CSVError::CastError(state_machine->options, names[file_col_idx], error_msg,
+					                                     file_col_idx, borked_line, lines_per_batch, row_byte_pos,
+					                                     optional_idx::Invalid(), type.id(), result.path);
+					error_handler->Error(csv_error);
 				}
-				{
-					if (state_machine->options.ignore_errors.GetValue()) {
-						vector<Value> row;
-						for (idx_t col = 0; col < parse_chunk.ColumnCount(); col++) {
-							row.push_back(parse_chunk.GetValue(col, line_error));
-						}
-					}
-					if (!state_machine->options.IgnoreErrors()) {
-						LinesPerBoundary lines_per_batch(iterator.GetBoundaryIdx(),
-						                                 lines_read - parse_chunk.size() + line_error);
-						bool first_nl = false;
-						auto borked_line = result.line_positions_per_row[line_error].ReconstructCurrentLine(
-						    first_nl, result.buffer_handles, result.PrintErrorLine());
-						std::ostringstream error;
-						error << "Could not convert string \"" << parse_vector.GetValue(line_error) << "\" to \'"
-						      << type.ToString() << "\'";
-						string error_msg = error.str();
-						FullLinePosition::SanitizeError(error_msg);
-						idx_t row_byte_pos = 0;
-						if (!(result.line_positions_per_row[line_error].begin ==
-						      result.line_positions_per_row[line_error].end)) {
-							row_byte_pos = result.line_positions_per_row[line_error].begin.GetGlobalPosition(
-							    result.result_size, first_nl);
-						}
-						auto csv_error =
-						    CSVError::CastError(state_machine->options, names[file_col_idx], error_msg, file_col_idx,
-						                        borked_line, lines_per_batch, row_byte_pos, optional_idx::Invalid(),
-						                        result_vector.GetType().id(), result.path);
-						error_handler->Error(csv_error);
-					}
-				}
-				result.borked_rows.insert(line_error++);
 				// Either we are ignoring errors, or the error waits for the line counts of the earlier boundaries
 				D_ASSERT(state_machine->options.ignore_errors.GetValue() || error_handler->AnyErrors());
-				// We must continue but ignoring borked-rows
-				for (; line_error < parse_chunk.size(); line_error++) {
-					if (!inserted_validity.IsValid(line_error) && parse_validity.IsValid(line_error)) {
-						result.borked_rows.insert(line_error);
-						vector<Value> row;
-						for (idx_t col = 0; col < parse_chunk.ColumnCount(); col++) {
-							row.push_back(parse_chunk.GetValue(col, line_error));
-						}
-						if (!state_machine->options.IgnoreErrors()) {
-							LinesPerBoundary lines_per_batch(iterator.GetBoundaryIdx(),
-							                                 lines_read - parse_chunk.size() + line_error);
-							bool first_nl = false;
-							auto borked_line = result.line_positions_per_row[line_error].ReconstructCurrentLine(
-							    first_nl, result.buffer_handles, result.PrintErrorLine());
-							std::ostringstream error;
-							// Casting Error Message
-							error << "Could not convert string \"" << parse_vector.GetValue(line_error) << "\" to \'"
-							      << LogicalTypeIdToString(type.id()) << "\'";
-							string error_msg = error.str();
-							FullLinePosition::SanitizeError(error_msg);
-							auto csv_error =
-							    CSVError::CastError(state_machine->options, names[file_col_idx], error_msg,
-							                        file_col_idx, borked_line, lines_per_batch,
-							                        result.line_positions_per_row[line_error].begin.GetGlobalPosition(
-							                            result.result_size, first_nl),
-							                        optional_idx::Invalid(), result_vector.GetType().id(), result.path);
-							error_handler->Error(csv_error);
-						}
-					}
-				}
 			}
 		}
 		if (!result.borked_rows.empty()) {
@@ -1424,23 +1456,8 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 			result.borked_rows.clear();
 		}
 		insert_chunk.SetChildCardinality(insert_chunk.size());
-		if (insert_chunk.size() == 0 && cur_buffer_handle) {
-			idx_t to_pos;
-			if (iterator.IsBoundarySet()) {
-				to_pos = iterator.GetEndPos();
-				if (to_pos > cur_buffer_handle->actual_size) {
-					to_pos = cur_buffer_handle->actual_size;
-				}
-			} else {
-				to_pos = cur_buffer_handle->actual_size;
-			}
-			if (iterator.pos.buffer_pos < to_pos) {
-				// If a chunk is complete with errors, we might get to this situation where we must proceed with the
-				// scanning
-				continue_processing = true;
-			}
-		}
-	} while (continue_processing);
+		// when every row of the chunk is rejected, the scan goes on
+	} while (insert_chunk.size() == 0 && !FinishedIterator());
 }
 
 void StringValueScanner::Initialize() {
@@ -1482,7 +1499,7 @@ void StringValueScanner::ProcessExtraRow() {
 			iterator.pos.buffer_pos++;
 			return;
 		case CSVState::RECORD_SEPARATOR:
-			if (states.states[0] == CSVState::RECORD_SEPARATOR) {
+			if (states.states[0] == CSVState::RECORD_SEPARATOR || states.states[0] == CSVState::NOT_SET) {
 				result.EmptyLine(result, iterator.pos.buffer_pos);
 				iterator.pos.buffer_pos++;
 				lines_read++;
@@ -1508,7 +1525,8 @@ void StringValueScanner::ProcessExtraRow() {
 			}
 			break;
 		case CSVState::CARRIAGE_RETURN:
-			if (states.states[0] != CSVState::RECORD_SEPARATOR && states.states[0] != CSVState::CARRIAGE_RETURN) {
+			if (states.states[0] != CSVState::RECORD_SEPARATOR && states.states[0] != CSVState::NOT_SET &&
+			    states.states[0] != CSVState::CARRIAGE_RETURN) {
 				if (result.IsCommentSet(result)) {
 					result.UnsetComment(result, iterator.pos.buffer_pos);
 				} else {
@@ -1960,25 +1978,25 @@ void StringValueScanner::ProcessOverBufferValue() {
 		}
 		bool cast_errored = false;
 		if (result.quoted && !result.comment) {
+			if (over_buffer_string.size() < result.quoted_position + extra_delimiter_bytes) {
+				throw InternalException(
+				    "Value size is lower than the number of extra delimiter bytes in the ProcessOverBufferValue()");
+			}
+			// the closing quote and the spaces behind it are in front of the extra delimiter bytes
+			const idx_t value_end = over_buffer_string.size() - extra_delimiter_bytes;
+			removed_extra_delimiter_bytes = true;
 			idx_t length;
 			if (file_ended && result.FileEndsInOpenValue()) {
 				// the value left open has no closing quote to remove
 				length = OpenQuotedValueSize(over_buffer_string.c_str() + result.quoted_position,
-				                             over_buffer_string.size() - result.quoted_position, result.state_machine);
+				                             value_end - result.quoted_position, result.state_machine);
 			} else {
-				length = over_buffer_string.size() - 1 - result.quoted_position;
+				length = value_end - 1 - result.quoted_position;
 				while (length > 0 && result.ignore_empty_values &&
 				       over_buffer_string.c_str()[result.quoted_position + length] == ' ') {
 					length--;
 				}
 			}
-			// remove the extra delimiter bytes before removing escapes, which can change the length of the value
-			if (extra_delimiter_bytes > length) {
-				throw InternalException(
-				    "Value size is lower than the number of extra delimiter bytes in the ProcessOverBufferValue()");
-			}
-			length -= extra_delimiter_bytes;
-			removed_extra_delimiter_bytes = true;
 			value = string_t(over_buffer_string.c_str() + result.quoted_position, UnsafeNumericCast<uint32_t>(length));
 			if (result.escaped) {
 				if (result.cur_col_id >= result.number_of_columns && result.tolerate_extra_columns) {
@@ -1993,8 +2011,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 							// We have to write the cast error message.
 							std::ostringstream error;
 							// Casting Error Message
-							error << "Could not convert string \""
-							      << std::string(over_buffer_string.c_str(), over_buffer_string.size()) << "\" to \'"
+							error << "Could not convert string \"" << std::string(str_ptr, length) << "\" to \'"
 							      << LogicalTypeIdToString(result.parse_types[result.chunk_col_id].type_id) << "\'";
 							auto error_string = error.str();
 							FullLinePosition::SanitizeError(error_string);
@@ -2049,7 +2066,8 @@ void StringValueScanner::ProcessOverBufferValue() {
 							std::ostringstream error;
 							// Casting Error Message
 							error << "Could not convert string \""
-							      << std::string(over_buffer_string.c_str(), over_buffer_string.size()) << "\" to \'"
+							      << over_buffer_string.substr(0, over_buffer_string.size() - extra_delimiter_bytes)
+							      << "\" to \'"
 							      << LogicalTypeIdToString(result.parse_types[result.chunk_col_id].type_id) << "\'";
 							auto error_string = error.str();
 							FullLinePosition::SanitizeError(error_string);
@@ -2185,6 +2203,7 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 			const auto chunk_col_id_before = result.chunk_col_id;
 			if (result.current_errors.HandleErrors(result)) {
 				result.InvalidateUnwrittenColumns(chunk_col_id_before);
+				result.StoreLinePosition();
 				result.number_of_rows++;
 			}
 		}
@@ -2270,8 +2289,9 @@ bool StringValueScanner::FirstValueEndsOnQuote(CSVIterator iterator) const {
 }
 
 bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator,
-                                        bool &quoted, bool exact) const {
-	CSVStates current_state;
+                                        bool &quoted, bool exact, optional_ptr<CSVStates> end_states) const {
+	CSVStates local_states;
+	auto &current_state = end_states ? *end_states : local_states;
 	current_state.Initialize(initial_state);
 	bool first_column = true;
 	// a carriage return before the start is not a row end of this search
@@ -2384,7 +2404,8 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	current_iterator.SetStart(start_pos);
 	current_iterator.SetEnd(end_pos);
 	bool quoted = false;
-	if (SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted, exact)) {
+	CSVStates end_states;
+	if (SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted, exact, end_states)) {
 		auto iterator_start = current_iterator;
 		idx_t current_pos = current_iterator.pos.buffer_pos;
 		current_iterator.SetEnd(iterator.GetEndPos());
@@ -2393,6 +2414,13 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 				quoted = FirstValueEndsOnQuote(iterator_start);
 			}
 			return {true, current_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos, quoted};
+		}
+	} else {
+		const auto &options = state_machine_strict->state_machine_options;
+		const bool open_quote_is_error = !options.UnterminatedAsValue() && !options.LineRecords();
+		if (result.EndsInsideQuotes(end_states) && open_quote_is_error && !state_machine->options.IgnoreErrors()) {
+			// An unfinished quoted try does not establish a row boundary
+			return {false, start_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos, quoted};
 		}
 	}
 	return {false, current_iterator.pos.buffer_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos,
@@ -2584,15 +2612,18 @@ void StringValueScanner::SetStart() {
 	start_pos = iterator.GetGlobalCurrentPos();
 }
 
+void StringValueScanner::ReportBytesRead() {
+	// the row that a line finder reads is counted by the scanner that starts there
+	if (!sniffing && !result.try_row && csv_file_scan) {
+		csv_file_scan->bytes_read += bytes_read;
+	}
+	bytes_read = 0;
+}
+
 void StringValueScanner::FinalizeChunkProcess() {
+	ReportBytesRead();
 	if (static_cast<idx_t>(result.number_of_rows) >= result.result_size || iterator.done) {
 		// We are done
-		if (!sniffing) {
-			if (csv_file_scan) {
-				csv_file_scan->bytes_read += bytes_read;
-				bytes_read = 0;
-			}
-		}
 		return;
 	}
 	// If we are not done we have two options.
@@ -2649,6 +2680,7 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 	const auto chunk_col_id_before = result.chunk_col_id;
 	if (result.current_errors.HandleErrors(result)) {
 		result.InvalidateUnwrittenColumns(chunk_col_id_before);
+		result.StoreLinePosition();
 		result.number_of_rows++;
 	}
 	if (!iterator.done) {
@@ -2670,6 +2702,7 @@ void StringValueScanner::ProcessRemainingBuffers() {
 		}
 		if (cur_buffer_handle) {
 			Process(result);
+			ReportBytesRead();
 		}
 	}
 	iterator.done = FinishedFile();
@@ -2678,6 +2711,7 @@ void StringValueScanner::ProcessRemainingBuffers() {
 			result.validity_mask[result.chunk_col_id++]->SetInvalid(static_cast<idx_t>(result.number_of_rows));
 			result.cur_col_id++;
 		}
+		result.StoreLinePosition();
 		result.number_of_rows++;
 	}
 }

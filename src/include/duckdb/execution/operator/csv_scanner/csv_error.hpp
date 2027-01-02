@@ -44,7 +44,8 @@ enum CSVErrorType : uint8_t {
 	MAXIMUM_LINE_SIZE = 6, //! Maximum line size was exceeded by a line in the CSV File
 	NULLPADDED_QUOTED_NEW_VALUE = 7, //! If the null_padding option is set, and we have quoted new values in parallel
 	INVALID_ENCODING = 8,            //! If we have invalid UTF-8 encoded values
-	INVALID_STATE = 9                //! If our CSV Scanner ended up in an invalid state
+	INVALID_STATE = 9,               //! If our CSV Scanner ended up in an invalid state
+	GUESSED_COMMENT = 10             //! If a comment that the sniffer guessed takes a row or text
 };
 
 class CSVError {
@@ -87,6 +88,10 @@ public:
 	static CSVError InvalidUTF8(const CSVReaderOptions &options, idx_t current_column, LinesPerBoundary error_info,
 	                            string &csv_row, idx_t row_byte_position, optional_idx byte_position,
 	                            const String &current_path);
+
+	//! Produces error for a line that shows that the guessed comment is none
+	static CSVError GuessedCommentError(const CSVReaderOptions &options, LinesPerBoundary error_info, string &csv_row,
+	                                    idx_t row_byte_position, const String &current_path);
 
 	idx_t GetBoundaryIndex() const {
 		return error_info.boundary_idx;

@@ -1,0 +1,27 @@
+# name: test/sql/copy/csv/csv_decimal_separator_type_refinement.test
+# description: The types of a column are refined on all of its values when the decimal separator is a comma
+# group: [csv]
+
+# the types are detected on the first 2048 rows and refined on the rows behind them
+statement ok
+COPY (SELECT CASE i WHEN 1000 THEN NULL WHEN 3000 THEN 'text' WHEN 3500 THEN NULL ELSE i || ',5' END FROM range(4000) t(i)) TO '{TEST_DIR}/decimal_comma_refinement.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+foreach candidates ['DECIMAL(5,1)','DOUBLE'] ['DECIMAL(5,1)','FLOAT','DOUBLE'] ['DECIMAL(18,1)','DOUBLE'] ['DECIMAL(38,1)','DOUBLE'] ['DECIMAL(5,1)']
+
+query III
+SELECT any_value(typeof(a)), count(a), count(*) FILTER (a = 'text')
+FROM read_csv('{TEST_DIR}/decimal_comma_refinement.csv', header = false, names = ['a'], delim = ';', decimal_separator = ',', auto_type_candidates = {candidates});
+----
+VARCHAR	3998	1
+
+endloop
+
+# a number that only the next candidate can hold
+statement ok
+COPY (SELECT CASE i WHEN 3000 THEN '123456,75' ELSE i || ',5' END FROM range(4000) t(i)) TO '{TEST_DIR}/decimal_comma_refinement.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+query II
+SELECT any_value(typeof(a)), max(a)
+FROM read_csv('{TEST_DIR}/decimal_comma_refinement.csv', header = false, names = ['a'], delim = ';', decimal_separator = ',', auto_type_candidates = ['DECIMAL(5,1)', 'DOUBLE']);
+----
+DOUBLE	123456.75

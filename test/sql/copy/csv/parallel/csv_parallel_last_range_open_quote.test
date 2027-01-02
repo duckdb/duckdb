@@ -1,0 +1,37 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_last_range_open_quote.test
+# description: The last range of a parallel scan starts at a row when the search for one ends inside quotes
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# the first row of the last range misses a value that "force_not_null" makes an error
+statement ok
+COPY (SELECT CASE WHEN i = 100 THEN '' ELSE lpad(i::VARCHAR, 4, '0') END FROM range(120) t(i)) TO '{TEST_DIR}/forced.csv' (HEADER false, QUOTE '', DELIMITER '|')
+
+foreach parallel true false
+
+statement error
+SELECT count(a) FROM read_csv('{TEST_DIR}/forced.csv', auto_detect=false, header=false, columns={'a': 'INTEGER'},
+    force_not_null=['a'], buffer_size=1000, max_line_size=100, parallel={parallel})
+----
+CSV Error on Line: 101
+
+endloop
+
+# the last row holds more values than there are columns, whatever part of it the last range starts with
+statement ok
+COPY (SELECT ('bbbbb' || getvariable('crlf') || 'bbbbbbb' || getvariable('crlf') || '1;2;3')::BLOB) TO '{TEST_DIR}/last_row.csv' (FORMAT BLOB)
+
+foreach sizes max_line_size=10,buffer_size=21 max_line_size=12,buffer_size=24 max_line_size=12,buffer_size=25
+
+statement error
+FROM read_csv('{TEST_DIR}/last_row.csv', auto_detect=false, header=false, delim=';', quote='"', escape='"',
+    comment='#', new_line='\r\n', columns={'a': 'VARCHAR'}, null_padding=true, {sizes})
+----
+CSV Error on Line: 3
+
+endloop

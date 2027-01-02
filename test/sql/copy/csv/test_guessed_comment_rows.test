@@ -1,0 +1,290 @@
+# name: test/sql/copy/csv/test_guessed_comment_rows.test
+# description: Next to comment lines, a guessed comment takes no line that has the given columns
+# group: [csv]
+
+statement ok
+CREATE TABLE stock(name VARCHAR, amount INTEGER);
+
+statement ok
+COPY (SELECT unnest(['# note', 'pen,1', '#ink,2', 'pad,3'])) TO '{TEST_DIR}/comment_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+COPY stock FROM '{TEST_DIR}/comment_rows.csv' (HEADER false);
+----
+Error when sniffing file
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_rows.csv', header = false, columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, null_padding = true);
+----
+Error when sniffing file
+
+statement ok
+COPY stock FROM '{TEST_DIR}/comment_rows.csv' (HEADER false, COMMENT '#');
+
+query II
+FROM stock;
+----
+pen	1
+pad	3
+
+statement ok
+TRUNCATE stock;
+
+# no comment line, but a wrong value and more rows with the character behind the first 2,048 lines
+statement ok
+COPY (SELECT CASE WHEN i = 41 THEN '#ink,n/a' WHEN i > 2100 THEN '#pad,' || i ELSE 'pen,' || i END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_rows_late.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_rows_late.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false);
+----
+3000
+
+statement error
+COPY stock FROM '{TEST_DIR}/comment_rows_late.csv' (HEADER false);
+----
+CSV Error on Line: 42
+
+# a dialect without a comment that reads every line also comes first when errors are ignored
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 2049 THEN '#ink,7' ELSE 'pen,1' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_rows_long.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT DISTINCT name, amount FROM read_csv('{TEST_DIR}/comment_rows_long.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, null_padding = true, ignore_errors = true) ORDER BY ALL;
+----
+# exported	NULL
+#ink	7
+pen	1
+
+# when errors are ignored, a guessed comment can leave out a line with the given columns, here one with an open quote
+statement ok
+COPY (SELECT CASE i WHEN 1500 THEN '# see,"x' ELSE '"pen",' || i END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_rows_ignored.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options ignore_errors=true store_rejects=true
+
+query III
+SELECT count(*), count(*) FILTER (name = 'pen'), max(amount) FROM read_csv('{TEST_DIR}/comment_rows_ignored.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, {options});
+----
+2999	2999	2999
+
+endloop
+
+# and rows that end with a delimiter need a given comment
+statement ok
+COPY (SELECT unnest(['# exported', '"pen";1;', 'ink;2;'])) TO '{TEST_DIR}/comment_rows_delimiter.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options ignore_errors=true store_rejects=true
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_rows_delimiter.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, {options});
+----
+Error when sniffing file
+
+query II
+FROM read_csv('{TEST_DIR}/comment_rows_delimiter.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, {options}, comment = '#');
+----
+pen	1
+ink	2
+
+endloop
+
+# with only comments in the first 2,048 lines
+statement ok
+COPY (SELECT CASE WHEN i < 2100 THEN '# exported' WHEN i = 2149 THEN '#ink,7' ELSE 'pen,1' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_rows_notes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options ignore_errors=false ignore_errors=true store_rejects=true
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_rows_notes.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, {options});
+----
+Error when sniffing file
+
+endloop
+
+# a header that starts with the character
+statement ok
+COPY (SELECT unnest(['# note', '#name,amount', 'pen,1', 'ink,2'])) TO '{TEST_DIR}/comment_rows_header.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+COPY stock FROM '{TEST_DIR}/comment_rows_header.csv' (HEADER);
+----
+Error when sniffing file
+
+# SKIP does not count the comment line, so it would take the first row
+statement ok
+COPY (SELECT unnest(['# exported', 'pen,1', 'ink,2', '# 2 rows'])) TO '{TEST_DIR}/comment_rows_skip.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+COPY stock FROM '{TEST_DIR}/comment_rows_skip.csv' (HEADER false, SKIP 1);
+----
+Error when sniffing file
+
+statement ok
+COPY stock FROM '{TEST_DIR}/comment_rows_skip.csv' (HEADER false);
+
+query II
+FROM stock;
+----
+pen	1
+ink	2
+
+# rows that end with a delimiter are found as well when all of them are skipped
+statement ok
+COPY (SELECT unnest(['# exported', '# by us', 'pen,1,', 'ink,2,', '# 2 rows'])) TO '{TEST_DIR}/comment_rows_skip_all.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+COPY stock FROM '{TEST_DIR}/comment_rows_skip_all.csv' (HEADER false, SKIP 2);
+----
+Error when sniffing file
+
+query II
+FROM read_csv('{TEST_DIR}/comment_rows_skip_all.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false);
+----
+pen	1
+ink	2
+
+# an empty line that both skip is no row
+statement ok
+COPY (SELECT unnest(['# exported', '', 'pen,1', 'ink,2', '# 2 rows'])) TO '{TEST_DIR}/comment_rows_skip_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_rows_skip_empty.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, skip = 1);
+----
+pen	1
+ink	2
+
+# the whole sample counts, also when the line lies in two buffers or in a compressed file
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# note' WHEN 2999 THEN '#ink,' || i ELSE 'pen,' || i END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_rows_large.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# note' WHEN 2999 THEN '#ink,' || i ELSE 'pen,' || i END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_rows_large.csv.gz' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach end csv csv.gz
+
+foreach options buffer_size=32000000 buffer_size=16,max_line_size=12 buffer_size=17,max_line_size=12
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_rows_large.{end}', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, {options});
+----
+Error when sniffing file
+
+endloop
+
+endloop
+
+# also a line that is longer than a buffer
+statement ok
+COPY (SELECT unnest(['# note', 'pencil,1', '#a_longer_name,2', 'pad,3'])) TO '{TEST_DIR}/comment_rows_buffer.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_rows_buffer.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, buffer_size = 16, max_line_size = 16);
+----
+Error when sniffing file
+
+statement ok
+COPY (SELECT unnest(['# note', 'pencil,1', '# a note that is longer than two buffers', 'pad,3'])) TO '{TEST_DIR}/comment_rows_buffer.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_rows_buffer.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, buffer_size = 16, max_line_size = 16, parallel = false);
+----
+pencil	1
+pad	3
+
+# the last line without a line end, a quoted value, an open quote and a delimiter behind the rows
+foreach lines 'pen,1','#ink,2' 'pen,1','#ink,"2"' 'pen,1','#ink,"2' 'pen,1,','#ink,2,' 'name,amount','pen,1,','#ink,2,'
+
+statement ok
+COPY (SELECT array_to_string(['# note', {lines}], '\x0A')::BLOB) TO '{TEST_DIR}/comment_rows_end.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_rows_end.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'});
+----
+Error when sniffing file
+
+endloop
+
+# quotes that only this line has
+statement ok
+COPY (SELECT unnest(['# note', 'x,1', '#a,"b,c"', 'y,2'])) TO '{TEST_DIR}/comment_rows_quote.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_rows_quote.csv', columns = {'name': 'VARCHAR', 'note': 'VARCHAR'}, header = false);
+----
+Error when sniffing file
+
+# lines with other columns are comments
+statement ok
+COPY (SELECT unnest(['# note', '# a,b,c', 'pen,1', '#', '#,,', 'ink,2'])) TO '{TEST_DIR}/comment_rows_other.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_rows_other.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false);
+----
+pen	1
+ink	2
+
+# the comment of the first file takes no rows of a later one that fits no dialect
+statement ok
+COPY (SELECT unnest(['# note', 'pen,1'])) TO '{TEST_DIR}/comment_rows_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/comment_rows_first.csv', '{TEST_DIR}/comment_rows.csv'], columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, maximum_sample_files = 1);
+----
+Expected Number of Columns: 2 Found: 1
+
+# nor of one that has them behind the first 2,048 lines
+query II
+SELECT DISTINCT name, amount FROM read_csv(['{TEST_DIR}/comment_rows_first.csv', '{TEST_DIR}/comment_rows_late.csv'], columns = {'name': 'VARCHAR', 'amount': 'VARCHAR'}, header = false, maximum_sample_files = 1) WHERE amount IN ('1', '2500') ORDER BY ALL;
+----
+#pad	2500
+pen	1
+
+# nor of one that has a row far behind them, where a note stays a comment
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN '#ink,2' ELSE 'pen,1' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_rows_behind.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT name, amount, count(*) FROM read_csv(['{TEST_DIR}/comment_rows_first.csv', '{TEST_DIR}/comment_rows_behind.csv'], columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, maximum_sample_files = 1) GROUP BY ALL ORDER BY amount;
+----
+pen	1	3000
+#ink	2	1
+
+statement ok
+COPY (SELECT CASE i WHEN 2500 THEN '# note' ELSE 'pen,1' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_rows_behind.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT name, amount, count(*) FROM read_csv(['{TEST_DIR}/comment_rows_first.csv', '{TEST_DIR}/comment_rows_behind.csv'], columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, maximum_sample_files = 1) GROUP BY ALL;
+----
+pen	1	3000
+
+# the quotes of the first file stay for a later one that has its own only behind the sample
+statement ok
+COPY (SELECT unnest(['# note', '"pen",1'])) TO '{TEST_DIR}/comment_rows_first_quoted.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT CASE WHEN i < 20600 THEN 'pen,1' ELSE '"ink",2' END FROM range(20700) t(i)) TO '{TEST_DIR}/comment_rows_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT name, amount, count(*) FROM read_csv(['{TEST_DIR}/comment_rows_first_quoted.csv', '{TEST_DIR}/comment_rows_quotes.csv'], columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, maximum_sample_files = 1) GROUP BY ALL ORDER BY amount;
+----
+pen	1	20601
+ink	2	100
+
+# a later file with an open quote that is too long to end keeps the comment as well
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# note' WHEN 20 THEN '"ink,2' ELSE 'pen,1' END FROM range(40) t(i)) TO '{TEST_DIR}/comment_rows_open.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT name, amount, count(*) FROM read_csv(['{TEST_DIR}/comment_rows_first.csv', '{TEST_DIR}/comment_rows_open.csv'], columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, maximum_sample_files = 1, max_line_size = 64, buffer_size = 200) GROUP BY ALL ORDER BY amount;
+----
+pen	1	39
+"ink	2	1
+
+# with one column, a later line that holds only the comment character and a delimiter is a row
+statement ok
+COPY (SELECT CASE i WHEN 2048 THEN '#,' ELSE '"pen"' END FROM range(3000) t(i)) TO '{TEST_DIR}/comment_rows_one_column.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT name, count(*) FROM read_csv('{TEST_DIR}/comment_rows_one_column.csv', columns = {'name': 'VARCHAR'}, header = false) GROUP BY ALL ORDER BY ALL;
+----
+#	1
+pen	2999

@@ -1,0 +1,317 @@
+# name: test/sql/copy/csv/test_guessed_comment_given_columns.test
+# description: A guessed comment only counts for given columns when no dialect without one reads every line
+# group: [csv]
+
+statement ok
+COPY (SELECT unnest(['1,pen', '#2,ink', '3,pad'])) TO '{TEST_DIR}/guessed_comment.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+CREATE TABLE items(id VARCHAR, name VARCHAR);
+
+statement ok
+COPY items FROM '{TEST_DIR}/guessed_comment.csv' (HEADER false);
+
+query II
+FROM items;
+----
+1	pen
+#2	ink
+3	pad
+
+# the line has the given columns, so it is a row with a wrong value
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment.csv', header = false, columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
+----
+Could not convert string "#2" to 'INTEGER'
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment.csv', header = false, columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, comment = '#');
+----
+1	pen
+3	pad
+
+# next to a row that starts with the character, a wrong value is an error
+statement ok
+COPY (SELECT unnest(['name,amount', 'pen,11', '#ink,12', '#cup,x13'])) TO '{TEST_DIR}/guessed_comment_typo.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_typo.csv', columns = {'a': 'VARCHAR', 'b': 'INTEGER'});
+----
+Could not convert string "x13" to 'INTEGER'
+
+# this row can be the first line
+statement ok
+COPY (SELECT unnest(['#ink,12', '#cup,x13', 'pen,11'])) TO '{TEST_DIR}/guessed_comment_typo.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_typo.csv', columns = {'a': 'VARCHAR', 'b': 'INTEGER'});
+----
+Could not convert string "x13" to 'INTEGER'
+
+# a guessed comment does not leave the header alone
+foreach lines '#ink,12','#cup,x13' '#ink,x12' '#ink,12','#cup,1,3'
+
+foreach options header=true null_padding=true
+
+statement ok
+COPY (SELECT unnest(['name,amount', {lines}])) TO '{TEST_DIR}/guessed_comment_only_header.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_only_header.csv', columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, {options});
+----
+Error
+
+endloop
+
+endloop
+
+statement ok
+COPY (SELECT unnest(['name,amount', '# note'])) TO '{TEST_DIR}/guessed_comment_note.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_note.csv', columns = {'a': 'VARCHAR', 'b': 'INTEGER'});
+----
+
+# a comment with the given columns has to be given as well
+statement ok
+COPY (SELECT unnest(['pen,11', '# a,b'])) TO '{TEST_DIR}/guessed_comment_one_row.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_one_row.csv', columns = {'a': 'VARCHAR', 'b': 'INTEGER'});
+----
+Could not convert string "b" to 'INTEGER'
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_one_row.csv', columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, comment = '#');
+----
+pen	11
+
+# the file ends inside a value that starts with the character
+statement ok
+COPY (SELECT '1,pen,x\x0A# note\x0A2,#ink,y'::BLOB) TO '{TEST_DIR}/guessed_comment_end.csv' (FORMAT BLOB);
+
+foreach padding false true
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_end.csv', header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'VARCHAR'}, null_padding = {padding});
+----
+Error when sniffing file
+
+endloop
+
+# next to real comments, a guessed one takes no value of a text column
+foreach row 3 3000
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# note' WHEN {row} THEN i || ',#cup' ELSE i || ',pen' END FROM range({row} + 2) t(i)) TO '{TEST_DIR}/guessed_comment_value.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_value.csv', header = false, columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
+----
+Error when sniffing file
+
+query II
+SELECT count(*) - {row}, count(*) - count(name) FROM read_csv('{TEST_DIR}/guessed_comment_value.csv', header = false, columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, comment = '#');
+----
+1	1
+
+endloop
+
+# the names of a header are not read
+statement ok
+COPY (SELECT unnest(['# note', 'id,#name', '1,pen'])) TO '{TEST_DIR}/guessed_comment_header.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_header.csv', header = true, columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
+----
+1	pen
+
+# no number starts with the character
+statement ok
+COPY (SELECT unnest(['# note', '1,3', '6,#'])) TO '{TEST_DIR}/guessed_comment_number.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_number.csv', header = false, columns = {'a': 'INTEGER', 'b': 'INTEGER'});
+----
+1	3
+6	NULL
+
+# the scan casts a number with a sign, so the line is a row
+statement ok
+COPY (SELECT unnest(['pen,1', '#ink,+2'])) TO '{TEST_DIR}/guessed_comment_sign.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach type INTEGER BIGNUM
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_sign.csv', header = false, columns = {'a': 'VARCHAR', 'b': '{type}'});
+----
+pen	1
+#ink	2
+
+endloop
+
+# without ICU the scan casts a timestamp with a time zone in the given or detected format, so the line is a row
+statement ok
+COPY (SELECT unnest(['pen,13/01/2024 03:04:05', '#ink,14/01/2024 03:04:05'])) TO '{TEST_DIR}/guessed_comment_zone.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_zone.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'TIMESTAMPTZ'}, timestampformat = '%d/%m/%Y %H:%M:%S');
+----
+pen	2024-01-13 03:04:05+00
+#ink	2024-01-14 03:04:05+00
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_zone.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'TIMESTAMPTZ'});
+----
+pen	2024-01-13 03:04:05+00
+#ink	2024-01-14 03:04:05+00
+
+# a line in another encoding is a row as well
+statement ok
+COPY (SELECT '# caf\xE9,x\x0A1,pen\x0A'::BLOB) TO '{TEST_DIR}/guessed_comment_latin.csv' (FORMAT BLOB);
+
+foreach type INTEGER VARCHAR
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_latin.csv', header = false, columns = {'a': '{type}', 'b': 'VARCHAR'});
+----
+This file is not utf-8 encoded
+
+endloop
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_latin.csv', header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, comment = '#');
+----
+1	pen
+
+# nor does it take the rows next to it away
+foreach lines '#_caf\xE9,x\x0A#ink,2' '#ink,2\x0A#_caf\xE9,x'
+
+statement ok
+COPY (SELECT ('pen,1\x0A' || {lines} || '\x0A')::BLOB) TO '{TEST_DIR}/guessed_comment_latin.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_latin.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'});
+----
+This file is not utf-8 encoded
+
+endloop
+
+# behind the first rows no dialect reads the file
+statement ok
+COPY (SELECT ('1,2' || chr(10) || repeat('#' || chr(10), 2047) || chr(13))::BLOB) TO '{TEST_DIR}/guessed_comment_line_end.csv' (FORMAT BLOB);
+
+foreach size 20480 -1
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_line_end.csv', header = false, columns = {'a': 'INTEGER', 'b': 'INTEGER'}, delim = ',', quote = '', escape = '', sample_size = {size});
+----
+Error
+
+endloop
+
+# the line is a row of these columns, its date has a format and its boolean is one for the scan only
+statement ok
+COPY (SELECT unnest(['1,13/01/2024,true', '#2,14/01/2024,y', '3,15/01/2024,false'])) TO '{TEST_DIR}/guessed_comment_types.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+FROM read_csv('{TEST_DIR}/guessed_comment_types.csv', header = false, columns = {'a': 'VARCHAR', 'b': 'DATE', 'c': 'BOOLEAN'});
+----
+1	2024-01-13	true
+#2	2024-01-14	true
+3	2024-01-15	false
+
+# a dialect with quotes also wins when the comment is guessed
+statement ok
+CREATE TABLE stock(name VARCHAR, amount INTEGER);
+
+foreach lines '#_note','"pen",1','ink,2' '"pen",1','#_note','ink,2' '"pen",1','ink,2','#_note'
+
+statement ok
+COPY (SELECT unnest([{lines}])) TO '{TEST_DIR}/guessed_comment_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY stock FROM '{TEST_DIR}/guessed_comment_quotes.csv' (HEADER false);
+
+query II
+FROM stock;
+----
+pen	1
+ink	2
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_quotes.csv', header = false, columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, ignore_errors = true, comment = '#');
+----
+pen	1
+ink	2
+
+statement ok
+TRUNCATE stock;
+
+endloop
+
+# the line with the comment leaves its quote open
+statement ok
+COPY (SELECT unnest(['1,"pen"', '#2,"ink', '3,"pad"'])) TO '{TEST_DIR}/guessed_comment_open_quote.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_open_quote.csv', header = false, columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
+----
+Could not convert string "#2" to 'INTEGER'
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_open_quote.csv', header = false, columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, comment = '#');
+----
+1	pen
+3	pad
+
+# a quoted value that starts with the character is no comment
+statement ok
+COPY (SELECT unnest(['name,amount', '"pen",1', '"#ink",2', '# note', '"cup",3'])) TO '{TEST_DIR}/guessed_comment_quoted.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_quoted.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'});
+----
+pen	1
+#ink	2
+cup	3
+
+foreach line '"cup",3' '#cup,3'
+
+statement ok
+COPY (SELECT unnest(['name,amount', '"pen",1', '"#ink",2', '# a,b', {line}])) TO '{TEST_DIR}/guessed_comment_quoted.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_quoted.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'});
+----
+Could not convert string "b" to 'INTEGER'
+
+endloop
+
+query II
+FROM read_csv('{TEST_DIR}/guessed_comment_quoted.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, comment = '#');
+----
+pen	1
+#ink	2
+
+# a row with NULL in its first or last column is a row as well
+foreach row '#N/A,2' '#ink,#N/A' '#ink,'
+
+statement ok
+COPY (SELECT unnest(['name,amount', 'pen,1', {row}, '# a,b'])) TO '{TEST_DIR}/guessed_comment_null.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_null.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, nullstr = ['', '#N/A']);
+----
+Could not convert string "b" to 'INTEGER'
+
+endloop
+
+# the search for a comment leaves the line in the error of a value that is no UTF-8
+statement ok
+COPY (SELECT 'name,amount\x0Apen,1\x0Acaf\xE9,2\x0A'::BLOB) TO '{TEST_DIR}/guessed_comment_line.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv('{TEST_DIR}/guessed_comment_line.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'});
+----
+CSV Error on Line: 3

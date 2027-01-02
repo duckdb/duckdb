@@ -369,4 +369,46 @@ TEST_CASE("Test progress is not capped by a low cardinality estimate", "[progres
 	check_progress("CREATE TEMP TABLE ctas AS SELECT i FROM tbl WHERE j = 12345");
 }
 
+TEST_CASE("Test progress of a CSV file read in several buffers", "[progress-bar]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_progress_bar=true"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_progress_bar_print=false"));
+	auto path = TestCreatePath("progress_buffers.csv");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT i, 'text ' || i AS s FROM range(500000) t(i)) TO '" + path + "'"));
+
+	for (string parallel : {"true", "false"}) {
+		INFO(parallel);
+		auto result = con.Submit("SELECT max(i), max(s) FROM read_csv('" + path +
+		                         "', buffer_size=20000, parallel=" + parallel + ")");
+		result->Materialize();
+		double percentage = 0;
+		bool halfway = false;
+		while (!IsTerminal(result->ExecuteTask())) {
+			auto new_percentage = con.context->GetQueryProgress().GetPercentage();
+			CHECK(new_percentage >= percentage);
+			CHECK(new_percentage <= 100);
+			percentage = new_percentage;
+			halfway = halfway || (percentage >= 25 && percentage <= 90);
+		}
+		REQUIRE(!result->HasError());
+		CHECK(halfway);
+	}
+	TestDeleteFile(path);
+}
+
+TEST_CASE("Test progress of a CSV file with one row per buffer", "[progress-bar]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto path = TestCreatePath("progress_long_rows.csv");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT repeat('x', 900) FROM range(100)) TO '" + path + "' (HEADER false)"));
+	// read_single_csv_file does not cap its progress, which is invalid above 100%
+	REQUIRE_NO_FAIL(con.Query("SET debug_verify_progress='error'"));
+	REQUIRE_NO_FAIL(con.Query("SELECT count(*) FROM read_single_csv_file('" + path + "', buffer_size=1024)"));
+	TestDeleteFile(path);
+}
+
 #endif

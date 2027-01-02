@@ -43,7 +43,6 @@ class CSVCast {
 	                                          uint32_t width, uint32_t scale, idx_t &line_error) {
 		D_ASSERT(input_vector.GetType().id() == LogicalTypeId::VARCHAR);
 		bool all_converted = true;
-		auto &validity_mask = FlatVector::ValidityMutable(result_vector);
 		idx_t cur_line = 0;
 		UnaryExecutor::Execute<string_t, T>(input_vector, result_vector, count, [&](string_t input) {
 			T result;
@@ -52,7 +51,6 @@ class CSVCast {
 				if (all_converted) {
 					line_error = cur_line;
 				}
-				validity_mask.SetInvalid(cur_line);
 				all_converted = false;
 				cur_line++;
 			} else {

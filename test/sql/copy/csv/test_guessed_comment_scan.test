@@ -1,0 +1,97 @@
+# name: test/sql/copy/csv/test_guessed_comment_scan.test
+# description: Lines behind the sample that show that a guessed comment is none
+# group: [csv]
+
+# a row that starts with the comment character
+statement ok
+CREATE TABLE tickets(name VARCHAR, amount INTEGER);
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 20500 THEN '#20500,7' ELSE 'T' || i || ',1' END FROM range(21000) t(i)) TO '{TEST_DIR}/comment_scan_row.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# a text with the comment character
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 20500 THEN 'Apt #5,7' ELSE 'T' || i || ',1' END FROM range(21000) t(i)) TO '{TEST_DIR}/comment_scan_text.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# rows that end with a delimiter
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 20500 THEN '#20500,7,' ELSE 'T' || i || ',1,' END FROM range(21000) t(i)) TO '{TEST_DIR}/comment_scan_delimiter.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 20500 THEN '#20500,7,' ELSE 'T' || i || ',1' END FROM range(21000) t(i)) TO '{TEST_DIR}/comment_scan_one_delimiter.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach threads 1 8
+
+statement ok
+SET threads={threads}
+
+foreach file row text delimiter one_delimiter
+
+statement error
+COPY tickets FROM '{TEST_DIR}/comment_scan_{file}.csv' (HEADER false);
+----
+(comment='#')
+
+foreach options buffer_size=32000000 buffer_size=2000,max_line_size=100 buffer_size=333,max_line_size=40
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_scan_{file}.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, {options});
+----
+CSV Error on Line: 20501
+
+endloop
+
+query II
+SELECT count(*), sum(amount) FROM read_csv('{TEST_DIR}/comment_scan_{file}.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, comment = '', skip = 1);
+----
+20999	21005
+
+endloop
+
+endloop
+
+# a row that the scan leaves out because its last value is missing in front of a note
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN 20500 THEN '7, # not counted' ELSE i || ',1' END FROM range(21000) t(i)) TO '{TEST_DIR}/comment_scan_missing.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_scan_missing.csv', columns = {'id': 'INTEGER', 'amount': 'INTEGER'}, header = false);
+----
+CSV Error on Line: 20501
+
+# a row whose text goes on in the next line, with a quote that does not end or an escape that no other row shows
+foreach line 20 20500
+
+foreach text "Apt'||chr(10)||'rear,left",7 "Apt,7 "\",\"",7
+
+statement ok
+COPY (SELECT CASE i WHEN 0 THEN '# exported' WHEN {line} THEN '#12 Main St,{text}' ELSE 'Oak St,front,' || i END FROM range(21000) t(i)) TO '{TEST_DIR}/comment_scan_quote.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# also when the second buffer starts in line 20501
+foreach options header=false header=false,buffer_size=378394
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_scan_quote.csv', columns = {'street': 'VARCHAR', 'place': 'VARCHAR', 'id': 'INTEGER'}, {options});
+----
+<REGEX>:.*(automatically detect the CSV parsing dialect|CSV Error on Line: 20501).*
+
+endloop
+
+endloop
+
+endloop
+
+# with the comment given nothing is checked
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_scan_row.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false, comment = '#');
+----
+20998
+
+# notes behind the sample that take no row and no text
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN '# exported' WHEN i % 1000 = 500 THEN '# the rows from ' || i WHEN i % 1000 = 700 THEN 'T,1 # half, or less' WHEN i % 1000 = 900 THEN '## 6" nails' WHEN i % 1000 = 950 THEN '#, "half, or less' WHEN i % 1000 = 970 THEN '#,,' ELSE 'T' || i || ',1' END FROM range(24000) t(i)) TO '{TEST_DIR}/comment_scan_notes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT count(*), sum(amount) FROM read_csv('{TEST_DIR}/comment_scan_notes.csv', columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, header = false);
+----
+23903	23903

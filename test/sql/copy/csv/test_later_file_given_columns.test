@@ -1,0 +1,669 @@
+# name: test/sql/copy/csv/test_later_file_given_columns.test
+# description: With the columns given, later files are checked next to a comment line, else the first dialect reads them
+# group: [csv]
+
+statement ok
+COPY (SELECT unnest(['a;b', 'x;1'])) TO '{TEST_DIR}/later_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# note', 'a;b', 'x;1'])) TO '{TEST_DIR}/later_first_commented.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# a comment in front of the header
+statement ok
+COPY (SELECT unnest(['# note', 'a;b', 'y;2'])) TO '{TEST_DIR}/later_note.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# other line ends
+statement ok
+COPY (SELECT 'a;b\x0D\x0Ay;2\x0D\x0A'::BLOB) TO '{TEST_DIR}/later_line_end.csv' (FORMAT BLOB);
+
+# quotes, which the first file does not have
+statement ok
+COPY (SELECT unnest(['a;b', '"y";2'])) TO '{TEST_DIR}/later_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+# another delimiter
+statement ok
+COPY (SELECT unnest(['a,b', 'y,2'])) TO '{TEST_DIR}/later_delimiter.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach later later_note later_line_end later_quotes later_delimiter
+
+foreach options maximum_sample_files=32 maximum_sample_files=1
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_commented.csv', '{TEST_DIR}/{later}.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, {options}) ORDER BY a;
+----
+x	1
+y	2
+
+endloop
+
+endloop
+
+# a delimiter at the end of some rows
+statement ok
+COPY (SELECT unnest(['a', '1'])) TO '{TEST_DIR}/later_first_single.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['a', '2,', '3'])) TO '{TEST_DIR}/later_some_delimiters.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach type INTEGER VARCHAR
+
+query I
+FROM read_csv(['{TEST_DIR}/later_first_single.csv', '{TEST_DIR}/later_some_delimiters.csv'], columns = {'a': '{type}'}) ORDER BY a;
+----
+1
+2
+3
+
+endloop
+
+# with null_padding, a row that has one value with the delimiter of the first file is padded
+statement ok
+COPY (SELECT unnest(['#', '# note', 'a;b', 'y;2'])) TO '{TEST_DIR}/later_notes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach later later_note later_notes later_line_end later_quotes
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_commented.csv', '{TEST_DIR}/{later}.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, maximum_sample_files = 1, null_padding = true) ORDER BY a;
+----
+x	1
+y	2
+
+endloop
+
+foreach options maximum_sample_files=32 maximum_sample_files=1 ignore_errors=true store_rejects=true
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/later_delimiter.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding = true, {options}) ORDER BY a;
+----
+x	1
+y,2	NULL
+
+endloop
+
+# an empty line in front of the header
+statement ok
+COPY (SELECT unnest(['', 'a;b', 'y;2'])) TO '{TEST_DIR}/later_empty_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach files 32 1
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_commented.csv', '{TEST_DIR}/later_empty_line.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, maximum_sample_files = {files}) ORDER BY a;
+----
+x	1
+y	2
+
+endloop
+
+# an empty line in the place of the header
+statement ok
+COPY (SELECT unnest(['a;b', '1;2'])) TO '{TEST_DIR}/later_first_number.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# note', 'a;b', '1;2'])) TO '{TEST_DIR}/later_number_commented.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach end csv csv.gz
+
+statement ok
+COPY (SELECT unnest(['', '3;4', '5;6'])) TO '{TEST_DIR}/later_empty_rows.{end}' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach type INTEGER VARCHAR
+
+foreach options maximum_sample_files=32 maximum_sample_files=1 comment='#'
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_number.csv', '{TEST_DIR}/later_empty_rows.{end}'], header = true, columns = {'a': '{type}', 'b': 'VARCHAR'}, {options}) ORDER BY a;
+----
+1	2
+3	4
+5	6
+
+endloop
+
+endloop
+
+statement ok
+COPY (SELECT unnest(['', '"3";4', '"5";6'])) TO '{TEST_DIR}/later_empty_quoted.{end}' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options maximum_sample_files=32 maximum_sample_files=1 comment='#'
+
+query II
+FROM read_csv(['{TEST_DIR}/later_number_commented.csv', '{TEST_DIR}/later_empty_quoted.{end}'], header = true, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, {options}) ORDER BY a;
+----
+1	2
+3	4
+5	6
+
+endloop
+
+endloop
+
+# below another first line than in the first file, only the given names are the header
+foreach line_and_row '','x;y' '','n/a;y' '#_note','x;y' '#_note','n/a;y'
+
+statement ok
+COPY (SELECT unnest([{line_and_row}, '3;4'])) TO '{TEST_DIR}/later_other_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first_number.csv', '{TEST_DIR}/later_other_names.csv'], header = true, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, maximum_sample_files = 1);
+----
+CSV Error on Line: 2
+
+endloop
+
+# ignored errors leave out the lines that are no rows
+statement ok
+COPY (SELECT unnest(['', '#', '3;4;', '5;6;', '#'])) TO '{TEST_DIR}/later_last_note.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach type INTEGER VARCHAR
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_number.csv', '{TEST_DIR}/later_last_note.csv'], header = true, columns = {'a': '{type}', 'b': 'VARCHAR'}, ignore_errors = true, maximum_sample_files = 1) ORDER BY a;
+----
+1	2
+3	4
+5	6
+
+endloop
+
+# text with other line ends or quotes, or below an empty line and next to a note
+statement ok
+COPY (SELECT '\x0D\x0A3;4\x0D\x0A5;6'::BLOB) TO '{TEST_DIR}/later_empty_line_end.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT unnest(['', 'x;y', '3;4', '#'])) TO '{TEST_DIR}/later_text_note.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['', 'x;y', '"3' || chr(10) || '";4'])) TO '{TEST_DIR}/later_text_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach later,options later_empty_line_end,maximum_sample_files=1 later_text_quotes,maximum_sample_files=1 later_text_note,comment='#'
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_number_commented.csv', '{TEST_DIR}/{later}.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, {options});
+----
+its first row of text can be the header or data
+
+endloop
+
+statement ok
+COPY (SELECT unnest(['# note', 'y;#2'])) TO '{TEST_DIR}/later_ignored.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/later_ignored.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, ignore_errors = true) ORDER BY a;
+----
+a	b
+x	1
+y	#2
+
+# short rows are padded, also one with a single value
+statement ok
+COPY (SELECT unnest(['#', 'y;2'])) TO '{TEST_DIR}/later_short.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/later_short.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding = true, maximum_sample_files = 1) ORDER BY a;
+----
+#	NULL
+a	b
+x	1
+y	2
+
+# a single value is padded, also with quotes or another delimiter in it
+statement ok
+COPY (SELECT unnest(['"pen; black";new'])) TO '{TEST_DIR}/later_first_padded.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['"cup; red"'])) TO '{TEST_DIR}/later_padded.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_padded.csv', '{TEST_DIR}/later_padded.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding = true) ORDER BY a;
+----
+cup; red	NULL
+pen; black	new
+
+statement ok
+COPY (SELECT 'cup, red') TO '{TEST_DIR}/later_padded_text.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_padded.csv', '{TEST_DIR}/later_padded_text.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding = true) ORDER BY a;
+----
+cup, red	NULL
+pen; black	new
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_padded.csv', '{TEST_DIR}/later_padded.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, ignore_errors = true);
+----
+pen; black	new
+
+# with errors ignored, a line that the dialect of the first file rejects does not count
+statement ok
+COPY (SELECT unnest(['a;b', '"1";"2"'])) TO '{TEST_DIR}/later_first_quoted.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['a;b', '"3";"4"', '"5";"6"x', '"7";"8"'])) TO '{TEST_DIR}/later_rejected_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_quoted.csv', '{TEST_DIR}/later_rejected_line.csv'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, store_rejects = true) ORDER BY a;
+----
+1	2
+3	4
+7	8
+
+# also when only the header fits
+statement ok
+COPY (SELECT unnest(['a;b', 'y;"2" z'])) TO '{TEST_DIR}/later_rejected_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options ignore_errors=true store_rejects=true
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_quoted.csv', '{TEST_DIR}/later_rejected_line.csv'], columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, {options});
+----
+1	2
+
+endloop
+
+# also with null_padding, where the texts have a delimiter of another file
+statement ok
+COPY (SELECT unnest(['"5"x', '"3,4"', '"7,8"'])) TO '{TEST_DIR}/later_rejected_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_quoted.csv', '{TEST_DIR}/later_rejected_line.csv'], columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, null_padding = true, header = false, store_rejects = true) ORDER BY a;
+----
+1	2
+3,4	NULL
+7,8	NULL
+
+# a header with fewer names is skipped
+statement ok
+COPY (SELECT unnest(['a;b;c', '1;2;3'])) TO '{TEST_DIR}/later_three.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['#a;b', '4;5;6', '7;8;9'])) TO '{TEST_DIR}/later_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+FROM read_csv(['{TEST_DIR}/later_three.csv', '{TEST_DIR}/later_names.csv'], header = true, columns = {'a': 'INTEGER', 'b': 'INTEGER', 'c': 'INTEGER'}, maximum_sample_files = 1) ORDER BY a;
+----
+1	2	3
+4	5	6
+7	8	9
+
+# a row with invalid text only counts when the text is read
+statement ok
+COPY (SELECT 'a;b\x0A4;5;caf\xE9\x0A7;8;9\x0A'::BLOB) TO '{TEST_DIR}/later_invalid_text.csv' (FORMAT BLOB);
+
+query II
+SELECT a, b FROM read_csv(['{TEST_DIR}/later_three.csv', '{TEST_DIR}/later_invalid_text.csv'], header = true, columns = {'a': 'INTEGER', 'b': 'INTEGER', 'c': 'VARCHAR'}, maximum_sample_files = 1) ORDER BY a;
+----
+1	2
+4	5
+7	8
+
+# an empty line that is skipped in the first file is no reason to skip a line of a later one
+statement ok
+COPY (SELECT unnest(['# note', '', 'a;b', 'x;1'])) TO '{TEST_DIR}/later_first_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['a;b', 'z;3'])) TO '{TEST_DIR}/later_no_empty_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach files 32 1
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_empty.csv', '{TEST_DIR}/later_empty_line.csv', '{TEST_DIR}/later_no_empty_line.csv'], columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = {files}) ORDER BY a;
+----
+x	1
+y	2
+z	3
+
+endloop
+
+# another line in the place of the one that is skipped in the first file, the given names behind it
+statement ok
+COPY (SELECT unnest(['', 'a', 'x'])) TO '{TEST_DIR}/later_first_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Report', 'a', 'y'])) TO '{TEST_DIR}/later_title.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+FROM read_csv(['{TEST_DIR}/later_first_empty.csv', '{TEST_DIR}/later_title.csv'], header = true, columns = {'a': 'VARCHAR'}) ORDER BY a;
+----
+x
+y
+
+# also a title with the given number of values
+statement ok
+COPY (SELECT unnest(['', 'a;b', 'x;1'])) TO '{TEST_DIR}/later_first_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Report;May', 'a;b', 'y;2'])) TO '{TEST_DIR}/later_title.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_empty.csv', '{TEST_DIR}/later_title.csv'], columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}) ORDER BY a;
+----
+x	1
+y	2
+
+# a header with other names in the place of the empty line is skipped, the row behind it is not
+statement ok
+COPY (SELECT unnest(['# note', '', 'id,name', '10,pen', '20,ink'])) TO '{TEST_DIR}/later_first_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['nr,item', '20,ink', '30,cup'])) TO '{TEST_DIR}/later_other_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_empty.csv', '{TEST_DIR}/later_other_names.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'}) ORDER BY id;
+----
+10	pen
+20	ink
+20	ink
+30	cup
+
+# a text that looks like a timestamp does not tell the format of the other columns
+statement ok
+COPY (SELECT unnest(['# note', '', 'a;b'])) TO '{TEST_DIR}/later_first_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['a;b', '8/06/16 13:38:3;2024-01-15 10:11:12'])) TO '{TEST_DIR}/later_timestamps.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_names.csv', '{TEST_DIR}/later_timestamps.csv'], columns = {'a': 'VARCHAR', 'b': 'TIMESTAMP'});
+----
+8/06/16 13:38:3	2024-01-15 10:11:12
+
+# a title in the place of an empty line of the first file is skipped
+statement ok
+COPY (SELECT unnest(['# note', '', '1;pen', '2;ink'])) TO '{TEST_DIR}/later_first_empty.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['Report;May', '8;"red cup"'])) TO '{TEST_DIR}/later_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_empty.csv', '{TEST_DIR}/later_rows.csv'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'}) ORDER BY a;
+----
+1	pen
+2	ink
+8	red cup
+
+# behind a file without a header, only the given names are the header of a file with another dialect
+statement ok
+COPY (SELECT unnest(['# note', '1;pen', '2;ink'])) TO '{TEST_DIR}/later_first_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach row n/a;cup Report;May nr;product
+
+statement ok
+COPY (SELECT unnest(['{row}', '8;"red cup"'])) TO '{TEST_DIR}/later_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first_rows.csv', '{TEST_DIR}/later_rows.csv'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'});
+----
+CSV Error on Line: 1
+
+endloop
+
+statement ok
+COPY (SELECT unnest(['a;b', '8;"red cup"'])) TO '{TEST_DIR}/later_rows.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_rows.csv', '{TEST_DIR}/later_rows.csv'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'}) ORDER BY a;
+----
+1	pen
+2	ink
+8	red cup
+
+# with a single column, an empty line in the place of the header is no row
+statement ok
+COPY (SELECT unnest(['note', 'a', '1'])) TO '{TEST_DIR}/later_first_skip.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['note', '', '2', '3'])) TO '{TEST_DIR}/later_empty_skip.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach type INTEGER VARCHAR
+
+query I
+FROM read_csv(['{TEST_DIR}/later_first_skip.csv', '{TEST_DIR}/later_empty_skip.csv'], columns = {'a': '{type}'}, skip = 1) ORDER BY a;
+----
+1
+2
+3
+
+endloop
+
+# behind a file with a header they are the header as well when one of them is empty
+statement ok
+COPY (SELECT unnest([',b', '3,ink'])) TO '{TEST_DIR}/later_empty_name.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_number_commented.csv', '{TEST_DIR}/later_empty_name.csv'], columns = {'a': 'INTEGER', 'b': 'VARCHAR'}) ORDER BY a;
+----
+1	2
+3	ink
+
+# the dates have the format of the first file
+statement ok
+COPY (SELECT unnest(['# note', 'a;b', '01/31/2024;1'])) TO '{TEST_DIR}/later_first_date.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# note', 'a;b', '02/03/2024;2'])) TO '{TEST_DIR}/later_date.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_date.csv', '{TEST_DIR}/later_date.csv'], header = true, columns = {'a': 'DATE', 'b': 'INTEGER'}, maximum_sample_files = 1) ORDER BY a;
+----
+2024-01-31	1
+2024-02-03	2
+
+# two line ends that the user allows are no reason to look for another dialect
+statement ok
+COPY (SELECT '01/31/2024;1\x0A'::BLOB) TO '{TEST_DIR}/later_first_row.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT '02/03/2024;2\x0D\x0A'::BLOB) TO '{TEST_DIR}/later_allowed.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_row.csv', '{TEST_DIR}/later_allowed.csv'], header = false, columns = {'a': 'DATE', 'b': 'INTEGER'}, new_line = ['\n', '\r\n'], maximum_sample_files = 1) ORDER BY a;
+----
+2024-01-31	1
+2024-02-03	2
+
+# a comment that is guessed for the first file takes no row of a file without comments
+statement ok
+COPY (SELECT unnest(['# note', 'x;1'])) TO '{TEST_DIR}/later_first_note.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['y;2', '#3;3'])) TO '{TEST_DIR}/later_value.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_note.csv', '{TEST_DIR}/later_value.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, maximum_sample_files = 1) ORDER BY a;
+----
+#3	3
+x	1
+y	2
+
+# a row that fits no dialect keeps its line number
+foreach end csv csv.gz
+
+statement ok
+COPY (SELECT unnest(['a;b', 'y;2', 'z;3;4'])) TO '{TEST_DIR}/later_wrong.{end}' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/later_wrong.{end}'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, maximum_sample_files = 1);
+----
+CSV Error on Line: 3
+
+endloop
+
+# also when the row behind it has the given names
+statement ok
+COPY (SELECT unnest(['x;y;z', 'y;2;3', 'a;b', 'z;3'])) TO '{TEST_DIR}/later_wrong_names.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first.csv', '{TEST_DIR}/later_wrong_names.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, maximum_sample_files = 1);
+----
+CSV Error on Line: 2
+
+# also when its line ends differ from those of the first file
+statement ok
+COPY (SELECT '# note\x0D\x0Aa;b\x0D\x0Ax;1\x0D\x0A'::BLOB) TO '{TEST_DIR}/later_first_crlf.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT 'a;b\x0Dy;2\x0Dz;3;4\x0D'::BLOB) TO '{TEST_DIR}/later_wrong_return.csv' (FORMAT BLOB);
+
+foreach later later_wrong.csv later_wrong.csv.gz later_wrong_return.csv
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first_crlf.csv', '{TEST_DIR}/{later}'], columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = 1);
+----
+CSV Error on Line: 3
+
+endloop
+
+# the line ends of the rows count, not those of a comment, an empty line or a quoted name, or that the first buffer has none
+foreach name,line_end,other lf,chr(10),chr(13)||chr(10) crlf,chr(13)||chr(10),chr(10) cr,chr(13),chr(10)
+
+statement ok
+COPY (SELECT replace('# note|a;b|x;1|', '|', {line_end})::BLOB) TO '{TEST_DIR}/later_ends_first_{name}.csv' (FORMAT BLOB);
+
+foreach file,front long,a_long_name;b| note,#note~a;b| empty,~a;b| name,"a~";b|
+
+statement ok
+COPY (SELECT replace(replace('{front}y;2|z;3|', '|', {line_end}), '~', {other})::BLOB) TO '{TEST_DIR}/later_ends_{file}_{name}.csv' (FORMAT BLOB);
+
+endloop
+
+endloop
+
+foreach first lf crlf cr
+
+foreach later lf crlf cr
+
+foreach file,options long,buffer_size=8 note,comment='#' empty,delim=';' name,delim=';'
+
+query II
+FROM read_csv(['{TEST_DIR}/later_ends_first_{first}.csv', '{TEST_DIR}/later_ends_{file}_{later}.csv'], header = true, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = 1, {options}) ORDER BY a;
+----
+x	1
+y	2
+z	3
+
+endloop
+
+endloop
+
+endloop
+
+# quotes that come behind the first rows of a later file
+statement ok
+COPY (SELECT unnest(['# note', 'pen;1', 'pad;2'])) TO '{TEST_DIR}/later_first_plain.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach end csv csv.gz
+
+statement ok
+COPY (SELECT CASE WHEN i < 3000 THEN 'pen;1' ELSE '"6"" nail";"2"' END FROM range(4000) t(i)) TO '{TEST_DIR}/later_quotes_late.{end}' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT a, b, count(*) FROM read_csv(['{TEST_DIR}/later_first_plain.csv', '{TEST_DIR}/later_quotes_late.{end}'], header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = 1) GROUP BY ALL ORDER BY a;
+----
+6" nail	2	1000
+pad	2	1
+pen	1	3001
+
+endloop
+
+# a quote that does not enclose a value stays a part of the text
+foreach text "nail nail" 12"_nail
+
+foreach row 5 2500
+
+statement ok
+COPY (SELECT CASE i WHEN {row} THEN replace('{text};3', '_', ' ') WHEN {row} + 5 THEN replace('{text};4', '_', ' ') ELSE 'pen;1' END FROM range(3000) t(i)) TO '{TEST_DIR}/later_quote_text.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options ignore_errors=false ignore_errors=true store_rejects=true
+
+query III
+SELECT replace(a, ' ', '_') = '{text}', sum(b), count(*) FROM read_csv(['{TEST_DIR}/later_first_plain.csv', '{TEST_DIR}/later_quote_text.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = 1, {options}) WHERE a LIKE '%"%' GROUP BY ALL;
+----
+true	7	2
+
+endloop
+
+endloop
+
+endloop
+
+# rows that are padded do not hide the quotes
+statement ok
+COPY (SELECT CASE i WHEN 5 THEN 'cup' WHEN 6 THEN 'cup' WHEN 2999 THEN '"ink";2' ELSE 'pen;1' END FROM range(3000) t(i)) TO '{TEST_DIR}/later_quotes_errors.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT a, b, count(*) FROM read_csv(['{TEST_DIR}/later_first_plain.csv', '{TEST_DIR}/later_quotes_errors.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = 1, null_padding = true) WHERE a <> 'cup' GROUP BY ALL ORDER BY a;
+----
+ink	2	1
+pad	2	1
+pen	1	2998
+
+# the quotes of the first file stay when a later one with a comment has its own only behind the sample
+statement ok
+COPY (SELECT unnest(['"pen";1', '# note'])) TO '{TEST_DIR}/later_first_quoted.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT CASE WHEN i = 1 THEN '# note' WHEN i < 20600 THEN 'pen;1' ELSE '"ink";2' END FROM range(20700) t(i)) TO '{TEST_DIR}/later_quotes_behind.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT a, b, count(*) FROM read_csv(['{TEST_DIR}/later_first_quoted.csv', '{TEST_DIR}/later_quotes_behind.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = 1) GROUP BY ALL ORDER BY b;
+----
+pen	1	20600
+ink	2	100
+
+# a quoted value with a line break does not hide the quotes of the other values
+statement ok
+COPY (SELECT CASE WHEN i < 3000 THEN 'pen;1' WHEN i = 3000 THEN '"red' || chr(10) || 'ink";2' ELSE '"blue ink";3' END FROM range(4000) t(i)) TO '{TEST_DIR}/later_quoted_line_break.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT replace(a, chr(10), '_'), b, count(*) FROM read_csv(['{TEST_DIR}/later_first_plain.csv', '{TEST_DIR}/later_quoted_line_break.csv'], header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, maximum_sample_files = 1) GROUP BY ALL ORDER BY b, 1;
+----
+pen	1	3001
+pad	2	1
+red_ink	2	1
+blue ink	3	999
+
+# a comment line that only a later file has is no row, also when the scan could read it
+statement ok
+COPY (SELECT unnest(['pen,1', 'ink,2'])) TO '{TEST_DIR}/later_first_plain.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach line,option #_exported,null_padding=true #_exported;5;7,column_count_mismatch='truncate' #_exported;;;,parallel=true
+
+statement ok
+COPY (SELECT unnest([replace('{line}', ';', ','), 'jar,3'])) TO '{TEST_DIR}/later_own_comment.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_plain.csv', '{TEST_DIR}/later_own_comment.csv'], columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, {option}) ORDER BY amount;
+----
+pen	1
+ink	2
+jar	3
+
+endloop
+
+# a title with other line ends than the rows below it cannot be skipped
+statement ok
+COPY (SELECT 'title\x0A# note\x0Aa;b\x0Ax;1\x0A'::BLOB) TO '{TEST_DIR}/later_first_title.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT 'title\x0D\x0Aa;b\x0Ay;2\x0A'::BLOB) TO '{TEST_DIR}/later_title.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv(['{TEST_DIR}/later_first_title.csv', '{TEST_DIR}/later_title.csv'], columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, header = true, skip = 1, maximum_sample_files = 1);
+----
+The CSV Parser state machine reached an invalid state
+
+# an empty line in the place of the header, where the rows of the first file end with a delimiter
+statement ok
+COPY (SELECT unnest(['# a,b,c', 'item,', 'pen,', 'ink,'])) TO '{TEST_DIR}/single_header.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['', 'cup', 'jar', 'map'])) TO '{TEST_DIR}/single_empty_line.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+SELECT item FROM read_csv(['{TEST_DIR}/single_header.csv', '{TEST_DIR}/single_empty_line.csv'], columns = {'item': 'VARCHAR'}, delim = ',') ORDER BY item
+----
+cup
+ink
+jar
+map
+pen

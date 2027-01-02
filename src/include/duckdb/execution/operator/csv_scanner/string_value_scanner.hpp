@@ -240,6 +240,8 @@ public:
 	FullLinePosition current_line_position;
 	//! Used for CSV line reconstruction on flushed errors, one entry per row of the result
 	vector<FullLinePosition> line_positions_per_row;
+	//! The number of the line of each row of the result, counted from the start of the boundary
+	vector<idx_t> line_numbers_per_row;
 	bool added_last_line = false;
 	bool quoted_new_line = false;
 
@@ -352,10 +354,11 @@ public:
 	}
 	//! Whether the file ended inside an open quote, also one the embedded quote toggle opened with its last byte
 	inline bool FileEndsInsideQuotes() const {
-		// an escape that is the last byte of the file was read inside quotes as well
-		return states.IsQuotedCurrent() || states.IsState(CSVState::ESCAPE) ||
-		       states.IsState(CSVState::ESCAPE_NO_FIELD) ||
-		       (embedded_quote_fields && states.IsState(CSVState::FIELD_QUOTE));
+		return EndsInsideQuotes(states);
+	}
+	//! Whether a read of the file that ends in end_states ends inside an open quote
+	inline bool EndsInsideQuotes(const CSVStates &end_states) const {
+		return end_states.EndsInsideQuotes(embedded_quote_fields);
 	}
 	//! Reads the field a record end inside an open quote left in progress as NULL
 	void AddUnterminatedQuoteNull();
@@ -429,11 +432,19 @@ public:
 	inline void SetLastPositionAfterNewline(idx_t buffer_pos);
 	//! Keeps the position of the current row for the error messages of Flush
 	inline void StoreLinePosition();
+	//! Reads the missing value of a "force_not_null" column as an empty string, an error for other types than text
+	bool AddForcedNotNull(const idx_t col_idx, const idx_t chunk_idx, const LinePosition &error_position);
+	//! Records an error for each missing column that is not text and that "force_not_null" fills
+	inline void CheckForceNotNullPadding();
 	//! Marks the columns of a borked row that were never written as NULL
 	void InvalidateUnwrittenColumns(idx_t first_unwritten_col);
 	bool HandleTooManyColumnsError(const char *value_ptr, const idx_t size);
 	inline void AddValueToVector(const char *value_ptr, idx_t size, bool allocate = false,
 	                             bool escape_and_character = false);
+	//! Reads a guessed comment as text, set if the columns are given
+	unique_ptr<CSVStateMachine> uncommented_machine;
+	//! Errors if the guessed comment takes the line that ends here, or a part of its text
+	void CheckGuessedComment(const idx_t line_end);
 	static inline void SetComment(StringValueResult &result, idx_t buffer_pos);
 	static inline bool UnsetComment(StringValueResult &result, idx_t buffer_pos);
 
@@ -533,6 +544,8 @@ private:
 	void Initialize() override;
 
 	void FinalizeChunkProcess() override;
+	//! Adds the bytes of the last Process call to the progress of the file
+	void ReportBytesRead();
 
 	//! Continues a chunk that suspended on a buffer load
 	void ResumeParse();
@@ -560,9 +573,9 @@ private:
 	//! How the bytes before the start read on, false when that is not known
 	bool BytesBeforeStart(CSVBufferEnd &before_start) const;
 	//! From a given initial state, it skips until we reach the until_state, through a broken row when the initial
-	//! state is exact
+	//! state is exact, end_states receives the states behind the last byte it read
 	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator, bool &quoted,
-	                    bool exact = false) const;
+	                    bool exact = false, optional_ptr<CSVStates> end_states = nullptr) const;
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false) const;

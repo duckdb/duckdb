@@ -1,0 +1,71 @@
+# name: test/sql/copy/csv/test_comment_behind_quotes.test
+# description: With the columns given, a comment behind a closing quote does not make the whole line a comment
+# group: [csv]
+
+statement ok
+COPY (SELECT unnest(['"1","pen" # tail', '#'])) TO '{TEST_DIR}/comment_behind_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_behind_quotes.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, comment = '#');
+----
+1	pen
+
+statement ok
+COPY (SELECT unnest(['"id","name"# tail', '"1" ,"pen" #', '2,"ink"'])) TO '{TEST_DIR}/comment_behind_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options maximum_sample_files=1 header=true store_rejects=true
+
+query II
+FROM read_csv('{TEST_DIR}/comment_behind_quotes.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, comment = '#', {options}) ORDER BY id;
+----
+1	pen
+2	ink
+
+endloop
+
+# a title with fewer values than the given columns is no row
+statement ok
+COPY (SELECT unnest(['"Sales report" # draft', 'id,name', '1,pen', '2,ink'])) TO '{TEST_DIR}/comment_behind_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach options ignore_errors=true store_rejects=true skip=1
+
+query II
+FROM read_csv('{TEST_DIR}/comment_behind_quotes.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, comment = '#', {options}) ORDER BY id;
+----
+1	pen
+2	ink
+
+endloop
+
+# with padding a title is a row, above rows with more values it is an error
+statement error
+FROM read_csv('{TEST_DIR}/comment_behind_quotes.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR'}, comment = '#', null_padding = true);
+----
+Error when sniffing file
+
+# a title and a header with a comment that is not given
+statement ok
+COPY (SELECT unnest(['"Sales report" # draft', '# May', '"1","2" # first', '3,4'])) TO '{TEST_DIR}/comment_behind_quotes.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT unnest(['# May', '"id","qty" # keys', '# fruit', '1,2', '3,4'])) TO '{TEST_DIR}/comment_behind_header.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach file,option comment_behind_quotes,skip=1 comment_behind_header,parallel=true
+
+query II
+FROM read_csv('{TEST_DIR}/{file}.csv', columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, {option}) ORDER BY id;
+----
+1	2
+3	4
+
+endloop
+
+# a buffer ends inside the comment of the header
+statement ok
+COPY (SELECT unnest(['# exported', '"id","qty" # the numbers of May', '1,10', '2,20'])) TO '{TEST_DIR}/comment_behind_buffer.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_behind_buffer.csv', columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, comment = '#', buffer_size = 33, max_line_size = 32) ORDER BY id;
+----
+1	10
+2	20

@@ -594,6 +594,17 @@ CSVError CSVError::InvalidUTF8(const CSVReaderOptions &options, idx_t current_co
 	                byte_position, options, how_to_fix_it.str(), current_path);
 }
 
+CSVError CSVError::GuessedCommentError(const CSVReaderOptions &options, LinesPerBoundary error_info, string &csv_row,
+                                       idx_t row_byte_position, const String &current_path) {
+	const auto comment =
+	    SQLString::ToString(string(1, options.dialect_options.state_machine_options.comment.GetValue()));
+	const auto error = "The sniffer guessed that " + comment + " starts a comment, but it takes a row or text here.\n";
+	const auto how_to_fix_it = "Possible fixes:\n* Leave out what stands behind the character (comment=" + comment +
+	                           ")\n* Read it as data (comment=''), notes in front of the rows then need skip\n";
+	return CSVError(error, GUESSED_COMMENT, 0, csv_row, error_info, row_byte_position, optional_idx(), options,
+	                how_to_fix_it, current_path);
+}
+
 bool CSVErrorHandler::PrintLineNumber(const CSVError &error) const {
 	if (!print_line) {
 		return false;
@@ -606,6 +617,7 @@ bool CSVErrorHandler::PrintLineNumber(const CSVError &error) const {
 	case MAXIMUM_LINE_SIZE:
 	case NULLPADDED_QUOTED_NEW_VALUE:
 	case INVALID_ENCODING:
+	case GUESSED_COMMENT:
 		return true;
 	default:
 		return false;

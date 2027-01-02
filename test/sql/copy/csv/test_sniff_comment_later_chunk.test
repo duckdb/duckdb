@@ -1,0 +1,16 @@
+# name: test/sql/copy/csv/test_sniff_comment_later_chunk.test
+# description: A comment line in the first rows does not hide a row with other columns further down in the sample
+# group: [csv]
+
+# the dialect is chosen on the first 2048 lines and checked on the lines behind them, where only line 2149 tells the quotes apart
+foreach comment 100 101 102
+
+statement ok
+COPY (SELECT CASE i WHEN {comment} THEN '# note' WHEN 2149 THEN '''a,b'',c' ELSE '"x",y' || i END FROM range(1, 5001) t(i)) TO '{TEST_DIR}/comment_later_chunk.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+SELECT count(*), count(*) FILTER (a = 'a,b' AND b = 'c') FROM read_csv('{TEST_DIR}/comment_later_chunk.csv', comment = '#', header = false, names = ['a', 'b']);
+----
+4999	1
+
+endloop
