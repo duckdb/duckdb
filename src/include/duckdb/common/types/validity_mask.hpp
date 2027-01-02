@@ -469,6 +469,8 @@ public:
 
 	void Write(WriteStream &writer, idx_t count);
 	void Read(ReadStream &reader, idx_t count);
+	//! Reads a serialized mask into an already-allocated buffer of at least count bits
+	void ReadInto(ReadStream &reader, idx_t count);
 
 private:
 	bool CanCopyWordsFrom(const ValidityMask &other) const;

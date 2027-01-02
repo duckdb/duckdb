@@ -112,6 +112,8 @@ public:
 		return version_info.load();
 	}
 	shared_ptr<RowVersionManager> GetOrCreate(BlockManager &block_manager);
+	//! Returns the committed row count without loading persisted deletes into memory
+	idx_t GetCommittedRowCount(BlockManager &block_manager, idx_t row_count);
 	bool HasUnloadedDeletes() const;
 	const vector<MetaBlockPointer> &GetDeletesPointers() const {
 		return deletes_pointers;
@@ -129,6 +131,8 @@ private:
 	vector<MetaBlockPointer> deletes_pointers;
 	atomic<bool> deletes_is_loaded;
 	atomic<bool> has_reverted_appends;
+	//! Cached count of persisted deletes while deletes remain unloaded (INVALID_INDEX if not yet counted)
+	atomic<idx_t> unloaded_delete_count;
 	shared_ptr<RowVersionManager> owned_version_info;
 	atomic<optional_ptr<RowVersionManager>> version_info;
 };
@@ -324,6 +328,7 @@ public:
 	idx_t GetColumnCount() const;
 
 	vector<MetaBlockPointer> CheckpointDeletes(RowGroupWriter &writer);
+	bool HasUnloadedDeletes() const;
 	//! Attempts to compress the version information of the row group. Insert and delete ids that precede
 	//! lowest_visibility_bound look the same to every active and future transaction, so they can be
 	//! collapsed into constants
@@ -359,7 +364,6 @@ private:
 	static shared_ptr<ColumnData> CheckpointColumn(const RowGroup &row_group, idx_t column_idx, RowGroupWriteInfo &info,
 	                                               RowGroupWriteData &write_data);
 
-	bool HasUnloadedDeletes() const;
 	unique_ptr<RowGroup> CreateNewRowGroupCopy(RowGroupCollection &new_collection, idx_t new_column_count);
 
 private:

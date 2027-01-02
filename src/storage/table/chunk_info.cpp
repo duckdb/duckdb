@@ -1045,6 +1045,17 @@ void ChunkVectorInfo::Write(WriteStream &writer, VisibilityBound visibility_boun
 	mask.Write(writer, STANDARD_VECTOR_SIZE);
 }
 
+static void ValidatePartialDeleteMask(const ValidityMask &deleted_mask) {
+	// Write only emits VECTOR_INFO for a partial delete: an all-deleted vector becomes CONSTANT_INFO
+	// and an undeleted one becomes EMPTY_INFO, so the mask must have at least one deleted (valid) and
+	// one alive (invalid) bit - never all-valid, never all-invalid.
+	if (deleted_mask.CheckAllValid(STANDARD_VECTOR_SIZE) || deleted_mask.CheckAllInvalid(STANDARD_VECTOR_SIZE)) {
+		throw DataCorruptionException(
+		    "Partial-delete vector info mask marks either all rows deleted or all rows alive, but a "
+		    "VECTOR_INFO block must always encode a partial delete. The database file may be corrupted.");
+	}
+}
+
 unique_ptr<ChunkVectorInfo> ChunkVectorInfo::Read(FixedSizeAllocator &allocator, ReadStream &reader) {
 	auto type = reader.Read<ChunkInfoType>();
 	switch (type) {
@@ -1066,21 +1077,35 @@ unique_ptr<ChunkVectorInfo> ChunkVectorInfo::Read(FixedSizeAllocator &allocator,
 		auto start = reader.Read<idx_t>();
 		auto result = make_uniq<ChunkVectorInfo>(allocator, start);
 		result->deleted_mask.Read(reader, STANDARD_VECTOR_SIZE);
-		// Write only emits VECTOR_INFO for a partial delete: an all-deleted vector becomes
-		// CONSTANT_INFO and an undeleted one becomes EMPTY_INFO, so the mask must have at least one
-		// deleted (valid) and one alive (invalid) bit - never all-valid, never all-invalid.
-		if (result->deleted_mask.CheckAllValid(STANDARD_VECTOR_SIZE) ||
-		    result->deleted_mask.CheckAllInvalid(STANDARD_VECTOR_SIZE)) {
-			throw DataCorruptionException(
-			    "Partial-delete vector info mask marks either all rows deleted or all rows alive, but a "
-			    "VECTOR_INFO block must always encode a partial delete. The database file may be corrupted.");
-		}
+		ValidatePartialDeleteMask(result->deleted_mask);
 		result->delete_state = DeleteIdState::MASKED;
 		// on-disk deletes are all committed and visible to every transaction - the shared id is 0
 		result->mask_delete_id = 0;
 		// every id is already visible to all transactions - nothing left to compress
 		result->recheck_compression = false;
 		return result;
+	}
+	default:
+		throw SerializationException("Could not deserialize Chunk Info Type: unrecognized type");
+	}
+}
+
+idx_t ChunkVectorInfo::ReadDeletedCount(ReadStream &reader, idx_t vector_row_count) {
+	D_ASSERT(vector_row_count <= STANDARD_VECTOR_SIZE);
+	auto type = reader.Read<ChunkInfoType>();
+	switch (type) {
+	case ChunkInfoType::EMPTY_INFO:
+		return 0;
+	case ChunkInfoType::CONSTANT_INFO:
+		reader.Read<idx_t>();
+		return vector_row_count;
+	case ChunkInfoType::VECTOR_INFO: {
+		reader.Read<idx_t>();
+		validity_t mask_data[ValidityMask::STANDARD_ENTRY_COUNT] = {};
+		ValidityMask deleted_mask(mask_data, STANDARD_VECTOR_SIZE);
+		deleted_mask.ReadInto(reader, STANDARD_VECTOR_SIZE);
+		ValidatePartialDeleteMask(deleted_mask);
+		return deleted_mask.CountValid(vector_row_count);
 	}
 	default:
 		throw SerializationException("Could not deserialize Chunk Info Type: unrecognized type");
