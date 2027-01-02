@@ -1777,6 +1777,7 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 			throw BinderException("Extension operator \"%s\" in correlated subqueries is not (yet) supported",
 			                      ext.GetName());
 		}
+		throw InternalException("Flatten dependent joins - unknown decorrelation mode");
 	}
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
 		throw BinderException("Nested lateral joins or lateral joins in correlated subqueries are not (yet) supported");
