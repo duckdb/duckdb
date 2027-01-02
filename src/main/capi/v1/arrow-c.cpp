@@ -517,13 +517,13 @@ duckdb_state Ingest(duckdb_connection connection, const char *table_name, struct
 		if (cconn->context->IsConnected()) {
 			return DuckDBError;
 		}
-		// construct the `arrow_scan(...)` function expression
+		// construct the `arrow_scan_dumb(...)` function expression, as the stream cannot project or filter
 		auto factory = duckdb::make_shared_ptr<CArrowScanFactory>(*input);
 		auto scan = duckdb::make_uniq<duckdb::TableFunctionRef>();
 		scan->function = duckdb::make_uniq<duckdb::FunctionExpression>(
-		    "arrow_scan", duckdb::vector<duckdb::unique_ptr<duckdb::ParsedExpression>>());
+		    "arrow_scan_dumb", duckdb::vector<duckdb::unique_ptr<duckdb::ParsedExpression>>());
 		scan->bind_info = std::move(factory);
-		// construct the `SELECT * FROM arrow_scan(...)` statement
+		// construct the `SELECT * FROM arrow_scan_dumb(...)` statement
 		auto node = duckdb::make_uniq<duckdb::SelectNode>();
 		node->select_list.push_back(duckdb::make_uniq<duckdb::StarExpression>());
 		node->from_table = std::move(scan);

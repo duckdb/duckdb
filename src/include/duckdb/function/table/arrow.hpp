@@ -64,8 +64,8 @@ public:
 	shared_ptr<ArrowScanFactory> factory;
 	//! Arrow table data
 	ArrowTableSchema arrow_table;
-	//! Whether projection pushdown is enabled on the scan
-	bool projection_pushdown_enabled = true;
+	//! Whether the stream applies the projection
+	bool stream_applies_projection = true;
 };
 
 struct ArrowRunEndEncodingState {

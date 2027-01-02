@@ -94,6 +94,6 @@ public:
 	static unique_ptr<QueryResult> ScanArrowObject(Connection &con, shared_ptr<ArrowScanFactory> factory);
 	static unique_ptr<SelectStatement> ArrowScanSelect(shared_ptr<ArrowScanFactory> factory);
 	static void CreateArrowScanView(Connection &con, shared_ptr<ArrowScanFactory> factory, const string &name,
-	                                bool replace, bool temporary);
+	                                bool replace, bool temporary, const string &function_name = "arrow_scan");
 };
 } // namespace duckdb

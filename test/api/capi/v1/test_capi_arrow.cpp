@@ -637,6 +637,65 @@ TEST_CASE("duckdb_arrow_scan fails while a streaming result is open", "[capi][ar
 	REQUIRE(result->Fetch<int64_t>(0, 0) == 0);
 }
 
+TEST_CASE("duckdb_arrow_array_scan applies filters and projections", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	duckdb_logical_type bigint = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	duckdb_logical_type types[2] = {bigint, bigint};
+	const char *names[2] = {"a", "b"};
+	ArrowSchemaWrapper arrow_schema_wrapper;
+	duckdb_arrow_options arrow_options;
+	duckdb_connection_get_arrow_options(tester.connection, &arrow_options);
+	duckdb_error_data err = duckdb_to_arrow_schema(arrow_options, types, names, 2, &arrow_schema_wrapper.arrow_schema);
+	duckdb_destroy_arrow_options(&arrow_options);
+	duckdb_destroy_logical_type(&bigint);
+	REQUIRE(err == nullptr);
+
+	// the array stream can be read only once, so every query registers a fresh view
+	auto query = [&](const string &sql, PoisoningArrowArray &producer) {
+		duckdb_arrow_stream stream = nullptr;
+		REQUIRE(duckdb_arrow_array_scan(tester.connection, "arrow_input",
+		                                reinterpret_cast<duckdb_arrow_schema>(&arrow_schema_wrapper.arrow_schema),
+		                                reinterpret_cast<duckdb_arrow_array>(&producer.array),
+		                                &stream) == DuckDBSuccess);
+		auto result = tester.Query(sql);
+		duckdb_destroy_arrow_stream(&stream);
+		return result;
+	};
+
+	PoisoningArrowArray producer;
+	auto result = query("SELECT count(*) FROM arrow_input WHERE a > 1", producer);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 3);
+
+	result = query("SELECT b FROM arrow_input ORDER BY b", producer);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 4);
+	for (idx_t row = 0; row < 4; row++) {
+		REQUIRE(result->Fetch<int64_t>(0, row) == int64_t((row + 1) * 10));
+	}
+
+	result = query("SELECT b FROM arrow_input WHERE a = 2", producer);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 1);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 20);
+
+	result = query("SELECT a FROM arrow_input WHERE b > 25 ORDER BY a", producer);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 2);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 3);
+	REQUIRE(result->Fetch<int64_t>(0, 1) == 4);
+
+	// columns that are not read are not converted: b is a duration[s] whose last value does not fit an INTERVAL
+	PoisoningArrowArray overflowing_producer;
+	overflowing_producer.b[3] = NumericLimits<int64_t>::Maximum();
+	arrow_schema_wrapper.arrow_schema.children[1]->format = "tDs";
+	result = query("SELECT sum(a) FROM arrow_input", overflowing_producer);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 10);
+}
+
 TEST_CASE("Test C-API Arrow conversion functions", "[capi][arrow]") {
 	CAPITester tester;
 	REQUIRE(tester.OpenDatabase(nullptr));
