@@ -887,3 +887,144 @@ TEST_CASE("ColumnData::Select lazily skips unmatched segments across boundaries"
 
 	con.Commit();
 }
+
+TEST_CASE("StandardColumnData::Select uses specialized select for dense uncompressed VARCHAR",
+          "[storage][compression][uncompressed]") {
+	if (STANDARD_VECTOR_SIZE < 16) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	// Keep vector 0 within a single transient segment so both columns take the SCAN_ENTIRE_VECTOR path.
+	REQUIRE_NO_FAIL(con.Query("SET initial_column_segment_size = 262144"));
+	const string overflow_prefix(5000, 'a');
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i::INTEGER AS k, "
+	                          "CASE WHEN i % 7 = 0 THEN NULL "
+	                          "WHEN i % 5 = 0 THEN repeat('a', 5000) || i::VARCHAR "
+	                          "WHEN i % 2 = 0 THEN 'non_inlined_prefix_' || i::VARCHAR "
+	                          "ELSE 's' || i::VARCHAR END AS s "
+	                          "FROM range(" +
+	                          std::to_string(STANDARD_VECTOR_SIZE) + ") r(i)"));
+	if (STANDARD_VECTOR_SIZE > 512) {
+		REQUIRE_NO_FAIL(con.Query("SET initial_column_segment_size = 2048"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t_multi AS SELECT i::INTEGER AS k FROM range(" +
+		                          std::to_string(STANDARD_VECTOR_SIZE) + ") r(i)"));
+	}
+
+	auto expected_string = [&](idx_t row) -> Value {
+		if (row % 7 == 0) {
+			return Value(LogicalType::VARCHAR);
+		}
+		if (row % 5 == 0) {
+			return Value(overflow_prefix + std::to_string(row));
+		}
+		if (row % 2 == 0) {
+			return Value("non_inlined_prefix_" + std::to_string(row));
+		}
+		return Value("s" + std::to_string(row));
+	};
+
+	con.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"))
+	        .Cast<DuckTableEntry>();
+	auto &rg = *table.GetStorage().GetRowGroupCollection()->GetRowGroup(0);
+	REQUIRE(rg.count == STANDARD_VECTOR_SIZE);
+	auto &col_int = rg.GetRawColumnData(0);
+	auto &col_str = rg.GetRawColumnData(1);
+	REQUIRE(col_int.GetCompressionFunction());
+	REQUIRE(col_int.GetCompressionFunction()->type == CompressionType::COMPRESSION_UNCOMPRESSED);
+	REQUIRE(col_int.GetCompressionFunction()->zero_copy_scan);
+	REQUIRE(col_str.GetCompressionFunction());
+	REQUIRE(col_str.GetCompressionFunction()->type == CompressionType::COMPRESSION_UNCOMPRESSED);
+	REQUIRE_FALSE(col_str.GetCompressionFunction()->zero_copy_scan);
+
+	// 50% and 80% selections both exceed ZERO_COPY_SCAN_SELECT_DENSITY (20%).
+	for (const bool skip_overflow : {false, true}) {
+		SelectionVector sel(STANDARD_VECTOR_SIZE);
+		idx_t sel_count = 0;
+		for (idx_t row = 0; row < STANDARD_VECTOR_SIZE; row++) {
+			if (skip_overflow ? (row % 5 != 0) : (row % 2 == 0)) {
+				sel.set_index(sel_count++, row);
+			}
+		}
+		REQUIRE(sel_count * 5 > STANDARD_VECTOR_SIZE);
+
+		ColumnScanState str_state(nullptr, *con.context);
+		str_state.Initialize(*con.context, col_str.type, nullptr);
+		col_str.InitializeScan(str_state);
+		Vector str_result(LogicalType::VARCHAR);
+		REQUIRE(col_str.GetVectorScanType(str_state, STANDARD_VECTOR_SIZE, str_result) ==
+		        ScanVectorType::SCAN_ENTIRE_VECTOR);
+		col_str.Select(TransactionData::Unversioned(), 0, str_state, str_result, sel, sel_count);
+		REQUIRE(str_result.GetVectorType() == VectorType::FLAT_VECTOR);
+		REQUIRE(bool(str_result.GetBufferRef()->GetAuxiliaryData()) == !skip_overflow);
+		for (idx_t i = 0; i < sel_count; i++) {
+			REQUIRE(Value::NotDistinctFrom(str_result.GetValue(i), expected_string(sel.get_index(i))));
+		}
+
+		// Fixed-size uncompressed columns still use zero-copy Scan + Slice above the density threshold.
+		ColumnScanState int_state(nullptr, *con.context);
+		int_state.Initialize(*con.context, col_int.type, nullptr);
+		col_int.InitializeScan(int_state);
+		Vector int_result(LogicalType::INTEGER);
+		REQUIRE(col_int.GetVectorScanType(int_state, STANDARD_VECTOR_SIZE, int_result) ==
+		        ScanVectorType::SCAN_ENTIRE_VECTOR);
+		col_int.Select(TransactionData::Unversioned(), 0, int_state, int_result, sel, sel_count);
+		REQUIRE(int_result.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+		REQUIRE(int_result.size() == sel_count);
+		for (idx_t i = 0; i < sel_count; i++) {
+			REQUIRE(int_result.GetValue(i) == Value::INTEGER(NumericCast<int32_t>(sel.get_index(i))));
+		}
+	}
+
+	// Cross-segment fixed-size scans copy via ScanPartial, so dense selection gathers directly into a flat vector.
+	if (STANDARD_VECTOR_SIZE > 512) {
+		auto &multi_table = Catalog::GetEntry<TableCatalogEntry>(
+		                        *con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t_multi"))
+		                        .Cast<DuckTableEntry>();
+		auto &multi_col_int = multi_table.GetStorage().GetRowGroupCollection()->GetRowGroup(0)->GetRawColumnData(0);
+		REQUIRE(multi_col_int.GetCompressionFunction());
+		REQUIRE(multi_col_int.GetCompressionFunction()->zero_copy_scan);
+
+		SelectionVector sel(STANDARD_VECTOR_SIZE);
+		idx_t sel_count = 0;
+		for (idx_t row = 0; row < STANDARD_VECTOR_SIZE; row += 2) {
+			sel.set_index(sel_count++, row);
+		}
+		REQUIRE(sel_count * 5 > STANDARD_VECTOR_SIZE);
+
+		ColumnScanState int_state(nullptr, *con.context);
+		int_state.Initialize(*con.context, multi_col_int.type, nullptr);
+		multi_col_int.InitializeScan(int_state);
+		Vector int_result(LogicalType::INTEGER);
+		REQUIRE(multi_col_int.GetVectorScanType(int_state, STANDARD_VECTOR_SIZE, int_result) ==
+		        ScanVectorType::SCAN_FLAT_VECTOR);
+		multi_col_int.Select(TransactionData::Unversioned(), 0, int_state, int_result, sel, sel_count);
+		REQUIRE(int_result.GetVectorType() == VectorType::FLAT_VECTOR);
+		REQUIRE(int_result.size() == sel_count);
+		for (idx_t i = 0; i < sel_count; i++) {
+			REQUIRE(int_result.GetValue(i) == Value::INTEGER(NumericCast<int32_t>(sel.get_index(i))));
+		}
+	}
+
+	// An implicit full selection keeps the full-scan fast path and returns an unwrapped flat vector.
+	{
+		SelectionVector full_sel;
+		ColumnScanState str_state(nullptr, *con.context);
+		str_state.Initialize(*con.context, col_str.type, nullptr);
+		col_str.InitializeScan(str_state);
+		Vector str_result(LogicalType::VARCHAR);
+		REQUIRE(col_str.GetVectorScanType(str_state, STANDARD_VECTOR_SIZE, str_result) ==
+		        ScanVectorType::SCAN_ENTIRE_VECTOR);
+		col_str.Select(TransactionData::Unversioned(), 0, str_state, str_result, full_sel, STANDARD_VECTOR_SIZE);
+		REQUIRE(str_result.GetVectorType() == VectorType::FLAT_VECTOR);
+		REQUIRE(str_result.size() == STANDARD_VECTOR_SIZE);
+		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+			REQUIRE(Value::NotDistinctFrom(str_result.GetValue(i), expected_string(i)));
+		}
+	}
+
+	con.Commit();
+}
