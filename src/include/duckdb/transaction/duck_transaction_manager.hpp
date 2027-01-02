@@ -57,6 +57,15 @@ public:
 	transaction_t GetLastCommit() const {
 		return last_commit;
 	}
+	//! Whether a commit changed the indexes since a transaction started. This includes commits that failed: until they
+	//! are rolled back, other transactions see their changes to the indexes
+	bool HasCommitSince(transaction_t start_time) const {
+		return last_commit >= start_time || last_failed_commit >= start_time;
+	}
+	//! The timestamp at which the last failed commit was rolled back
+	transaction_t GetLastFailedCommit() const {
+		return last_failed_commit;
+	}
 	//! Wait until every published commit is durable. Called under the commit lock, so no new commit can
 	//! enter its sync window and the wait is bounded by the syncs in flight
 	void WaitForDurability();
@@ -157,6 +166,8 @@ private:
 	atomic<transaction_t> lowest_remaining_start;
 	//! The last commit timestamp
 	atomic<transaction_t> last_commit;
+	//! A timestamp taken right after the last failed commit was rolled back (0 if there is none)
+	atomic<transaction_t> last_failed_commit {0};
 	//! The currently active checkpoint, zero when none is running
 	atomic<idx_t> active_checkpoint;
 	//! Source of checkpoint identities

@@ -278,7 +278,11 @@ public:
 	TableIndexList &GetIndexes(Context &context, DataTable &table);
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table);
 	shared_ptr<LocalTableStorage> GetOrCreateStorage(Context &context, DataTable &table);
+	//! The storage of the current version of a table, null if it has none
+	shared_ptr<LocalTableStorage> FindStorage(const DataTableInfo &info) const;
 
+	//! Verify the foreign keys of the appended rows, see DataTable::VerifyAppendForeignKeysOnCommit
+	void VerifyForeignKeys();
 	void VerifyNewConstraint(Context &context, DataTable &parent, const BoundConstraint &constraint);
 	//! Verifies the transaction-local unique indexes of the table for an append
 	void VerifyUniqueIndexes(Context &context, DataTable &table, DataChunk &chunk,

@@ -1028,6 +1028,27 @@ shared_ptr<LocalTableStorage> LocalStorage::GetOrCreateStorage(Context &context,
 	return table_manager.GetOrCreateStorage(context, table);
 }
 
+shared_ptr<LocalTableStorage> LocalStorage::FindStorage(const DataTableInfo &info) const {
+	for (auto &storage : table_manager.GetEntries()) {
+		if (RefersToSameObject(*storage->table_ref.get().GetDataTableInfo(), info)) {
+			return storage;
+		}
+	}
+	return nullptr;
+}
+
+void LocalStorage::VerifyForeignKeys() {
+	for (auto &storage : table_manager.GetEntries()) {
+		if (storage->is_dropped || storage->GetCollection().GetTotalRows() <= storage->deleted_rows) {
+			continue;
+		}
+		// table_entry is set through the append path, see Flush
+		auto table_entry = storage->table_entry.load();
+		D_ASSERT(table_entry);
+		storage->table_ref.get().VerifyAppendForeignKeysOnCommit(transaction, *table_entry, storage->GetCollection());
+	}
+}
+
 void LocalStorage::VerifyNewConstraint(Context &context, DataTable &parent, const BoundConstraint &constraint) {
 	auto storage = table_manager.GetStorage(parent);
 	if (!storage) {

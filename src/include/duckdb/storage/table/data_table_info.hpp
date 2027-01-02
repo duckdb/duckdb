@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/storage/table/table_index_list.hpp"
 
@@ -76,6 +77,9 @@ private:
 	optional_idx last_seen_checkpoint;
 	//! The amount of row groups the checkpoint is processing
 	optional_idx checkpoint_row_group_count;
+	//! The last commits that appended rows to the table and deleted rows from it (0 if there are none yet)
+	atomic<transaction_t> last_append_commit {0};
+	atomic<transaction_t> last_delete_commit {0};
 };
 
 } // namespace duckdb

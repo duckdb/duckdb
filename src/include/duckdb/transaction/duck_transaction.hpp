@@ -128,6 +128,9 @@ public:
 	}
 
 private:
+	//! Verifies the foreign keys against the rows that other transactions committed since this one started. The
+	//! statements could not see those rows. Called under the commit lock, before the local storage is appended.
+	void VerifyForeignKeys();
 	void InitializeSnapshot(transaction_t start_time, SnapshotView view, idx_t catalog_version) noexcept;
 
 private:

@@ -1,0 +1,74 @@
+# name: test/sql/constraints/foreignkey/test_fk_concurrent_loop.test
+# description: No reference is left without its key when connections delete keys and reference them at the same time
+# group: [foreignkey]
+
+statement ok
+CREATE TABLE parent (id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE child (pid INTEGER REFERENCES parent(id))
+
+statement ok
+INSERT INTO parent FROM range(200)
+
+concurrentloop threadid 0 8
+
+loop i 0 50
+
+# every key is deleted by one connection and referenced by another one at the same time
+onlyif threadid<4
+statement maybe
+DELETE FROM parent WHERE id % 4 = {threadid} AND id // 4 = {i}
+----
+Violates foreign key constraint
+
+skipif threadid<4
+statement maybe
+INSERT INTO child VALUES ({i} * 4 + {threadid} - 4)
+----
+Violates foreign key constraint
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM child WHERE NOT EXISTS (FROM parent WHERE id = pid)
+----
+0
+
+# a key of a commit that fails is in the index until the commit is rolled back: a reference to it does not stay either
+statement ok
+ATTACH ':memory:' AS failed_db
+
+statement ok
+CREATE TABLE failed_db.parent_failed (id INTEGER PRIMARY KEY, v INTEGER UNIQUE DEFERRED)
+
+statement ok
+CREATE TABLE failed_db.child_failed (pid INTEGER REFERENCES parent_failed(id))
+
+concurrentloop threadid 0 2
+
+loop i 0 1000
+
+# each commit fails on its last row, when key 0 is already in the index
+onlyif threadid=0&&i<10
+statement error
+INSERT INTO failed_db.parent_failed SELECT range, least(range, 19998) FROM range(20000)
+----
+duplicate key
+
+onlyif threadid=1
+statement maybe
+INSERT INTO failed_db.child_failed VALUES (0)
+----
+Violates foreign key constraint
+
+endloop
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM failed_db.parent_failed), (SELECT count(*) FROM failed_db.child_failed)
+----
+0	0

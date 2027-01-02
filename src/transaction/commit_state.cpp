@@ -100,19 +100,9 @@ bool IndexDataRemover::PushDelete(DeleteInfo &info) {
 		return false;
 	}
 
-	idx_t count = 0;
 	row_t row_numbers[STANDARD_VECTOR_SIZE];
-	if (info.is_consecutive) {
-		for (idx_t i = 0; i < info.count; i++) {
-			row_numbers[count++] = UnsafeNumericCast<int64_t>(info.base_row + i);
-		}
-	} else {
-		auto rows = info.GetRows();
-		for (idx_t i = 0; i < info.count; i++) {
-			row_numbers[count++] = UnsafeNumericCast<int64_t>(info.base_row + rows[i]);
-		}
-	}
-	Flush(version_table, row_numbers, count);
+	info.GetRowIds(row_numbers);
+	Flush(version_table, row_numbers, info.count);
 	return removal_type == IndexRemovalType::MAIN_INDEX;
 }
 
@@ -411,6 +401,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 		if (CommitDelete(*info, transaction.GetTransactionId())) {
 			commit_info.has_index_deletes = true;
 		}
+		info->table->GetStorage().CommitDelete(commit_id);
 		break;
 	}
 	case UndoFlags::UPDATE_TUPLE: {

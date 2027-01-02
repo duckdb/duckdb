@@ -239,10 +239,21 @@ static void RevertCommitState(unique_ptr<StorageCommitState> &commit_state) noex
 	}
 }
 
+void DuckTransaction::VerifyForeignKeys() {
+	if (!GetTransactionManager().HasCommitSince(start_time)) {
+		return;
+	}
+	storage->VerifyForeignKeys();
+	if (!deleted_tables.empty()) {
+		undo_buffer.VerifyForeignKeys();
+	}
+}
+
 ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDatabase &db,
                                               unique_ptr<StorageCommitState> &commit_state) noexcept {
 	ErrorData error_data;
 	try {
+		VerifyForeignKeys();
 		if (ShouldWriteToWAL(db)) {
 			auto &storage_manager = db.GetStorageManager();
 			commit_state = storage_manager.GenStorageCommitState(*storage_manager.GetWAL());
