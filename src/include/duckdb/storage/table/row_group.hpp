@@ -114,6 +114,7 @@ public:
 	shared_ptr<RowVersionManager> GetOrCreate(BlockManager &block_manager);
 	//! Returns the committed row count without loading persisted deletes into memory
 	idx_t GetCommittedRowCount(BlockManager &block_manager, idx_t row_count);
+	bool HasUnloadedDeletes() const;
 	const vector<MetaBlockPointer> &GetDeletesPointers() const {
 		return deletes_pointers;
 	}
@@ -363,7 +364,6 @@ private:
 	static shared_ptr<ColumnData> CheckpointColumn(const RowGroup &row_group, idx_t column_idx, RowGroupWriteInfo &info,
 	                                               RowGroupWriteData &write_data);
 
-	bool HasUnloadedDeletes() const;
 	unique_ptr<RowGroup> CreateNewRowGroupCopy(RowGroupCollection &new_collection, idx_t new_column_count);
 
 private:
