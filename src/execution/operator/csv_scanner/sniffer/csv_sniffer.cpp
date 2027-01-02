@@ -736,10 +736,10 @@ bool CSVSniffer::SniffLaterFile(const DialectOptions &first_file) {
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 	if (set_columns.IsSet()) {
 		const auto first_file = options.dialect_options;
-		const bool has_comments = first_file.has_comments || options.sampled_comments;
+		options.sampled_comments |= first_file.has_comments;
 		const bool reads_comments = options.ignore_errors.GetValue() ||
 		                            (set_columns.Size() == 1 && first_file.state_machine_options.comment.IsSetByUser());
-		if (!has_comments || reads_comments) {
+		if (!options.sampled_comments || reads_comments) {
 			// The dialect of the first file reads every file, only comment lines can ask for another one
 			return SnifferResult(*set_columns.types, *set_columns.names);
 		}

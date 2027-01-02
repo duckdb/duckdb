@@ -4,7 +4,8 @@ namespace duckdb {
 
 ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_machine, idx_t result_size,
                                      CSVErrorHandler &error_handler)
-    : ScannerResult(states, state_machine, result_size), error_handler(error_handler) {
+    : ScannerResult(states, state_machine, result_size), error_handler(error_handler),
+      has_comment_line(state_machine.options.sampled_comments) {
 	column_counts.resize(result_size);
 }
 
@@ -87,14 +88,18 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 	result.last_position = cur_position;
 	bool empty_last_value = result.states.EmptyLastValue();
 	if (result.state_machine.options.columns_set) {
-		// A comment line does not tell how the rows end, a given comment or the end can stand behind the last delimiter
+		// A comment line does not tell how the rows end, a given comment can stand behind the last delimiter
 		auto &comment = result.state_machine.options.dialect_options.state_machine_options.comment;
 		const bool comment_for_value = comment.IsSetByUser() && result.comment && result.comment_starts_value;
 		const bool comment_line =
 		    result.cur_line_starts_as_comment && result.state_machine.options.ColumnsTellComments();
-		empty_last_value =
-		    empty_last_value || comment_line || comment_for_value || result.states.IsState(CSVState::DELIMITER);
+		result.has_comment_line |= comment_line;
+		// With comment lines in the scan a file can end behind a delimiter, with one column only if the row is one line
+		const bool file_ends_row = result.has_comment_line && result.states.IsState(CSVState::DELIMITER) &&
+		                           (!result.has_line_break || result.state_machine.options.name_list.size() > 1);
+		empty_last_value = empty_last_value || comment_line || comment_for_value || file_ends_row;
 	}
+	result.has_line_break = false;
 	result.column_counts[result.result_position].last_value_empty = empty_last_value;
 	if (!empty_last_value) {
 		idx_t col_count_idx = result.result_position;
@@ -156,7 +161,7 @@ bool ColumnCountResult::EmptyLine(ColumnCountResult &result, idx_t buffer_pos) {
 }
 
 void ColumnCountResult::QuotedNewLine(ColumnCountResult &result) {
-	// nop
+	result.has_line_break = true;
 }
 
 ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manager,

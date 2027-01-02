@@ -59,6 +59,10 @@ public:
 	idx_t empty_lines = 0;
 	//! If the comment of the current line starts where a value starts
 	bool comment_starts_value = false;
+	//! If a comment line was told from the rows, in this file or in a sampled one of the scan
+	bool has_comment_line;
+	//! If a quoted value of the current row has a line break
+	bool has_line_break = false;
 	//! Adds a Value to the result
 	static inline void AddValue(ColumnCountResult &result, idx_t buffer_pos);
 	//! Adds a Row to the result

@@ -123,3 +123,72 @@ FROM read_csv('{TEST_DIR}/trailing_quoted_end.csv', columns = {'a': 'VARCHAR', '
 2	z
 
 endloop
+
+# the file ends behind the delimiter of a value over two lines
+statement ok
+COPY (SELECT '# note\x0Aa|b\x0A1|ink|\x0A2|"pen\x0A3|cup"|'::BLOB) TO '{TEST_DIR}/trailing_two_lines.csv' (FORMAT BLOB);
+
+query II
+SELECT a, replace(b, chr(10), ' ')
+FROM read_csv('{TEST_DIR}/trailing_two_lines.csv', columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, comment = '#');
+----
+1	ink
+2	pen 3|cup
+
+# one column, the comment stands between the rows
+statement ok
+COPY (SELECT 'name\x0Aink,\x0A# note\x0A"a,b",'::BLOB) TO '{TEST_DIR}/trailing_quoted_one.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv('{TEST_DIR}/trailing_quoted_one.csv', columns = {'name': 'VARCHAR'}, comment = '#', ignore_errors = true);
+----
+ink
+a,b
+
+# inch marks at the start and at the end of two values do not merge their rows
+statement ok
+COPY (SELECT '"5,\x0A5",'::BLOB) TO '{TEST_DIR}/trailing_marks.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT '# note\x0A"5,\x0A5",'::BLOB) TO '{TEST_DIR}/trailing_marks_comment.csv' (FORMAT BLOB);
+
+foreach file trailing_marks trailing_marks_comment
+
+query I
+FROM read_csv('{TEST_DIR}/{file}.csv', header = false, columns = {'name': 'VARCHAR'}, comment = '#');
+----
+"5
+5"
+
+endloop
+
+statement ok
+COPY (SELECT 'a|b\x0A1|"5|\x0A2|6"|'::BLOB) TO '{TEST_DIR}/trailing_marks_header.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/trailing_marks_header.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+1	"5
+2	6"
+
+# a comment line of one file tells how the rows of the other one end
+statement ok
+COPY (SELECT '# note\x0Aname,id\x0Acup,30\x0A'::BLOB) TO '{TEST_DIR}/trailing_list_comment.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT '"pen","10",\x0A"ink","20",'::BLOB) TO '{TEST_DIR}/trailing_list_plain.csv' (FORMAT BLOB);
+
+foreach first,second trailing_list_comment,trailing_list_plain trailing_list_plain,trailing_list_comment
+
+foreach option auto_detect=true comment='#'
+
+query II
+FROM read_csv(['{TEST_DIR}/{first}.csv', '{TEST_DIR}/{second}.csv'], columns = {'name': 'VARCHAR', 'id': 'INTEGER'}, {option}) ORDER BY id;
+----
+pen	10
+ink	20
+cup	30
+
+endloop
+
+endloop
