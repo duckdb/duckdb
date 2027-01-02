@@ -18,10 +18,10 @@ namespace duckdb {
 
 struct OperatorAddFun {
 	static constexpr const char *Name = "+";
-	static constexpr const char *Parameters = "left::ANY,right::ANY\001\001x::ANY";
-	static constexpr const char *Description = "Adds `left` and `right`.\001Concatenates the lists.\001Returns `x` with its value and sign, for a numeric `x`.";
-	static constexpr const char *Example = "2 + 3\002add(2, 3)\001[1, 2] + [3]\002add([1, 2], [3])\001+(-5)\002add(-5)";
-	static constexpr const char *Categories = "\001\001";
+	static constexpr const char *Parameters = "left::ANY,right::ANY\001\001x::ANY\001left::DATE,right::INTEGER\001left::DATE,right::INTERVAL\001left::DATE,right::TIME\001left::TIMESTAMP,right::INTERVAL\001left::TIME,right::INTERVAL\001left::INTERVAL,right::INTERVAL";
+	static constexpr const char *Description = "Adds `left` and `right`.\001Concatenates the lists.\001Returns `x` with its value and sign, for a numeric `x`.\001Adds `right` days to `left`.\001Adds `right` to `left`.\001Combines the date `left` and the time of day `right`.\001Adds `right` to `left`.\001Adds the time part of `right`, modulo 24 hours, to `left`. The result wraps around midnight. The months and days of `right` have no effect.\001Adds the months, days and time of `left` and `right`, each part separately.";
+	static constexpr const char *Example = "2 + 3\002add(2, 3)\001[1, 2] + [3]\002add([1, 2], [3])\001+(-5)\002add(-5)\001DATE '2024-01-30' + 5\002add(DATE '2024-01-30', 5)\001DATE '2024-01-31' + INTERVAL 1 MONTH\002add(DATE '2024-01-31', INTERVAL 1 MONTH)\001DATE '2024-01-31' + TIME '12:30'\002add(DATE '2024-01-31', TIME '12:30')\001TIMESTAMP '2024-01-31 10:00' + INTERVAL 1 MONTH\002add(TIMESTAMP '2024-01-31 10:00', INTERVAL 1 MONTH)\001TIME '23:00' + INTERVAL 2 HOUR\002add(TIME '23:00', INTERVAL 2 HOUR)\001INTERVAL 1 DAY + INTERVAL 3 HOUR\002add(INTERVAL 1 DAY, INTERVAL 3 HOUR)";
+	static constexpr const char *Categories = "\001\001\001\001\001\001\001\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -34,10 +34,10 @@ struct AddFun {
 
 struct OperatorSubtractFun {
 	static constexpr const char *Name = "-";
-	static constexpr const char *Parameters = "left::ANY,right::ANY\001x::ANY";
-	static constexpr const char *Description = "Subtracts `right` from `left`. Subtracting two dates returns the number of days between them.\001Negates `x`.";
-	static constexpr const char *Example = "5 - 3\002subtract(5, 3)\001-(5)\002subtract(5)";
-	static constexpr const char *Categories = "\001";
+	static constexpr const char *Parameters = "left::ANY,right::ANY\001x::ANY\001left::DATE,right::DATE\001left::DATE,right::INTEGER\001left::DATE,right::INTERVAL\001left::TIMESTAMP,right::TIMESTAMP\001left::TIME,right::INTERVAL\001left::INTERVAL,right::INTERVAL\001x::INTERVAL";
+	static constexpr const char *Description = "Subtracts `right` from `left`.\001Negates `x`.\001Returns the number of days from `right` to `left`.\001Subtracts `right` days from `left`.\001Subtracts `right` from `left`.\001Returns the `INTERVAL` from `right` to `left`.\001Subtracts the time part of `right`, modulo 24 hours, from `left`. The result wraps around midnight. The months and days of `right` have no effect.\001Subtracts the months, days and time of `right` from those of `left`, each part separately.\001Negates the months, days and time of `x`.";
+	static constexpr const char *Example = "5 - 3\002subtract(5, 3)\001-(5)\002subtract(5)\001DATE '2024-03-01' - DATE '2024-02-01'\002subtract(DATE '2024-03-01', DATE '2024-02-01')\001DATE '2024-03-01' - 1\002subtract(DATE '2024-03-01', 1)\001DATE '2024-03-31' - INTERVAL 1 MONTH\002subtract(DATE '2024-03-31', INTERVAL 1 MONTH)\001TIMESTAMP '2024-01-02 12:00' - TIMESTAMP '2024-01-01 00:00'\002subtract(TIMESTAMP '2024-01-02 12:00', TIMESTAMP '2024-01-01 00:00')\001TIME '01:00' - INTERVAL 2 HOUR\002subtract(TIME '01:00', INTERVAL 2 HOUR)\001INTERVAL 3 DAY - INTERVAL 5 HOUR\002subtract(INTERVAL 3 DAY, INTERVAL 5 HOUR)\001-(INTERVAL '1 month 2 days 03:00:00')\002subtract(INTERVAL '1 month 2 days 03:00:00')";
+	static constexpr const char *Categories = "\001\001\001\001\001\001\001\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -50,10 +50,10 @@ struct SubtractFun {
 
 struct OperatorMultiplyFun {
 	static constexpr const char *Name = "*";
-	static constexpr const char *Parameters = "left,right";
-	static constexpr const char *Description = "Multiplies `left` by `right`.";
-	static constexpr const char *Example = "2 * 3\002multiply(2, 3)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "left::ANY,right::ANY\001left::INTERVAL,right::DOUBLE\001left::INTERVAL,right::BIGINT\001left::DOUBLE,right::INTERVAL\001left::BIGINT,right::INTERVAL";
+	static constexpr const char *Description = "Multiplies `left` by `right`.\001Multiplies the months, days and time of `left` by `right`. A fractional number of months carries over into days, at 30 days per month, and a fractional number of days into time. The time part can exceed 24 hours.\001Multiplies the months, days and time of `left` by `right`, each part separately. The time part can exceed 24 hours.\001Multiplies the months, days and time of `right` by `left`. A fractional number of months carries over into days, at 30 days per month, and a fractional number of days into time. The time part can exceed 24 hours.\001Multiplies the months, days and time of `right` by `left`, each part separately. The time part can exceed 24 hours.";
+	static constexpr const char *Example = "2 * 3\002multiply(2, 3)\001INTERVAL '1 month' * 1.5\002multiply(INTERVAL '1 month', 1.5)\001INTERVAL '1 month 1 day' * 2\002multiply(INTERVAL '1 month 1 day', 2)\0010.5 * INTERVAL '3 days'\002multiply(0.5, INTERVAL '3 days')\0012 * INTERVAL '3 hours'\002multiply(2, INTERVAL '3 hours')";
+	static constexpr const char *Categories = "\001\001\001\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -66,10 +66,10 @@ struct MultiplyFun {
 
 struct OperatorFloatDivideFun {
 	static constexpr const char *Name = "/";
-	static constexpr const char *Parameters = "left,right";
-	static constexpr const char *Description = "Divides `left` by `right`. For integer operands, the result has a floating-point type (`DOUBLE`).";
-	static constexpr const char *Example = "5 / 2";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "left::ANY,right::ANY\001left::INTERVAL,right::DOUBLE";
+	static constexpr const char *Description = "Divides `left` by `right`. For integer operands, the result has a floating-point type (`DOUBLE`).\001Divides the months, days and time of `left` by `right`. A fractional number of months carries over into days, at 30 days per month, and a fractional number of days into time. The time part can exceed 24 hours.";
+	static constexpr const char *Example = "5 / 2\001INTERVAL '1 month' / 2\002INTERVAL '3 days' / 2.0";
+	static constexpr const char *Categories = "\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -109,7 +109,7 @@ struct ModFun {
 struct FmodFun {
 	static constexpr const char *Name = "fmod";
 	static constexpr const char *Parameters = "x,y";
-	static constexpr const char *Description = "Calculates the modulo value with the sign of y. Always returns a floating point number.";
+	static constexpr const char *Description = "Returns the remainder of dividing `x` by `y`. A non-zero remainder has the sign of `y`. If `y` is zero, the result is `nan`. With `ieee_floating_point_ops` set to `false`, a zero `y` raises an error instead. The result is a `FLOAT` when one argument is a `FLOAT` and the other is a `FLOAT`, an integer or a `DECIMAL`. Otherwise, the result is a `DOUBLE`.";
 	static constexpr const char *Example = "fmod(-10, 3)";
 	static constexpr const char *Categories = "";
 
@@ -129,7 +129,7 @@ struct CastFun {
 struct DecimalDivisionFun {
 	static constexpr const char *Name = "decimal_division";
 	static constexpr const char *Parameters = "x,y\001x,y,scale";
-	static constexpr const char *Description = "Divides two DECIMAL values using exact integer arithmetic and round-half-to-even, returning a DECIMAL result with scale determined by SQL Server semantics (result_scale = max(6, s1 + p2 + 1)).\001Divides two DECIMAL values using exact integer arithmetic and round-half-to-even, returning a DECIMAL result with the given `scale`.";
+	static constexpr const char *Description = "Divides the `DECIMAL` value `x` by the `DECIMAL` value `y` using exact decimal arithmetic. The quotient is rounded half to even. The scale of the result is the scale of `x` plus the precision of `y` plus 1, and at least 6.\001Divides the `DECIMAL` value `x` by the `DECIMAL` value `y` using exact decimal arithmetic. The result has the scale given by `scale`. The quotient is rounded half to even.";
 	static constexpr const char *Example = "decimal_division(10.50::DECIMAL(5,2), 3.125::DECIMAL(4,3))\001decimal_division(10.50::DECIMAL(5,2), 3.125::DECIMAL(4,3), 3)";
 	static constexpr const char *Categories = "\001";
 

@@ -20,7 +20,7 @@ struct StartsWithOperatorFun {
 	static constexpr const char *Name = "^@";
 	static constexpr const char *Parameters = "string,search_string";
 	static constexpr const char *Description = "Returns `true` if `string` begins with `search_string`.";
-	static constexpr const char *Example = "starts_with('abc', 'a')";
+	static constexpr const char *Example = "'abc' ^@ 'a'\002starts_with('abc', 'a')";
 	static constexpr const char *Categories = "string";
 
 	static ScalarFunction GetFunction();
@@ -45,7 +45,7 @@ struct ASCIIFun {
 struct BarFun {
 	static constexpr const char *Name = "bar";
 	static constexpr const char *Parameters = "x,min,max\001x,min,max,width";
-	static constexpr const char *Description = "Draws a band whose width is proportional to (`x - min`), 80 characters wide when `x` = `max`.\001Draws a band whose width is proportional to (`x - min`) and equal to `width` characters when `x` = `max`.";
+	static constexpr const char *Description = "Draws a band whose width is proportional to (`x - min`), `80` characters wide when `x` = `max`.\001Draws a band whose width is proportional to (`x - min`) and equal to `width` characters when `x` = `max`.";
 	static constexpr const char *Example = "bar(5, 0, 20)\001bar(5, 0, 20, 10)";
 	static constexpr const char *Categories = "string\001string";
 
@@ -101,7 +101,7 @@ struct FormatFun {
 struct FormatBytesFun {
 	static constexpr const char *Name = "format_bytes";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Converts `integer` to a human-readable representation using units based on powers of 2 (KiB, MiB, GiB, etc.).";
+	static constexpr const char *Description = "Converts `integer` to a human-readable representation using units based on powers of `2` (KiB, MiB, GiB, etc.).";
 	static constexpr const char *Example = "format_bytes(16_000)";
 	static constexpr const char *Categories = "string,numeric";
 
@@ -117,7 +117,7 @@ struct FormatreadablesizeFun {
 struct ParseFormattedBytesFun {
 	static constexpr const char *Name = "parse_formatted_bytes";
 	static constexpr const char *Parameters = "string";
-	static constexpr const char *Description = "Parses a human-readable representation of a size in bytes into an integer.";
+	static constexpr const char *Description = "Parses a human-readable size into a number of bytes. `KB` is 1000 bytes and `KiB` is 1024 bytes. A `string` without a number or without a unit raises an error.";
 	static constexpr const char *Example = "parse_formatted_bytes('16 KiB')";
 	static constexpr const char *Categories = "string,numeric";
 
@@ -127,7 +127,7 @@ struct ParseFormattedBytesFun {
 struct FormatreadabledecimalsizeFun {
 	static constexpr const char *Name = "formatReadableDecimalSize";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Converts `integer` to a human-readable representation using units based on powers of 10 (KB, MB, GB, etc.).";
+	static constexpr const char *Description = "Converts `integer` to a human-readable representation using units based on powers of `10` (KB, MB, GB, etc.).";
 	static constexpr const char *Example = "formatReadableDecimalSize(16_000)";
 	static constexpr const char *Categories = "string,numeric";
 
@@ -169,7 +169,7 @@ struct ToHexFun {
 struct InstrFun {
 	static constexpr const char *Name = "instr";
 	static constexpr const char *Parameters = "string,search_string";
-	static constexpr const char *Description = "Returns location of first occurrence of `search_string` in `string`, counting from 1. Returns 0 if no match found.";
+	static constexpr const char *Description = "Returns location of first occurrence of `search_string` in `string`, counting from `1`. Returns `0` if no match found.";
 	static constexpr const char *Example = "instr('test test', 'es')\002position('b' IN 'abc')";
 	static constexpr const char *Categories = "string";
 
@@ -191,7 +191,7 @@ struct PositionFun {
 struct JaccardFun {
 	static constexpr const char *Name = "jaccard";
 	static constexpr const char *Parameters = "s1,s2";
-	static constexpr const char *Description = "The Jaccard similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1.";
+	static constexpr const char *Description = "The Jaccard similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between `0` and `1`.";
 	static constexpr const char *Example = "jaccard('duck', 'luck')";
 	static constexpr const char *Categories = "text_similarity";
 
@@ -201,7 +201,7 @@ struct JaccardFun {
 struct JaroSimilarityFun {
 	static constexpr const char *Name = "jaro_similarity";
 	static constexpr const char *Parameters = "s1,s2\001s1,s2,score_cutoff";
-	static constexpr const char *Description = "The Jaro similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1.\001The Jaro similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1; for a similarity below `score_cutoff`, 0 is returned instead.";
+	static constexpr const char *Description = "The Jaro similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between `0` and `1`.\001The Jaro similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between `0` and `1`; for a similarity below `score_cutoff`, `0` is returned instead.";
 	static constexpr const char *Example = "jaro_similarity('duck', 'duckdb')\001jaro_similarity('duck', 'duckdb', 0.9)";
 	static constexpr const char *Categories = "text_similarity\001text_similarity";
 
@@ -211,7 +211,7 @@ struct JaroSimilarityFun {
 struct JaroWinklerSimilarityFun {
 	static constexpr const char *Name = "jaro_winkler_similarity";
 	static constexpr const char *Parameters = "s1,s2\001s1,s2,score_cutoff";
-	static constexpr const char *Description = "The Jaro-Winkler similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1.\001The Jaro-Winkler similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between 0 and 1; for a similarity below `score_cutoff`, 0 is returned instead.";
+	static constexpr const char *Description = "The Jaro-Winkler similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between `0` and `1`.\001The Jaro-Winkler similarity between two strings. Characters of different cases (e.g., `a` and `A`) are considered different. Returns a number between `0` and `1`; for a similarity below `score_cutoff`, `0` is returned instead.";
 	static constexpr const char *Example = "jaro_winkler_similarity('duck', 'duckdb')\001jaro_winkler_similarity('duck', 'duckdb', 0.95)";
 	static constexpr const char *Categories = "text_similarity\001text_similarity";
 
@@ -267,7 +267,7 @@ struct LpadFun {
 struct LtrimFun {
 	static constexpr const char *Name = "ltrim";
 	static constexpr const char *Parameters = "string\001string,characters";
-	static constexpr const char *Description = "Removes spaces from the left side of the `string`.\001Removes any occurrences of any of the `characters` from the left side of the `string`.";
+	static constexpr const char *Description = "Removes the Unicode space separators (category Zs, such as U+0020 and U+00A0) from the left side of the `string`, and keeps tab and newline characters.\001Removes any occurrences of any of the `characters` from the left side of the `string`.";
 	static constexpr const char *Example = "ltrim('    test  ')\001ltrim('>>>>test<<', '><')";
 	static constexpr const char *Categories = "string\001string";
 
@@ -326,8 +326,8 @@ struct PrintfFun {
 
 struct RepeatFun {
 	static constexpr const char *Name = "repeat";
-	static constexpr const char *Parameters = "string::VARCHAR,count::BIGINT\001list::ANY[],count::BIGINT\001blob::BLOB,count::BIGINT";
-	static constexpr const char *Description = "Repeats the `string` `count` number of times.\001Repeats the `list` `count` number of times.\001Repeats the `blob` `count` number of times.";
+	static constexpr const char *Parameters = "string::VARCHAR,count::BIGINT\001list::ANY,count::BIGINT\001blob::BLOB,count::BIGINT";
+	static constexpr const char *Description = "Repeats the `string` `count` number of times. Returns an empty string when `count` is zero or negative.\001Repeats the `list` `count` number of times and returns the elements in one list. Returns an empty list when `count` is zero or negative.\001Repeats the `blob` `count` number of times. Returns an empty `BLOB` when `count` is zero or negative.";
 	static constexpr const char *Example = "repeat('A', 5)\001repeat([1, 2, 3], 5)\001repeat('\\xAA\\xBB'::BLOB, 5)";
 	static constexpr const char *Categories = "string\001list\001blob";
 
@@ -387,7 +387,7 @@ struct RpadFun {
 struct RtrimFun {
 	static constexpr const char *Name = "rtrim";
 	static constexpr const char *Parameters = "string\001string,characters";
-	static constexpr const char *Description = "Removes spaces from the right side of the `string`.\001Removes any occurrences of any of the `characters` from the right side of the `string`.";
+	static constexpr const char *Description = "Removes the Unicode space separators (category Zs, such as U+0020 and U+00A0) from the right side of the `string`, and keeps tab and newline characters.\001Removes any occurrences of any of the `characters` from the right side of the `string`.";
 	static constexpr const char *Example = "rtrim('    test  ')\001rtrim('>>>>test<<', '><')";
 	static constexpr const char *Categories = "string\001string";
 
@@ -407,7 +407,7 @@ struct TranslateFun {
 struct TrimFun {
 	static constexpr const char *Name = "trim";
 	static constexpr const char *Parameters = "string\001string,characters";
-	static constexpr const char *Description = "Removes spaces from either side of the `string`.\001Removes any occurrences of any of the `characters` from either side of the `string`.";
+	static constexpr const char *Description = "Removes the Unicode space separators (category Zs, such as U+0020 and U+00A0) from either side of the `string`, and keeps tab and newline characters.\001Removes any occurrences of any of the `characters` from either side of the `string`.";
 	static constexpr const char *Example = "trim('    test  ')\001trim('>>>>test<<', '><')";
 	static constexpr const char *Categories = "string\001string";
 

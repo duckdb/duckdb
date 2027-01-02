@@ -29,7 +29,7 @@ struct AgeFun {
 struct CenturyFun {
 	static constexpr const char *Name = "century";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the century component from a date or timestamp";
+	static constexpr const char *Description = "Extract the century component from a date or timestamp.";
 	static constexpr const char *Example = "century(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -39,7 +39,7 @@ struct CenturyFun {
 struct DateDiffFun {
 	static constexpr const char *Name = "date_diff";
 	static constexpr const char *Parameters = "part,startdate,enddate";
-	static constexpr const char *Description = "The number of partition boundaries between the timestamps";
+	static constexpr const char *Description = "Returns the number of `part` boundaries between `startdate` and `enddate`. The count includes a boundary at the later value and excludes a boundary at the earlier value. Swapping `startdate` and `enddate` negates the result. For `'week'`, the result is the number of days between the calendar dates of the two values, divided by 7 and truncated toward zero, regardless of the time of day. For `TIME` values, `'week'` raises an error. For `TIMESTAMP WITH TIME ZONE` values, boundaries and calendar dates follow the `TimeZone` setting.";
 	static constexpr const char *Example = "date_diff('hour', TIMESTAMPTZ '1992-09-30 23:59:59', TIMESTAMPTZ '1992-10-01 01:58:00')";
 	static constexpr const char *Categories = "";
 
@@ -55,7 +55,7 @@ struct DatediffFun {
 struct DatePartFun {
 	static constexpr const char *Name = "date_part";
 	static constexpr const char *Parameters = "part,ts";
-	static constexpr const char *Description = "Get subfield (equivalent to extract)";
+	static constexpr const char *Description = "Returns the subfield `part` of `ts`. When `part` is not a constant, the result is a `DOUBLE`. With a list of subfield names in `part_list`, returns a `STRUCT` with one field per listed subfield, in list order. `part_list` must be a constant list.";
 	static constexpr const char *Example = "date_part('minute', TIMESTAMP '1992-09-20 20:38:40')";
 	static constexpr const char *Categories = "";
 
@@ -71,7 +71,7 @@ struct DatepartFun {
 struct DateSubFun {
 	static constexpr const char *Name = "date_sub";
 	static constexpr const char *Parameters = "part,startdate,enddate";
-	static constexpr const char *Description = "The number of complete partitions between the timestamps";
+	static constexpr const char *Description = "Returns the number of complete `part` intervals between `startdate` and `enddate`. Swapping `startdate` and `enddate` negates the result.";
 	static constexpr const char *Example = "date_sub('hour', TIMESTAMPTZ '1992-09-30 23:59:59', TIMESTAMPTZ '1992-10-01 01:58:00')";
 	static constexpr const char *Categories = "";
 
@@ -87,7 +87,7 @@ struct DatesubFun {
 struct DateTruncFun {
 	static constexpr const char *Name = "date_trunc";
 	static constexpr const char *Parameters = "part,timestamp";
-	static constexpr const char *Description = "Truncate to specified precision";
+	static constexpr const char *Description = "Truncates `timestamp` to the precision given by `part`. A `DATE` gives a `TIMESTAMP`. A `TIMESTAMP WITH TIME ZONE` is truncated in the session time zone (the `TimeZone` setting). Truncating a date or timestamp to `'week'` gives midnight on the Monday of that week.";
 	static constexpr const char *Example = "date_trunc('hour', TIMESTAMPTZ '1992-09-20 20:38:40')";
 	static constexpr const char *Categories = "";
 
@@ -103,7 +103,7 @@ struct DatetruncFun {
 struct DayFun {
 	static constexpr const char *Name = "day";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the day component from a date or timestamp";
+	static constexpr const char *Description = "Extract the day component from a date or timestamp.";
 	static constexpr const char *Example = "day(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -113,7 +113,7 @@ struct DayFun {
 struct DayNameFun {
 	static constexpr const char *Name = "dayname";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "The (English) name of the weekday";
+	static constexpr const char *Description = "The (English) name of the weekday.";
 	static constexpr const char *Example = "dayname(TIMESTAMP '1992-03-22')";
 	static constexpr const char *Categories = "";
 
@@ -123,7 +123,7 @@ struct DayNameFun {
 struct DayOfMonthFun {
 	static constexpr const char *Name = "dayofmonth";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the dayofmonth component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the day of the month from a date or timestamp. For an `INTERVAL`, returns only its days part: months and hours are not converted into days.";
 	static constexpr const char *Example = "dayofmonth(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -133,7 +133,7 @@ struct DayOfMonthFun {
 struct DayOfWeekFun {
 	static constexpr const char *Name = "dayofweek";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the dayofweek component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the day of the week from `ts`, a date or timestamp, as a number from `0` for Sunday to `6` for Saturday. An `INTERVAL` argument raises an error.";
 	static constexpr const char *Example = "dayofweek(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -143,7 +143,7 @@ struct DayOfWeekFun {
 struct DayOfYearFun {
 	static constexpr const char *Name = "dayofyear";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the dayofyear component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the day of the year from a date or timestamp, starting at `1` for January 1.";
 	static constexpr const char *Example = "dayofyear(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -153,7 +153,7 @@ struct DayOfYearFun {
 struct DecadeFun {
 	static constexpr const char *Name = "decade";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the decade component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the decade from a date, timestamp or interval `ts`: the year of `ts` divided by 10, rounded toward zero. Returns `NULL` for infinite dates and timestamps.";
 	static constexpr const char *Example = "decade(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -163,7 +163,7 @@ struct DecadeFun {
 struct EpochFun {
 	static constexpr const char *Name = "epoch";
 	static constexpr const char *Parameters = "temporal";
-	static constexpr const char *Description = "Extract the epoch component from a temporal type";
+	static constexpr const char *Description = "Returns the number of seconds since `1970-01-01 00:00:00` for a `DATE` or `TIMESTAMP` `temporal`, with the microseconds as the fractional part. Values before 1970 give negative numbers. For a `TIMESTAMP WITH TIME ZONE`, the count starts at `1970-01-01 00:00:00+00`, whatever the `TimeZone` setting. For a `TIME`, returns the number of seconds since midnight. The offset of a `TIME WITH TIME ZONE` has no effect. For an `INTERVAL`, returns its total number of seconds, counting each full 12 months as 365.25 days and each remaining month as 30 days. For `TIMESTAMP_NS`, `TIMESTAMPTZ_NS` and `TIME_NS`, the result drops the digits below one microsecond. Infinite values return `NULL`.";
 	static constexpr const char *Example = "epoch(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -173,7 +173,7 @@ struct EpochFun {
 struct EpochMsFun {
 	static constexpr const char *Name = "epoch_ms";
 	static constexpr const char *Parameters = "temporal";
-	static constexpr const char *Description = "Extract the epoch component in milliseconds from a temporal type";
+	static constexpr const char *Description = "Extract the epoch component in milliseconds from a temporal type.";
 	static constexpr const char *Example = "epoch_ms(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -183,7 +183,7 @@ struct EpochMsFun {
 struct EpochUsFun {
 	static constexpr const char *Name = "epoch_us";
 	static constexpr const char *Parameters = "temporal";
-	static constexpr const char *Description = "Extract the epoch component in microseconds from a temporal type";
+	static constexpr const char *Description = "Extract the epoch component in microseconds from a temporal type.";
 	static constexpr const char *Example = "epoch_us(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -193,7 +193,7 @@ struct EpochUsFun {
 struct EpochNsFun {
 	static constexpr const char *Name = "epoch_ns";
 	static constexpr const char *Parameters = "temporal";
-	static constexpr const char *Description = "Extract the epoch component in nanoseconds from a temporal type";
+	static constexpr const char *Description = "Extract the epoch component in nanoseconds from a temporal type.";
 	static constexpr const char *Example = "epoch_ns(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -203,7 +203,7 @@ struct EpochNsFun {
 struct EraFun {
 	static constexpr const char *Name = "era";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the era component from a date or timestamp";
+	static constexpr const char *Description = "Extract the era component from a date or timestamp.";
 	static constexpr const char *Example = "era(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -213,7 +213,7 @@ struct EraFun {
 struct GetCurrentTimestampFun {
 	static constexpr const char *Name = "get_current_timestamp";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "Returns the current timestamp";
+	static constexpr const char *Description = "Returns the current timestamp. The value is the start time of the current transaction, so every call within one transaction returns the same value.";
 	static constexpr const char *Example = "get_current_timestamp()";
 	static constexpr const char *Categories = "";
 
@@ -235,7 +235,7 @@ struct TransactionTimestampFun {
 struct HoursFun {
 	static constexpr const char *Name = "hour";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the hour component from a date or timestamp";
+	static constexpr const char *Description = "Extract the hour component from a date or timestamp.";
 	static constexpr const char *Example = "hour(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -245,7 +245,7 @@ struct HoursFun {
 struct ISODayOfWeekFun {
 	static constexpr const char *Name = "isodow";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the isodow component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the ISO 8601 day of the week from a date or timestamp, from `1` for Monday to `7` for Sunday.";
 	static constexpr const char *Example = "isodow(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -255,7 +255,7 @@ struct ISODayOfWeekFun {
 struct ISOYearFun {
 	static constexpr const char *Name = "isoyear";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the isoyear component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the ISO 8601 week-numbering year from `ts`. The ISO year starts on the Monday of the week that contains January 4. The first days of January can belong to the previous ISO year. The last days of December can belong to the next ISO year.";
 	static constexpr const char *Example = "isoyear(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -265,7 +265,7 @@ struct ISOYearFun {
 struct JulianDayFun {
 	static constexpr const char *Name = "julian";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the Julian Day number from a date or timestamp";
+	static constexpr const char *Description = "Extracts the Julian Day number from the date or timestamp `ts`. The fractional part is the fraction of the day elapsed since midnight. For a `TIMESTAMP WITH TIME ZONE`, midnight is taken in the time zone of the `TimeZone` setting.";
 	static constexpr const char *Example = "julian(timestamp '2006-01-01 12:00')";
 	static constexpr const char *Categories = "";
 
@@ -275,7 +275,7 @@ struct JulianDayFun {
 struct LastDayFun {
 	static constexpr const char *Name = "last_day";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Returns the last day of the month";
+	static constexpr const char *Description = "Returns the last day of the month.";
 	static constexpr const char *Example = "last_day(TIMESTAMP '1992-03-22 01:02:03.1234')";
 	static constexpr const char *Categories = "";
 
@@ -284,10 +284,10 @@ struct LastDayFun {
 
 struct MakeDateFun {
 	static constexpr const char *Name = "make_date";
-	static constexpr const char *Parameters = "year,month,day\001date-struct::STRUCT(year BIGINT, month BIGINT, day BIGINT)";
-	static constexpr const char *Description = "The date for the given parts.\001The date for the given struct.";
-	static constexpr const char *Example = "make_date(1992, 9, 20)\001make_date({'year': 2024, 'month': 11, 'day': 14})";
-	static constexpr const char *Categories = "\001";
+	static constexpr const char *Parameters = "year,month,day\001date-struct::STRUCT(year BIGINT, month BIGINT, day BIGINT)\001days::INTEGER";
+	static constexpr const char *Description = "The date for the given parts.\001The date for the given struct.\001Returns the date that is `days` days after `1970-01-01`.";
+	static constexpr const char *Example = "make_date(1992, 9, 20)\001make_date({'year': 2024, 'month': 11, 'day': 14})\001make_date(19000)";
+	static constexpr const char *Categories = "\001\001";
 
 	static ScalarFunctionSet GetFunctions();
 };
@@ -295,7 +295,7 @@ struct MakeDateFun {
 struct MakeTimeFun {
 	static constexpr const char *Name = "make_time";
 	static constexpr const char *Parameters = "hour,minute,seconds";
-	static constexpr const char *Description = "The time for the given parts";
+	static constexpr const char *Description = "The time for the given parts.";
 	static constexpr const char *Example = "make_time(13, 34, 27.123456)";
 	static constexpr const char *Categories = "";
 
@@ -305,7 +305,7 @@ struct MakeTimeFun {
 struct MakeTimestampFun {
 	static constexpr const char *Name = "make_timestamp";
 	static constexpr const char *Parameters = "micros\001year,month,day,hour,minute,seconds";
-	static constexpr const char *Description = "Returns the TIMESTAMP value that is `micros` microseconds after 1970-01-01 00:00:00.\001Returns the TIMESTAMP value for the given parts.";
+	static constexpr const char *Description = "Returns the `TIMESTAMP` value that is `micros` microseconds after `1970-01-01 00:00:00`.\001Returns the `TIMESTAMP` value for the given parts.";
 	static constexpr const char *Example = "make_timestamp(1667810584123456)\001make_timestamp(1992, 9, 20, 13, 34, 27.123456)";
 	static constexpr const char *Categories = "\001";
 
@@ -315,8 +315,8 @@ struct MakeTimestampFun {
 struct MakeTimestampMsFun {
 	static constexpr const char *Name = "make_timestamp_ms";
 	static constexpr const char *Parameters = "nanos";
-	static constexpr const char *Description = "The timestamp for the given microseconds since the epoch";
-	static constexpr const char *Example = "make_timestamp_ms(1732117793000000)";
+	static constexpr const char *Description = "Returns the timestamp that is `nanos` milliseconds after `1970-01-01 00:00:00`. A negative `nanos` gives a timestamp before `1970-01-01 00:00:00`.";
+	static constexpr const char *Example = "make_timestamp_ms(1732117793000)";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunctionSet GetFunctions();
@@ -325,7 +325,7 @@ struct MakeTimestampMsFun {
 struct MakeTimestampNsFun {
 	static constexpr const char *Name = "make_timestamp_ns";
 	static constexpr const char *Parameters = "nanos";
-	static constexpr const char *Description = "The timestamp for the given nanoseconds since epoch";
+	static constexpr const char *Description = "The timestamp for the given nanoseconds since epoch.";
 	static constexpr const char *Example = "make_timestamp_ns(1732117793000000000)";
 	static constexpr const char *Categories = "";
 
@@ -335,7 +335,7 @@ struct MakeTimestampNsFun {
 struct MicrosecondsFun {
 	static constexpr const char *Name = "microsecond";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the microsecond component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the microseconds within the minute from `ts`: the seconds and their fraction, in microseconds. A `DATE` gives `0`. For an `INTERVAL`, only the time part counts, and a negative time part gives a negative or zero result.";
 	static constexpr const char *Example = "microsecond(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -345,7 +345,7 @@ struct MicrosecondsFun {
 struct MillenniumFun {
 	static constexpr const char *Name = "millennium";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the millennium component from a date or timestamp";
+	static constexpr const char *Description = "Extract the millennium component from a date or timestamp.";
 	static constexpr const char *Example = "millennium(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -355,7 +355,7 @@ struct MillenniumFun {
 struct MillisecondsFun {
 	static constexpr const char *Name = "millisecond";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the millisecond component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the milliseconds within the minute from `ts`: the seconds and their fraction, in whole milliseconds. The result drops digits below the millisecond. A `DATE` value for `ts` gives `0`.";
 	static constexpr const char *Example = "millisecond(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -365,7 +365,7 @@ struct MillisecondsFun {
 struct MinutesFun {
 	static constexpr const char *Name = "minute";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the minute component from a date or timestamp";
+	static constexpr const char *Description = "Extract the minute component from a date or timestamp.";
 	static constexpr const char *Example = "minute(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -375,7 +375,7 @@ struct MinutesFun {
 struct MonthFun {
 	static constexpr const char *Name = "month";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the month component from a date or timestamp";
+	static constexpr const char *Description = "Extract the month component from a date or timestamp.";
 	static constexpr const char *Example = "month(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -385,7 +385,7 @@ struct MonthFun {
 struct MonthNameFun {
 	static constexpr const char *Name = "monthname";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "The (English) name of the month";
+	static constexpr const char *Description = "The (English) name of the month.";
 	static constexpr const char *Example = "monthname(TIMESTAMP '1992-09-20')";
 	static constexpr const char *Categories = "";
 
@@ -395,7 +395,7 @@ struct MonthNameFun {
 struct NanosecondsFun {
 	static constexpr const char *Name = "nanosecond";
 	static constexpr const char *Parameters = "tsns";
-	static constexpr const char *Description = "Extract the nanosecond component from a date or timestamp";
+	static constexpr const char *Description = "Extract the nanosecond component from a date or timestamp.";
 	static constexpr const char *Example = "nanosecond(timestamp_ns '2021-08-03 11:59:44.123456789')";
 	static constexpr const char *Categories = "";
 
@@ -405,7 +405,7 @@ struct NanosecondsFun {
 struct NormalizedIntervalFun {
 	static constexpr const char *Name = "normalized_interval";
 	static constexpr const char *Parameters = "interval";
-	static constexpr const char *Description = "Normalizes an INTERVAL to an equivalent interval";
+	static constexpr const char *Description = "Normalizes an `INTERVAL` to an equivalent interval. Every 24 hours of `interval` carry over into a day, and every 30 days into a month. A negative day or time part borrows from the next larger unit.";
 	static constexpr const char *Example = "normalized_interval(INTERVAL '30 days')";
 	static constexpr const char *Categories = "";
 
@@ -415,7 +415,7 @@ struct NormalizedIntervalFun {
 struct QuarterFun {
 	static constexpr const char *Name = "quarter";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the quarter component from a date or timestamp";
+	static constexpr const char *Description = "Extract the quarter component from a date or timestamp.";
 	static constexpr const char *Example = "quarter(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -425,7 +425,7 @@ struct QuarterFun {
 struct SecondsFun {
 	static constexpr const char *Name = "second";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the second component from a date or timestamp";
+	static constexpr const char *Description = "Extract the second component from a date or timestamp.";
 	static constexpr const char *Example = "second(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -435,7 +435,7 @@ struct SecondsFun {
 struct TimeBucketFun {
 	static constexpr const char *Name = "time_bucket";
 	static constexpr const char *Parameters = "bucket_width,timestamp\001bucket_width,timestamp,origin\001bucket_width,timestamp,offset::INTERVAL\001bucket_width,timestamp,timezone::VARCHAR";
-	static constexpr const char *Description = "Truncates `timestamp` to the start of its bucket of width `bucket_width`. Buckets are aligned to 2000-01-03 00:00:00+00 for buckets that do not include a month or year interval, and to 2000-01-01 00:00:00+00 for month and year buckets.\001Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to `origin`.\001Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to the default origin shifted by `offset`. The default origin is 2000-01-03 00:00:00+00 for buckets that do not include a month or year interval, and 2000-01-01 00:00:00+00 for month and year buckets.\001Truncates the TIMESTAMP WITH TIME ZONE `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned in the time zone `timezone`.";
+	static constexpr const char *Description = "Truncates `timestamp` to the start of its bucket of width `bucket_width`. Buckets are aligned to `2000-01-01 00:00:00+00` when `bucket_width` is in months or years, and to `2000-01-03 00:00:00+00` otherwise. `2000-01-03` is a Monday, so buckets of whole weeks start on a Monday. For a `TIMESTAMP WITH TIME ZONE`, the buckets are computed in UTC.\001Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to `origin`. For month and year buckets of a `DATE` or `TIMESTAMP`, only the year and month of `origin` count, so the buckets start on the first day of a month. For a `TIMESTAMP WITH TIME ZONE`, the year and month count in UTC, so the buckets start on the first day of a month in UTC.\001Truncates `timestamp` to the start of its bucket of width `bucket_width`, with the buckets aligned to the default origin shifted by `offset`. The default origin is `2000-01-01 00:00:00+00` when `bucket_width` is in months or years, and `2000-01-03 00:00:00+00` otherwise. `2000-01-03` is a Monday.\001Truncates `timestamp` to the start of its bucket of width `bucket_width`. The buckets are aligned to the default origin as a local time in the time zone `timezone`: `2000-01-01 00:00:00` when `bucket_width` is in months or years, and `2000-01-03 00:00:00` otherwise.";
 	static constexpr const char *Example = "time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00')\001time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00', TIMESTAMP '1992-04-01 00:00:00')\001time_bucket(INTERVAL '2 weeks', TIMESTAMP '1992-04-20 15:26:00', INTERVAL '1 day')\001time_bucket(INTERVAL '1 day', TIMESTAMPTZ '1992-04-20 15:26:00+00', 'America/Los_Angeles')";
 	static constexpr const char *Categories = "\001\001\001";
 
@@ -445,7 +445,7 @@ struct TimeBucketFun {
 struct TimezoneFun {
 	static constexpr const char *Name = "timezone";
 	static constexpr const char *Parameters = "ts\001timezone::VARCHAR,timestamp\001timezone::VARCHAR,timestamp::TIME WITH TIME ZONE\001timezone::VARCHAR,date::DATE\001offset::INTERVAL,time_tz";
-	static constexpr const char *Description = "Extracts the time zone offset of `ts`, in seconds: for a TIMESTAMP WITH TIME ZONE in the current `TimeZone` setting, for a TIME WITH TIME ZONE its own offset, 0 for a TIMESTAMP or TIME. Not implemented for DATE and INTERVAL.\001Converts between local time in the time zone `timezone` and TIMESTAMP WITH TIME ZONE: a TIMESTAMP `timestamp` is read as local time in `timezone`, a TIMESTAMP WITH TIME ZONE `timestamp` is returned as local time in `timezone`.\001Converts the TIME WITH TIME ZONE `timestamp` to the current offset of the time zone `timezone`.\001Reads `date` at midnight local time in the time zone `timezone` and returns it as a TIMESTAMP WITH TIME ZONE.\001Converts the TIME WITH TIME ZONE `time_tz` to the time zone offset `offset`.";
+	static constexpr const char *Description = "Extracts the time zone offset of `ts`, in seconds: for a `TIMESTAMP WITH TIME ZONE` in the current `TimeZone` setting, for a `TIME WITH TIME ZONE` its own offset, `0` for a `TIMESTAMP` or `TIME`. Not implemented for `DATE` and `INTERVAL`.\001Converts between local time in the time zone `timezone` and `TIMESTAMP WITH TIME ZONE`: a `TIMESTAMP` `timestamp` is read as local time in `timezone`, a `TIMESTAMP WITH TIME ZONE` `timestamp` is returned as local time in `timezone`.\001Converts the `TIME WITH TIME ZONE` `timestamp` to the current offset of the time zone `timezone`.\001Reads `date` at midnight local time in the time zone `timezone` and returns it as a `TIMESTAMP WITH TIME ZONE`.\001Converts the `TIME WITH TIME ZONE` `time_tz` to the time zone offset `offset`.";
 	static constexpr const char *Example = "timezone(TIMESTAMPTZ '2021-08-03 11:59:44.123456+02')\002timezone(TIMESTAMP '2021-08-03 11:59:44.123456')\001timezone('America/Denver', TIMESTAMP '2021-08-03 11:59:44')\002timezone('America/Denver', TIMESTAMPTZ '2021-08-03 11:59:44+00')\001timezone('America/Denver', TIMETZ '11:59:44+00')\001timezone('America/Denver', DATE '2021-08-03')\001timezone(INTERVAL '2 hours', TIMETZ '11:59:44+00')";
 	static constexpr const char *Categories = "\001\001\001\001";
 
@@ -455,7 +455,7 @@ struct TimezoneFun {
 struct TimezoneHourFun {
 	static constexpr const char *Name = "timezone_hour";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the timezone_hour component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the hour part of the time zone offset of `ts`. For a `TIMESTAMP WITH TIME ZONE`, this is the offset of the current `TimeZone` setting at that instant. For a `TIME WITH TIME ZONE`, it is the value's own offset. For a `TIMESTAMP` or `TIME`, the result is `0`. The result has the sign of the offset, so an offset of `-03:30` gives `-3`. A `DATE` or `INTERVAL` argument raises an error.";
 	static constexpr const char *Example = "timezone_hour(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -465,7 +465,7 @@ struct TimezoneHourFun {
 struct TimezoneMinuteFun {
 	static constexpr const char *Name = "timezone_minute";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the timezone_minute component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the minute part of the time zone offset of `ts`. For a `TIMESTAMP WITH TIME ZONE`, the offset is that of the current `TimeZone` setting at that instant. For a `TIME WITH TIME ZONE`, the offset is the value's own offset. For a `TIMESTAMP` or `TIME`, the result is `0`. The result has the sign of the offset. A `DATE` or `INTERVAL` argument raises a `Not implemented` error.";
 	static constexpr const char *Example = "timezone_minute(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -475,7 +475,7 @@ struct TimezoneMinuteFun {
 struct TimeTZSortKeyFun {
 	static constexpr const char *Name = "timetz_byte_comparable";
 	static constexpr const char *Parameters = "time_tz";
-	static constexpr const char *Description = "Converts a TIME WITH TIME ZONE to an integer sort key";
+	static constexpr const char *Description = "Converts `time_tz` to a sort key. The keys sort in the same order as the `TIME WITH TIME ZONE` values.";
 	static constexpr const char *Example = "timetz_byte_comparable('18:18:16.21-07:00'::TIMETZ)";
 	static constexpr const char *Categories = "";
 
@@ -485,7 +485,7 @@ struct TimeTZSortKeyFun {
 struct ToCenturiesFun {
 	static constexpr const char *Name = "to_centuries";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Construct a century interval";
+	static constexpr const char *Description = "Construct a century interval.";
 	static constexpr const char *Example = "to_centuries(5)";
 	static constexpr const char *Categories = "";
 
@@ -495,7 +495,7 @@ struct ToCenturiesFun {
 struct ToDaysFun {
 	static constexpr const char *Name = "to_days";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Construct a day interval";
+	static constexpr const char *Description = "Construct a day interval.";
 	static constexpr const char *Example = "to_days(5)";
 	static constexpr const char *Categories = "";
 
@@ -505,7 +505,7 @@ struct ToDaysFun {
 struct ToDecadesFun {
 	static constexpr const char *Name = "to_decades";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Construct a decade interval";
+	static constexpr const char *Description = "Construct a decade interval.";
 	static constexpr const char *Example = "to_decades(5)";
 	static constexpr const char *Categories = "";
 
@@ -515,7 +515,7 @@ struct ToDecadesFun {
 struct ToHoursFun {
 	static constexpr const char *Name = "to_hours";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Construct a hour interval";
+	static constexpr const char *Description = "Construct a hour interval.";
 	static constexpr const char *Example = "to_hours(5)";
 	static constexpr const char *Categories = "";
 
@@ -525,7 +525,7 @@ struct ToHoursFun {
 struct ToMicrosecondsFun {
 	static constexpr const char *Name = "to_microseconds";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Construct a microsecond interval";
+	static constexpr const char *Description = "Construct a microsecond interval.";
 	static constexpr const char *Example = "to_microseconds(5)";
 	static constexpr const char *Categories = "";
 
@@ -535,7 +535,7 @@ struct ToMicrosecondsFun {
 struct ToMillenniaFun {
 	static constexpr const char *Name = "to_millennia";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Construct a millenium interval";
+	static constexpr const char *Description = "Construct a millenium interval.";
 	static constexpr const char *Example = "to_millennia(1)";
 	static constexpr const char *Categories = "";
 
@@ -545,7 +545,7 @@ struct ToMillenniaFun {
 struct ToMillisecondsFun {
 	static constexpr const char *Name = "to_milliseconds";
 	static constexpr const char *Parameters = "double";
-	static constexpr const char *Description = "Construct a millisecond interval";
+	static constexpr const char *Description = "Construct a millisecond interval.";
 	static constexpr const char *Example = "to_milliseconds(5.5)";
 	static constexpr const char *Categories = "";
 
@@ -555,7 +555,7 @@ struct ToMillisecondsFun {
 struct ToMinutesFun {
 	static constexpr const char *Name = "to_minutes";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Construct a minute interval";
+	static constexpr const char *Description = "Construct a minute interval.";
 	static constexpr const char *Example = "to_minutes(5)";
 	static constexpr const char *Categories = "";
 
@@ -565,7 +565,7 @@ struct ToMinutesFun {
 struct ToMonthsFun {
 	static constexpr const char *Name = "to_months";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Construct a month interval";
+	static constexpr const char *Description = "Construct a month interval.";
 	static constexpr const char *Example = "to_months(5)";
 	static constexpr const char *Categories = "";
 
@@ -575,7 +575,7 @@ struct ToMonthsFun {
 struct ToQuartersFun {
 	static constexpr const char *Name = "to_quarters";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Construct a quarter interval";
+	static constexpr const char *Description = "Construct a quarter interval.";
 	static constexpr const char *Example = "to_quarters(5)";
 	static constexpr const char *Categories = "";
 
@@ -585,7 +585,7 @@ struct ToQuartersFun {
 struct ToSecondsFun {
 	static constexpr const char *Name = "to_seconds";
 	static constexpr const char *Parameters = "double";
-	static constexpr const char *Description = "Construct a second interval";
+	static constexpr const char *Description = "Construct a second interval.";
 	static constexpr const char *Example = "to_seconds(5.5)";
 	static constexpr const char *Categories = "";
 
@@ -595,7 +595,7 @@ struct ToSecondsFun {
 struct ToTimestampFun {
 	static constexpr const char *Name = "to_timestamp";
 	static constexpr const char *Parameters = "sec";
-	static constexpr const char *Description = "Converts secs since epoch to a timestamp with time zone";
+	static constexpr const char *Description = "Converts secs since epoch to a timestamp with time zone.";
 	static constexpr const char *Example = "to_timestamp(1284352323.5)";
 	static constexpr const char *Categories = "";
 
@@ -605,7 +605,7 @@ struct ToTimestampFun {
 struct ToWeeksFun {
 	static constexpr const char *Name = "to_weeks";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Construct a week interval";
+	static constexpr const char *Description = "Construct a week interval.";
 	static constexpr const char *Example = "to_weeks(5)";
 	static constexpr const char *Categories = "";
 
@@ -615,7 +615,7 @@ struct ToWeeksFun {
 struct ToYearsFun {
 	static constexpr const char *Name = "to_years";
 	static constexpr const char *Parameters = "integer";
-	static constexpr const char *Description = "Construct a year interval";
+	static constexpr const char *Description = "Construct a year interval.";
 	static constexpr const char *Example = "to_years(5)";
 	static constexpr const char *Categories = "";
 
@@ -625,7 +625,7 @@ struct ToYearsFun {
 struct WeekFun {
 	static constexpr const char *Name = "week";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the week component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the ISO 8601 week number from `ts`, a date or timestamp. Weeks start on Monday, and week 1 is the week that contains January 4. A date in early January can fall in the last week of the previous year. A date in late December can fall in week 1 of the next year. `isoyear` returns the year that the week belongs to.";
 	static constexpr const char *Example = "week(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -635,7 +635,7 @@ struct WeekFun {
 struct WeekDayFun {
 	static constexpr const char *Name = "weekday";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the weekday component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the day of the week from a date or timestamp, from `0` for Sunday to `6` for Saturday.";
 	static constexpr const char *Example = "weekday(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -645,7 +645,7 @@ struct WeekDayFun {
 struct WeekOfYearFun {
 	static constexpr const char *Name = "weekofyear";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the weekofyear component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the ISO 8601 week number from the date or timestamp `ts`. ISO weeks start on Monday, so a date near January 1 can fall in the last week of the previous year or in week 1 of the next year.";
 	static constexpr const char *Example = "weekofyear(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -655,7 +655,7 @@ struct WeekOfYearFun {
 struct YearFun {
 	static constexpr const char *Name = "year";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the year component from a date or timestamp";
+	static constexpr const char *Description = "Extract the year component from a date or timestamp.";
 	static constexpr const char *Example = "year(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 
@@ -665,7 +665,7 @@ struct YearFun {
 struct YearWeekFun {
 	static constexpr const char *Name = "yearweek";
 	static constexpr const char *Parameters = "ts";
-	static constexpr const char *Description = "Extract the yearweek component from a date or timestamp";
+	static constexpr const char *Description = "Extracts the ISO year and ISO week number from a date or timestamp `ts` as one number: `isoyear(ts) * 100 + week(ts)`. For ISO year `0` and earlier, the week is subtracted instead: `isoyear(ts) * 100 - week(ts)`. A non-`NULL` `INTERVAL` argument raises an error.";
 	static constexpr const char *Example = "yearweek(timestamp '2021-08-03 11:59:44.123456')";
 	static constexpr const char *Categories = "";
 

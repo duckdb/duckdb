@@ -19,7 +19,7 @@ namespace duckdb {
 struct AliasFun {
 	static constexpr const char *Name = "alias";
 	static constexpr const char *Parameters = "expr";
-	static constexpr const char *Description = "Returns the name of a given expression";
+	static constexpr const char *Description = "Returns the name of a given expression.";
 	static constexpr const char *Example = "alias(42 + 1)";
 	static constexpr const char *Categories = "";
 
@@ -29,7 +29,7 @@ struct AliasFun {
 struct CurrentSettingFun {
 	static constexpr const char *Name = "current_setting";
 	static constexpr const char *Parameters = "setting_name";
-	static constexpr const char *Description = "Returns the current value of the configuration setting";
+	static constexpr const char *Description = "Returns the current value of the configuration setting.";
 	static constexpr const char *Example = "current_setting('access_mode')";
 	static constexpr const char *Categories = "";
 
@@ -59,7 +59,7 @@ struct GreatestFun {
 struct StatsFun {
 	static constexpr const char *Name = "stats";
 	static constexpr const char *Parameters = "expression";
-	static constexpr const char *Description = "Returns a string with statistics about the expression. Expression can be a column, constant, or SQL expression";
+	static constexpr const char *Description = "Returns a `VARIANT` with the statistics that the query planner has for `expression`, such as its minimum, its maximum and whether it can contain `NULL` values. `expression` can be a column, constant, or SQL expression. The statistics are not computed from the actual rows, so they can differ from the values the query returns.";
 	static constexpr const char *Example = "stats(5)";
 	static constexpr const char *Categories = "";
 
@@ -69,7 +69,7 @@ struct StatsFun {
 struct TypeOfFun {
 	static constexpr const char *Name = "typeof";
 	static constexpr const char *Parameters = "expression";
-	static constexpr const char *Description = "Returns the name of the data type of the result of the expression";
+	static constexpr const char *Description = "Returns the name of the data type of the result of `expression`.";
 	static constexpr const char *Example = "typeof('abc')";
 	static constexpr const char *Categories = "";
 
@@ -79,7 +79,7 @@ struct TypeOfFun {
 struct GetTypeFun {
 	static constexpr const char *Name = "get_type";
 	static constexpr const char *Parameters = "expression";
-	static constexpr const char *Description = "Returns the type of the result of the expression";
+	static constexpr const char *Description = "Returns the type of the result of `expression` as a `TYPE` value.";
 	static constexpr const char *Example = "get_type('abc')";
 	static constexpr const char *Categories = "";
 
@@ -89,7 +89,7 @@ struct GetTypeFun {
 struct MakeTypeFun {
 	static constexpr const char *Name = "make_type";
 	static constexpr const char *Parameters = "name,...";
-	static constexpr const char *Description = "Construct a type from its name and optional parameters";
+	static constexpr const char *Description = "Constructs a `TYPE` value from the type `name` and optional type parameters.";
 	static constexpr const char *Example = "make_type('DECIMAL', 10, 2)";
 	static constexpr const char *Categories = "";
 
@@ -99,7 +99,7 @@ struct MakeTypeFun {
 struct CanCastImplicitlyFun {
 	static constexpr const char *Name = "can_cast_implicitly";
 	static constexpr const char *Parameters = "source_type,target_type";
-	static constexpr const char *Description = "Whether or not we can implicitly cast from the source type to the other type";
+	static constexpr const char *Description = "Returns `true` if the type of `source_type` can be cast implicitly to the type of `target_type`, and `false` otherwise. The result depends only on the types of the two arguments. A `NULL` value of a type gives the same result as any other value of that type.";
 	static constexpr const char *Example = "can_cast_implicitly(NULL::INTEGER, NULL::BIGINT)";
 	static constexpr const char *Categories = "";
 
@@ -109,7 +109,7 @@ struct CanCastImplicitlyFun {
 struct CurrentQueryFun {
 	static constexpr const char *Name = "current_query";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "Returns the current query as a string";
+	static constexpr const char *Description = "Returns the current query as a string.";
 	static constexpr const char *Example = "current_query()";
 	static constexpr const char *Categories = "";
 
@@ -119,7 +119,7 @@ struct CurrentQueryFun {
 struct CurrentSchemaFun {
 	static constexpr const char *Name = "current_schema";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "Returns the name of the currently active schema. Default is main";
+	static constexpr const char *Description = "Returns the name of the currently active schema. Default is main.";
 	static constexpr const char *Example = "current_schema()";
 	static constexpr const char *Categories = "";
 
@@ -129,7 +129,7 @@ struct CurrentSchemaFun {
 struct CurrentSchemasFun {
 	static constexpr const char *Name = "current_schemas";
 	static constexpr const char *Parameters = "include_implicit";
-	static constexpr const char *Description = "Returns list of schemas. Pass a parameter of True to include implicit schemas";
+	static constexpr const char *Description = "Returns list of schemas. Pass a parameter of True to include implicit schemas.";
 	static constexpr const char *Example = "current_schemas(true)";
 	static constexpr const char *Categories = "";
 
@@ -139,7 +139,7 @@ struct CurrentSchemasFun {
 struct CurrentDatabaseFun {
 	static constexpr const char *Name = "current_database";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "Returns the name of the currently active database";
+	static constexpr const char *Description = "Returns the name of the currently active database.";
 	static constexpr const char *Example = "current_database()";
 	static constexpr const char *Categories = "";
 
@@ -149,7 +149,7 @@ struct CurrentDatabaseFun {
 struct InSearchPathFun {
 	static constexpr const char *Name = "in_search_path";
 	static constexpr const char *Parameters = "database_name,schema_name";
-	static constexpr const char *Description = "Returns whether or not the database/schema are in the search path";
+	static constexpr const char *Description = "Returns whether or not the database/schema are in the search path.";
 	static constexpr const char *Example = "in_search_path('memory', 'main')";
 	static constexpr const char *Categories = "";
 
@@ -159,7 +159,7 @@ struct InSearchPathFun {
 struct CurrentTransactionIdFun {
 	static constexpr const char *Name = "txid_current";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "Returns the current transaction’s ID (a BIGINT). It will assign a new one if the current transaction does not have one already";
+	static constexpr const char *Description = "Returns the identifier of the current transaction. The value is the same for every statement in a transaction. Each new transaction, including each autocommit statement, gets a higher identifier.";
 	static constexpr const char *Example = "txid_current()";
 	static constexpr const char *Categories = "";
 
@@ -169,7 +169,7 @@ struct CurrentTransactionIdFun {
 struct VersionFun {
 	static constexpr const char *Name = "version";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "Returns the currently active version of DuckDB in this format: v0.3.2	";
+	static constexpr const char *Description = "Returns the currently active version of DuckDB in this format: v0.3.2.";
 	static constexpr const char *Example = "version()";
 	static constexpr const char *Categories = "";
 
@@ -179,7 +179,7 @@ struct VersionFun {
 struct EquiWidthBinsFun {
 	static constexpr const char *Name = "equi_width_bins";
 	static constexpr const char *Parameters = "min,max,bin_count,nice_rounding";
-	static constexpr const char *Description = "Generates bin_count equi-width bins between the min and max. If enabled nice_rounding makes the numbers more readable/less jagged";
+	static constexpr const char *Description = "Returns a `LIST` with the upper boundaries of bins of roughly equal width between `min` and `max`. If `nice_rounding` is `false`, the last boundary is `max` and there are at most `bin_count` bins. If `nice_rounding` is `true`, the boundaries are rounded to readable values, the last boundary is at least `max`, and the number of bins can differ from `bin_count`. If `min` equals `max`, the list holds only `max`. The elements have the type of the input, except that `DECIMAL` input returns `DOUBLE` values. `max` must not be smaller than `min`, and `bin_count` must be greater than 0.";
 	static constexpr const char *Example = "equi_width_bins(0, 10, 2, true)";
 	static constexpr const char *Categories = "";
 
@@ -189,7 +189,7 @@ struct EquiWidthBinsFun {
 struct IsHistogramOtherBinFun {
 	static constexpr const char *Name = "is_histogram_other_bin";
 	static constexpr const char *Parameters = "val";
-	static constexpr const char *Description = "Whether or not the provided value is the histogram \"other\" bin (used for values not belonging to any provided bin)";
+	static constexpr const char *Description = "Returns `true` if `val` is the key that `histogram` and `histogram_exact` use for the bin of values that fall in none of the given bins. This key is `2147483647` for `INTEGER` and `''` for `VARCHAR`. Returns `NULL` if `val` is `NULL`.";
 	static constexpr const char *Example = "is_histogram_other_bin(2147483647)";
 	static constexpr const char *Categories = "";
 
@@ -199,7 +199,7 @@ struct IsHistogramOtherBinFun {
 struct CastToTypeFun {
 	static constexpr const char *Name = "cast_to_type";
 	static constexpr const char *Parameters = "param,type";
-	static constexpr const char *Description = "Casts the first argument to the type of the second argument";
+	static constexpr const char *Description = "Casts the first argument to the type of the second argument.";
 	static constexpr const char *Example = "cast_to_type('42', NULL::INTEGER)";
 	static constexpr const char *Categories = "";
 
@@ -209,7 +209,7 @@ struct CastToTypeFun {
 struct ReplaceTypeFun {
 	static constexpr const char *Name = "replace_type";
 	static constexpr const char *Parameters = "param,type1,type2";
-	static constexpr const char *Description = "Casts all fields of type1 to type2";
+	static constexpr const char *Description = "Casts every part of `param` whose type equals the type of `type1` to the type of `type2`. This covers `param` itself and the members of nested `STRUCT`, `LIST`, `ARRAY`, `MAP` and `UNION` values at any depth. Parts of other types keep their type. Only the types of `type1` and `type2` matter, so typical arguments are `NULL`-typed values such as `NULL::INTEGER`. A value that cannot be cast raises an error.";
 	static constexpr const char *Example = "replace_type({duck: 3.141592653589793::DOUBLE}, NULL::DOUBLE, NULL::DECIMAL(15,2))";
 	static constexpr const char *Categories = "";
 

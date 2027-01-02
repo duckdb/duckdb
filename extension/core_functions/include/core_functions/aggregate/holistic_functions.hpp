@@ -29,7 +29,7 @@ struct ApproxQuantileFun {
 struct MadFun {
 	static constexpr const char *Name = "mad";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the median absolute deviation for the values within x. NULL values are ignored. Temporal types return a positive INTERVAL.	";
+	static constexpr const char *Description = "Returns the median absolute deviation of the non-`NULL` values of `x`. The median absolute deviation equals `median(abs(x - median(x)))`. Temporal types return a non-negative `INTERVAL`.";
 	static constexpr const char *Example = "mad(c_acctbal)";
 	static constexpr const char *Categories = "";
 
@@ -39,7 +39,7 @@ struct MadFun {
 struct MedianFun {
 	static constexpr const char *Name = "median";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the middle value of the set. NULL values are ignored. For even value counts, interpolate-able types (numeric, date/time) return the average of the two middle values. Non-interpolate-able types (everything else) return the lower of the two middle values.";
+	static constexpr const char *Description = "Returns the middle value of the set. `NULL` values are ignored. For an even value count, numeric, date, time, timestamp and `INTERVAL` values return the average of the two middle values. For an even value count, all other types return the lower of the two middle values.";
 	static constexpr const char *Example = "median(c_acctbal)";
 	static constexpr const char *Categories = "";
 
@@ -49,7 +49,7 @@ struct MedianFun {
 struct ModeFun {
 	static constexpr const char *Name = "mode";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the most frequent value for the values within x. NULL values are ignored.";
+	static constexpr const char *Description = "Returns the most frequent value for the values within `x`. `NULL` values are ignored.";
 	static constexpr const char *Example = "mode(l_shipmode)";
 	static constexpr const char *Categories = "";
 
@@ -59,7 +59,7 @@ struct ModeFun {
 struct QuantileDiscFun {
 	static constexpr const char *Name = "quantile_disc";
 	static constexpr const char *Parameters = "x\001x,quantile";
-	static constexpr const char *Description = "Returns the exact quantile at position `x`, between 0 and 1, of the values in the ORDER BY clause.\001Returns the exact quantile of `x` at position `quantile`, between 0 and 1. If `quantile` is a list, returns a list of the corresponding exact quantiles.";
+	static constexpr const char *Description = "Returns the exact quantile at position `x`, between `0` and `1`, of the values in the `ORDER BY` clause. With `ORDER BY ... DESC`, positions count in descending order. If `x` is a `LIST`, returns a `LIST` of the corresponding exact quantiles, in the same order.\001Returns the exact quantile of `x` at position `quantile`, between `-1` and `1`. A positive `quantile` counts in ascending order, a negative `quantile` in descending order. The result is the value whose one-based rank is the absolute value of `quantile` times the number of non-`NULL` values, rounded up, and at least one. If `quantile` is a `LIST`, returns a `LIST` of the corresponding exact quantiles, in the same order. All positions in the list must have the same sign.";
 	static constexpr const char *Example = "quantile_disc(0.5 ORDER BY c_acctbal)\001quantile_disc(c_acctbal, 0.5)\002quantile_disc(c_acctbal, [0.25, 0.5, 0.75])";
 	static constexpr const char *Categories = "\001";
 
@@ -75,7 +75,7 @@ struct QuantileFun {
 struct QuantileContFun {
 	static constexpr const char *Name = "quantile_cont";
 	static constexpr const char *Parameters = "x,quantile";
-	static constexpr const char *Description = "Returns the interpolated quantile number between 0 and 1 . If pos is a LIST of FLOATs, then the result is a LIST of the corresponding interpolated quantiles.	";
+	static constexpr const char *Description = "Returns the interpolated quantile of `x` at position `quantile`, which is between `-1` and `1`. Sorts the non-`NULL` values of `x` in ascending order and takes the value at zero-based index `quantile` times one less than their count. When that index is fractional, returns the linear interpolation between the two adjacent values. A negative `quantile` counts back from `1`. If `quantile` is a `LIST`, returns a `LIST` of the corresponding interpolated quantiles. All positions in the `LIST` must have the same sign.";
 	static constexpr const char *Example = "quantile_cont(c_acctbal, 0.5)\002quantile_cont(c_acctbal, [0.25, 0.5, 0.75])";
 	static constexpr const char *Categories = "";
 
@@ -85,7 +85,7 @@ struct QuantileContFun {
 struct ReservoirQuantileFun {
 	static constexpr const char *Name = "reservoir_quantile";
 	static constexpr const char *Parameters = "x,quantile,sample_size";
-	static constexpr const char *Description = "Gives the approximate quantile using reservoir sampling, the sample size is optional and uses 8192 as a default size.";
+	static constexpr const char *Description = "Gives the approximate quantile using reservoir sampling, the sample size is optional and uses `8192` as a default size.";
 	static constexpr const char *Example = "reservoir_quantile(c_acctbal, 0.5, 1024)\002reservoir_quantile(c_acctbal, [0.25, 0.5, 0.75], 1024)";
 	static constexpr const char *Categories = "";
 
@@ -95,7 +95,7 @@ struct ReservoirQuantileFun {
 struct ApproxTopKFun {
 	static constexpr const char *Name = "approx_top_k";
 	static constexpr const char *Parameters = "val,k";
-	static constexpr const char *Description = "Finds the k approximately most occurring values in the data set";
+	static constexpr const char *Description = "Finds the `k` approximately most occurring values in the data set.";
 	static constexpr const char *Example = "approx_top_k(l_shipmode, 3)";
 	static constexpr const char *Categories = "";
 
@@ -105,7 +105,7 @@ struct ApproxTopKFun {
 struct LttbFun {
 	static constexpr const char *Name = "lttb";
 	static constexpr const char *Parameters = "x,y,n";
-	static constexpr const char *Description = "Downsamples the (x, y) points to (at most) n representative points using the Largest Triangle Three Buckets algorithm. Returns a LIST of STRUCT(x, y); the points must be ordered by x (use lttb(x, y, n ORDER BY x)).";
+	static constexpr const char *Description = "Downsamples the (`x`, `y`) points to at most `n` representative points using the Largest Triangle Three Buckets algorithm. The result starts with the first point and ends with the last. The points must be ordered by `x`, as in `lttb(x, y, n ORDER BY x)`. `n` is a constant of at least `2`. Points where `x` or `y` is `NULL` are skipped. A group with no remaining points returns `NULL`.";
 	static constexpr const char *Example = "lttb(o_orderdate, o_totalprice, 100 ORDER BY o_orderdate)";
 	static constexpr const char *Categories = "";
 

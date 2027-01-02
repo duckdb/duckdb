@@ -29,7 +29,7 @@ struct ApproxCountDistinctFun {
 struct ArgMinFun {
 	static constexpr const char *Name = "arg_min";
 	static constexpr const char *Parameters = "arg,val\001arg,val,N";
-	static constexpr const char *Description = "Finds the row with the minimum `val`. Calculates the non-NULL `arg` expression at that row.\001Finds the `N` rows with the minimum `val`. Calculates the non-NULL `arg` expression at those rows and returns them as a list, starting with the minimum.";
+	static constexpr const char *Description = "Finds the row with the minimum `val` among the rows where neither `arg` nor `val` is `NULL`. Calculates the `arg` expression at that row. Returns `NULL` if there is no such row.\001Finds the `N` rows with the minimum `val` among the rows where neither `arg` nor `val` is `NULL`. Calculates the `arg` expression at those rows and returns them as a list, starting with the minimum. The list has fewer than `N` elements when fewer rows qualify. Returns `NULL` if there is no such row.";
 	static constexpr const char *Example = "arg_min(ps_suppkey, ps_supplycost)\001arg_min(ps_suppkey, ps_supplycost, 3)";
 	static constexpr const char *Categories = "\001";
 
@@ -51,7 +51,7 @@ struct MinByFun {
 struct ArgMinNullFun {
 	static constexpr const char *Name = "arg_min_null";
 	static constexpr const char *Parameters = "arg,val";
-	static constexpr const char *Description = "Finds the row with the minimum val. Calculates the arg expression at that row.";
+	static constexpr const char *Description = "Finds the row with the minimum `val`. Rows where `val` is `NULL` are ignored. Calculates the `arg` expression at that row. The result is `NULL` when `arg` is `NULL` at that row. Returns `NULL` when `val` is `NULL` in every row.";
 	static constexpr const char *Example = "arg_min_null(ps_suppkey, ps_supplycost)";
 	static constexpr const char *Categories = "";
 
@@ -61,7 +61,7 @@ struct ArgMinNullFun {
 struct ArgMinNullsLastFun {
 	static constexpr const char *Name = "arg_min_nulls_last";
 	static constexpr const char *Parameters = "arg,val\001arg,val,N";
-	static constexpr const char *Description = "Finds the row with the minimum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at that row, including NULL.\001Finds the `N` rows with the minimum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at those rows, including NULLs, and returns them as a list.";
+	static constexpr const char *Description = "Finds the row with the minimum `val`, with `NULL` values of `val` sorted last. A row where `val` is `NULL` is selected only when `val` is `NULL` in every row. Calculates the `arg` expression at that row, including `NULL`.\001Finds the `N` rows with the minimum `val`, with `NULL` values of `val` sorted last. Calculates the `arg` expression at those rows, including `NULL` values, and returns them as a `LIST` ordered by `val` ascending. When there are fewer than `N` rows, the `LIST` holds all of them.";
 	static constexpr const char *Example = "arg_min_nulls_last(ps_suppkey, ps_supplycost)\001arg_min_nulls_last(ps_suppkey, ps_supplycost, 3)";
 	static constexpr const char *Categories = "\001";
 
@@ -71,7 +71,7 @@ struct ArgMinNullsLastFun {
 struct ArgMaxFun {
 	static constexpr const char *Name = "arg_max";
 	static constexpr const char *Parameters = "arg,val\001arg,val,N";
-	static constexpr const char *Description = "Finds the row with the maximum `val`. Calculates the non-NULL `arg` expression at that row.\001Finds the `N` rows with the maximum `val`. Calculates the non-NULL `arg` expression at those rows and returns them as a list, starting with the maximum.";
+	static constexpr const char *Description = "Finds the row with the maximum `val` among the rows where neither `arg` nor `val` is `NULL`. Calculates the `arg` expression at that row. Returns `NULL` if there is no such row.\001Finds the `N` rows with the maximum `val` among the rows where neither `arg` nor `val` is `NULL`. Calculates the `arg` expression at those rows and returns them as a list, starting with the maximum. The list has fewer than `N` elements when fewer such rows exist. Returns `NULL` if there is no such row.";
 	static constexpr const char *Example = "arg_max(ps_suppkey, ps_supplycost)\001arg_max(ps_suppkey, ps_supplycost, 3)";
 	static constexpr const char *Categories = "\001";
 
@@ -93,7 +93,7 @@ struct MaxByFun {
 struct ArgMaxNullFun {
 	static constexpr const char *Name = "arg_max_null";
 	static constexpr const char *Parameters = "arg,val";
-	static constexpr const char *Description = "Finds the row with the maximum val. Calculates the arg expression at that row.";
+	static constexpr const char *Description = "Finds the row with the maximum `val`, ignoring rows where `val` is `NULL`. Calculates the `arg` expression at that row. The result can be `NULL`. Returns `NULL` if `val` is `NULL` in every row.";
 	static constexpr const char *Example = "arg_max_null(ps_suppkey, ps_supplycost)";
 	static constexpr const char *Categories = "";
 
@@ -103,7 +103,7 @@ struct ArgMaxNullFun {
 struct ArgMaxNullsLastFun {
 	static constexpr const char *Name = "arg_max_nulls_last";
 	static constexpr const char *Parameters = "arg,val\001arg,val,N";
-	static constexpr const char *Description = "Finds the row with the maximum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at that row, including NULL.\001Finds the `N` rows with the maximum `val`, with NULL values of `val` sorted last. Calculates the `arg` expression at those rows, including NULLs, and returns them as a list.";
+	static constexpr const char *Description = "Finds the row with the maximum `val`, with `NULL` values of `val` sorted last. A row where `val` is `NULL` is selected only when `val` is `NULL` in every row. Calculates the `arg` expression at that row, and returns `NULL` when `arg` is `NULL` there.\001Finds the `N` rows with the maximum `val`, with `NULL` values of `val` sorted last. Calculates the `arg` expression at those rows, including `NULL` values, and returns them as a `LIST` ordered by `val` descending. When there are fewer than `N` rows, the list holds all of them.";
 	static constexpr const char *Example = "arg_max_nulls_last(ps_suppkey, ps_supplycost)\001arg_max_nulls_last(ps_suppkey, ps_supplycost, 3)";
 	static constexpr const char *Categories = "\001";
 
@@ -113,7 +113,7 @@ struct ArgMaxNullsLastFun {
 struct BitAndFun {
 	static constexpr const char *Name = "bit_and";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Returns the bitwise AND of all bits in a given expression.";
+	static constexpr const char *Description = "Returns the bitwise AND of all values of `arg`. For `BIT` values, all values must have the same length. Values of different lengths raise an error.";
 	static constexpr const char *Example = "bit_and(1 << n_regionkey)";
 	static constexpr const char *Categories = "";
 
@@ -123,7 +123,7 @@ struct BitAndFun {
 struct BitOrFun {
 	static constexpr const char *Name = "bit_or";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Returns the bitwise OR of all bits in a given expression.";
+	static constexpr const char *Description = "Returns the bitwise `OR` of all values of `arg`. For `BIT` values, all values must have the same length.";
 	static constexpr const char *Example = "bit_or(1 << n_regionkey)";
 	static constexpr const char *Categories = "";
 
@@ -133,7 +133,7 @@ struct BitOrFun {
 struct BitXorFun {
 	static constexpr const char *Name = "bit_xor";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Returns the bitwise XOR of all bits in a given expression.";
+	static constexpr const char *Description = "Returns the bitwise XOR of all values of `arg`. For `BIT` values, all values must have the same length.";
 	static constexpr const char *Example = "bit_xor(o_orderkey)";
 	static constexpr const char *Categories = "";
 
@@ -143,7 +143,7 @@ struct BitXorFun {
 struct BitstringAggFun {
 	static constexpr const char *Name = "bitstring_agg";
 	static constexpr const char *Parameters = "arg\001arg,min,max";
-	static constexpr const char *Description = "Returns a bitstring with a bit for each value between the bounds in the column statistics of `arg`, set for the values that occur. Raises an error if there are no such statistics.\001Returns a bitstring with a bit for each value from `min` to `max`, set for the values of `arg` that occur.";
+	static constexpr const char *Description = "Returns a bitstring with a bit for each value between the bounds in the column statistics of `arg`, set for the values that occur. The leftmost bit is for the lower bound, the rightmost bit for the upper bound. `NULL` values are ignored. Raises an error if `arg` has no column statistics.\001Returns a bitstring with a bit for each value from `min` to `max`, set for the values of `arg` that occur. The leftmost bit stands for `min`. Raises an error if a value of `arg` is less than `min` or greater than `max`.";
 	static constexpr const char *Example = "bitstring_agg(n_regionkey)\001bitstring_agg(n_regionkey, 0, 9)";
 	static constexpr const char *Categories = "\001";
 
@@ -153,7 +153,7 @@ struct BitstringAggFun {
 struct BoolAndFun {
 	static constexpr const char *Name = "bool_and";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Returns TRUE if every input value is TRUE, otherwise FALSE.";
+	static constexpr const char *Description = "Returns `true` if every input value is `true`, otherwise `false`.";
 	static constexpr const char *Example = "bool_and(l_commitdate < l_receiptdate)";
 	static constexpr const char *Categories = "";
 
@@ -163,7 +163,7 @@ struct BoolAndFun {
 struct BoolOrFun {
 	static constexpr const char *Name = "bool_or";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Returns TRUE if any input value is TRUE, otherwise FALSE.";
+	static constexpr const char *Description = "Returns `true` if any input value is `true`, otherwise `false`.";
 	static constexpr const char *Example = "bool_or(l_commitdate < l_receiptdate)";
 	static constexpr const char *Categories = "";
 
@@ -173,7 +173,7 @@ struct BoolOrFun {
 struct CountIfFun {
 	static constexpr const char *Name = "count_if";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Counts the total number of TRUE values for a boolean column";
+	static constexpr const char *Description = "Counts the total number of `true` values for a boolean column.";
 	static constexpr const char *Example = "count_if(l_commitdate < l_receiptdate)";
 	static constexpr const char *Categories = "";
 
@@ -221,7 +221,7 @@ struct SumkahanFun {
 struct KurtosisFun {
 	static constexpr const char *Name = "kurtosis";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the excess kurtosis (Fisher’s definition) of all input values, with a bias correction according to the sample size";
+	static constexpr const char *Description = "Returns the excess kurtosis (Fisher’s definition) of all input values, with a bias correction according to the sample size.";
 	static constexpr const char *Example = "kurtosis(c_acctbal)";
 	static constexpr const char *Categories = "";
 
@@ -231,7 +231,7 @@ struct KurtosisFun {
 struct KurtosisPopFun {
 	static constexpr const char *Name = "kurtosis_pop";
 	static constexpr const char *Parameters = "x";
-	static constexpr const char *Description = "Returns the excess kurtosis (Fisher’s definition) of all input values, without bias correction";
+	static constexpr const char *Description = "Returns the excess kurtosis (Fisher’s definition) of all input values, without bias correction.";
 	static constexpr const char *Example = "kurtosis_pop(c_acctbal)";
 	static constexpr const char *Categories = "";
 
@@ -241,7 +241,7 @@ struct KurtosisPopFun {
 struct ProductFun {
 	static constexpr const char *Name = "product";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Calculates the product of all tuples in arg.";
+	static constexpr const char *Description = "Calculates the product of the non-`NULL` values of `arg`. Returns `NULL` if `arg` has no non-`NULL` values.";
 	static constexpr const char *Example = "product(r_regionkey + 1)";
 	static constexpr const char *Categories = "";
 
@@ -261,7 +261,7 @@ struct SkewnessFun {
 struct StringAggFun {
 	static constexpr const char *Name = "string_agg";
 	static constexpr const char *Parameters = "str\001str,arg";
-	static constexpr const char *Description = "Concatenates the string values of `str`, separated by commas.\001Concatenates the string values of `str`, separated by `arg`.";
+	static constexpr const char *Description = "Concatenates the string values of `str`, separated by a comma (`,`).\001Concatenates the string values of `str`, separated by `arg`.";
 	static constexpr const char *Example = "string_agg(r_name)\001string_agg(n_name, ', ')";
 	static constexpr const char *Categories = "\001";
 
@@ -283,7 +283,7 @@ struct ListaggFun {
 struct SumFun {
 	static constexpr const char *Name = "sum";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Calculates the sum value for all tuples in arg.";
+	static constexpr const char *Description = "Calculates the sum of the non-`NULL` values of `arg`. For a `BOOLEAN` `arg`, counts the `true` values. Returns `NULL` if there are no non-`NULL` values.";
 	static constexpr const char *Example = "sum(l_quantity)";
 	static constexpr const char *Categories = "";
 
@@ -293,7 +293,7 @@ struct SumFun {
 struct SumNoOverflowFun {
 	static constexpr const char *Name = "sum_no_overflow";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Internal only. Calculates the sum value for all tuples in arg without overflow checks.";
+	static constexpr const char *Description = "Internal only. Calculates the sum value for all tuples in `arg` without overflow checks.";
 	static constexpr const char *Example = "sum_no_overflow(l_quantity)";
 	static constexpr const char *Categories = "";
 

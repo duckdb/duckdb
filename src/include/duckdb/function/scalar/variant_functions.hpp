@@ -29,7 +29,7 @@ struct VariantArrayLengthFun {
 struct VariantContainsFun {
 	static constexpr const char *Name = "variant_contains";
 	static constexpr const char *Parameters = "variant_haystack::VARIANT,variant_needle::VARIANT";
-	static constexpr const char *Description = "Returns whether the needle is contained in the haystack, recursively checking nested arrays and objects.";
+	static constexpr const char *Description = "Returns whether `variant_needle` is contained in `variant_haystack`, recursively checking nested arrays and objects. An object contains another object when it has every field of it, in any key order. An array contains another array when it has every element of it, in any order. `variant_needle` matches values at any depth of `variant_haystack`. A `VARCHAR` `variant_needle` matches string values, not object keys. Integer and `DECIMAL` numbers of equal value match, and so do `FLOAT` and `DOUBLE` numbers. An integer and a floating-point number of equal value do not match. Returns `NULL` when either argument is `NULL`.";
 	static constexpr const char *Example = "variant_contains({'a': {'b': 42}}::VARIANT, {'b': 42}::VARIANT)";
 	static constexpr const char *Categories = "variant";
 
@@ -49,7 +49,7 @@ struct VariantExistsFun {
 struct VariantExtractFun {
 	static constexpr const char *Name = "variant_extract";
 	static constexpr const char *Parameters = "input_variant::VARIANT,field::VARCHAR\001input_variant::VARIANT,index::UINTEGER";
-	static constexpr const char *Description = "Returns the `field` from the `input_variant` if it's an OBJECT.\001Returns the entry at `index` from the `input_variant` if it's an ARRAY.";
+	static constexpr const char *Description = "Returns the `field` from the `input_variant` if it's an `OBJECT`.\001Returns the entry at the 1-based `index` from the `input_variant` if it's an `ARRAY`. It returns `NULL` when the `input_variant` is not an `ARRAY` or `index` is past the last entry. An `index` of `0` raises an error. `index` must be a constant.";
 	static constexpr const char *Example = "variant_extract({'a': 42, 'b': [1, 2, 3]}::VARIANT, 'b')\001variant_extract([1, 2, 3]::VARIANT, 1)";
 	static constexpr const char *Categories = "variant\001variant";
 
@@ -59,7 +59,7 @@ struct VariantExtractFun {
 struct VariantExtractStringFun {
 	static constexpr const char *Name = "variant_extract_string";
 	static constexpr const char *Parameters = "input_variant::VARIANT,path::VARCHAR\001input_variant::VARIANT,path::VARCHAR[]";
-	static constexpr const char *Description = "Returns the stringified representation at `path` from the `input_variant`.\001Returns the stringified representation for each `path` from the `input_variant`.";
+	static constexpr const char *Description = "Returns the stringified representation at `path` from the `input_variant`.\001Returns a list with the value at each path in `path` from the `input_variant`, in the same order as `path`. An object or an array is rendered as JSON text. A missing path, or a field that holds `NULL`, gives a `NULL` element.";
 	static constexpr const char *Example = "variant_extract_string({'a': 42, 'b': [1, 2, 3]}::VARIANT, 'b')\001variant_extract_string({'a': 42, 'b': [1, 2, 3]}::VARIANT, ['a', 'b'])";
 	static constexpr const char *Categories = "variant\001variant";
 
@@ -69,7 +69,7 @@ struct VariantExtractStringFun {
 struct VariantNormalizeFun {
 	static constexpr const char *Name = "variant_normalize";
 	static constexpr const char *Parameters = "input_variant";
-	static constexpr const char *Description = "Normalizes the `input_variant` to a canonical representation.";
+	static constexpr const char *Description = "Normalizes the `input_variant` to a canonical representation. The result compares equal to the `input_variant`, also for types such as `TIME_NS`, `TIMESTAMPTZ_NS` and `BIGNUM`.";
 	static constexpr const char *Example = "variant_normalize({'b': [1, 2, 3], 'a': 42}::VARIANT)";
 	static constexpr const char *Categories = "variant";
 
@@ -89,7 +89,7 @@ struct VariantStructureFun {
 struct VariantComparatorFun {
 	static constexpr const char *Name = "variant_comparator";
 	static constexpr const char *Parameters = "input_variant";
-	static constexpr const char *Description = "Returns a binary sort key that orders `input_variant` according to the logical ordering of VARIANT values (used internally for comparison and ordering).";
+	static constexpr const char *Description = "Returns a binary sort key that orders `input_variant` according to the logical ordering of `VARIANT` values. The order of object keys does not matter. Integer and decimal values of equal value have equal keys. `FLOAT` and `DOUBLE` values of equal value also have equal keys. Integer and floating-point values of equal value have different keys. Integer and decimal keys sort before all floating-point keys. A `NULL` input returns `NULL`.";
 	static constexpr const char *Example = "variant_comparator({'a': 1, 'b': 2}::VARIANT)";
 	static constexpr const char *Categories = "variant";
 
@@ -99,7 +99,7 @@ struct VariantComparatorFun {
 struct VariantTypeFun {
 	static constexpr const char *Name = "variant_type";
 	static constexpr const char *Parameters = "input_variant::VARIANT\001input_variant::VARIANT,path::VARCHAR\001input_variant::VARIANT,path::VARCHAR[]";
-	static constexpr const char *Description = "Returns the type of the root `input_variant`.\001Returns the type of the value at the specified path.\001Returns a list of types for the values at each specified path.";
+	static constexpr const char *Description = "Returns the type of the root `input_variant`.\001Returns the type of the value at the specified path.\001Returns a list of types for the values at each path in `path`, in the same order. A field that holds `NULL` has the type `VARIANT_NULL`. A path that is missing from `input_variant` gives a `NULL` element.";
 	static constexpr const char *Example = "variant_type({'a': { 'a': 1, 'b': 2}}::VARIANT)\001variant_type({'a': { 'a': 1, 'b': 2}}::VARIANT, 'a')\001variant_type({'a': { 'a': 1, 'b': 2}, 'b': {'c': 3}}::VARIANT, ['a', 'b'])";
 	static constexpr const char *Categories = "variant\001variant\001variant";
 
@@ -109,7 +109,7 @@ struct VariantTypeFun {
 struct VariantTypeofFun {
 	static constexpr const char *Name = "variant_typeof";
 	static constexpr const char *Parameters = "input_variant";
-	static constexpr const char *Description = "Returns the internal type of the `input_variant`.";
+	static constexpr const char *Description = "Returns the internal type of the `input_variant`. For an object, the type lists its keys in sorted order, e.g., `OBJECT(a, b, c)`. For an array, the type includes the number of elements, e.g., `ARRAY(3)`. The type covers only the top level of the value. For a primitive value, the type is the stored type, e.g., `INT32`, `VARCHAR` or `DECIMAL(18, 6)`. A `NULL` `input_variant` and a `NULL` field both have the type `VARIANT_NULL`.";
 	static constexpr const char *Example = "variant_typeof({'a': 42, 'b': [1, 2, 3]}::VARIANT)";
 	static constexpr const char *Categories = "variant";
 
@@ -119,7 +119,7 @@ struct VariantTypeofFun {
 struct VariantValueFun {
 	static constexpr const char *Name = "variant_value";
 	static constexpr const char *Parameters = "input_variant::VARIANT,path::VARCHAR\001input_variant::VARIANT,path::VARCHAR[]\001input_variant::VARIANT,index::BIGINT";
-	static constexpr const char *Description = "Returns the scalar value at `path` in the `input_variant`, or `NULL` if it is an OBJECT, ARRAY or null.\001Returns the scalar value at each `path` in the `input_variant`, or `NULL` where it is an OBJECT, ARRAY or null.\001Returns the scalar element at the 0-based `index` of the `input_variant` if it's an ARRAY, negative indexes count from the end.";
+	static constexpr const char *Description = "Returns the scalar value at `path` in the `input_variant`, or `NULL` if it is an `OBJECT`, `ARRAY` or null.\001Returns the scalar value at each `path` in the `input_variant`, or `NULL` where it is an `OBJECT`, `ARRAY` or null.\001Returns the scalar element at the 0-based `index` of the `input_variant` if it's an `ARRAY`, negative indexes count from the end.";
 	static constexpr const char *Example = "variant_value({'a': 42, 'b': [1, 2, 3]}::VARIANT, 'a')\001variant_value({'a': 42, 'b': [1, 2, 3]}::VARIANT, ['a', 'b'])\001variant_value([1, 2, 3]::VARIANT, -1)";
 	static constexpr const char *Categories = "variant\001variant\001variant";
 
@@ -129,7 +129,7 @@ struct VariantValueFun {
 struct VariantKeysFun {
 	static constexpr const char *Name = "variant_keys";
 	static constexpr const char *Parameters = "input_variant::VARIANT\001input_variant::VARIANT,path::VARCHAR\001input_variant::VARIANT,path::VARCHAR[]";
-	static constexpr const char *Description = "Returns the keys present at the root level of the object.\001Returns the keys present at the level of the specified path.\001Returns a list of keys present at the level of each specified path.";
+	static constexpr const char *Description = "Returns the keys present at the root level of the object.\001Returns the keys present at the level of the specified path.\001Returns a list of keys present at the level of each path in `path`, in the order of `path`. The keys of each object are in sorted order. An empty string selects the root object. An array, a primitive value or a `NULL` value at a path gives an empty list. A path that is missing from `input_variant` gives a `NULL` element.";
 	static constexpr const char *Example = "variant_keys({'a': { 'a': 1, 'b': 2}}::VARIANT)\001variant_keys({'a': { 'a': 1, 'b': 2}}::VARIANT, 'a')\001variant_keys({'a': { 'a': 1, 'b': 2}, 'b': {'c': 3}}::VARIANT, ['a', 'b'])";
 	static constexpr const char *Categories = "variant\001variant\001variant";
 

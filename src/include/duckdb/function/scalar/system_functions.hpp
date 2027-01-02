@@ -39,7 +39,7 @@ struct CombineFun {
 struct ToAggregateStateFun {
 	static constexpr const char *Name = "to_aggregate_state";
 	static constexpr const char *Parameters = "data,name,signature,constant_parameters,order_by";
-	static constexpr const char *Description = "Converts a value into the aggregate state of the aggregate function with the given name and signature. The type of the value must exactly match the state layout of the aggregate function. An optional fourth argument supplies constant parameter values (e.g. string_agg's separator) as a list with one entry per argument, using NULL for arguments that are not bound to a constant.";
+	static constexpr const char *Description = "Converts a value into the aggregate state of the aggregate function with the given `name` and `signature`. The type of the value must exactly match the state layout of the aggregate function. An optional fourth argument supplies constant parameter values (e.g. `string_agg`'s separator) as a list with one entry per argument, using `NULL` for arguments that are not bound to a constant.";
 	static constexpr const char *Example = "to_aggregate_state({'count': 1, 'value': 42.0}, 'avg', ['DOUBLE'])";
 	static constexpr const char *Categories = "";
 
@@ -49,7 +49,7 @@ struct ToAggregateStateFun {
 struct WriteLogFun {
 	static constexpr const char *Name = "write_log";
 	static constexpr const char *Parameters = "string";
-	static constexpr const char *Description = "Writes to the logger";
+	static constexpr const char *Description = "Writes to the logger.";
 	static constexpr const char *Example = "write_log('Hello')";
 	static constexpr const char *Categories = "";
 
@@ -59,7 +59,7 @@ struct WriteLogFun {
 struct CurrentConnectionId {
 	static constexpr const char *Name = "current_connection_id";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "Get the current connection_id";
+	static constexpr const char *Description = "Returns the identifier of the current connection.";
 	static constexpr const char *Example = "current_connection_id()";
 	static constexpr const char *Categories = "";
 
@@ -69,7 +69,7 @@ struct CurrentConnectionId {
 struct CurrentTransactionId {
 	static constexpr const char *Name = "current_transaction_id";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "Get the current global transaction_id";
+	static constexpr const char *Description = "Returns the identifier of the current transaction.";
 	static constexpr const char *Example = "current_transaction_id()";
 	static constexpr const char *Categories = "";
 
@@ -79,7 +79,7 @@ struct CurrentTransactionId {
 struct ShareTransaction {
 	static constexpr const char *Name = "share_transaction";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "Share the current transaction so that other connections can join it using JOIN TRANSACTION";
+	static constexpr const char *Description = "Share the current transaction so that other connections can join it using JOIN TRANSACTION.";
 	static constexpr const char *Example = "share_transaction()";
 	static constexpr const char *Categories = "";
 
@@ -89,7 +89,7 @@ struct ShareTransaction {
 struct CurrentQueryId {
 	static constexpr const char *Name = "current_query_id";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "Get the current query_id";
+	static constexpr const char *Description = "Returns the identifier of the current query. Each new query returns a new identifier. `EXECUTE` of a prepared statement returns the identifier of its `PREPARE` statement. All rows of one query get the same value.";
 	static constexpr const char *Example = "current_query_id()";
 	static constexpr const char *Categories = "";
 
@@ -99,7 +99,7 @@ struct CurrentQueryId {
 struct ExtensionRepositoryUrl {
 	static constexpr const char *Name = "extension_repository_url";
 	static constexpr const char *Parameters = "host";
-	static constexpr const char *Description = "Returns the extension repository url that the given host publishes in its well-known metadata file, i.e., where CREATE EXTENSION REPOSITORY <host> would install and load extensions from. Reads the host's metadata file over https and nothing else: no repository is created and no key is trusted";
+	static constexpr const char *Description = "Returns the extension repository url that the given `host` publishes in its well-known metadata file, i.e., where `CREATE EXTENSION REPOSITORY <host>` would install and load extensions from. Reads the metadata file of `host` over https and nothing else: no repository is created and no key is trusted.";
 	static constexpr const char *Example = "extension_repository_url('duckdb.org')";
 	static constexpr const char *Categories = "";
 
@@ -109,7 +109,7 @@ struct ExtensionRepositoryUrl {
 struct ParseLogMessage {
 	static constexpr const char *Name = "parse_duckdb_log_message";
 	static constexpr const char *Parameters = "type,message";
-	static constexpr const char *Description = "Parse the message into the expected logical type";
+	static constexpr const char *Description = "Parse the `message` into the expected logical type.";
 	static constexpr const char *Example = "parse_duckdb_log_message('FileSystem', '{\"fs\":\"LocalFileSystem\",\"path\":\"data.csv\",\"op\":\"OPEN\"}')";
 	static constexpr const char *Categories = "";
 

@@ -18,7 +18,7 @@ namespace duckdb {
 struct ConstantOrNullFun {
 	static constexpr const char *Name = "constant_or_null";
 	static constexpr const char *Parameters = "arg1,arg2";
-	static constexpr const char *Description = "If arg2 is NULL, return NULL. Otherwise, return arg1.";
+	static constexpr const char *Description = "If `arg2` is `NULL`, return `NULL`. Otherwise, return `arg1`.";
 	static constexpr const char *Example = "constant_or_null(42, NULL)";
 	static constexpr const char *Categories = "";
 
@@ -28,7 +28,7 @@ struct ConstantOrNullFun {
 struct GetVariableFun {
 	static constexpr const char *Name = "getvariable";
 	static constexpr const char *Parameters = "variable_name";
-	static constexpr const char *Description = "Returns the value of the variable `variable_name`, set with `SET VARIABLE`, or NULL if the variable is not set.";
+	static constexpr const char *Description = "Returns the value of the variable `variable_name`, set with `SET VARIABLE`, or `NULL` if the variable is not set.";
 	static constexpr const char *Example = "getvariable('my_variable')";
 	static constexpr const char *Categories = "";
 
@@ -38,7 +38,7 @@ struct GetVariableFun {
 struct ErrorFun {
 	static constexpr const char *Name = "error";
 	static constexpr const char *Parameters = "message";
-	static constexpr const char *Description = "Throws the given error message";
+	static constexpr const char *Description = "Throws the given error `message`.";
 	static constexpr const char *Example = "error('access_mode')";
 	static constexpr const char *Categories = "";
 
@@ -49,7 +49,7 @@ struct ErrorFun {
 struct HasErrorFun {
 	static constexpr const char *Name = "has_error";
 	static constexpr const char *Parameters = "expr";
-	static constexpr const char *Description = "Returns true when evaluating the expression raises an error and false otherwise. Errors are captured per row, exactly where try(expr) returns NULL.";
+	static constexpr const char *Description = "Returns `true` when evaluating the expression raises an error and `false` otherwise. Errors are captured per row, exactly where `try(expr)` returns `NULL`.";
 	static constexpr const char *Example = "has_error(1 // 0)";
 	static constexpr const char *Categories = "";
 
@@ -69,7 +69,7 @@ struct TryRethrowFun {
 struct BarrierFun {
 	static constexpr const char *Name = "__internal_barrier";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Returns arg unchanged, and marks it as an optimizer barrier: the expression is never evaluated on rows removed by the operators around it";
+	static constexpr const char *Description = "Returns `arg` unchanged, and marks it as an optimizer barrier: the expression is never evaluated on rows removed by the operators around it.";
 	static constexpr const char *Example = "__internal_barrier(s::INTEGER = 42)";
 	static constexpr const char *Categories = "";
 
@@ -79,7 +79,7 @@ struct BarrierFun {
 struct CreateSortKeyFun {
 	static constexpr const char *Name = "create_sort_key";
 	static constexpr const char *Parameters = "key1,...";
-	static constexpr const char *Description = "Constructs a binary-comparable sort key based on a set of input parameters and sort qualifiers";
+	static constexpr const char *Description = "Constructs a binary-comparable sort key based on a set of input parameters and sort qualifiers.";
 	static constexpr const char *Example = "create_sort_key('A', 'DESC NULLS LAST')";
 	static constexpr const char *Categories = "";
 
@@ -89,8 +89,8 @@ struct CreateSortKeyFun {
 struct InvokeFun {
 	static constexpr const char *Name = "invoke";
 	static constexpr const char *Parameters = "lambda,arg1,...";
-	static constexpr const char *Description = "Invokes a lambda function with the given arguments";
-	static constexpr const char *Example = "invoke(lambda x: x + 1, 5)";
+	static constexpr const char *Description = "Calls `lambda` with `arg1` and any further arguments, one argument per lambda parameter, and returns the result.";
+	static constexpr const char *Example = "invoke(lambda x: x + 1, 5)\002invoke(lambda x, y: x * y, 6, 7)";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -99,7 +99,7 @@ struct InvokeFun {
 struct HashFun {
 	static constexpr const char *Name = "hash";
 	static constexpr const char *Parameters = "value";
-	static constexpr const char *Description = "Returns a `UBIGINT` with the hash of the `value`. Note that this is not a cryptographic hash.";
+	static constexpr const char *Description = "Returns a `UBIGINT` with the hash of the `value`. The result is a non-cryptographic hash. The hash of the same `value` can change between DuckDB versions.";
 	static constexpr const char *Example = "hash('🦆')";
 	static constexpr const char *Categories = "string";
 

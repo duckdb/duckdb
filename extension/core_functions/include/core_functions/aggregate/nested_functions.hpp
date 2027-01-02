@@ -19,7 +19,7 @@ namespace duckdb {
 struct HistogramFun {
 	static constexpr const char *Name = "histogram";
 	static constexpr const char *Parameters = "arg\001arg,bins";
-	static constexpr const char *Description = "Returns a MAP with each distinct value of `arg` and the number of times it occurs.\001Returns a MAP with the number of values of `arg` per bin: each value is counted in the smallest of the `bins` it does not exceed; values above every bin are counted in an extra bin if the type has one (see `is_histogram_other_bin`).";
+	static constexpr const char *Description = "Returns a `MAP` with each distinct value of `arg` and the number of times it occurs.\001Returns a `MAP` with the number of values of `arg` per bin. Each value is counted in the smallest of the `bins` that is greater than or equal to it. Every bin appears in the result, also with a count of 0. Values greater than every bin are counted in an extra bin if the type of `arg` has one. The extra bin is present only when values greater than every bin occur. For types without an extra bin, such as `BOOLEAN` and `INTERVAL`, values greater than every bin are left out.";
 	static constexpr const char *Example = "histogram(l_shipmode)\001histogram(p_size, [10, 20, 30, 40])";
 	static constexpr const char *Categories = "\001";
 
@@ -31,7 +31,7 @@ struct HistogramFun {
 struct HistogramExactFun {
 	static constexpr const char *Name = "histogram_exact";
 	static constexpr const char *Parameters = "arg,bins";
-	static constexpr const char *Description = "Returns a LIST of STRUCTs with the fields bucket and count matching the buckets exactly.";
+	static constexpr const char *Description = "Returns a `MAP` with the number of times each of the `bins` occurs in `arg`. Bins with no matching values have count `0`. All other values of `arg` are counted in one extra entry, present only when such values occur. Its key is a type-specific value, such as the maximum `INTEGER` for `INTEGER` input or the empty string for `VARCHAR`, which `is_histogram_other_bin` recognizes. Types without such a value, such as `BOOLEAN`, drop the other values. A bin equal to this key raises an error when the extra entry has values. `NULL` values are ignored.";
 	static constexpr const char *Example = "histogram_exact(l_returnflag, ['A', 'N', 'R'])";
 	static constexpr const char *Categories = "";
 
@@ -41,7 +41,7 @@ struct HistogramExactFun {
 struct ListFun {
 	static constexpr const char *Name = "list";
 	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Returns a LIST containing all the values of a column.";
+	static constexpr const char *Description = "Returns a `LIST` containing all the values of a column.";
 	static constexpr const char *Example = "list(n_name)";
 	static constexpr const char *Categories = "";
 

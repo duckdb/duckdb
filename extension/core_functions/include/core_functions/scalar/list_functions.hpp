@@ -95,7 +95,7 @@ struct ArrayUniqueFun {
 struct ListValueFun {
 	static constexpr const char *Name = "list_value";
 	static constexpr const char *Parameters = "\001value";
-	static constexpr const char *Description = "Creates an empty LIST value.\001Creates a LIST value containing the argument values.";
+	static constexpr const char *Description = "Creates an empty `LIST` value.\001Creates a `LIST` value containing the argument values.";
 	static constexpr const char *Example = "list_value()\001list_value(4, 5, 6)";
 	static constexpr const char *Categories = "list\001list";
 
@@ -111,7 +111,7 @@ struct ListPackFun {
 struct ListSliceFun {
 	static constexpr const char *Name = "list_slice";
 	static constexpr const char *Parameters = "list,begin,end\001list,begin,end,step";
-	static constexpr const char *Description = "Extracts a sublist or substring using slice conventions. Negative values are accepted.\001list_slice with added step feature.";
+	static constexpr const char *Description = "Extracts a sublist or substring using slice conventions. Negative values are accepted.\001`list_slice` with added `step` feature.";
 	static constexpr const char *Example = "list_slice([4, 5, 6], 2, 3)\002array_slice('DuckDB', 3, 4)\002array_slice('DuckDB', 3, NULL)\002array_slice('DuckDB', 0, -3)\001list_slice([4, 5, 6], 1, 3, 2)";
 	static constexpr const char *Categories = "list,string\001list";
 
@@ -127,7 +127,7 @@ struct ArraySliceFun {
 struct ListSortFun {
 	static constexpr const char *Name = "list_sort";
 	static constexpr const char *Parameters = "list\001list,sort_order\001list,sort_order,null_order";
-	static constexpr const char *Description = "Sorts the elements of the `list` in the order set by `default_order` (ascending unless changed), with NULLs placed as set by `default_null_order` (last unless changed).\001Sorts the elements of the `list` in `sort_order`, with NULLs placed as set by `default_null_order` (last unless changed); `sort_order` is 'ASC' or 'DESC'.\001Sorts the elements of the `list` in `sort_order`, with NULLs placed as `null_order` says; `sort_order` is 'ASC' or 'DESC', `null_order` is 'NULLS FIRST' or 'NULLS LAST'.";
+	static constexpr const char *Description = "Sorts the elements of the `list` in the order set by `default_order` (ascending unless changed), with `NULL` values placed as set by `default_null_order` (last unless changed).\001Sorts the elements of the `list` in `sort_order`, with `NULL` values placed as set by `default_null_order` (last unless changed); `sort_order` is `'ASC'` or `'DESC'`.\001Sorts the elements of the `list` in `sort_order`, with `NULL` values placed as `null_order` says; `sort_order` is `'ASC'` or `'DESC'`, `null_order` is `'NULLS FIRST'` or `'NULLS LAST'`.";
 	static constexpr const char *Example = "list_sort([3, 6, NULL, 2])\001list_sort([3, 6, NULL, 2], 'DESC')\001list_sort([3, 6, NULL, 2], 'ASC', 'NULLS FIRST')";
 	static constexpr const char *Categories = "list\001list\001list";
 
@@ -165,7 +165,7 @@ struct GradeUpFun {
 struct ListReverseSortFun {
 	static constexpr const char *Name = "list_reverse_sort";
 	static constexpr const char *Parameters = "list\001list,null_order";
-	static constexpr const char *Description = "Sorts the elements of the `list` in reverse order, with NULLs placed as set by `default_null_order` (last unless changed).\001Sorts the elements of the `list` in reverse order, with NULLs placed as `null_order` says; `null_order` is 'NULLS FIRST' or 'NULLS LAST'.";
+	static constexpr const char *Description = "Sorts the elements of the `list` in reverse order, with `NULL` values placed as set by `default_null_order` (last unless changed).\001Sorts the elements of the `list` in reverse order, with `NULL` values placed as `null_order` says; `null_order` is `'NULLS FIRST'` or `'NULLS LAST'`.";
 	static constexpr const char *Example = "list_reverse_sort([3, 6, NULL, 2])\001list_reverse_sort([3, 6, NULL, 2], 'NULLS FIRST')";
 	static constexpr const char *Categories = "list\001list";
 
@@ -259,7 +259,7 @@ struct ReduceFun {
 struct GenerateSeriesFun {
 	static constexpr const char *Name = "generate_series";
 	static constexpr const char *Parameters = "stop\001start,stop\001start,stop,step";
-	static constexpr const char *Description = "Creates a list of the values from 0 to `stop`, with `stop` included.\001Creates a list of the values from `start` to `stop`, with `stop` included.\001Creates a list of the values from `start` to `stop` in increments of `step`, with `stop` included if it is reached.";
+	static constexpr const char *Description = "Creates a list of the values from `0` to `stop` in increments of `1`, with `stop` included.\001Creates a list of the values from `start` to `stop` in increments of `1`, with `stop` included.\001Creates a list of the values from `start` to `stop` in increments of `step`, with `stop` included if it is reached.";
 	static constexpr const char *Example = "generate_series(4)\001generate_series(2, 5)\001generate_series(2, 5, 3)";
 	static constexpr const char *Categories = "list\001list\001list";
 
@@ -269,7 +269,7 @@ struct GenerateSeriesFun {
 struct ListRangeFun {
 	static constexpr const char *Name = "range";
 	static constexpr const char *Parameters = "stop\001start,stop\001start,stop,step";
-	static constexpr const char *Description = "Creates a list of the values from 0 up to `stop`, with `stop` excluded.\001Creates a list of the values from `start` up to `stop`, with `stop` excluded.\001Creates a list of the values from `start` up to `stop` in increments of `step`, with `stop` excluded.";
+	static constexpr const char *Description = "Creates a list of the values from `0` up to `stop` in increments of `1`, with `stop` excluded. If `stop` is `0` or negative, the list is empty.\001Creates a list of the values from `start` up to `stop` in increments of `1`, with `stop` excluded. If `start` is greater than or equal to `stop`, the list is empty.\001Creates a list of the values from `start` up to `stop` in increments of `step`, with `stop` excluded.";
 	static constexpr const char *Example = "range(4)\001range(2, 5)\001range(2, 5, 3)";
 	static constexpr const char *Categories = "list\001list\001list";
 
@@ -353,7 +353,7 @@ struct ListNegativeDotProductFun {
 struct UnpivotListFun {
 	static constexpr const char *Name = "unpivot_list";
 	static constexpr const char *Parameters = "any,...";
-	static constexpr const char *Description = "Identical to list_value, but generated as part of unpivot for better error messages.";
+	static constexpr const char *Description = "Identical to `list_value`, but generated as part of unpivot for better error messages.";
 	static constexpr const char *Example = "unpivot_list(4, 5, 6)";
 	static constexpr const char *Categories = "list";
 
@@ -363,8 +363,8 @@ struct UnpivotListFun {
 struct ListHasAnyFun {
 	static constexpr const char *Name = "list_has_any";
 	static constexpr const char *Parameters = "list1,list2";
-	static constexpr const char *Description = "Returns true if the lists have any element in common. NULLs are ignored.";
-	static constexpr const char *Example = "list_has_any([1, 2, 3], [2, 3, 4])";
+	static constexpr const char *Description = "Returns `true` if the lists have any element in common, ignoring `NULL` values.";
+	static constexpr const char *Example = "list_has_any([1, 2, 3], [2, 3, 4])\002[1, 2, 3] && [2, 3, 4]";
 	static constexpr const char *Categories = "list";
 
 	static ScalarFunction GetFunction();
@@ -385,7 +385,7 @@ struct ListHasAnyFunAlias {
 struct ListHasAllFun {
 	static constexpr const char *Name = "list_has_all";
 	static constexpr const char *Parameters = "list1,list2";
-	static constexpr const char *Description = "Returns true if all elements of list2 are in list1. NULLs are ignored.";
+	static constexpr const char *Description = "Returns `true` if all elements of `list2` are in `list1`. `NULL` values are ignored.";
 	static constexpr const char *Example = "list_has_all([1, 2, 3], [2, 3])\002[1, 2, 3] @> [2, 3]\002[2, 3] <@ [1, 2, 3]";
 	static constexpr const char *Categories = "list";
 

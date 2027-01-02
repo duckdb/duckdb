@@ -15,7 +15,7 @@
                     {"name": "blob"},
                     {"name": "error_option"}
                 ],
-                "description": "Converts `blob` to `VARCHAR`, handling invalid UTF-8 as `error_option` says: 'strict' (raise an error), 'replace' (replace invalid characters with '?') or 'ignore' (skip invalid characters). If `error_option` is the name of an encoding (e.g. 'latin-1', see `system.encodings`), `blob` is decoded from that encoding instead.",
+                "description": "Converts `blob` to `VARCHAR`, handling invalid UTF-8 as `error_option` says: `'strict'` (raise an error), `'replace'` (replace invalid characters with `'?'`) or `'ignore'` (skip invalid characters). If `error_option` is the name of an encoding (e.g. `'latin-1'`, see `system.encodings`), `blob` is decoded from that encoding instead.",
                 "examples": [
                     "decode('\\xA0'::BLOB, 'replace')",
                     "decode('\\xA0'::BLOB, 'ignore')",
@@ -42,7 +42,7 @@
                     {"name": "string"},
                     {"name": "encoding"}
                 ],
-                "description": "Converts the `string` to a `BLOB` in the named `encoding` (e.g. 'latin-1', see `system.encodings`).",
+                "description": "Converts the `string` to a `BLOB` in the named `encoding` (e.g. `'latin-1'`, see `system.encodings`).",
                 "example": "encode('my_string_with_\u00fc', 'latin-1')",
                 "categories": ["blob"]
             }

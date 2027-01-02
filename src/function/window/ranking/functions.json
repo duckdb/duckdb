@@ -2,7 +2,7 @@
     {
         "name": "rank",
         "parameters": "",
-        "description": "The rank of the current row with gaps",
+        "description": "The rank of the current row with gaps: the row number of its first peer. With an `ORDER BY` argument, the rank among the rows of the frame, in the order of that argument.",
         "example": "rank() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)",
         "categories": "",
 
@@ -11,7 +11,7 @@
     {
         "name": "dense_rank",
         "parameters": "",
-        "description": "The rank of the current row without gaps",
+        "description": "The rank of the current row within its partition: the number of its peer group, counting from `1`. Rows with equal `ORDER BY` values share a rank. The ranks are consecutive.",
         "example": "dense_rank() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)",
         "categories": "",
         "aliases": ["rank_dense"],
@@ -21,7 +21,7 @@
     {
         "name": "percent_rank",
         "parameters": "",
-        "description": "The relative rank of the current row as a fraction",
+        "description": "The relative rank of the current row as a fraction: its `rank()` minus 1, divided by the number of rows in the partition minus 1. Returns `0` for a partition with a single row. With an `ORDER BY` argument, the rank and the row count are taken from the frame, and the rank follows the order of that argument.",
         "example": "percent_rank() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)",
         "categories": "",
 
@@ -30,7 +30,7 @@
     {
         "name": "cume_dist",
         "parameters": "",
-        "description": "The number of partition rows preceding or peer with current row / total partition rows.",
+        "description": "The cumulative distribution of the current row: the number of partition rows that precede or are peers of the current row, divided by the number of partition rows. With an `ORDER BY` argument, only the rows of the frame count, ordered by that argument. The result is then the number of frame rows that precede or are peers of the current row in that order, divided by the number of frame rows.",
         "example": "cume_dist() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)",
         "categories": "",
 

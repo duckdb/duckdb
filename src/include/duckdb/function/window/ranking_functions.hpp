@@ -18,7 +18,7 @@ namespace duckdb {
 struct RankFun {
 	static constexpr const char *Name = "rank";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "The rank of the current row with gaps";
+	static constexpr const char *Description = "The rank of the current row with gaps: the row number of its first peer. With an `ORDER BY` argument, the rank among the rows of the frame, in the order of that argument.";
 	static constexpr const char *Example = "rank() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)";
 	static constexpr const char *Categories = "";
 
@@ -28,7 +28,7 @@ struct RankFun {
 struct DenseRankFun {
 	static constexpr const char *Name = "dense_rank";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "The rank of the current row without gaps";
+	static constexpr const char *Description = "The rank of the current row within its partition: the number of its peer group, counting from `1`. Rows with equal `ORDER BY` values share a rank. The ranks are consecutive.";
 	static constexpr const char *Example = "dense_rank() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)";
 	static constexpr const char *Categories = "";
 
@@ -44,7 +44,7 @@ struct RankDenseFun {
 struct PercentRankFun {
 	static constexpr const char *Name = "percent_rank";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "The relative rank of the current row as a fraction";
+	static constexpr const char *Description = "The relative rank of the current row as a fraction: its `rank()` minus 1, divided by the number of rows in the partition minus 1. Returns `0` for a partition with a single row. With an `ORDER BY` argument, the rank and the row count are taken from the frame, and the rank follows the order of that argument.";
 	static constexpr const char *Example = "percent_rank() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)";
 	static constexpr const char *Categories = "";
 
@@ -54,7 +54,7 @@ struct PercentRankFun {
 struct CumeDistFun {
 	static constexpr const char *Name = "cume_dist";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "The number of partition rows preceding or peer with current row / total partition rows.";
+	static constexpr const char *Description = "The cumulative distribution of the current row: the number of partition rows that precede or are peers of the current row, divided by the number of partition rows. With an `ORDER BY` argument, only the rows of the frame count, ordered by that argument. The result is then the number of frame rows that precede or are peers of the current row in that order, divided by the number of frame rows.";
 	static constexpr const char *Example = "cume_dist() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)";
 	static constexpr const char *Categories = "";
 

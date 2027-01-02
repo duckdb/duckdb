@@ -2,7 +2,7 @@
     {
         "name": "avg",
         "parameters": "x",
-        "description": "Calculates the average value for all tuples in x.",
+        "description": "Calculates the average of the non-`NULL` values of `x`. Returns `NULL` if there are none.",
         "example": "avg(c_acctbal)",
         "type": "aggregate_function_set",
         "aliases": ["mean"]
@@ -10,28 +10,28 @@
     {
         "name": "corr",
         "parameters": "y,x",
-        "description": "Returns the correlation coefficient for non-NULL pairs in a group.",
+        "description": "Returns the correlation coefficient for non-`NULL` pairs in a group.",
         "example": "corr(l_extendedprice, l_quantity)",
         "type": "aggregate_function"
     },
     {
         "name": "covar_pop",
         "parameters": "y,x",
-        "description": "Returns the population covariance of input values.",
+        "description": "Returns the population covariance of `y` and `x` for non-`NULL` pairs in a group. It divides by the number of pairs.",
         "example": "covar_pop(l_extendedprice, l_quantity)",
         "type": "aggregate_function"
     },
     {
         "name": "covar_samp",
         "parameters": "y,x",
-        "description": "Returns the sample covariance for non-NULL pairs in a group.",
+        "description": "Returns the sample covariance for non-`NULL` pairs in a group, with Bessel's bias correction.",
         "example": "covar_samp(l_extendedprice, l_quantity)",
         "type": "aggregate_function"
     },
     {
         "name": "favg",
         "parameters": "x",
-        "description": "Calculates the average using a more accurate floating point summation (Kahan Sum)",
+        "description": "Calculates the average using a more accurate floating point summation (Kahan Sum).",
         "example": "favg(c_acctbal)",
         "type": "aggregate_function",
         "struct": "FAvgFun"
@@ -39,7 +39,7 @@
     {
         "name": "sem",
         "parameters": "x",
-        "description": "Returns the standard error of the mean",
+        "description": "Returns the standard error of the mean.",
         "example": "sem(c_acctbal)",
         "type": "aggregate_function",
         "struct": "StandardErrorOfTheMeanFun"
@@ -55,7 +55,7 @@
     {
         "name": "stddev_samp",
         "parameters": "x",
-        "description": "Returns the sample standard deviation",
+        "description": "Returns the sample standard deviation.",
         "example": "stddev_samp(c_acctbal)",
         "type": "aggregate_function",
         "aliases": ["stddev"],
@@ -64,14 +64,14 @@
     {
         "name": "var_pop",
         "parameters": "x",
-        "description": "Returns the population variance.",
+        "description": "Returns the population variance of the non-`NULL` values of `x`. For a single value, it returns `0.0`. For no non-`NULL` values, it returns `NULL`.",
         "example": "var_pop(c_acctbal)",
         "type": "aggregate_function"
     },
     {
         "name": "var_samp",
         "parameters": "x",
-        "description": "Returns the sample variance of all input values.",
+        "description": "Returns the sample variance of the non-`NULL` values of `x`, with Bessel's bias correction. Returns `NULL` when `x` has fewer than two non-`NULL` values.",
         "example": "var_samp(c_acctbal)",
         "type": "aggregate_function",
         "aliases": ["variance"]

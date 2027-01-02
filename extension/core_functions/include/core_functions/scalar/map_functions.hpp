@@ -19,8 +19,8 @@ namespace duckdb {
 struct CardinalityFun {
 	static constexpr const char *Name = "cardinality";
 	static constexpr const char *Parameters = "map";
-	static constexpr const char *Description = "Returns the size of the map (or the number of entries in the map)";
-	static constexpr const char *Example = "cardinality( map([4, 2], ['a', 'b']) );";
+	static constexpr const char *Description = "Returns the number of entries in `map`. Returns `NULL` if `map` is `NULL`.";
+	static constexpr const char *Example = "cardinality(map([4, 2], ['a', 'b']))";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -29,7 +29,7 @@ struct CardinalityFun {
 struct MapFun {
 	static constexpr const char *Name = "map";
 	static constexpr const char *Parameters = "\001keys,values";
-	static constexpr const char *Description = "Creates an empty MAP value.\001Creates a MAP value from the LIST `keys` and the LIST `values`.";
+	static constexpr const char *Description = "Creates an empty `MAP` value.\001Creates a `MAP` value from the `LIST` `keys` and the `LIST` `values`. Each key gets the value at the same position. An error is raised when `keys` and `values` differ in length, or when a key is `NULL` or occurs more than once. If `keys` or `values` is `NULL`, the result is `NULL`.";
 	static constexpr const char *Example = "map()\001map(['key1', 'key2'], ['val1', 'val2'])";
 	static constexpr const char *Categories = "\001";
 
@@ -39,7 +39,7 @@ struct MapFun {
 struct MapEntriesFun {
 	static constexpr const char *Name = "map_entries";
 	static constexpr const char *Parameters = "map";
-	static constexpr const char *Description = "Returns the map entries as a list of keys/values";
+	static constexpr const char *Description = "Returns the entries of `map` as a list. Each entry has the fields `key` and `value`.";
 	static constexpr const char *Example = "map_entries(map(['key'], ['val']))";
 	static constexpr const char *Categories = "";
 
@@ -49,7 +49,7 @@ struct MapEntriesFun {
 struct MapExtractFun {
 	static constexpr const char *Name = "map_extract";
 	static constexpr const char *Parameters = "map,key";
-	static constexpr const char *Description = "Returns a list containing the value for a given key or an empty list if the key is not contained in the map. The type of the key provided in the second parameter must match the type of the map’s keys else an error is returned";
+	static constexpr const char *Description = "Returns a `LIST` with the value for `key` as its only element, or an empty `LIST` if `map` has no entry for `key`. The type of `key` must be compatible with the key type of `map`. Otherwise, an error is raised.";
 	static constexpr const char *Example = "map_extract(map(['key'], ['val']), 'key')";
 	static constexpr const char *Categories = "";
 
@@ -65,7 +65,7 @@ struct ElementAtFun {
 struct MapExtractValueFun {
 	static constexpr const char *Name = "map_extract_value";
 	static constexpr const char *Parameters = "map,key";
-	static constexpr const char *Description = "Returns the value for a given key or NULL if the key is not contained in the map. The type of the key provided in the second parameter must match the type of the map’s keys else an error is returned";
+	static constexpr const char *Description = "Returns the value for a given `key` or `NULL` if the `key` is not contained in the `map`. The type of the `key` provided in the second parameter must match the type of the `map`’s keys else an error is returned.";
 	static constexpr const char *Example = "map_extract_value(map(['key'], ['val']), 'key')";
 	static constexpr const char *Categories = "";
 
@@ -75,8 +75,8 @@ struct MapExtractValueFun {
 struct MapFromEntriesFun {
 	static constexpr const char *Name = "map_from_entries";
 	static constexpr const char *Parameters = "map";
-	static constexpr const char *Description = "Returns a map created from the entries of the array";
-	static constexpr const char *Example = "map_from_entries([{k: 5, v: 'val1'}, {k: 3, v: 'val2'}]);";
+	static constexpr const char *Description = "Returns a `MAP` created from the `LIST` of entries `map`. Each entry is a `STRUCT` with two fields: the first is the key and the second is the value, whatever the field names. An error is raised if a key is `NULL` or occurs more than once. A `NULL` entry raises the same error as a `NULL` key. Returns `NULL` if `map` is `NULL`.";
+	static constexpr const char *Example = "map_from_entries([{k: 5, v: 'val1'}, {k: 3, v: 'val2'}])";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -85,8 +85,8 @@ struct MapFromEntriesFun {
 struct MapConcatFun {
 	static constexpr const char *Name = "map_concat";
 	static constexpr const char *Parameters = "any,...";
-	static constexpr const char *Description = "Returns a map created from merging the input maps, on key collision the value is taken from the last map with that key";
-	static constexpr const char *Example = "map_concat(map([1, 2], ['a', 'b']), map([2, 3], ['c', 'd']));";
+	static constexpr const char *Description = "Returns a `MAP` created from merging two or more input maps. On key collision, the value is taken from the last map with that key. `NULL` arguments are skipped. The result is `NULL` if all arguments are `NULL`.";
+	static constexpr const char *Example = "map_concat(map([1, 2], ['a', 'b']), map([2, 3], ['c', 'd']))";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -95,7 +95,7 @@ struct MapConcatFun {
 struct MapKeysFun {
 	static constexpr const char *Name = "map_keys";
 	static constexpr const char *Parameters = "map";
-	static constexpr const char *Description = "Returns the keys of a map as a list";
+	static constexpr const char *Description = "Returns the keys of `map` as a list.";
 	static constexpr const char *Example = "map_keys(map(['key'], ['val']))";
 	static constexpr const char *Categories = "";
 
@@ -105,7 +105,7 @@ struct MapKeysFun {
 struct MapValuesFun {
 	static constexpr const char *Name = "map_values";
 	static constexpr const char *Parameters = "map";
-	static constexpr const char *Description = "Returns the values of a map as a list";
+	static constexpr const char *Description = "Returns the values of `map` as a list.";
 	static constexpr const char *Example = "map_values(map(['key'], ['val']))";
 	static constexpr const char *Categories = "";
 
@@ -115,7 +115,7 @@ struct MapValuesFun {
 struct SwitchFun {
 	static constexpr const char *Name = "switch";
 	static constexpr const char *Parameters = "map\001key,map\001key,map,value";
-	static constexpr const char *Description = "Returns the value of the first entry of `map` whose key is true, similar to `CASE WHEN ... THEN ... END`; NULL if no key is true.\001With `key` and `map`: returns the value for `key` in `map`, or NULL if `map` has no such key. With `map` and `value`: returns the value of the first entry of `map` whose key is true, or `value` if no key is true.\001Returns the value for `key` in `map`, similar to `CASE key WHEN ... THEN ... ELSE value END`; `value` if `map` has no such key.";
+	static constexpr const char *Description = "Returns the value of the first entry of `map` whose key is `true`. Returns `NULL` if no key is `true`. `map` must be a constant `MAP` with at least one entry.\001With `key` and `map`: returns the value for `key` in `map`. Returns `NULL` if `map` has no such key or `key` is `NULL`. With `map` and `value`: returns the value of the first entry of `map` whose key is `true`, or `value` if no key is `true`. `map` must be a constant `MAP` with at least one entry.\001Returns the value for `key` in `map`. Returns `value` if `map` has no such key or `key` is `NULL`. `map` must be a constant `MAP` with at least one entry.";
 	static constexpr const char *Example = "switch(MAP {2 > 3: 'a', 2 < 3: 'b'})\001switch(2, MAP {1: 'a', 2: 'b'})\002switch(MAP {2 > 3: 'a'}, 'c')\001switch(3, MAP {1: 'a', 2: 'b'}, 'c')";
 	static constexpr const char *Categories = "\001\001";
 

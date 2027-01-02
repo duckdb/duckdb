@@ -18,7 +18,7 @@ namespace duckdb {
 struct StrfTimeFun {
 	static constexpr const char *Name = "strftime";
 	static constexpr const char *Parameters = "data,format";
-	static constexpr const char *Description = "Converts a `date` to a string according to the format string.";
+	static constexpr const char *Description = "Converts `data`, a `DATE` or a timestamp value, to a string formatted according to the format string `format`. The two arguments can also be given in the order (`format`, `data`). When the ICU extension is loaded and the arguments are in the order (`data`, `format`), a `TIMESTAMP WITH TIME ZONE` or `TIMESTAMPTZ_NS` value is formatted in the time zone of the `TimeZone` setting.";
 	static constexpr const char *Example = "strftime(date '1992-01-01', '%a, %-d %B %Y')";
 	static constexpr const char *Categories = "";
 
@@ -28,7 +28,7 @@ struct StrfTimeFun {
 struct StrpTimeFun {
 	static constexpr const char *Name = "strptime";
 	static constexpr const char *Parameters = "text::VARCHAR,format::VARCHAR\001text::VARCHAR,format-list::VARCHAR[]";
-	static constexpr const char *Description = "Converts the `string` text to timestamp according to the format string. Throws an error on failure. To return `NULL` on failure, use try_strptime.\001Converts the `string` text to timestamp applying the format strings in the list until one succeeds. Throws an error on failure. To return `NULL` on failure, use try_strptime.";
+	static constexpr const char *Description = "Converts `text` to a timestamp according to the format string `format`. The result is a `TIMESTAMP WITH TIME ZONE` if `format` contains `%z` or `%Z`, and a `TIMESTAMP` otherwise. Throws an error when `text` does not match `format`. To return `NULL` on failure, use `try_strptime`.\001Converts `text` to a timestamp using the format strings in `format-list`. The format strings are tried in order, and the first one that matches is used. The result is a `TIMESTAMP WITH TIME ZONE` if any format string in `format-list` contains `%z` or `%Z`, and a `TIMESTAMP` otherwise. If any format string in `format-list` contains `%z` or `%Z`, the result is a `TIMESTAMP WITH TIME ZONE` also when the format string that matches contains neither. Throws an error when no format string matches. To return `NULL` on failure, use `try_strptime`.";
 	static constexpr const char *Example = "strptime('Wed, 1 January 1992 - 08:38:40 PM', '%a, %-d %B %Y - %I:%M:%S %p')\001strptime('4/15/2023 10:56:00', ['%d/%m/%Y %H:%M:%S', '%m/%d/%Y %H:%M:%S'])";
 	static constexpr const char *Categories = "\001";
 
@@ -38,7 +38,7 @@ struct StrpTimeFun {
 struct TryStrpTimeFun {
 	static constexpr const char *Name = "try_strptime";
 	static constexpr const char *Parameters = "text,format";
-	static constexpr const char *Description = "Converts the `string` text to timestamp according to the format string. Returns `NULL` on failure.";
+	static constexpr const char *Description = "Converts the string `text` to a `TIMESTAMP` according to the format string `format`. With a list of format strings `format-list`, applies them in order and returns the result of the first one that succeeds. Returns `NULL` when parsing fails. Returns a `TIMESTAMP WITH TIME ZONE` when a format string contains `%z`. An invalid format string raises an error. The format must be a constant.";
 	static constexpr const char *Example = "try_strptime('Wed, 1 January 1992 - 08:38:40 PM', '%a, %-d %B %Y - %I:%M:%S %p')";
 	static constexpr const char *Categories = "";
 

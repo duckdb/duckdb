@@ -19,7 +19,7 @@ namespace duckdb {
 struct DecodeFun {
 	static constexpr const char *Name = "decode";
 	static constexpr const char *Parameters = "blob\001blob,error_option";
-	static constexpr const char *Description = "Converts `blob` to `VARCHAR`. Raises a Conversion Error if `blob` is not valid UTF-8.\001Converts `blob` to `VARCHAR`, handling invalid UTF-8 as `error_option` says: 'strict' (raise an error), 'replace' (replace invalid characters with '?') or 'ignore' (skip invalid characters). If `error_option` is the name of an encoding (e.g. 'latin-1', see `system.encodings`), `blob` is decoded from that encoding instead.";
+	static constexpr const char *Description = "Converts `blob` to `VARCHAR`. Raises a Conversion Error if `blob` is not valid UTF-8.\001Converts `blob` to `VARCHAR`, handling invalid UTF-8 as `error_option` says: `'strict'` (raise an error), `'replace'` (replace invalid characters with `'?'`) or `'ignore'` (skip invalid characters). If `error_option` is the name of an encoding (e.g. `'latin-1'`, see `system.encodings`), `blob` is decoded from that encoding instead.";
 	static constexpr const char *Example = "decode('\\xC3\\xBC'::BLOB)\001decode('\\xA0'::BLOB, 'replace')\002decode('\\xA0'::BLOB, 'ignore')\002decode('\\xFC'::BLOB, 'latin-1')";
 	static constexpr const char *Categories = "blob\001blob";
 
@@ -29,7 +29,7 @@ struct DecodeFun {
 struct EncodeFun {
 	static constexpr const char *Name = "encode";
 	static constexpr const char *Parameters = "string\001string,encoding";
-	static constexpr const char *Description = "Converts the `string` to a `BLOB` that holds its UTF-8 bytes.\001Converts the `string` to a `BLOB` in the named `encoding` (e.g. 'latin-1', see `system.encodings`).";
+	static constexpr const char *Description = "Converts the `string` to a `BLOB` that holds its UTF-8 bytes.\001Converts the `string` to a `BLOB` in the named `encoding` (e.g. `'latin-1'`, see `system.encodings`).";
 	static constexpr const char *Example = "encode('my_string_with_ü')\001encode('my_string_with_ü', 'latin-1')";
 	static constexpr const char *Categories = "blob\001blob";
 

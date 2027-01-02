@@ -2,7 +2,7 @@
     {
         "name": "count_star",
         "parameters": "",
-        "description": "Returns the number of rows in a group, including rows with NULL values. Same as `count(*)`.",
+        "description": "Returns the number of rows in a group, including rows with `NULL` values. Same as `count(*)`.",
         "example": "count_star()",
         "type": "aggregate_function"
     },
@@ -21,7 +21,7 @@
                 "parameters": [
                     {"name": "arg"}
                 ],
-                "description": "Returns the number of non-NULL values in `arg`.",
+                "description": "Returns the number of non-`NULL` values in `arg`.",
                 "example": "count(o_orderkey)"
             }
         ],
@@ -30,7 +30,7 @@
     {
         "name": "first",
         "parameters": "arg",
-        "description": "Returns the first value (NULL or non-NULL) from arg. This function is affected by ordering.",
+        "description": "Returns the first value (`NULL` or non-`NULL`) from `arg`. This function is affected by ordering.",
         "example": "first(n_name)",
         "type": "aggregate_function_set",
         "aliases": ["arbitrary"]
@@ -45,7 +45,7 @@
     {
         "name": "any_value",
         "parameters": "arg",
-        "description": "Returns the first non-NULL value from arg. This function is affected by ordering.",
+        "description": "Returns the first non-`NULL` value from `arg`. This function is affected by ordering.",
         "example": "any_value(n_name)",
         "type": "aggregate_function_set"
     },
@@ -94,7 +94,7 @@
     {
         "name": "decimal_average",
         "parameters": "arg",
-        "description": "Computes the average of a DECIMAL column using exact integer arithmetic with banker's rounding. Returns a DECIMAL with the same width and scale as the input.",
+        "description": "Computes the average of the non-`NULL` values of a `DECIMAL` column using exact integer arithmetic with banker's rounding. Returns a `DECIMAL` with the same width and scale as the input.",
         "example": "decimal_average(c_acctbal)",
         "type": "aggregate_function_set",
         "struct": "DecimalAverageFun"
@@ -102,7 +102,7 @@
     {
         "name": "combine_aggr",
         "parameters": "arg,multiplicities",
-        "description": "Combines exported aggregate states",
+        "description": "Combines exported aggregate states.",
         "example": "combine_aggr(state_column)",
         "type": "aggregate_function_set",
         "extra_functions": ["static AggregateFunction GetFunction();"]

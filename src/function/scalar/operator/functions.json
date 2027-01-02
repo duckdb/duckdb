@@ -21,6 +21,54 @@
                 ],
                 "description": "Returns `x` with its value and sign, for a numeric `x`.",
                 "examples": ["+(-5)", "add(-5)"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "DATE"},
+                    {"name": "right", "type": "INTEGER"}
+                ],
+                "description": "Adds `right` days to `left`.",
+                "examples": ["DATE '2024-01-30' + 5", "add(DATE '2024-01-30', 5)"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "DATE"},
+                    {"name": "right", "type": "INTERVAL"}
+                ],
+                "description": "Adds `right` to `left`.",
+                "examples": ["DATE '2024-01-31' + INTERVAL 1 MONTH", "add(DATE '2024-01-31', INTERVAL 1 MONTH)"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "DATE"},
+                    {"name": "right", "type": "TIME"}
+                ],
+                "description": "Combines the date `left` and the time of day `right`.",
+                "examples": ["DATE '2024-01-31' + TIME '12:30'", "add(DATE '2024-01-31', TIME '12:30')"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "TIMESTAMP"},
+                    {"name": "right", "type": "INTERVAL"}
+                ],
+                "description": "Adds `right` to `left`.",
+                "examples": ["TIMESTAMP '2024-01-31 10:00' + INTERVAL 1 MONTH", "add(TIMESTAMP '2024-01-31 10:00', INTERVAL 1 MONTH)"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "TIME"},
+                    {"name": "right", "type": "INTERVAL"}
+                ],
+                "description": "Adds the time part of `right`, modulo 24 hours, to `left`. The result wraps around midnight. The months and days of `right` have no effect.",
+                "examples": ["TIME '23:00' + INTERVAL 2 HOUR", "add(TIME '23:00', INTERVAL 2 HOUR)"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "INTERVAL"},
+                    {"name": "right", "type": "INTERVAL"}
+                ],
+                "description": "Adds the months, days and time of `left` and `right`, each part separately.",
+                "examples": ["INTERVAL 1 DAY + INTERVAL 3 HOUR", "add(INTERVAL 1 DAY, INTERVAL 3 HOUR)"]
             }
         ],
         "type": "scalar_function_set",
@@ -35,7 +83,7 @@
                     {"name": "left", "type": "ANY"},
                     {"name": "right", "type": "ANY"}
                 ],
-                "description": "Subtracts `right` from `left`. Subtracting two dates returns the number of days between them.",
+                "description": "Subtracts `right` from `left`.",
                 "examples": ["5 - 3", "subtract(5, 3)"]
             },
             {
@@ -44,6 +92,61 @@
                 ],
                 "description": "Negates `x`.",
                 "examples": ["-(5)", "subtract(5)"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "DATE"},
+                    {"name": "right", "type": "DATE"}
+                ],
+                "description": "Returns the number of days from `right` to `left`.",
+                "examples": ["DATE '2024-03-01' - DATE '2024-02-01'", "subtract(DATE '2024-03-01', DATE '2024-02-01')"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "DATE"},
+                    {"name": "right", "type": "INTEGER"}
+                ],
+                "description": "Subtracts `right` days from `left`.",
+                "examples": ["DATE '2024-03-01' - 1", "subtract(DATE '2024-03-01', 1)"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "DATE"},
+                    {"name": "right", "type": "INTERVAL"}
+                ],
+                "description": "Subtracts `right` from `left`.",
+                "examples": ["DATE '2024-03-31' - INTERVAL 1 MONTH", "subtract(DATE '2024-03-31', INTERVAL 1 MONTH)"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "TIMESTAMP"},
+                    {"name": "right", "type": "TIMESTAMP"}
+                ],
+                "description": "Returns the `INTERVAL` from `right` to `left`.",
+                "examples": ["TIMESTAMP '2024-01-02 12:00' - TIMESTAMP '2024-01-01 00:00'", "subtract(TIMESTAMP '2024-01-02 12:00', TIMESTAMP '2024-01-01 00:00')"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "TIME"},
+                    {"name": "right", "type": "INTERVAL"}
+                ],
+                "description": "Subtracts the time part of `right`, modulo 24 hours, from `left`. The result wraps around midnight. The months and days of `right` have no effect.",
+                "examples": ["TIME '01:00' - INTERVAL 2 HOUR", "subtract(TIME '01:00', INTERVAL 2 HOUR)"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "INTERVAL"},
+                    {"name": "right", "type": "INTERVAL"}
+                ],
+                "description": "Subtracts the months, days and time of `right` from those of `left`, each part separately.",
+                "examples": ["INTERVAL 3 DAY - INTERVAL 5 HOUR", "subtract(INTERVAL 3 DAY, INTERVAL 5 HOUR)"]
+            },
+            {
+                "parameters": [
+                    {"name": "x", "type": "INTERVAL"}
+                ],
+                "description": "Negates the months, days and time of `x`.",
+                "examples": ["-(INTERVAL '1 month 2 days 03:00:00')", "subtract(INTERVAL '1 month 2 days 03:00:00')"]
             }
         ],
         "type": "scalar_function_set",
@@ -52,18 +155,72 @@
     },
     {
         "name": "*",
-        "parameters": "left,right",
-        "description": "Multiplies `left` by `right`.",
-        "examples": ["2 * 3", "multiply(2, 3)"],
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "left", "type": "ANY"},
+                    {"name": "right", "type": "ANY"}
+                ],
+                "description": "Multiplies `left` by `right`.",
+                "examples": ["2 * 3", "multiply(2, 3)"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "INTERVAL"},
+                    {"name": "right", "type": "DOUBLE"}
+                ],
+                "description": "Multiplies the months, days and time of `left` by `right`. A fractional number of months carries over into days, at 30 days per month, and a fractional number of days into time. The time part can exceed 24 hours.",
+                "examples": ["INTERVAL '1 month' * 1.5", "multiply(INTERVAL '1 month', 1.5)"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "INTERVAL"},
+                    {"name": "right", "type": "BIGINT"}
+                ],
+                "description": "Multiplies the months, days and time of `left` by `right`, each part separately. The time part can exceed 24 hours.",
+                "examples": ["INTERVAL '1 month 1 day' * 2", "multiply(INTERVAL '1 month 1 day', 2)"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "DOUBLE"},
+                    {"name": "right", "type": "INTERVAL"}
+                ],
+                "description": "Multiplies the months, days and time of `right` by `left`. A fractional number of months carries over into days, at 30 days per month, and a fractional number of days into time. The time part can exceed 24 hours.",
+                "examples": ["0.5 * INTERVAL '3 days'", "multiply(0.5, INTERVAL '3 days')"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "BIGINT"},
+                    {"name": "right", "type": "INTERVAL"}
+                ],
+                "description": "Multiplies the months, days and time of `right` by `left`, each part separately. The time part can exceed 24 hours.",
+                "examples": ["2 * INTERVAL '3 hours'", "multiply(2, INTERVAL '3 hours')"]
+            }
+        ],
         "type": "scalar_function_set",
         "aliases": ["multiply"],
         "struct": "OperatorMultiplyFun"
     },
     {
         "name": "/",
-        "parameters": "left,right",
-        "description": "Divides `left` by `right`. For integer operands, the result has a floating-point type (`DOUBLE`).",
-        "example": "5 / 2",
+        "variants": [
+            {
+                "parameters": [
+                    {"name": "left", "type": "ANY"},
+                    {"name": "right", "type": "ANY"}
+                ],
+                "description": "Divides `left` by `right`. For integer operands, the result has a floating-point type (`DOUBLE`).",
+                "examples": ["5 / 2"]
+            },
+            {
+                "parameters": [
+                    {"name": "left", "type": "INTERVAL"},
+                    {"name": "right", "type": "DOUBLE"}
+                ],
+                "description": "Divides the months, days and time of `left` by `right`. A fractional number of months carries over into days, at 30 days per month, and a fractional number of days into time. The time part can exceed 24 hours.",
+                "examples": ["INTERVAL '1 month' / 2", "INTERVAL '3 days' / 2.0"]
+            }
+        ],
         "type": "scalar_function_set",
         "struct": "OperatorFloatDivideFun"
     },
@@ -88,7 +245,7 @@
     {
         "name": "fmod",
         "parameters": "x,y",
-        "description": "Calculates the modulo value with the sign of y. Always returns a floating point number.",
+        "description": "Returns the remainder of dividing `x` by `y`. A non-zero remainder has the sign of `y`. If `y` is zero, the result is `nan`. With `ieee_floating_point_ops` set to `false`, a zero `y` raises an error instead. The result is a `FLOAT` when one argument is a `FLOAT` and the other is a `FLOAT`, an integer or a `DECIMAL`. Otherwise, the result is a `DOUBLE`.",
         "example": "fmod(-10, 3)",
         "type": "scalar_function_set"
     },
@@ -108,7 +265,7 @@
                     {"name": "x"},
                     {"name": "y"}
                 ],
-                "description": "Divides two DECIMAL values using exact integer arithmetic and round-half-to-even, returning a DECIMAL result with scale determined by SQL Server semantics (result_scale = max(6, s1 + p2 + 1)).",
+                "description": "Divides the `DECIMAL` value `x` by the `DECIMAL` value `y` using exact decimal arithmetic. The quotient is rounded half to even. The scale of the result is the scale of `x` plus the precision of `y` plus 1, and at least 6.",
                 "example": "decimal_division(10.50::DECIMAL(5,2), 3.125::DECIMAL(4,3))"
             },
             {
@@ -117,7 +274,7 @@
                     {"name": "y"},
                     {"name": "scale"}
                 ],
-                "description": "Divides two DECIMAL values using exact integer arithmetic and round-half-to-even, returning a DECIMAL result with the given `scale`.",
+                "description": "Divides the `DECIMAL` value `x` by the `DECIMAL` value `y` using exact decimal arithmetic. The result has the scale given by `scale`. The quotient is rounded half to even.",
                 "example": "decimal_division(10.50::DECIMAL(5,2), 3.125::DECIMAL(4,3), 3)"
             }
         ],

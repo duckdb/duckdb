@@ -51,7 +51,7 @@ struct ArrayWhereFun {
 struct ListContainsFun {
 	static constexpr const char *Name = "list_contains";
 	static constexpr const char *Parameters = "list,element";
-	static constexpr const char *Description = "Returns true if the list contains the element.";
+	static constexpr const char *Description = "Returns `true` if the `list` contains the `element`. `NULL` values in the `list` do not affect the result for a non-`NULL` `element`. An empty `list` returns `false`, also for a `NULL` `element`. For a non-empty `list`, a `NULL` `element` returns `NULL`. A `NULL` `list` returns `NULL`.";
 	static constexpr const char *Example = "list_contains([1, 2, NULL], 1)";
 	static constexpr const char *Categories = "list";
 
@@ -170,7 +170,7 @@ struct ArrayResizeFun {
 
 struct ArrayExtractFun {
 	static constexpr const char *Name = "array_extract";
-	static constexpr const char *Parameters = "string::VARCHAR,index::ANY\001struct::STRUCT,entry::VARCHAR\001tuple::STRUCT,index::ANY\001list::ANY[],index::ANY";
+	static constexpr const char *Parameters = "string::VARCHAR,index::ANY\001struct::ANY,entry::VARCHAR\001tuple::STRUCT,index::ANY\001list::ANY[],index::ANY";
 	static constexpr const char *Description = "Extracts a single character from a `string` using a (1-based) `index`.\001Extracts the named `entry` from the `STRUCT`.\001Extracts the entry from an unnamed `STRUCT` (tuple) using an index (1-based).\001Extracts the `index`th (1-based) value from the `list`.";
 	static constexpr const char *Example = "array_extract('DuckDB', 2)\001array_extract({'i': 3, 'v2': 3, 'v3': 0}, 'i')\001array_extract(row(42, 84), 1)\001array_extract([4, 5, 6], 3)";
 	static constexpr const char *Categories = "string\001struct\001struct\001list";

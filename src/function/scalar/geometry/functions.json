@@ -2,7 +2,7 @@
   {
     "name": "st_geomfromwkb",
     "parameters": "wkb",
-    "description": "Creates a geometry from Well-Known Binary (WKB) representation",
+    "description": "Creates a geometry from Well-Known Binary (WKB) representation.",
     "example": "ST_GeomFromWKB(X'0101000000000000000000F03F0000000000000040')",
     "categories": ["geometry"],
     "type": "scalar_function"
@@ -10,7 +10,7 @@
   {
     "name": "st_geogfromwkb",
     "parameters": "wkb",
-    "description": "Creates a geography from Well-Known Binary (WKB) representation, validating the canonical coordinate ranges",
+    "description": "Creates a geography from Well-Known Binary (WKB) representation, validating the canonical coordinate ranges.",
     "example": "ST_GeogFromWKB(X'0101000000000000000000F03F0000000000000040')",
     "categories": ["geometry"],
     "type": "scalar_function"
@@ -18,7 +18,7 @@
   {
     "name": "st_aswkb",
     "parameters": "geom",
-    "description": "Returns the Well-Known Binary (WKB) representation of the geometry",
+    "description": "Returns the Well-Known Binary (WKB) representation of the geometry.",
     "example": "st_aswkb('POINT(1 2)'::GEOMETRY)",
     "categories": ["geometry"],
     "type": "scalar_function_set",
@@ -27,7 +27,7 @@
   {
     "name": "st_astext",
     "parameters": "geom",
-    "description": "Returns the Well-Known Text (WKT) representation of the geometry",
+    "description": "Returns the Well-Known Text (WKT) representation of the geometry.",
     "example": "ST_AsText('POINT(1 2)'::GEOMETRY)",
     "categories": ["geometry"],
     "type": "scalar_function_set",
@@ -35,17 +35,33 @@
   },
   {
     "name": "st_intersects_extent",
-    "parameters": "geom1,geom2",
-    "description": "Returns true if the geometries bounding boxes intersect",
-    "example": "'POINT(5 5)'::GEOMETRY && 'LINESTRING(0 0, 10 20)'::GEOMETRY;",
-    "categories": ["geometry"],
+    "variants": [
+      {
+        "parameters": [
+          {"name": "geom1", "type": "GEOMETRY"},
+          {"name": "geom2", "type": "GEOMETRY"}
+        ],
+        "description": "Returns `true` if the bounding boxes of `geom1` and `geom2` intersect.",
+        "examples": ["'POINT(5 5)'::GEOMETRY && 'LINESTRING(0 0, 10 20)'::GEOMETRY", "st_intersects_extent('POINT(5 5)'::GEOMETRY, 'LINESTRING(0 0, 10 20)'::GEOMETRY)"],
+        "categories": ["geometry"]
+      },
+      {
+        "parameters": [
+          {"name": "geom1", "type": "GEOGRAPHY"},
+          {"name": "geom2", "type": "GEOGRAPHY"}
+        ],
+        "description": "Returns `true` if the bounding boxes of `geom1` and `geom2` intersect.",
+        "examples": ["'POINT(5 5)'::GEOGRAPHY && 'LINESTRING(0 0, 10 20)'::GEOGRAPHY", "st_intersects_extent('POINT(5 5)'::GEOGRAPHY, 'LINESTRING(0 0, 10 20)'::GEOGRAPHY)"],
+        "categories": ["geometry"]
+      }
+    ],
     "type": "scalar_function_set",
     "aliases": ["&&"]
   },
   {
     "name": "st_crs",
     "parameters": "geom",
-    "description": "Returns the Coordinate Reference System (CRS) identifier of the geometry",
+    "description": "Returns the Coordinate Reference System (CRS) identifier of the geometry.",
     "example": "st_crs('POINT(0 1)'::GEOMETRY('OGC:CRS84'))",
     "categories": ["geometry"],
     "type": "scalar_function_set"
@@ -53,7 +69,7 @@
   {
     "name": "st_setcrs",
     "parameters": "geom,crs",
-    "description": "Sets the Coordinate Reference System (CRS) identifier of the geometry",
+    "description": "Sets the Coordinate Reference System (CRS) identifier of the geometry.",
     "example": "st_setcrs('POINT(0 1)'::GEOMETRY, 'OGC:CRS84')",
     "categories": ["geometry"],
     "type": "scalar_function_set"
@@ -61,7 +77,7 @@
   {
     "name": "vertex_extract",
     "parameters": "geom,coordinate",
-    "description": "Extracts the specified coordinate (X, Y, Z, M) from a point geometry",
+    "description": "Extracts the specified `coordinate` (X, Y, Z, M) from a point geometry.",
     "example": "vertex_extract('POINT Z(1 2 3)', 'Z')",
     "categories": ["geometry"],
     "type": "scalar_function_set"

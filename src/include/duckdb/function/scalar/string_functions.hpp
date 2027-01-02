@@ -135,7 +135,7 @@ struct EndsWithFun {
 struct ContainsFun {
 	static constexpr const char *Name = "contains";
 	static constexpr const char *Parameters = "string::VARCHAR,search_string::VARCHAR\001list::ANY[],element::ANY\001map::MAP(ANY,ANY),key::ANY";
-	static constexpr const char *Description = "Returns `true` if `search_string` is found within `string`.\001Returns `true` if the `list` contains the `element`.\001Checks if a `map` contains a given `key`.";
+	static constexpr const char *Description = "Returns `true` if `search_string` is found within `string`.\001Returns `true` if the `list` contains the `element`, and `false` otherwise. A `list` that holds `NULL` values still returns `false` when the `element` is not found. An empty `list` returns `false`, also for a `NULL` `element`. A `NULL` `list` returns `NULL`. A `NULL` `element` in a non-empty `list` returns `NULL`.\001Checks if a `map` contains a given `key`.";
 	static constexpr const char *Example = "contains('abc', 'a')\001contains([1, 2, NULL], 1)\001contains(MAP {'key1': 10, 'key2': 20, 'key3': 30}, 'key2')";
 	static constexpr const char *Categories = "string\001list\001map";
 
@@ -145,7 +145,7 @@ struct ContainsFun {
 struct StripAccentsFun {
 	static constexpr const char *Name = "strip_accents";
 	static constexpr const char *Parameters = "string";
-	static constexpr const char *Description = "Strips accents from `string`.";
+	static constexpr const char *Description = "Strips accents from `string`. Combining marks are removed, and a precomposed character becomes its base character. A character without a canonical decomposition stays as it is.";
 	static constexpr const char *Example = "strip_accents('mühleisen')";
 	static constexpr const char *Categories = "string";
 
@@ -233,7 +233,7 @@ struct LengthGraphemeFun {
 struct ArrayLengthFun {
 	static constexpr const char *Name = "array_length";
 	static constexpr const char *Parameters = "list::ANY[]\001list::ANY[],dimension::ANY";
-	static constexpr const char *Description = "Returns the length of the `list`.\001`array_length` for lists with dimensions other than 1 not implemented";
+	static constexpr const char *Description = "Returns the length of the `list`.\001`array_length` for lists with dimensions other than `1` not implemented.";
 	static constexpr const char *Example = "array_length([1, 2, 3])\001array_length([1, 2, 3], 1)";
 	static constexpr const char *Categories = "list\001";
 
@@ -349,7 +349,7 @@ struct RegexpMatchesFun {
 struct RegexpReplaceFun {
 	static constexpr const char *Name = "regexp_replace";
 	static constexpr const char *Parameters = "string,regex,replacement\001string,regex,replacement,options";
-	static constexpr const char *Description = "If `string` contains the `regex`, replaces the first matching part with `replacement`.\001If `string` contains the `regex`, replaces the matching part with `replacement`. A set of regex `options` can be set. With the option `g`, all matching parts are replaced.";
+	static constexpr const char *Description = "If `string` contains the `regex`, replaces the first matching part with `replacement`. In `replacement`, `\\1` to `\\9` stand for the first to ninth capturing group and `\\0` for the whole match. A reference to a group that `regex` does not have raises an error.\001If `string` contains the `regex`, replaces the first matching part with `replacement`. In `replacement`, `\\1` to `\\9` stand for the first to ninth capturing group and `\\0` for the whole match. A reference to a group that `regex` does not have raises an error. A set of regex `options` can be set. With the option `g`, all matching parts are replaced.";
 	static constexpr const char *Example = "regexp_replace('hello', '[lo]', '-')\001regexp_replace('hello', '[lo]', '-', 'g')";
 	static constexpr const char *Categories = "regex\001regex";
 
@@ -359,7 +359,7 @@ struct RegexpReplaceFun {
 struct RegexpExtractFun {
 	static constexpr const char *Name = "regexp_extract";
 	static constexpr const char *Parameters = "string::VARCHAR,regex::VARCHAR\001string::VARCHAR,regex::VARCHAR,group::INTEGER\001string::VARCHAR,regex::VARCHAR,options::VARCHAR\001string::VARCHAR,regex::VARCHAR,group::INTEGER,options::VARCHAR\001string::VARCHAR,regex::VARCHAR,name_list::VARCHAR[]\001string::VARCHAR,regex::VARCHAR,name_list::VARCHAR[],options::VARCHAR";
-	static constexpr const char *Description = "If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing group specified by optional parameter `group`; otherwise, returns the empty string, or `string` with option `k`. The `group` must be a constant value. If no `group` is given, it defaults to 0. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values, or `string` as every value with option `k`. A set of optional regex `options` can be set.\001If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values, or `string` as every value with option `k`. A set of optional regex `options` can be set.";
+	static constexpr const char *Description = "If `string` contains the `regex` pattern, returns the first part of `string` that matches it; otherwise, returns the empty string.\001If `string` contains the `regex` pattern, returns capturing group `group` of the first match; otherwise, returns the empty string. The `group` must be a constant value from `0` to `9`. Group `0` is the whole match.\001If `string` contains the `regex` pattern, returns the first part of `string` that matches it; otherwise, returns the empty string. `options` is a set of regex options. With option `k` in `options`, returns `string` when there is no match.\001If `string` contains the `regex` pattern, returns capturing group `group` of the first match; otherwise, returns the empty string. The `group` must be a constant value from `0` to `9`. Group `0` is the whole match. `options` is a set of regex options. With option `k` in `options`, returns `string` when there is no match.\001If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`. Otherwise, returns a struct with the same keys and empty strings as values. The struct holds the first capturing groups, one per name. A `name_list` with more names than `regex` has capturing groups raises an error.\001If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`. Otherwise, returns a struct with the same keys and empty strings as values. With option `k`, every value is `string` instead. The struct holds the first capturing groups, one per name. A `name_list` with more names than `regex` has capturing groups raises an error. `options` sets the regex options.";
 	static constexpr const char *Example = "regexp_extract('abcde', '[a-z]{3}')\001regexp_extract('abc', '([a-z])(b)', 1)\001regexp_extract('aaaBBBCC', '[A-Z][A-Z]', 'i')\001regexp_extract('ABC', '([a-z])(b)', 1, 'i')\001regexp_extract('2023-04-15', '(\\d+)-(\\d+)-(\\d+)', ['y', 'm', 'd'])\001regexp_extract('John Doe', '([a-z]+) ([a-z]+)', ['first_name', 'last_name'], 'i')";
 	static constexpr const char *Categories = "regex\001regex\001regex\001regex\001regex\001regex";
 
@@ -399,7 +399,7 @@ struct PathJoinFun {
 struct HivePartitionComponentFun {
 	static constexpr const char *Name = "hive_partition_component";
 	static constexpr const char *Parameters = "name,value";
-	static constexpr const char *Description = "Returns the hive partition directory for a partition column and its value, e.g. name=value. The name and the value are escaped like url_encode does, a NULL value becomes __HIVE_DEFAULT_PARTITION__ and a NULL name returns NULL.";
+	static constexpr const char *Description = "Returns the hive partition directory for a partition column and its value, e.g. `name=value`. `name` and `value` are escaped like `url_encode` does, a `NULL` `value` becomes `__HIVE_DEFAULT_PARTITION__` and a `NULL` `name` returns `NULL`.";
 	static constexpr const char *Example = "hive_partition_component('year', 2024)";
 	static constexpr const char *Categories = "string";
 
@@ -509,7 +509,7 @@ struct MD5Fun {
 struct MD5NumberFun {
 	static constexpr const char *Name = "md5_number";
 	static constexpr const char *Parameters = "string::VARCHAR\001blob::BLOB";
-	static constexpr const char *Description = "Returns the MD5 hash of the `string` as a `HUGEINT`.\001Returns the MD5 hash of the `blob` as a `HUGEINT`.";
+	static constexpr const char *Description = "Returns the MD5 hash of the `string` as a `UHUGEINT`. The first byte of the hash is the least significant byte of the number, the last byte the most significant.\001Returns the MD5 hash of the `blob` as a `UHUGEINT`. The first byte of the hash is the least significant byte of the number, the last byte the most significant.";
 	static constexpr const char *Example = "md5_number('abc')\001md5_number('\\xAA\\xBB'::BLOB)";
 	static constexpr const char *Categories = "string\001blob";
 
@@ -529,7 +529,7 @@ struct SHA1Fun {
 struct SHA256Fun {
 	static constexpr const char *Name = "sha256";
 	static constexpr const char *Parameters = "value::VARCHAR\001blob::BLOB";
-	static constexpr const char *Description = "Returns a `VARCHAR` with the SHA-256 hash of the `value`\001Returns a `VARCHAR` with the SHA-256 hash of the `blob`.";
+	static constexpr const char *Description = "Returns a `VARCHAR` with the SHA-256 hash of the `value`.\001Returns a `VARCHAR` with the SHA-256 hash of the `blob`.";
 	static constexpr const char *Example = "sha256('🦆')\001sha256('\\xAA\\xBB'::BLOB)";
 	static constexpr const char *Categories = "string\001blob";
 

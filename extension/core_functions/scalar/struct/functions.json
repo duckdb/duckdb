@@ -2,28 +2,28 @@
     {
         "name": "struct_insert",
         "parameters": "struct,any",
-        "description": "Adds field(s)/value(s) to an existing STRUCT with the argument values. The entry name(s) will be the bound variable name(s)",
+        "description": "Adds field(s)/value(s) to an existing `STRUCT` with the argument values. The entry name(s) will be the bound variable name(s).",
         "example": "struct_insert({'a': 1}, b := 2)",
         "type": "scalar_function"
     },
     {
         "name": "struct_update",
         "parameters": "struct,any",
-        "description": "Changes field(s)/value(s) to an existing STRUCT with the argument values. The entry name(s) will be the bound variable name(s)",
+        "description": "Returns `struct` with fields changed or added by the named arguments. The name of each argument is the field name. An argument that names an existing field replaces its value in place, and can change its type. Other arguments add new fields after the existing ones, in argument order.",
         "example": "struct_update({'a': 1}, a := 2)",
         "type": "scalar_function"
     },
     {
       "name": "struct_keys",
       "parameters": "struct",
-      "description": "Returns the field names of a STRUCT as a list",
+      "description": "Returns the field names of a `STRUCT` as a list.",
       "example": "struct_keys({'a': 1, 'b': 2})",
       "type": "scalar_function"
     },
     {
       "name": "struct_values",
       "parameters": "struct",
-      "description": "Returns the field values of a STRUCT as an UnnamedStruct",
+      "description": "Returns the field values of a `STRUCT` as an UnnamedStruct.",
       "example": "struct_values({'a': 1, 'b': 'world'})",
       "type": "scalar_function"
     }
