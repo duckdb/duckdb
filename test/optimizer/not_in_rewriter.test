@@ -413,7 +413,7 @@ CREATE TABLE many_lists AS SELECT range AS a, range * 7 % 1000 AS b FROM range(1
 foreach list_count 26 50
 
 statement ok
-SET VARIABLE list_query = (SELECT 'SELECT count(*) FROM many_lists WHERE ' || string_agg(format('(a <> {} AND b IN ({}))', i, array_to_string([i + j * 50 FOR j IN range(21)], ', ')), ' OR ') FROM range(${list_count}) r(i))
+SET VARIABLE list_query = (SELECT 'SELECT count(*) FROM many_lists WHERE ' || string_agg(format('(a <> {} AND b IN ({}))', i, array_to_string([i + j * 50 FOR j IN range(21)], ', ')), ' OR ') FROM range({list_count}) r(i))
 
 query II
 EXPLAIN FROM query(getvariable('list_query'))
