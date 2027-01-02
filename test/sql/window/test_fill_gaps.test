@@ -1,0 +1,57 @@
+# name: test/sql/window/test_fill_gaps.test
+# description: Test FILL() state resets across vectors, partition changes, all-NULL partitions, and long gaps
+# group: [window]
+
+statement ok
+SET threads = 1;
+
+# a vector without NULLs separates two gaps with different neighbours
+query II
+SELECT i, fill(CASE WHEN i < 6144 AND i % 2 = 0 THEN NULL
+                    WHEN i < 6144 THEN i
+                    WHEN i BETWEEN 8192 AND 8200 THEN NULL
+                    ELSE 7 END) OVER (ORDER BY i) AS f
+FROM range(10000) t(i)
+QUALIFY i >= 8192 AND f IS DISTINCT FROM 7;
+----
+
+# the neighbours of one partition do not reach the next one, which starts with a gap of its own
+query III
+SELECT p, i, fill(CASE WHEN i IN (4, 12) THEN 1000 * p + i END) OVER (PARTITION BY p ORDER BY i) AS f
+FROM range(200) s(p), range(40) t(i)
+QUALIFY f IS DISTINCT FROM 1000 * p + i;
+----
+
+# an all-NULL partition spanning multiple vectors does not leak into the following partition
+query III
+SELECT p, i, fill(CASE WHEN p = 1 AND i IN (0, 4096) THEN i END) OVER (PARTITION BY p ORDER BY i) AS f
+FROM (
+	SELECT 0 AS p, i FROM range(6000) t(i)
+	UNION ALL
+	SELECT 1 AS p, i FROM range(6000) t(i)
+)
+QUALIFY (p = 0 AND f IS NOT NULL) OR (p = 1 AND f IS DISTINCT FROM i);
+----
+
+# long gap spanning multiple vectors interpolates accurately
+query I
+SELECT sum(f)::BIGINT
+FROM (
+	SELECT fill(CASE WHEN i IN (0, 10000) THEN i END::DOUBLE) OVER (ORDER BY i) AS f
+	FROM range(10001) t(i)
+);
+----
+50005000
+
+# single usable value in a partition spanning multiple vectors copies cleanly
+query II
+SELECT count(*), count(*) FILTER (WHERE f IS DISTINCT FROM 42)
+FROM (
+	SELECT fill(CASE WHEN i = 0 THEN 42 END) OVER (ORDER BY i) AS f
+	FROM range(10000) t(i)
+);
+----
+10000	0
+
+statement ok
+RESET threads;

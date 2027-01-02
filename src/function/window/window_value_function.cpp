@@ -1409,13 +1409,14 @@ struct FillSlope {
 };
 
 template <typename T>
-static FillSlope FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid) {
-	// Convert each key before the next seek can release its backing page.
+static FillSlope FillSlopeFunc(WindowCursor &cursor, WindowCursor &prev_cursor, WindowCursor &next_cursor,
+                               idx_t row_idx, idx_t prev_valid, idx_t next_valid) {
+	// Convert each key before any seek can release its backing page.
 	const auto row = cursor.GetCell<T>(0, row_idx);
 	const auto x = LossyFillCast<double>(row);
-	const auto prev = cursor.GetCell<T>(0, prev_valid);
+	const auto prev = prev_cursor.GetCell<T>(0, prev_valid);
 	const auto x0 = LossyFillCast<double>(prev);
-	const auto next = cursor.GetCell<T>(0, next_valid);
+	const auto next = next_cursor.GetCell<T>(0, next_valid);
 	const auto x1 = LossyFillCast<double>(next);
 
 	auto den = (x1 - x0);
@@ -1441,7 +1442,8 @@ static FillSlope FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_v
 	return {num / den};
 }
 
-typedef FillSlope (*fill_slope_t)(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid);
+typedef FillSlope (*fill_slope_t)(WindowCursor &cursor, WindowCursor &prev_cursor, WindowCursor &next_cursor,
+                                  idx_t row_idx, idx_t prev_valid, idx_t next_valid);
 
 static fill_slope_t GetFillSlopeFunction(const LogicalType &type) {
 	switch (type.InternalType()) {
@@ -1531,15 +1533,15 @@ static bool TryExtrapolateInteger(T lo, T hi, const FillSlope &slope, T &result)
 	return Hugeint::TryCast(negative ? anchor - magnitude : anchor + magnitude, result);
 }
 
-typedef void (*fill_interpolate_t)(Vector &result, idx_t i, WindowCursor &cursor, idx_t lo, idx_t hi,
-                                   const FillSlope &ratio);
+typedef void (*fill_interpolate_t)(Vector &result, idx_t i, WindowCursor &lo_cursor, WindowCursor &hi_cursor,
+                                   idx_t lo, idx_t hi, const FillSlope &ratio);
 
 template <typename T>
-static void FillInterpolateFunc(Vector &result, idx_t i, WindowCursor &cursor, idx_t lo, idx_t hi,
-                                const FillSlope &ratio) {
+static void FillInterpolateFunc(Vector &result, idx_t i, WindowCursor &lo_cursor, WindowCursor &hi_cursor, idx_t lo,
+                                idx_t hi, const FillSlope &ratio) {
 	const auto slope = ratio.value;
-	const auto y0 = cursor.GetCell<T>(0, lo);
-	const auto y1 = cursor.GetCell<T>(0, hi);
+	const auto y0 = lo_cursor.GetCell<T>(0, lo);
+	const auto y1 = hi_cursor.GetCell<T>(0, hi);
 	auto data = FlatVector::GetDataMutable<T>(result);
 	if (slope < 0 || slope > 1 || (std::is_integral<T>::value && ratio.denominator != 0)) {
 		bool success;
@@ -1624,8 +1626,8 @@ static string ScaleFillDelta(const bignum_t &delta, double slope, StringHeap &he
 //! The bignum_t tier of decimals, which rounds like the hugeint tier: the exact delta between the ends is scaled by the
 //! slope, an interpolation truncates the scaled delta towards zero and an extrapolation the sum, NULL if the result
 //! does not fit the width
-static void FillInterpolateBignum(Vector &result, idx_t i, WindowCursor &cursor, idx_t lo, idx_t hi,
-                                  const FillSlope &ratio) {
+static void FillInterpolateBignum(Vector &result, idx_t i, WindowCursor &lo_cursor, WindowCursor &hi_cursor, idx_t lo,
+                                  idx_t hi, const FillSlope &ratio) {
 	const auto slope = ratio.value;
 	if (!std::isfinite(slope)) {
 		return;
@@ -1633,8 +1635,8 @@ static void FillInterpolateBignum(Vector &result, idx_t i, WindowCursor &cursor,
 	// an intermediate refers to the bytes of the bignum_t it is built from, which therefore outlives it
 	StringHeap heap;
 	BignumArithmeticState state;
-	const auto y0 = cursor.GetCell<bignum_t>(0, lo);
-	const auto y1 = cursor.GetCell<bignum_t>(0, hi);
+	const auto y0 = lo_cursor.GetCell<bignum_t>(0, lo);
+	const auto y1 = hi_cursor.GetCell<bignum_t>(0, hi);
 	const BignumIntermediate start(y0);
 	const BignumIntermediate end(y1);
 	const bignum_t negated_start {start.Negate(heap)};
@@ -1944,8 +1946,13 @@ public:
 	//! Finish the sinking and prepare to scan
 	static void Finalizer(ExecutionContext &context, CollectionPtr collection, OperatorSinkInput &sink);
 
-	//! Cursor for the secondary sort values
+	//! Cursors for the neighbour values
+	unique_ptr<WindowCursor> prev_cursor;
+	unique_ptr<WindowCursor> next_cursor;
+	//! Cursors for the sort values (current row and neighbours)
 	unique_ptr<WindowCursor> order_cursor;
+	unique_ptr<WindowCursor> prev_order_cursor;
+	unique_ptr<WindowCursor> next_order_cursor;
 	//! Cached interpolation state across contiguous non-secondary-sort rows
 	idx_t prev_partition = DConstants::INVALID_INDEX;
 	idx_t prev_valid = DConstants::INVALID_INDEX;
@@ -1960,8 +1967,14 @@ void WindowFillLocalState::Finalizer(ExecutionContext &context, CollectionPtr co
 	// Prepare to scan
 	auto &gfstate = sink.global_state.Cast<WindowFillGlobalState>();
 	auto &lfstate = sink.local_state.Cast<WindowFillLocalState>();
+	if (!lfstate.prev_cursor && gfstate.value_idx != DConstants::INVALID_INDEX) {
+		lfstate.prev_cursor = make_uniq<WindowCursor>(*collection, gfstate.value_idx);
+		lfstate.next_cursor = make_uniq<WindowCursor>(*collection, gfstate.value_idx);
+	}
 	if (!lfstate.order_cursor && gfstate.order_idx != DConstants::INVALID_INDEX) {
 		lfstate.order_cursor = make_uniq<WindowCursor>(*collection, gfstate.order_idx);
+		lfstate.prev_order_cursor = make_uniq<WindowCursor>(*collection, gfstate.order_idx);
+		lfstate.next_order_cursor = make_uniq<WindowCursor>(*collection, gfstate.order_idx);
 	}
 }
 
@@ -1996,7 +2009,11 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 	auto &lfstate = sink.local_state.Cast<WindowFillLocalState>();
 	const auto count = bounds.size();
 	auto &cursor = *lfstate.cursor;
+	auto &prev_cursor = *lfstate.prev_cursor;
+	auto &next_cursor = *lfstate.next_cursor;
 	auto &order_cursor = *lfstate.order_cursor;
+	auto &prev_order_cursor = *lfstate.prev_order_cursor;
+	auto &next_order_cursor = *lfstate.next_order_cursor;
 
 	//	Assume the best and just batch copy all the values
 	WindowFillCopy(cursor, result, count, row_idx, 0);
@@ -2004,7 +2021,6 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 	//	If all are valid, we are done
 	auto validity = result.Validity();
 	if (!validity.CanHaveNull()) {
-		lfstate.expected_row_idx = DConstants::INVALID_INDEX;
 		return;
 	}
 
@@ -2021,7 +2037,7 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 	auto interpolate_func = GetFillInterpolateFunction(fill_type);
 	auto validate_func = GetFillValidateFunction(fill_type);
 	auto interpolate = [&](idx_t i, idx_t lo, idx_t hi, const FillSlope &ratio) {
-		interpolate_func(result, i, cursor, lo, hi, ratio);
+		interpolate_func(result, i, prev_cursor, next_cursor, lo, hi, ratio);
 		if (validate_func && FlatVector::Validity(result).RowIsValid(i) && !validate_func(result, i, fill_type)) {
 			FlatVector::SetNull(result, i, true);
 		}
@@ -2129,13 +2145,14 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 
 			//	If we only have one value, then just copy it
 			if (next_valid == DConstants::INVALID_INDEX) {
-				cursor.CopyCell(0, prev_valid, result, i);
+				prev_cursor.CopyCell(0, prev_valid, result, i);
 				continue;
 			}
 
 			//	Two values, so interpolate
 			//	y = y0 + (y1 - y0) / (x1 - x0) * (x - x0)
-			const auto slope = slope_func(order_cursor, row_idx, prev_valid, next_valid);
+			const auto slope = slope_func(order_cursor, prev_order_cursor, next_order_cursor, row_idx, prev_valid,
+			                              next_valid);
 			interpolate(i, prev_valid, next_valid, slope);
 		}
 		return;
@@ -2148,11 +2165,9 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 
 	if (lfstate.expected_row_idx != row_idx) {
 		lfstate.prev_partition = DConstants::INVALID_INDEX;
-		lfstate.prev_valid = DConstants::INVALID_INDEX;
-		lfstate.next_valid = DConstants::INVALID_INDEX;
-		lfstate.next_valid_computed = false;
 	}
 
+	const auto next_vector_row_idx = row_idx + count;
 	auto &cached_prev_partition = lfstate.prev_partition;
 	auto &cached_prev_valid = lfstate.prev_valid;
 	auto &cached_next_valid = lfstate.next_valid;
@@ -2188,7 +2203,7 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 		//	Missing value, so look for interpolation values
 
 		//	Find the previous valid value, scanning backwards from the current row
-		if (cached_prev_valid == DConstants::INVALID_INDEX) {
+		if (!cached_next_valid_computed && cached_prev_valid == DConstants::INVALID_INDEX) {
 			for (idx_t j = row_idx; j-- > valid_begin[i];) {
 				if (!order_value_func(j, order_cursor)) {
 					break;
@@ -2201,7 +2216,7 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 		}
 
 		//	If there is nothing behind us (missing early value) then scan forward
-		if (cached_prev_valid == DConstants::INVALID_INDEX) {
+		if (!cached_next_valid_computed && cached_prev_valid == DConstants::INVALID_INDEX) {
 			for (idx_t j = row_idx + 1; j < valid_end[i]; ++j) {
 				if (!order_value_func(j, order_cursor)) {
 					break;
@@ -2215,13 +2230,15 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 
 		//	No valid values!
 		if (cached_prev_valid == DConstants::INVALID_INDEX) {
+			cached_next_valid_computed = true;
 			//	Skip to the next partition
-			i += partition_end[i] - row_idx - 1;
+			const auto part_end = partition_end[i];
+			i += part_end - row_idx - 1;
 			if (i >= count) {
-				lfstate.expected_row_idx = DConstants::INVALID_INDEX;
+				lfstate.expected_row_idx = next_vector_row_idx;
 				return;
 			}
-			row_idx = partition_end[i] - 1;
+			row_idx = part_end - 1;
 			continue;
 		}
 
@@ -2257,16 +2274,17 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 
 		//	If we only have one value, then just copy it
 		if (cached_next_valid == DConstants::INVALID_INDEX) {
-			cursor.CopyCell(0, cached_prev_valid, result, i);
+			prev_cursor.CopyCell(0, cached_prev_valid, result, i);
 			continue;
 		}
 
 		//	Two values, so interpolate
 		//	y = y0 + (y1 - y0) / (x1 - x0) * (x - x0)
-		const auto slope = slope_func(order_cursor, row_idx, cached_prev_valid, cached_next_valid);
+		const auto slope = slope_func(order_cursor, prev_order_cursor, next_order_cursor, row_idx, cached_prev_valid,
+		                              cached_next_valid);
 		interpolate(i, cached_prev_valid, cached_next_valid, slope);
 	}
-	lfstate.expected_row_idx = row_idx;
+	lfstate.expected_row_idx = next_vector_row_idx;
 }
 
 } // namespace duckdb

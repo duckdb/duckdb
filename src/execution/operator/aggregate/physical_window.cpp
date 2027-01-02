@@ -1140,13 +1140,11 @@ void WindowLocalSourceState::Evaluate(ExecutionContext &context, const idx_t pos
 	auto &gestates = window_hash_group->gestates;
 	auto &local_states = window_hash_group->thread_states.at(task->thread_idx);
 
-	if (!executors.empty()) {
-		if (eval_chunk.data.empty()) {
-			eval_chunk.SetChildCardinality(input.size());
-		} else {
-			eval_chunk.Reset();
-			eval_exec.Execute(input, eval_chunk);
-		}
+	if (eval_chunk.data.empty()) {
+		eval_chunk.SetChildCardinality(input.size());
+	} else {
+		eval_chunk.Reset();
+		eval_exec.Execute(input, eval_chunk);
 	}
 
 	for (idx_t expr_idx = 0; expr_idx < executors.size(); ++expr_idx) {
