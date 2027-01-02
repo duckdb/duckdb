@@ -194,6 +194,16 @@ void IndexEntry::InitializeLocalIndexes(TableIndexList &delete_indexes, TableInd
 	}
 }
 
+bool IndexEntry::AppendUniqueColumnIds(vector<column_t> &column_ids) const {
+	auto entry_lock = lock.GetSharedLock();
+	if (!owned_index->IsUnique()) {
+		return false;
+	}
+	const auto &entry_columns = owned_index->GetColumnIds();
+	column_ids.insert(column_ids.end(), entry_columns.begin(), entry_columns.end());
+	return true;
+}
+
 void IndexEntry::AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids) {
 	auto entry_lock = lock.GetExclusiveLock();
 	D_ASSERT(owned_index->IsBound());

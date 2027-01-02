@@ -1,5 +1,6 @@
 #include "duckdb/storage/table/table_index_list.hpp"
 #include "duckdb/common/assert.hpp"
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
 #include "duckdb/common/typedefs.hpp"
@@ -24,6 +25,7 @@
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include <algorithm>
 #include <utility>
 
 namespace duckdb {
@@ -101,12 +103,47 @@ TableIndexList::~TableIndexList() {
 	Clear();
 }
 
+static uint64_t ColumnsToUniqueMask(const vector<column_t> &col_ids, const column_t limit,
+                                    const uint64_t overflow_bit) {
+	if (col_ids.empty()) {
+		return overflow_bit;
+	}
+	uint64_t mask = 0;
+	for (const auto col_id : col_ids) {
+		mask |= col_id < limit ? (uint64_t(1) << col_id) : overflow_bit;
+	}
+	return mask;
+}
+
+uint64_t TableIndexList::ComputeUniqueColumnMask(const Index &index) {
+	if (!index.IsUnique()) {
+		return 0;
+	}
+	return ColumnsToUniqueMask(index.GetColumnIds(), UNIQUE_COLUMN_MASK_LIMIT, UNIQUE_COLUMN_OVERFLOW);
+}
+
+void TableIndexList::RecomputeUniqueColumnMask() {
+	uint64_t mask = 0;
+	vector<column_t> cols;
+	for (const auto &entry : index_entries) {
+		cols.clear();
+		if (entry->AppendUniqueColumnIds(cols)) {
+			mask |= ColumnsToUniqueMask(cols, UNIQUE_COLUMN_MASK_LIMIT, UNIQUE_COLUMN_OVERFLOW);
+		}
+	}
+	unique_column_mask.store(mask, std::memory_order_release);
+}
+
 void TableIndexList::Clear() {
 	vector<shared_ptr<IndexEntry>> entries;
 	{
 		annotated_lock_guard lock(index_entries_lock);
 		entries.swap(index_entries);
 		unbound_count = 0;
+		if (!entries.empty()) {
+			unique_column_mask.store(0, std::memory_order_release);
+			index_change_version.fetch_add(1, std::memory_order_release);
+		}
 	}
 	for (auto &entry : entries) {
 		entry->Retire();
@@ -117,12 +154,18 @@ shared_ptr<IndexEntry> TableIndexList::AddIndex(unique_ptr<Index> index, idx_t i
                                                 const ConstraintCheckMode check_mode) {
 	D_ASSERT(index);
 	D_ASSERT(index_oid != DConstants::INVALID_INDEX);
+	const auto added_mask = ComputeUniqueColumnMask(*index);
 	annotated_lock_guard lock(index_entries_lock);
 	auto index_entry = make_shared_ptr<IndexEntry>(std::move(index), index_oid, check_mode);
 	if (index_entry->GetBindState() != IndexBindState::BOUND) {
 		unbound_count++;
 	}
 	index_entries.push_back(index_entry);
+	if (added_mask != 0) {
+		unique_column_mask.store(unique_column_mask.load(std::memory_order_relaxed) | added_mask,
+		                         std::memory_order_release);
+	}
+	index_change_version.fetch_add(1, std::memory_order_release);
 	return index_entry;
 }
 
@@ -131,6 +174,7 @@ shared_ptr<IndexEntry> TableIndexList::AddBuildingIndex(const BoundIndex &index_
 	annotated_lock_guard lock(index_entries_lock);
 	auto index_entry = make_shared_ptr<IndexEntry>(index_template, build_commit, build_transaction, build_query);
 	index_entries.push_back(index_entry);
+	index_change_version.fetch_add(1, std::memory_order_release);
 	return index_entry;
 }
 
@@ -141,6 +185,7 @@ shared_ptr<IndexEntry> TableIndexList::AddBuildingIndex(unique_ptr<UnboundIndex>
 	auto index_entry =
 	    make_shared_ptr<IndexEntry>(std::move(placeholder), build_commit, build_transaction, build_query);
 	index_entries.push_back(index_entry);
+	index_change_version.fetch_add(1, std::memory_order_release);
 	return index_entry;
 }
 
@@ -162,9 +207,23 @@ void TableIndexList::RemoveBuildingIndex(const IndexEntry &entry) {
 	for (idx_t i = 0; i < index_entries.size(); i++) {
 		if (index_entries[i].get() == &entry && entry.IsBuilding()) {
 			index_entries.erase_at(i);
+			index_change_version.fetch_add(1, std::memory_order_release);
 			return;
 		}
 	}
+}
+
+void TableIndexList::FinishBuild(IndexEntry &entry, unique_ptr<BoundIndex> index, idx_t index_oid,
+                                 const ConstraintCheckMode check_mode) {
+	D_ASSERT(index);
+	const auto added_mask = ComputeUniqueColumnMask(*index);
+	annotated_lock_guard lock(index_entries_lock);
+	entry.FinishBuild(std::move(index), index_oid, check_mode);
+	if (added_mask != 0) {
+		unique_column_mask.store(unique_column_mask.load(std::memory_order_relaxed) | added_mask,
+		                         std::memory_order_release);
+	}
+	index_change_version.fetch_add(1, std::memory_order_release);
 }
 
 idx_t TableIndexList::CountBuiltIndexes() const {
@@ -176,7 +235,7 @@ idx_t TableIndexList::CountBuiltIndexes() const {
 	return count;
 }
 
-void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const {
+uint64_t TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const {
 	D_ASSERT(this != &delete_indexes);
 	D_ASSERT(this != &append_indexes);
 	D_ASSERT(&delete_indexes != &append_indexes);
@@ -187,6 +246,7 @@ void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, Tabl
 	for (const auto &entry : index_entries) {
 		entry->InitializeLocalIndexes(delete_indexes, append_indexes);
 	}
+	return index_change_version.load(std::memory_order_relaxed);
 }
 
 void TableIndexList::RemoveDroppedLocalIndexes(TableIndexList &local_indexes) const {
@@ -294,21 +354,15 @@ void TableIndexList::RemoveIndex(idx_t index_oid) {
 			index_entries.erase_at(i);
 			break;
 		}
+		if (removed_entry) {
+			RecomputeUniqueColumnMask();
+			index_change_version.fetch_add(1, std::memory_order_release);
+		}
 	}
 	if (removed_entry) {
 		bind_cv.notify_all();
 		removed_entry->Retire();
 	}
-}
-
-bool TableIndexList::HasUniqueIndexes() const {
-	annotated_shared_lock lock(index_entries_lock);
-	for (const auto &entry : index_entries) {
-		if (entry->IsUnique()) {
-			return true;
-		}
-	}
-	return false;
 }
 
 void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
@@ -552,6 +606,8 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 		}
 		index_entry->CommitBind(std::move(bound_idx));
 		unbound_count--;
+		RecomputeUniqueColumnMask();
+		index_change_version.fetch_add(1, std::memory_order_release);
 		bind_cv.notify_all();
 	}
 }
@@ -654,16 +710,51 @@ vector<unordered_set<column_t>> TableIndexList::GetConflictTargetColumns(const C
 	return result;
 }
 
-unordered_set<column_t> TableIndexList::GetUniqueIndexColumns() const {
-	annotated_shared_lock lock(index_entries_lock);
-	unordered_set<column_t> result;
-	for (const auto &entry : index_entries) {
-		auto index_info = entry->GetStorageInfo();
-		if (!index_info.is_unique) {
-			continue;
+bool TableIndexList::AllUniqueColumnsIn(const vector<column_t> &sorted_columns) const {
+	D_ASSERT(std::is_sorted(sorted_columns.begin(), sorted_columns.end()));
+	const auto mask = unique_column_mask.load(std::memory_order_acquire);
+	if (!(mask & UNIQUE_COLUMN_OVERFLOW)) {
+		uint64_t remaining = mask;
+		while (remaining != 0) {
+			const auto col = CountZeros<uint64_t>::Trailing(remaining);
+			if (!std::binary_search(sorted_columns.begin(), sorted_columns.end(), col)) {
+				return false;
+			}
+			remaining &= remaining - 1;
 		}
-		result.insert(index_info.column_set.begin(), index_info.column_set.end());
+		return true;
 	}
+	for (const auto col : GetSortedUniqueIndexColumns()) {
+		if (!std::binary_search(sorted_columns.begin(), sorted_columns.end(), col)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+unordered_set<column_t> TableIndexList::GetUniqueIndexColumns() const {
+	auto sorted_columns = GetSortedUniqueIndexColumns();
+	return unordered_set<column_t>(sorted_columns.begin(), sorted_columns.end());
+}
+
+vector<column_t> TableIndexList::GetSortedUniqueIndexColumns() const {
+	const auto mask = unique_column_mask.load(std::memory_order_acquire);
+	if (!(mask & UNIQUE_COLUMN_OVERFLOW)) {
+		vector<column_t> result;
+		uint64_t remaining = mask;
+		while (remaining != 0) {
+			result.push_back(CountZeros<uint64_t>::Trailing(remaining));
+			remaining &= remaining - 1;
+		}
+		return result;
+	}
+	annotated_shared_lock lock(index_entries_lock);
+	vector<column_t> result;
+	for (const auto &entry : index_entries) {
+		entry->AppendUniqueColumnIds(result);
+	}
+	std::sort(result.begin(), result.end());
+	result.erase(std::unique(result.begin(), result.end()), result.end());
 	return result;
 }
 

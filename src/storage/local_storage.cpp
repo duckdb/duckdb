@@ -34,7 +34,8 @@ LocalTableStorage::LocalTableStorage(Context &context, DataTable &table)
 	collection.InitializeEmpty();
 
 	// Create the transaction-local delete and append indexes.
-	data_table_info->GetIndexes().InitializeLocalIndexes(GetDeleteIndexes(), GetAppendIndexes());
+	indexes->synced_index_version =
+	    data_table_info->GetIndexes().InitializeLocalIndexes(GetDeleteIndexes(), GetAppendIndexes());
 }
 
 //! The storage of the old version of the table stays as it is: it shares the indexes and the persistent column
@@ -586,8 +587,14 @@ void LocalTableStorage::RemoveDroppedIndexes() {
 	// The transaction-local indexes are created with the storage. An index that has left the table since, such as an
 	// index whose creation was rolled back by another transaction, is no longer enforced.
 	auto &table_indexes = table_ref.get().GetDataTableInfo()->GetIndexes();
+	// Capture version before pruning so a concurrent drop still triggers a rescan.
+	auto current_version = table_indexes.GetIndexChangeVersion();
+	if (current_version == indexes->synced_index_version) {
+		return;
+	}
 	table_indexes.RemoveDroppedLocalIndexes(GetAppendIndexes());
 	table_indexes.RemoveDroppedLocalIndexes(GetDeleteIndexes());
+	indexes->synced_index_version = current_version;
 }
 
 void LocalTableStorage::AppendToDeleteIndexes(Vector &row_ids, DataChunk &delete_chunk) {
