@@ -1517,11 +1517,12 @@ void DataTable::AppendToDeleteIndexes(TableDeleteState &state, ClientContext &co
 	if (!HasUniqueIndexes()) {
 		return;
 	}
-	auto storage = local_storage.GetOrCreateStorage(context.GetContext(), *this);
-	// Query the local delete indexes directly so every column they evaluate is populated.
 	// The statement was planned with the unique indexes of that time. The keys of an index it does not know, which
 	// another connection sharing the transaction created since, are fetched by row id.
-	auto unique_columns = storage->GetDeleteIndexes().GetUniqueIndexColumns();
+	auto unique_columns = info->indexes.GetUniqueIndexColumns();
+	auto storage = local_storage.GetOrCreateStorage(context.GetContext(), *this);
+	// Drop any local delete indexes that have left the table so we only evaluate indexes whose columns are populated.
+	info->indexes.RemoveDroppedLocalIndexes(storage->GetDeleteIndexes());
 	if (unique_columns.empty()) {
 		return;
 	}
