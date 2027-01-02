@@ -27,9 +27,11 @@ public:
 	void UpdateDistinctStatistics(const Vector &v, idx_t count, Vector &hashes);
 
 	BaseStatistics &Statistics();
+	const BaseStatistics &Statistics() const;
 
-	bool HasDistinctStats();
+	bool HasDistinctStats() const;
 	DistinctStatistics &DistinctStats();
+	const DistinctStatistics &DistinctStats() const;
 	void SetDistinct(unique_ptr<DistinctStatistics> distinct_stats);
 
 	shared_ptr<ColumnStatistics> Copy() const;

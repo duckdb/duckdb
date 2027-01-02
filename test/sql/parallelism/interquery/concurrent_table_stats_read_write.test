@@ -1,0 +1,50 @@
+# name: test/sql/parallelism/interquery/concurrent_table_stats_read_write.test
+# description: Concurrent statistics reads alongside INSERT, UPDATE, ANALYZE, and CHECKPOINT
+# group: [interquery]
+
+load {TEST_DIR}/concurrent_table_stats_read_write.db
+
+statement ok
+CREATE TABLE t (id INTEGER, v VARCHAR, s STRUCT(a INTEGER, b VARCHAR));
+
+statement ok
+INSERT INTO t SELECT i, 'v_' || i::VARCHAR, {'a': i, 'b': 'b_' || i::VARCHAR} FROM range(1000) r(i);
+
+concurrentloop threadid 0 8
+
+loop k 0 15
+
+onlyif threadid=0
+statement ok
+INSERT INTO t SELECT i, 'v_' || i::VARCHAR, {'a': i, 'b': 'b_' || i::VARCHAR} FROM range(1000 + {k} * 20, 1020 + {k} * 20) r(i);
+
+onlyif threadid=0
+statement ok
+UPDATE t SET v = 'u_{k}', s = {'a': id + 1, 'b': 'ub_{k}'} WHERE id = {k};
+
+onlyif threadid=0
+statement maybe
+ANALYZE t;
+----
+
+onlyif threadid=0
+statement maybe
+CHECKPOINT;
+----
+
+skipif threadid=0
+statement ok
+SELECT count(*) FROM t WHERE id >= 0 AND v IS NOT NULL AND s IS NOT NULL;
+
+skipif threadid=0
+statement ok
+SELECT count(*) FROM t WHERE s.a >= 0;
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM t
+----
+1300

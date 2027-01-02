@@ -12,6 +12,7 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/storage/statistics/column_statistics.hpp"
 #include "duckdb/storage/storage_index.hpp"
+#include "duckdb/storage/storage_lock.hpp"
 
 namespace duckdb {
 class ColumnList;
@@ -21,10 +22,23 @@ class Deserializer;
 
 class TableStatisticsLock {
 public:
-	explicit TableStatisticsLock(mutex &l) : guard(l) {
+	explicit TableStatisticsLock(StorageLock &l) : guard(l) {
 	}
 
-	lock_guard<mutex> guard;
+	annotated_lock_guard<StorageLock> guard;
+};
+
+class TableStatisticsSharedLock {
+public:
+	explicit TableStatisticsSharedLock(StorageLock &l) : guard(l) {
+	}
+
+	TableStatisticsSharedLock(const TableStatisticsSharedLock &) = delete;
+	TableStatisticsSharedLock &operator=(const TableStatisticsSharedLock &) = delete;
+	TableStatisticsSharedLock(TableStatisticsSharedLock &&) = delete;
+	TableStatisticsSharedLock &operator=(TableStatisticsSharedLock &&) = delete;
+
+	annotated_shared_lock<StorageLock> guard;
 };
 
 class TableStatistics {
@@ -43,12 +57,13 @@ public:
 	void MergeStats(TableStatisticsLock &lock, idx_t i, BaseStatistics &stats,
 	                StatsMergeType merge_type = StatsMergeType::MERGE_STATS);
 
-	void CopyStats(TableStatistics &other);
-	void CopyStats(TableStatisticsLock &lock, TableStatistics &other);
-	unique_ptr<BaseStatistics> CopyStats(const StorageIndex &i);
+	void CopyStats(TableStatistics &other) const;
+	void CopyStats(TableStatisticsLock &lock, TableStatistics &other) const;
+	unique_ptr<BaseStatistics> CopyStats(const StorageIndex &i) const;
 	//! Get a reference to the stats - this requires us to hold the lock.
 	//! The reference can only be safely accessed while the lock is held
 	ColumnStatistics &GetStats(TableStatisticsLock &lock, idx_t i);
+	const ColumnStatistics &GetStats(TableStatisticsSharedLock &lock, idx_t i) const;
 	//! Get a reference to the table sample - this requires us to hold the lock.
 	// BlockingSample &GetTableSampleRef(TableStatisticsLock &lock);
 	//! Take ownership of the sample, needed for merging. Requires the lock
@@ -61,13 +76,17 @@ public:
 	bool Empty() const;
 
 	unique_ptr<TableStatisticsLock> GetLock();
+	unique_ptr<TableStatisticsSharedLock> GetSharedLock() const;
 
 	void Serialize(Serializer &serializer) const;
 	void Deserialize(Deserializer &deserializer, ColumnList &columns);
 
 private:
+	void CopyStatsInternal(TableStatistics &other) const;
+
+private:
 	//! The statistics lock
-	shared_ptr<mutex> stats_lock;
+	shared_ptr<StorageLock> stats_lock;
 	//! Column statistics
 	vector<shared_ptr<ColumnStatistics>> column_stats;
 	//! The table sample

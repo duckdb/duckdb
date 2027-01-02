@@ -29,11 +29,22 @@ BaseStatistics &ColumnStatistics::Statistics() {
 	return stats;
 }
 
-bool ColumnStatistics::HasDistinctStats() {
+const BaseStatistics &ColumnStatistics::Statistics() const {
+	return stats;
+}
+
+bool ColumnStatistics::HasDistinctStats() const {
 	return distinct_stats.get();
 }
 
 DistinctStatistics &ColumnStatistics::DistinctStats() {
+	if (!distinct_stats) {
+		throw InternalException("DistinctStats called without distinct_stats");
+	}
+	return *distinct_stats;
+}
+
+const DistinctStatistics &ColumnStatistics::DistinctStats() const {
 	if (!distinct_stats) {
 		throw InternalException("DistinctStats called without distinct_stats");
 	}
