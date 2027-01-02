@@ -682,6 +682,9 @@ void RowGroup::FinishVector(CollectionScanState &state) {
 
 void RowGroup::NextVector(CollectionScanState &state) {
 	FinishVector(state);
+	if (state.RemainingAssignmentRows() == 0) {
+		return;
+	}
 	const auto &column_ids = state.GetColumnIds();
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		const auto &column = column_ids[i];
@@ -1191,8 +1194,10 @@ private:
 
 			auto &result_vector = result.data[scan_idx];
 			if (count == 0) {
-				auto &col_data = group.GetColumn(column_idx);
-				col_data.Skip(state.column_scans[scan_idx]);
+				if (state.RemainingAssignmentRows() > STANDARD_VECTOR_SIZE) {
+					auto &col_data = group.GetColumn(column_idx);
+					col_data.Skip(state.column_scans[scan_idx]);
+				}
 				continue;
 			}
 			auto &col_data = group.GetColumn(column_idx);
@@ -1252,7 +1257,9 @@ private:
 					}
 				}
 			} else if (count == 0) {
-				group.GetColumn(column_ids[i]).Skip(state.column_scans[i]);
+				if (state.RemainingAssignmentRows() > STANDARD_VECTOR_SIZE) {
+					group.GetColumn(column_ids[i]).Skip(state.column_scans[i]);
+				}
 			} else {
 				ReadColumn(i);
 			}

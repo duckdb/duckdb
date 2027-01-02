@@ -251,6 +251,11 @@ idx_t ColumnData::ScanVector(ColumnScanState &state, Vector &result, idx_t remai
 			if (!next) {
 				break;
 			}
+			if (state.offset_in_column < next->GetRowStart()) {
+				// Concurrent append grew current before appending next; scan the rest of current first.
+				continue;
+			}
+			D_ASSERT(state.offset_in_column == next->GetRowStart());
 			state.previous_states.emplace_back(std::move(state.scan_state));
 			state.current = next;
 			state.current->GetNode().InitializeScan(state);
@@ -272,6 +277,7 @@ void ColumnData::SelectVector(ColumnScanState &state, Vector &result, idx_t targ
 	SelectionVector rebased_sel;
 	idx_t sel_offset = 0;
 	idx_t scanned_count = 0;
+	bool segment_selected = false;
 	while (scanned_count < target_count) {
 		D_ASSERT(state.current);
 		auto &current = state.current->GetNode();
@@ -318,6 +324,7 @@ void ColumnData::SelectVector(ColumnScanState &state, Vector &result, idx_t targ
 				               result_offset + sel_offset, scan_type);
 			}
 			state.internal_index = state.offset_in_column + scan_count;
+			segment_selected = true;
 		}
 		sel_offset += segment_sel_count;
 		scanned_count += scan_count;
@@ -334,12 +341,18 @@ void ColumnData::SelectVector(ColumnScanState &state, Vector &result, idx_t targ
 		if (!next) {
 			break;
 		}
-		if (segment_sel_count > 0 && state.scan_state) {
+		if (state.offset_in_column < next->GetRowStart()) {
+			// Concurrent append grew current before appending next; continue on current first.
+			continue;
+		}
+		D_ASSERT(state.offset_in_column == next->GetRowStart());
+		if (segment_selected && state.scan_state) {
 			state.previous_states.emplace_back(std::move(state.scan_state));
 		}
 		state.current = next;
 		state.initialized = false;
 		state.segment_checked = false;
+		segment_selected = false;
 	}
 	if (scan_type == ScanVectorType::SCAN_FLAT_VECTOR) {
 		// not every compression function sets the size of the result
@@ -431,7 +444,7 @@ idx_t ColumnData::ScanVector(TransactionData transaction, idx_t vector_index, Co
 }
 
 idx_t ColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result) {
-	auto target_count = GetVectorCount(vector_index);
+	auto target_count = GetVectorCount(state, vector_index);
 	return Scan(transaction, vector_index, state, result, target_count);
 }
 
@@ -443,6 +456,14 @@ idx_t ColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnSc
 idx_t ColumnData::GetVectorCount(idx_t vector_index) const {
 	idx_t current_row = vector_index * STANDARD_VECTOR_SIZE;
 	return MinValue<idx_t>(STANDARD_VECTOR_SIZE, count - current_row);
+}
+
+idx_t ColumnData::GetVectorCount(const ColumnScanState &state, idx_t vector_index) const {
+	if (state.parent) {
+		D_ASSERT(state.parent->vector_index == vector_index);
+		return MinValue<idx_t>(STANDARD_VECTOR_SIZE, state.parent->RemainingAssignmentRows());
+	}
+	return GetVectorCount(vector_index);
 }
 
 void ColumnData::ScanCommittedRange(idx_t row_group_start, idx_t offset_in_row_group, idx_t s_count, Vector &result) {

@@ -275,6 +275,7 @@ protected:
 	                    Vector &update_vector, row_t *row_ids, idx_t update_count,
 	                    optional_ptr<const Vector> base_vector, idx_t row_group_start);
 	idx_t GetVectorCount(idx_t vector_index) const;
+	idx_t GetVectorCount(const ColumnScanState &state, idx_t vector_index) const;
 
 	static bool IsDirectNullCheckFilter(const TableFilter &filter);
 	//! Checks the filter against the statistics of one segment and of the updates of the column

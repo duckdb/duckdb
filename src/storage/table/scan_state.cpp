@@ -343,12 +343,20 @@ void ColumnScanState::NextInternal(idx_t count) {
 	}
 	offset_in_column += count;
 	while (offset_in_column >= current->GetRowStart() + current->GetNode().count) {
-		current = segment_tree->GetNextSegment(*current);
-		initialized = false;
-		segment_checked = false;
-		if (!current) {
+		auto next = segment_tree->GetNextSegment(*current);
+		if (!next) {
+			current = nullptr;
+			initialized = false;
+			segment_checked = false;
 			break;
 		}
+		if (offset_in_column < next->GetRowStart()) {
+			// Concurrent append grew current before appending next; offset_in_column is still inside current.
+			break;
+		}
+		current = next;
+		initialized = false;
+		segment_checked = false;
 	}
 	D_ASSERT(!current || (offset_in_column >= current->GetRowStart() &&
 	                      offset_in_column < current->GetRowStart() + current->GetNode().count));
