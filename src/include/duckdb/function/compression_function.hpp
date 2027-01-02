@@ -321,6 +321,9 @@ public:
 	//! Whether new segments are zero-initialized before compression. A function that sets this to false must
 	//! initialize every byte it persists itself.
 	bool zero_initialize_segments = true;
+
+	//! Whether scanning a full vector references the segment buffer directly without copying.
+	bool zero_copy_scan = false;
 };
 
 //! The set of compression functions

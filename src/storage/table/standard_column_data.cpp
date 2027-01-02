@@ -129,16 +129,16 @@ void StandardColumnData::Select(TransactionData transaction, idx_t vector_index,
 	auto validity_compression = validity->GetCompressionFunction();
 	bool validity_has_select = validity_compression && validity_compression->select;
 	auto target_count = GetVectorCount(vector_index);
-	auto scan_type = GetVectorScanType(state, target_count, result);
-	if (!has_select || !validity_has_select || HasUpdates() || validity->HasUpdates()) {
-		// the updates need to be merged into the entire vector, so we cannot select
+	if (!has_select || !validity_has_select || HasUpdates() || validity->HasUpdates() ||
+	    (!sel.IsSet() && sel_count == target_count)) {
 		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 		return;
 	}
-	// a scan references uncompressed data without copying it: slicing beats gathering unless few rows are selected
-	static constexpr idx_t UNCOMPRESSED_SELECT_DENSITY = 5;
-	if (compression->type == CompressionType::COMPRESSION_UNCOMPRESSED &&
-	    sel_count * UNCOMPRESSED_SELECT_DENSITY > target_count) {
+	auto scan_type = GetVectorScanType(state, target_count, result);
+	// a zero-copy scan does not copy segment data: slicing beats gathering unless few rows are selected
+	static constexpr idx_t ZERO_COPY_SCAN_SELECT_DENSITY = 5;
+	if (compression->zero_copy_scan && scan_type == ScanVectorType::SCAN_ENTIRE_VECTOR &&
+	    sel_count * ZERO_COPY_SCAN_SELECT_DENSITY > target_count) {
 		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 		return;
 	}

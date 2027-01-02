@@ -293,6 +293,7 @@ CompressionFunction FixedSizeGetFunction(PhysicalType data_type) {
 	                        FixedSizeInitAppend, FixedSizeAppend<T, APPENDER>, FixedSizeFinalizeAppend<T>);
 	function.select = FixedSizeSelect<T>;
 	function.zero_initialize_segments = false;
+	function.zero_copy_scan = true;
 	return function;
 }
 
