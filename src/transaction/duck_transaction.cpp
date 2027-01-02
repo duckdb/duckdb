@@ -362,6 +362,9 @@ ErrorData DuckTransaction::Rollback() {
 
 void DuckTransaction::Cleanup(VisibilityBound lowest_visibility_bound) {
 	undo_buffer.Cleanup(lowest_visibility_bound);
+	// Release storage locks before the transaction is popped and destroyed outside cleanup_lock.
+	checkpoint_lock.Reset();
+	vacuum_lock.Reset();
 }
 
 StorageLockKey DuckTransaction::GetCheckpointLockForStatement() {

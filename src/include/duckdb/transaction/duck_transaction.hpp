@@ -59,9 +59,7 @@ public:
 
 	atomic<idx_t> catalog_version;
 
-	//! Transactions undergo Cleanup, after (1) removing them directly in RemoveTransaction,
-	//! or (2) after they enter cleanup_queue.
-	//! Some (after rollback) enter cleanup_queue, but do not require Cleanup.
+	//! Set when a committed transaction is moved into a DuckCleanupInfo; cleared once Cleanup() finishes.
 	bool awaiting_cleanup;
 
 public:
