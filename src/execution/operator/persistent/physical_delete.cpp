@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
@@ -14,7 +15,6 @@
 #include "duckdb/storage/table/delete_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
-#include "duckdb/transaction/local_storage.hpp"
 
 namespace duckdb {
 
@@ -31,16 +31,11 @@ PhysicalDelete::PhysicalDelete(PhysicalPlan &physical_plan, vector<LogicalType> 
 //===--------------------------------------------------------------------===//
 class DeleteGlobalState : public GlobalSinkState {
 public:
-	explicit DeleteGlobalState(ClientContext &context, const vector<LogicalType> &return_types, DuckTableEntry &table,
-	                           const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool return_chunk)
-	    : deleted_count(0), return_collection(context, return_types), has_unique_indexes(false) {
-		// We need to append deletes to the local delete-ART.
-		auto &storage = table.GetStorage();
-		if (storage.HasUniqueIndexes()) {
-			storage.InitializeLocalStorage(delete_index_append_state, table, context, bound_constraints);
-			has_unique_indexes = true;
-		}
+	explicit DeleteGlobalState(ClientContext &context, const vector<LogicalType> &return_types, DataTable &table,
+	                           bool return_chunk)
+	    : deleted_count(0), has_unique_indexes(table.HasUniqueIndexes()) {
 		if (return_chunk) {
+			return_collection = make_uniq<ColumnDataCollection>(context, return_types);
 			deleted_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
 		}
 	}
@@ -49,10 +44,9 @@ public:
 	annotated_mutex return_lock;
 
 	atomic<idx_t> deleted_count;
-	ColumnDataCollection return_collection;
+	unique_ptr<ColumnDataCollection> return_collection;
 	//! Global deleted row_ids (for cross-thread dedup in Sink; only accessed under return_lock)
 	unique_ptr<RowIdDeduplicator> deleted_rows DUCKDB_GUARDED_BY(return_lock);
-	LocalAppendState delete_index_append_state;
 	bool has_unique_indexes;
 };
 
@@ -239,12 +233,13 @@ SinkCombineResultType PhysicalDelete::Combine(ExecutionContext &, OperatorSinkCo
 	}
 	// Merge per-thread return_collection into global (deleted_rows is only needed during Sink)
 	annotated_lock_guard<annotated_mutex> guard(g_state.return_lock);
-	g_state.return_collection.Combine(*l_state.return_collection);
+	D_ASSERT(g_state.return_collection);
+	g_state.return_collection->Combine(*l_state.return_collection);
 	return SinkCombineResultType::FINISHED;
 }
 
 unique_ptr<GlobalSinkState> PhysicalDelete::GetGlobalSinkState(ClientContext &context) const {
-	return make_uniq<DeleteGlobalState>(context, GetTypes(), tableref, bound_constraints, return_chunk);
+	return make_uniq<DeleteGlobalState>(context, GetTypes(), table, return_chunk);
 }
 
 unique_ptr<LocalSinkState> PhysicalDelete::GetLocalSinkState(ExecutionContext &context) const {
@@ -260,9 +255,10 @@ public:
 		if (op.return_chunk) {
 			D_ASSERT(op.sink_state);
 			auto &g = op.sink_state->Cast<DeleteGlobalState>();
-			g.return_collection.InitializeScan(global_scan_state);
-			max_threads = MaxValue<idx_t>(g.return_collection.ChunkCount(), 1);
-			total_rows = g.return_collection.Count();
+			D_ASSERT(g.return_collection);
+			g.return_collection->InitializeScan(global_scan_state);
+			max_threads = MaxValue<idx_t>(g.return_collection->ChunkCount(), 1);
+			total_rows = g.return_collection->Count();
 		} else {
 			max_threads = 1;
 		}
@@ -310,7 +306,8 @@ SourceResultType PhysicalDelete::GetDataInternal(ExecutionContext &context, Data
 	}
 
 	auto &lstate = input.local_state.Cast<DeleteLocalSourceState>();
-	g.return_collection.Scan(state.global_scan_state, lstate.local_scan_state, chunk);
+	D_ASSERT(g.return_collection);
+	g.return_collection->Scan(state.global_scan_state, lstate.local_scan_state, chunk);
 	state.rows_scanned.fetch_add(chunk.size(), std::memory_order_relaxed);
 	return chunk.size() == 0 ? SourceResultType::FINISHED : SourceResultType::HAVE_MORE_OUTPUT;
 }

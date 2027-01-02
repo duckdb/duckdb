@@ -437,3 +437,158 @@ query I
 SELECT count(*) FROM delete_sparse_nested;
 ----
 121
+
+# Zero-row DELETE and indexed-column UPDATE (fetch path in AppendToDeleteIndexes) with non-indexed nested columns
+statement ok
+BEGIN;
+
+query I
+DELETE FROM delete_sparse_nested WHERE id < 0;
+----
+0
+
+query I
+UPDATE delete_sparse_nested SET id = id + 10000 WHERE id >= 4500 AND id < 4550;
+----
+50
+
+# Old keys must be tracked in the delete index so they can be re-inserted in the same transaction
+statement ok
+INSERT INTO delete_sparse_nested
+SELECT
+	i::INT,
+	'reused_' || i::VARCHAR,
+	[i::INT],
+	{'a': i::INT, 'b': 'u_' || i::VARCHAR},
+	[i::INT, i::INT, i::INT]::INTEGER[3],
+	MAP {'k': i::INT}
+FROM range(4500, 4550) t(i);
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM delete_sparse_nested;
+----
+171
+
+# Zero-row DELETE followed by real DELETE (chunk_complete path) and key reuse in the same transaction
+statement ok
+BEGIN;
+
+query I
+DELETE FROM delete_sparse_nested WHERE id < 0;
+----
+0
+
+query I
+DELETE FROM delete_sparse_nested WHERE id >= 4550 AND id < 4560;
+----
+10
+
+statement ok
+INSERT INTO delete_sparse_nested
+SELECT
+	i::INT,
+	're_del_' || i::VARCHAR,
+	[i::INT],
+	{'a': i::INT, 'b': 'd_' || i::VARCHAR},
+	[i::INT, i::INT, i::INT]::INTEGER[3],
+	MAP {'k': i::INT}
+FROM range(4550, 4560) t(i);
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM delete_sparse_nested;
+----
+171
+
+# Non-zero PK column offset with leading non-indexed nested columns (fetch path in AppendToDeleteIndexes)
+statement ok
+CREATE TABLE delete_sparse_offset_pk(
+	st STRUCT(a INTEGER, b VARCHAR),
+	l INTEGER[],
+	id INTEGER PRIMARY KEY,
+	m MAP(VARCHAR, INTEGER)
+);
+
+statement ok
+INSERT INTO delete_sparse_offset_pk
+SELECT
+	{'a': i::INT, 'b': 's_' || i::VARCHAR},
+	[i::INT, (i + 1)::INT],
+	i::INT,
+	MAP {'k': i::INT}
+FROM range(100) t(i);
+
+statement ok
+BEGIN;
+
+query I
+UPDATE delete_sparse_offset_pk SET id = id + 1000 WHERE id < 20;
+----
+20
+
+statement ok
+INSERT INTO delete_sparse_offset_pk
+SELECT
+	{'a': i::INT, 'b': 'r_' || i::VARCHAR},
+	[i::INT],
+	i::INT,
+	MAP {'k': i::INT}
+FROM range(20) t(i);
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM delete_sparse_offset_pk;
+----
+120
+
+# Fetch path after another connection drops a secondary unique index while local delete indexes still hold it
+statement ok con1
+CREATE TABLE delete_dropped_index(id INTEGER PRIMARY KEY, b INTEGER, payload VARCHAR);
+
+statement ok con1
+CREATE UNIQUE INDEX delete_dropped_index_b ON delete_dropped_index(b);
+
+statement ok con1
+INSERT INTO delete_dropped_index VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 30, 'c');
+
+statement ok con1
+BEGIN;
+
+query I con1
+DELETE FROM delete_dropped_index WHERE id = 1;
+----
+1
+
+statement ok con2
+DROP INDEX delete_dropped_index_b;
+
+# DELETE first (before UPDATE's LocalAppend calls RemoveDroppedIndexes) so both paths run with the dropped index still local
+query I con1
+DELETE FROM delete_dropped_index WHERE id = 3;
+----
+1
+
+query I con1
+UPDATE delete_dropped_index SET id = 4 WHERE id = 2;
+----
+1
+
+statement ok con1
+INSERT INTO delete_dropped_index VALUES (2, 25, 'reused_update'), (3, 35, 'reused_delete');
+
+statement ok con1
+COMMIT;
+
+query IIT con1
+SELECT id, b, payload FROM delete_dropped_index ORDER BY id;
+----
+2	25	reused_update
+3	35	reused_delete
+4	20	b

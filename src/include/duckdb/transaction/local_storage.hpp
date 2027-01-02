@@ -221,8 +221,6 @@ public:
 
 	//! Begin appending to the local storage
 	void InitializeAppend(Context &context, LocalAppendState &state, DataTable &table, DuckTableEntry &table_entry);
-	//! Initialize the storage and its indexes, but no row groups.
-	void InitializeStorage(Context &context, LocalAppendState &state, DataTable &table, DuckTableEntry &table_entry);
 
 	//! Append a chunk to the local storage
 	static void Append(LocalAppendState &state, DuckTableEntry &table_entry, DataChunk &table_chunk);
