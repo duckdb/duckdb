@@ -42,11 +42,15 @@ def run_test_file(test_file, unittest_args):
 def main():
     parser = argparse.ArgumentParser(description="Run scripts/ci unit test modules in parallel")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    test_modules = {path.stem: path for path in sorted(SCRIPT_DIR.glob("test_*.py"))}
+    parser.add_argument("--exclude-module", action="append", choices=test_modules, default=[])
     args, unittest_args = parser.parse_known_args()
     if args.jobs < 1:
         parser.error("--jobs must be at least 1")
 
-    test_files = [test_file for test_file in sorted(SCRIPT_DIR.glob("test_*.py")) if has_tests(test_file)]
+    test_files = [path for name, path in test_modules.items() if name not in args.exclude_module and has_tests(path)]
+    if not test_files:
+        parser.error("no test modules selected")
     test_count = 0
     failures = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(args.jobs, len(test_files))) as executor:
