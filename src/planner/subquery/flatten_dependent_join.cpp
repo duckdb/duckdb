@@ -1771,7 +1771,8 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 		switch (ext.GetDecorrelationMode()) {
 		case DecorrelationMode::SINGLE_CHILD_PASSTHROUGH:
 			D_ASSERT(plan->children.size() == 1);
-			return PushDownChild(plan, propagate_null_values, std::move(state));
+			// the operator is opaque: it can tell a row with only NULL values from no row
+			return PushDownChild(plan, false, std::move(state));
 		case DecorrelationMode::NOT_SUPPORTED:
 			throw BinderException("Extension operator \"%s\" in correlated subqueries is not (yet) supported",
 			                      ext.GetExtensionName());
