@@ -1,5 +1,5 @@
 # name: test/sql/index/art/create_drop/test_art_create_index_concurrent_rename.test
-# description: CREATE INDEX conflicts with a concurrent rename of the table or its columns in either commit order
+# description: CREATE INDEX conflicts with concurrent alters that an existing index prevents, in either commit order
 # group: [create_drop]
 
 load {TEST_DIR}/create_index_concurrent_rename.db
@@ -229,6 +229,359 @@ ALTER TABLE tbl RENAME COLUMN id TO v;
 statement ok
 ALTER TABLE tbl RENAME COLUMN tmp TO id;
 
+statement ok
+CREATE TABLE other (i INTEGER, j INTEGER NOT NULL, k INTEGER, s STRUCT(a INTEGER, b INTEGER));
+
+# A column that the index does not use is renamed: the index commits first
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE INDEX idx_other ON other(i);
+
+statement ok con2
+ALTER TABLE other RENAME COLUMN k TO k2;
+
+statement ok con1
+COMMIT;
+
+statement error con2
+COMMIT;
+----
+Could not commit DROP or ALTER of "other"
+
+statement ok
+DROP INDEX idx_other;
+
+# A column that the index does not use is renamed: the alter commits first
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE INDEX idx_other ON other(i);
+
+statement ok con2
+ALTER TABLE other RENAME COLUMN k TO k2;
+
+statement ok con2
+COMMIT;
+
+statement error con1
+COMMIT;
+----
+was altered incompatibly by another transaction
+
+statement ok
+ALTER TABLE other RENAME COLUMN k2 TO k;
+
+# A column that the index does not use is dropped: the index commits first
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE INDEX idx_other ON other(i);
+
+statement ok con2
+ALTER TABLE other DROP COLUMN s;
+
+statement ok con1
+COMMIT;
+
+statement error con2
+COMMIT;
+----
+Could not commit DROP or ALTER of "other"
+
+statement ok
+DROP INDEX idx_other;
+
+# A column that the index does not use is dropped: the alter commits first
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE INDEX idx_other ON other(i);
+
+statement ok con2
+ALTER TABLE other DROP COLUMN s;
+
+statement ok con2
+COMMIT;
+
+statement error con1
+COMMIT;
+----
+was altered incompatibly by another transaction
+
+statement ok
+ALTER TABLE other ADD COLUMN s STRUCT(a INTEGER, b INTEGER);
+
+# The case of a column name is changed: the index commits first
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE INDEX idx_other ON other(i);
+
+statement ok con2
+ALTER TABLE other RENAME COLUMN j TO J;
+
+statement ok con1
+COMMIT;
+
+statement error con2
+COMMIT;
+----
+Could not commit DROP or ALTER of "other"
+
+statement ok
+DROP INDEX idx_other;
+
+# The case of the table name is changed: the index commits first
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE INDEX idx_other ON other(i);
+
+statement ok con2
+ALTER TABLE other RENAME TO OTHER;
+
+statement ok con1
+COMMIT;
+
+statement error con2
+COMMIT;
+----
+Could not commit DROP or ALTER of "other"
+
+statement ok
+DROP INDEX idx_other;
+
+# A type is changed: the index commits first
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE INDEX idx_other ON other(i);
+
+statement ok con2
+ALTER TABLE other ALTER COLUMN k TYPE BIGINT;
+
+statement ok con1
+COMMIT;
+
+statement error con2
+COMMIT;
+----
+Could not commit DROP or ALTER of "other"
+
+statement ok
+DROP INDEX idx_other;
+
+# NOT NULL is added: the index commits first
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE INDEX idx_other ON other(i);
+
+statement ok con2
+ALTER TABLE other ALTER COLUMN i SET NOT NULL;
+
+statement ok con1
+COMMIT;
+
+statement error con2
+COMMIT;
+----
+Could not commit DROP or ALTER of "other"
+
+statement ok
+DROP INDEX idx_other;
+
+# NOT NULL is removed: the index commits first
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE INDEX idx_other ON other(i);
+
+statement ok con2
+ALTER TABLE other ALTER COLUMN j DROP NOT NULL;
+
+statement ok con1
+COMMIT;
+
+statement error con2
+COMMIT;
+----
+Could not commit DROP or ALTER of "other"
+
+statement ok
+DROP INDEX idx_other;
+
+# A struct field is renamed: the index commits first
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE INDEX idx_other ON other(i);
+
+statement ok con2
+ALTER TABLE other RENAME COLUMN s.a TO c;
+
+statement ok con1
+COMMIT;
+
+statement error con2
+COMMIT;
+----
+Could not commit DROP or ALTER of "other"
+
+statement ok
+DROP INDEX idx_other;
+
+# A struct field is added: the index commits first
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE INDEX idx_other ON other(i);
+
+statement ok con2
+ALTER TABLE other ADD COLUMN s.c INTEGER;
+
+statement ok con1
+COMMIT;
+
+statement error con2
+COMMIT;
+----
+Could not commit DROP or ALTER of "other"
+
+statement ok
+DROP INDEX idx_other;
+
+# A struct field is dropped: the index commits first
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE INDEX idx_other ON other(i);
+
+statement ok con2
+ALTER TABLE other DROP COLUMN s.a;
+
+statement ok con1
+COMMIT;
+
+statement error con2
+COMMIT;
+----
+Could not commit DROP or ALTER of "other"
+
+statement ok
+DROP INDEX idx_other;
+
+statement ok
+CREATE INDEX idx_other ON other(i);
+
+# Triggers that do not read the table and owned sequences do not prevent altering its columns
+
+statement ok
+CREATE TABLE parent (i INTEGER, j INTEGER, k INTEGER);
+
+statement ok
+CREATE TABLE audit (x INTEGER);
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+CREATE TRIGGER tr AFTER INSERT ON parent INSERT INTO audit VALUES (1);
+
+statement ok con2
+ALTER TABLE parent RENAME COLUMN j TO j2;
+
+statement ok con1
+COMMIT;
+
+statement ok con2
+COMMIT;
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+ALTER SEQUENCE seq OWNED BY parent;
+
+statement ok con2
+ALTER TABLE parent DROP COLUMN k;
+
+statement ok con1
+COMMIT;
+
+statement ok con2
+COMMIT;
+
 # Alters that keep the names do not conflict
 
 statement ok con1
@@ -307,8 +660,9 @@ COMMIT;
 restart
 
 query II
-SELECT table_name, sql FROM duckdb_indexes() ORDER BY index_name;
+SELECT table_name, sql FROM duckdb_indexes() ORDER BY ALL;
 ----
+other	CREATE INDEX idx_other ON other(i);
 own2	CREATE INDEX idx_own ON own2(j);
 pending	CREATE INDEX idx_pending ON pending(i);
 tbl	CREATE UNIQUE INDEX idx_v ON tbl(v);
@@ -319,8 +673,9 @@ CHECKPOINT;
 restart
 
 query II
-SELECT table_name, sql FROM duckdb_indexes() ORDER BY index_name;
+SELECT table_name, sql FROM duckdb_indexes() ORDER BY ALL;
 ----
+other	CREATE INDEX idx_other ON other(i);
 own2	CREATE INDEX idx_own ON own2(j);
 pending	CREATE INDEX idx_pending ON pending(i);
 tbl	CREATE UNIQUE INDEX idx_v ON tbl(v);
@@ -332,6 +687,14 @@ statement error
 INSERT INTO tbl (id) VALUES (4);
 ----
 violates unique constraint
+
+statement ok
+INSERT INTO parent VALUES (1, 2);
+
+query II
+SELECT (SELECT j2 FROM parent), (SELECT count(*) FROM audit);
+----
+2	1
 
 query III
 SELECT * FROM tbl ORDER BY id;

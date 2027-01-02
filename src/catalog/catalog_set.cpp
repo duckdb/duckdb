@@ -532,6 +532,17 @@ void CatalogSet::VerifyCommitDrop(transaction_t commit_id, VisibilityBound visib
 	duck_catalog.GetDependencyManager()->VerifyCommitDrop(commit_transaction, visibility_bound, entry);
 }
 
+//! Verify that no dependencies that prevent the alter were committed since our transaction started
+void CatalogSet::VerifyCommitAlter(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry,
+                                   const AlterInfo &alter_info) {
+	D_ASSERT(IsCommitted(commit_id));
+	auto &duck_catalog = GetCatalog();
+	// This will allow us to see all committed changes made before this COMMIT happened
+	CatalogTransaction commit_transaction(duck_catalog.GetDatabase(), MAX_TRANSACTION_ID,
+	                                      VisibilityBound::Before(commit_id));
+	duck_catalog.GetDependencyManager()->VerifyCommitAlter(commit_transaction, visibility_bound, entry, alter_info);
+}
+
 void CatalogSet::CommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry) {
 	entry.OnDrop();
 	VerifyCommitDrop(commit_id, visibility_bound, entry);

@@ -182,6 +182,19 @@ IndexRemovalType CommitState::GetIndexRemovalType(ActiveTransactionState transac
 	return IndexRemovalType::REVERT_MAIN_INDEX;
 }
 
+//! Reads the alter info that AlterEntry stores after the old entry in the undo buffer
+static unique_ptr<ParseInfo> ReadAlterInfo(data_ptr_t dataptr) {
+	auto extra_data_size = Load<idx_t>(dataptr);
+	auto extra_data = data_ptr_cast(dataptr + sizeof(idx_t));
+
+	MemoryStream source(extra_data, extra_data_size);
+	BinaryDeserializer deserializer(source);
+	deserializer.Begin();
+	auto parse_info = deserializer.ReadProperty<unique_ptr<ParseInfo>>(101, "alter_info");
+	deserializer.End();
+	return parse_info;
+}
+
 void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, CommitInfo &info) {
 	auto &drop_state = *info.drop_state;
 
@@ -199,14 +212,7 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 	case CatalogType::TABLE_MACRO_ENTRY:
 		if (entry.type == CatalogType::RENAMED_ENTRY || entry.type == parent.type) {
 			// ALTER statement, read the extra data after the entry
-			auto extra_data_size = Load<idx_t>(dataptr);
-			auto extra_data = data_ptr_cast(dataptr + sizeof(idx_t));
-
-			MemoryStream source(extra_data, extra_data_size);
-			BinaryDeserializer deserializer(source);
-			deserializer.Begin();
-			auto parse_info = deserializer.ReadProperty<unique_ptr<ParseInfo>>(101, "alter_info");
-			deserializer.End();
+			auto parse_info = ReadAlterInfo(dataptr);
 
 			switch (parent.type) {
 			case CatalogType::TABLE_ENTRY: {
@@ -310,6 +316,24 @@ static void VerifyTableNotModified(DuckTableEntry &table, transaction_t transact
 	}
 }
 
+//! Whether the alter info of an entry of this type can be read back. Functions are not persisted, and the info that
+//! adds overloads to them cannot be deserialized
+static bool HasReadableAlterInfo(CatalogType type) {
+	switch (type) {
+	case CatalogType::TABLE_ENTRY:
+	case CatalogType::VIEW_ENTRY:
+	case CatalogType::INDEX_ENTRY:
+	case CatalogType::SEQUENCE_ENTRY:
+	case CatalogType::TYPE_ENTRY:
+	case CatalogType::MACRO_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY:
+	case CatalogType::TRIGGER_ENTRY:
+		return true;
+	default:
+		return false;
+	}
+}
+
 //! Whether this step replaces an existing entry with the marker that a rename leaves under the old name
 static bool IsRename(const CatalogEntry &old_entry, const CatalogEntry &new_entry) {
 	return new_entry.type == CatalogType::RENAMED_ENTRY && !old_entry.deleted;
@@ -341,9 +365,14 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 			}
 		} else if (new_entry.type == CatalogType::DELETED_ENTRY && old_entry.set) {
 			old_entry.set->CommitDrop(commit_id, transaction.view.visibility_bound, old_entry);
-		} else if (old_entry.set && (IsRename(old_entry, new_entry) || new_entry.InvalidatesDependents(old_entry))) {
-			// an alter that breaks what dependents rely on must not race a dependency created meanwhile, like a drop
+		} else if (old_entry.set && IsRename(old_entry, new_entry)) {
+			// dependencies refer to the old name, so a rename must not race a dependency created meanwhile, like a drop
 			old_entry.set->VerifyCommitDrop(commit_id, transaction.view.visibility_bound, old_entry);
+		} else if (old_entry.set && old_entry.type == new_entry.type && HasReadableAlterInfo(new_entry.type)) {
+			// dependencies created meanwhile prevent the same alters as those that existed when the statement ran
+			auto alter_info = ReadAlterInfo(data + sizeof(CatalogEntry *));
+			old_entry.set->VerifyCommitAlter(commit_id, transaction.view.visibility_bound, old_entry,
+			                                 alter_info->Cast<AlterInfo>());
 		}
 		// Grab a write lock on the catalog
 		auto &duck_catalog = catalog.Cast<DuckCatalog>();
