@@ -6,6 +6,7 @@
 #include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "json_functions.hpp"
 
 #include <cmath>
@@ -487,9 +488,12 @@ bool JSONGeometry::IsGeoJSONGeometry(yyjson_val *val) {
 static void AsGeoJSONFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = lstate.json_allocator->GetYYAlc();
-	auto doc = JSONCommon::CreateDocument(alc);
+	JSONTransientParser documents(lstate.document_allocator);
 
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](const string_t &wkb) {
+		documents.NextRow();
+		documents.CountInput(wkb.GetSize());
+		auto doc = documents.GetMutableDocument();
 		return JSONCommon::WriteVal<yyjson_mut_val>(JSONGeometry::ToGeoJSON(wkb, doc), alc);
 	});
 
@@ -497,11 +501,12 @@ static void AsGeoJSONFunction(DataChunk &args, ExpressionState &state, Vector &r
 }
 
 static void GeomFromGeoJSONFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
-	auto alc = lstate.json_allocator->GetYYAlc();
+	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<JSONFunctionLocalState>();
+	JSONTransientParser parser(lstate.document_allocator);
 
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](const string_t &input) {
-		auto doc = JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc);
+		parser.NextRow();
+		auto doc = parser.ParseOrThrow(input);
 		string_t geom;
 		string error;
 		if (!JSONGeometry::FromGeoJSON(doc->root, geom, result, error)) {

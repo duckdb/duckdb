@@ -148,7 +148,7 @@ unique_ptr<FunctionData> JSONReadManyFunctionData::Bind(BindScalarFunctionInput 
 }
 
 JSONFunctionLocalState::JSONFunctionLocalState(Allocator &allocator)
-    : json_allocator(make_shared_ptr<JSONAllocator>(allocator)) {
+    : json_allocator(make_shared_ptr<JSONAllocator>(allocator)), document_allocator(allocator) {
 }
 
 JSONFunctionLocalState::JSONFunctionLocalState(Context &context)
@@ -273,20 +273,16 @@ unique_ptr<TableRef> JSONFunctions::ReadJSONReplacement(ClientContext &context, 
 
 static bool CastVarcharToJSON(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &lstate = parameters.local_state->Cast<JSONFunctionLocalState>();
-	lstate.json_allocator->Reset();
-	auto alc = lstate.json_allocator->GetYYAlc();
+	JSONTransientParser parser(lstate.document_allocator);
 
 	bool success = true;
 	UnaryExecutor::Execute<string_t, string_t>(source, result, count, [&](string_t input) -> optional<string_t> {
-		auto data = input.GetDataWriteable();
-		const auto length = input.GetSize();
-
+		parser.NextRow();
 		yyjson_read_err error;
-		auto doc = JSONCommon::ReadDocumentUnsafe(data, length, JSONCommon::READ_FLAG, alc, &error);
-
-		if (!doc) {
+		if (!parser.Parse(input, &error)) {
 			if (success) {
-				HandleCastError::AssignError(JSONCommon::FormatParseError(data, length, error), parameters);
+				HandleCastError::AssignError(JSONCommon::FormatParseError(input.GetData(), input.GetSize(), error),
+				                             parameters);
 				success = false;
 			}
 			return nullopt;
@@ -362,16 +358,18 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 	auto &lstate = parameters.local_state->Cast<JSONFunctionLocalState>();
 	lstate.json_allocator->Reset();
 	auto alc = lstate.json_allocator->GetYYAlc();
+	JSONTransientParser parser(lstate.document_allocator);
 
 	bool success = true;
 	UnaryExecutor::Execute<string_t, list_entry_t>(
 	    source, result, count, [&](const string_t &input) -> optional<list_entry_t> {
 		    // Figure out if the cast can succeed
+		    parser.NextRow();
 		    yyjson_read_err error;
 
 		    // Retry if the list contains an uppercase SQL NULL token.
 		    // If the retry succeeds, update the doc and keep the SQL NULL positions
-		    auto doc = JSONCommon::ReadDocumentUnsafe(input, JSONCommon::READ_FLAG, alc, &error);
+		    auto doc = parser.Parse(input, &error);
 		    string normalized;
 		    vector<idx_t> sql_nulls;
 		    if (!doc && error.pos + 4 <= input.GetSize() && memcmp(input.GetData() + error.pos, "NULL", 4) == 0) {
@@ -386,8 +384,7 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 					    }
 				    }
 				    if (!sql_nulls.empty()) {
-					    doc = JSONCommon::ReadDocumentUnsafe(normalized.data(), normalized.size(),
-					                                         JSONCommon::READ_FLAG, alc, &error);
+					    doc = parser.Parse(string_t(normalized), &error);
 				    }
 			    }
 		    }

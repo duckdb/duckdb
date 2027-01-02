@@ -1160,6 +1160,8 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 	auto &buffer_size = scan_state.buffer_size;
 	auto &scan_count = scan_state.scan_count;
 	auto &pending_array_value_size = scan_state.pending_array_value_size;
+	// The text size of the values in this chunk
+	idx_t parsed_size = 0;
 	while (true) {
 		SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
 		if (pending_array_value_size.IsValid()) {
@@ -1185,7 +1187,8 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 			}
 			SkipWhitespace(buffer_ptr, ++buffer_offset, buffer_size);
 		}
-		if (scan_count == STANDARD_VECTOR_SIZE || buffer_offset == buffer_size) {
+		if (scan_count == STANDARD_VECTOR_SIZE || parsed_size > JSONReaderScanState::MAXIMUM_PARSED_SIZE ||
+		    buffer_offset == buffer_size) {
 			break;
 		}
 		auto json_start = buffer_ptr + buffer_offset;
@@ -1217,6 +1220,7 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 		}
 		buffer_offset += json_size;
 		scan_count++;
+		parsed_size += json_size;
 		if (format == JSONFormat::ARRAY) {
 			pending_array_value_size = json_size;
 		}

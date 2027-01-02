@@ -276,3 +276,31 @@ query T
 SELECT TRY_CAST(v AS JSON[]) FROM (VALUES ('[1,null,{"a":2}]')) t(v)
 ----
 [1, null, {"a":2}]
+
+# The VARCHAR to JSON cast frees the documents it parsed within a vector, so a vector of large documents fits a
+# small memory limit
+statement ok
+SET threads=1
+
+statement ok
+SET memory_limit='200MB'
+
+statement ok
+CREATE TABLE large_documents AS SELECT '[' || i || repeat(',1', 10000) || ']' AS j FROM range(2048) t(i)
+
+# and each string it returns is still intact after later documents were freed
+query I
+SELECT count(*) FILTER (WHERE j::JSON::VARCHAR = j) FROM large_documents
+----
+2048
+
+# With about 110 bytes per row the cast resets three times per vector, and still rejects an invalid document
+statement error
+SELECT count(j::JSON) FROM (SELECT CASE WHEN i = 99999 THEN '[' || i || ',' ELSE '{"a":[' || i || ']}' END || repeat(' ', 100) AS j FROM range(100000) t(i))
+----
+Malformed JSON
+
+query I
+SELECT count(TRY_CAST(j AS JSON)) FROM (SELECT CASE WHEN i % 3 = 0 THEN '[' || i || ',' ELSE '{"a":[' || i || ']}' END || repeat(' ', 100) AS j FROM range(100000) t(i))
+----
+66666
