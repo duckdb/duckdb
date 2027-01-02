@@ -25,6 +25,9 @@ unique_ptr<LogicalOperator> CTEInlining::Optimize(unique_ptr<LogicalOperator> op
 	return op;
 }
 
+static constexpr idx_t MAX_INLINED_BASE_TABLE_REFERENCES = 10;
+static constexpr idx_t MAX_INLINED_CTE_REFERENCES = 10;
+
 static idx_t CountBaseTableReferences(const LogicalOperator &op) {
 	idx_t number_of_references = 0;
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
@@ -32,6 +35,18 @@ static idx_t CountBaseTableReferences(const LogicalOperator &op) {
 	}
 	for (auto &child : op.children) {
 		number_of_references += CountBaseTableReferences(*child);
+	}
+
+	return number_of_references;
+}
+
+static idx_t CountCTEReferences(const LogicalOperator &op) {
+	idx_t number_of_references = 0;
+	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		number_of_references++;
+	}
+	for (auto &child : op.children) {
+		number_of_references += CountCTEReferences(*child);
 	}
 
 	return number_of_references;
@@ -55,6 +70,9 @@ static idx_t CountCTEReferences(const LogicalOperator &op, TableIndex cte_index)
 static bool ContainsLimit(const LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_LIMIT || op.type == LogicalOperatorType::LOGICAL_TOP_N) {
 		return true;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		return !CTEInlining::EndsInAggregateOrDistinct(*op.children[0]) && ContainsLimit(*op.children[1]);
 	}
 	if (op.children.size() != 1) {
 		return false;
@@ -217,7 +235,14 @@ void CTEInlining::TryInlining(unique_ptr<LogicalOperator> &op) {
 			// Check how many base table references the CTE has
 			auto base_table_references = CountBaseTableReferences(*op->children[0]);
 
-			if (!is_cheap_to_inline && base_table_references > 2 && base_table_references * ref_count > 10) {
+			if (!is_cheap_to_inline && base_table_references > 2 &&
+			    base_table_references > MAX_INLINED_BASE_TABLE_REFERENCES / ref_count) {
+				return;
+			}
+
+			// Limit inlining of CTEs that reference other CTEs multiple times to avoid exponential plan blowup
+			auto cte_references = CountCTEReferences(*op->children[0]);
+			if (cte_references > 1 && cte_references > MAX_INLINED_CTE_REFERENCES / ref_count) {
 				return;
 			}
 
