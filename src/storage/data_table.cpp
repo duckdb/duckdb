@@ -6,6 +6,7 @@
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 
+#include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
@@ -1048,21 +1049,79 @@ void DataTable::VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage>
 	VerifyForeignKeyConstraint(storage, bound_foreign_key, context, chunk, VerifyExistenceType::DELETE_FK);
 }
 
-//! The table on the other side of a foreign key, as the transaction sees it
-static optional_ptr<TableCatalogEntry> GetForeignKeyTable(DuckTransaction &transaction, DuckTableEntry &table,
-                                                          const ForeignKeyInfo &foreign_key) {
-	CatalogTransaction catalog_transaction(table.GetStorage().db.GetDatabase(), transaction.GetTransactionId(),
-	                                       transaction.view.visibility_bound);
-	auto entry = table.schema.GetEntry(catalog_transaction, CatalogType::TABLE_ENTRY, foreign_key.table);
+//! The table on the other side of a foreign key, or null if the transaction created it. The transaction can have
+//! renamed that table, and can have given its name to another one, so look up the name as of the start of the
+//! transaction.
+static shared_ptr<DataTableInfo> GetForeignKeyTableInfo(DuckTransaction &transaction, DuckTableEntry &table,
+                                                        const ForeignKeyInfo &foreign_key) {
+	if (foreign_key.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE) {
+		return table.GetStorage().GetDataTableInfo();
+	}
+	CatalogTransaction snapshot(table.GetStorage().db.GetDatabase(), MAX_TRANSACTION_ID,
+	                            transaction.view.visibility_bound);
+	auto entry = table.schema.GetEntry(snapshot, CatalogType::TABLE_ENTRY, foreign_key.table);
 	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
-		// the transaction dropped the table
 		return nullptr;
 	}
-	return entry->Cast<TableCatalogEntry>();
+	return entry->Cast<DuckTableEntry>().GetStorage().GetDataTableInfo();
+}
+
+//! Whether a table is the other side of a foreign key
+static bool IsForeignKeyTable(const TableCatalogEntry &entry, const DuckTableEntry &table,
+                              const ForeignKeyInfo &foreign_key) {
+	if (foreign_key.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE) {
+		return true;
+	}
+	const auto references_table = foreign_key.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE;
+	for (auto &constraint : entry.GetConstraints()) {
+		if (constraint->type != ConstraintType::FOREIGN_KEY) {
+			continue;
+		}
+		auto &other = constraint->Cast<ForeignKeyConstraint>().info;
+		if (other.pk_keys != foreign_key.pk_keys || other.fk_keys != foreign_key.fk_keys) {
+			continue;
+		}
+		// the referenced table keeps its name, but can know the referencing table by an old one
+		if (references_table ? other.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE && other.table == table.name
+		                     : other.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! The version that the transaction has now of the table on the other side of a foreign key, or null if the transaction
+//! dropped that table. It is also null if the name stood for a table that has nothing to do with the foreign key, then
+//! the transaction created the one that does.
+static optional_ptr<TableCatalogEntry> GetForeignKeyTable(DuckTransaction &transaction, DuckTableEntry &table,
+                                                          const ForeignKeyInfo &foreign_key,
+                                                          const DataTableInfo &info) {
+	CatalogTransaction current(table.GetStorage().db.GetDatabase(), transaction.GetTransactionId(),
+	                           transaction.view.visibility_bound);
+	optional_ptr<TableCatalogEntry> result;
+	auto find_table = [&](CatalogEntry &entry) {
+		if (entry.type == CatalogType::TABLE_ENTRY &&
+		    RefersToSameObject(*entry.Cast<DuckTableEntry>().GetStorage().GetDataTableInfo(), info)) {
+			result = entry.Cast<TableCatalogEntry>();
+		}
+	};
+	auto entry = table.schema.GetEntry(current, CatalogType::TABLE_ENTRY, foreign_key.table);
+	if (entry) {
+		find_table(*entry);
+	}
+	if (!result) {
+		// the transaction renamed or dropped the table
+		table.schema.Cast<DuckSchemaEntry>().Scan(current, CatalogType::TABLE_ENTRY, find_table);
+	}
+	if (!result || !IsForeignKeyTable(*result, table, foreign_key)) {
+		return nullptr;
+	}
+	return result;
 }
 
 void DataTable::VerifyAppendForeignKeysOnCommit(DuckTransaction &transaction, DuckTableEntry &table,
                                                 RowGroupCollection &appended_rows) {
+	const auto last_failed_commit = transaction.GetTransactionManager().GetLastFailedCommit();
 	for (auto &constraint : table.GetConstraints()) {
 		if (constraint->type != ConstraintType::FOREIGN_KEY) {
 			continue;
@@ -1071,9 +1130,14 @@ void DataTable::VerifyAppendForeignKeysOnCommit(DuckTransaction &transaction, Du
 		if (!foreign_key.IsAppendConstraint()) {
 			continue;
 		}
-		auto referenced_table = GetForeignKeyTable(transaction, table, foreign_key);
-		if (!referenced_table || referenced_table->GetStorage().info->last_delete_commit < transaction.start_time) {
+		auto referenced_info = GetForeignKeyTableInfo(transaction, table, foreign_key);
+		if (!referenced_info || (referenced_info->last_delete_commit < transaction.start_time &&
+		                         last_failed_commit < transaction.start_time)) {
 			// every key that was there when the row was appended is still there
+			continue;
+		}
+		auto referenced_table = GetForeignKeyTable(transaction, table, foreign_key, *referenced_info);
+		if (!referenced_table) {
 			continue;
 		}
 		vector<StorageIndex> column_ids;
@@ -1116,6 +1180,7 @@ static idx_t SelectRemovedKeys(optional_ptr<LocalTableStorage> storage, const ve
 
 void DataTable::VerifyDeleteForeignKeysOnCommit(DuckTransaction &transaction, DuckTableEntry &table,
                                                 const Vector &row_ids, idx_t count) {
+	const auto last_failed_commit = transaction.GetTransactionManager().GetLastFailedCommit();
 	for (auto &constraint : table.GetConstraints()) {
 		if (constraint->type != ConstraintType::FOREIGN_KEY) {
 			continue;
@@ -1124,9 +1189,14 @@ void DataTable::VerifyDeleteForeignKeysOnCommit(DuckTransaction &transaction, Du
 		if (!foreign_key.IsDeleteConstraint()) {
 			continue;
 		}
-		auto referencing_table = GetForeignKeyTable(transaction, table, foreign_key);
-		if (!referencing_table || referencing_table->GetStorage().info->last_append_commit < transaction.start_time) {
+		auto referencing_info = GetForeignKeyTableInfo(transaction, table, foreign_key);
+		if (!referencing_info || (referencing_info->last_append_commit < transaction.start_time &&
+		                          last_failed_commit < transaction.start_time)) {
 			// nothing references a deleted key that did not do so when the row was deleted
+			continue;
+		}
+		auto referencing_table = GetForeignKeyTable(transaction, table, foreign_key, *referencing_info);
+		if (!referencing_table) {
 			continue;
 		}
 		vector<StorageIndex> column_ids;

@@ -240,8 +240,7 @@ static void RevertCommitState(unique_ptr<StorageCommitState> &commit_state) noex
 }
 
 void DuckTransaction::VerifyForeignKeys() {
-	if (GetTransactionManager().GetLastCommit() < start_time) {
-		// no other transaction committed
+	if (!GetTransactionManager().HasCommitSince(start_time)) {
 		return;
 	}
 	storage->VerifyForeignKeys();

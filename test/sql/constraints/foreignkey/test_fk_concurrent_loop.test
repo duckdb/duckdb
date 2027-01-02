@@ -36,3 +36,39 @@ query I
 SELECT count(*) FROM child WHERE NOT EXISTS (FROM parent WHERE id = pid)
 ----
 0
+
+# a key of a commit that fails is in the index until the commit is rolled back: a reference to it does not stay either
+statement ok
+ATTACH ':memory:' AS failed_db
+
+statement ok
+CREATE TABLE failed_db.parent_failed (id INTEGER PRIMARY KEY, v INTEGER UNIQUE DEFERRED)
+
+statement ok
+CREATE TABLE failed_db.child_failed (pid INTEGER REFERENCES parent_failed(id))
+
+concurrentloop threadid 0 2
+
+loop i 0 1000
+
+# each commit fails on its last row, when key 0 is already in the index
+onlyif threadid=0&&i<10
+statement error
+INSERT INTO failed_db.parent_failed SELECT range, least(range, 19998) FROM range(20000)
+----
+duplicate key
+
+onlyif threadid=1
+statement maybe
+INSERT INTO failed_db.child_failed VALUES (0)
+----
+Violates foreign key constraint
+
+endloop
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM failed_db.parent_failed), (SELECT count(*) FROM failed_db.child_failed)
+----
+0	0

@@ -95,7 +95,44 @@ COMMIT
 statement ok con2
 COMMIT
 
-# but not if the new row is deleted again, or if only some of the keys are replaced
+# the same if the row is deleted and inserted again
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM parent WHERE id IN (16, 17)
+
+statement ok con1
+INSERT INTO parent VALUES (16, 'again'), (17, 'again')
+
+statement ok con2
+INSERT INTO child VALUES (16, 16)
+
+statement ok con1
+COMMIT
+
+# but not if the new row is deleted as well
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM parent WHERE id = 18
+
+statement ok con1
+INSERT INTO parent VALUES (18, 'again')
+
+statement ok con1
+DELETE FROM parent WHERE id = 18
+
+statement ok con2
+INSERT INTO child VALUES (18, 18)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Violates foreign key constraint because key "pid: 18" is still referenced.*
+
+# or if only some of the keys come back
 statement ok con1
 BEGIN
 
@@ -122,6 +159,8 @@ SELECT c.cid, p.name FROM child c LEFT JOIN parent p ON p.id = c.pid ORDER BY AL
 5	replaced
 6	p6
 7	p7
+16	again
+18	p18
 
 # transactions that touch different keys do not conflict
 statement ok con1
@@ -308,3 +347,164 @@ query II
 SELECT (SELECT count(*) FROM parent_big), (SELECT count(*) FROM child_big)
 ----
 19999	2
+
+# the transaction that deletes the key renames the table that references it
+statement ok
+CREATE TABLE parent_ddl (id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE child_ddl (pid INTEGER REFERENCES parent_ddl(id))
+
+statement ok
+CREATE TABLE replacement (pid INTEGER)
+
+statement ok
+INSERT INTO parent_ddl FROM range(1, 5)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM parent_ddl WHERE id = 1
+
+statement ok con2
+INSERT INTO child_ddl VALUES (1)
+
+statement ok con1
+ALTER TABLE child_ddl RENAME TO child_renamed
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Violates foreign key constraint because key "pid: 1" is still referenced.*
+
+# it gives the name of that table to another one
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM parent_ddl WHERE id = 2
+
+statement ok con2
+INSERT INTO child_ddl VALUES (2)
+
+statement ok con1
+ALTER TABLE child_ddl RENAME TO child_renamed
+
+statement ok con1
+ALTER TABLE replacement RENAME TO child_ddl
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Violates foreign key constraint because key "pid: 2" is still referenced.*
+
+# or drops it, then there is nothing left that references the key
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM parent_ddl WHERE id = 3
+
+statement ok con2
+INSERT INTO replacement VALUES (3)
+
+statement ok con2
+INSERT INTO child_ddl VALUES (3)
+
+statement ok con1
+DROP TABLE child_ddl
+
+statement ok con1
+ALTER TABLE replacement RENAME TO child_ddl
+
+statement ok con1
+COMMIT
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM parent_ddl), (SELECT list(pid) FROM child_ddl)
+----
+[1, 2, 4]	[3]
+
+# the name can also stand for a table without a foreign key when the transaction starts
+statement ok
+CREATE TABLE other_child (v INTEGER, pid INTEGER)
+
+statement ok
+CREATE TABLE other_parent (v INTEGER, id INTEGER)
+
+statement ok
+INSERT INTO other_parent VALUES (0, 1)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+FROM parent_ddl
+
+statement ok con2
+INSERT INTO other_child VALUES (0, 4)
+
+statement ok con2
+DELETE FROM other_parent
+
+statement ok con1
+ALTER TABLE other_child RENAME TO old_child
+
+statement ok con1
+CREATE TABLE other_child (pid INTEGER REFERENCES parent_ddl(id))
+
+statement ok con1
+DELETE FROM parent_ddl WHERE id = 4
+
+statement ok con1
+ALTER TABLE other_parent RENAME TO old_parent
+
+statement ok con1
+CREATE TABLE other_parent (id INTEGER PRIMARY KEY)
+
+statement ok con1
+CREATE TABLE other_reference (pid INTEGER REFERENCES other_parent(id))
+
+statement ok con1
+INSERT INTO other_parent VALUES (1)
+
+statement ok con1
+INSERT INTO other_reference VALUES (1)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM parent_ddl), (SELECT list(pid) FROM other_reference)
+----
+[1, 2]	[1]
+
+# a table that references itself is renamed by the transaction that appends the reference
+statement ok
+CREATE TABLE tree_ddl (id INTEGER PRIMARY KEY, up INTEGER REFERENCES tree_ddl(id))
+
+statement ok
+INSERT INTO tree_ddl VALUES (1, NULL), (2, NULL)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO tree_ddl VALUES (3, 1)
+
+statement ok con2
+DELETE FROM tree_ddl WHERE id = 1
+
+statement ok con1
+ALTER TABLE tree_ddl RENAME TO tree_renamed
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Violates foreign key constraint because key "id: 1" does not exist.*
+
+query II
+FROM tree_ddl
+----
+2	NULL
