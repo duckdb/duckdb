@@ -172,7 +172,7 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	struct LegacyMappedFilters {
 		vector<unique_ptr<TableFilter>> filters;
 		void Serialize(Serializer &serializer) const {
-			serializer.WritePropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", {});
+			serializer.WritePropertyWithDefault(100, "filters", map<ProjectionIndex, unique_ptr<TableFilter>>());
 			serializer.WritePropertyWithDefault(101, "multi_column_filters", filters);
 		}
 	};

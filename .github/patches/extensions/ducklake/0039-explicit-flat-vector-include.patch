@@ -1,0 +1,10 @@
+diff --git a/src/storage/ducklake_inlined_data_reader.cpp b/src/storage/ducklake_inlined_data_reader.cpp
+index e3646cd1d..e17598c3e 100644
+--- a/src/storage/ducklake_inlined_data_reader.cpp
++++ b/src/storage/ducklake_inlined_data_reader.cpp
+@@ -7,4 +7,5 @@
+ #include "duckdb/planner/table_filter_state.hpp"
+ #include "storage/ducklake_delete_filter.hpp"
++#include "duckdb/common/vector/flat_vector.hpp"
+ #include "duckdb/common/vector_operations/vector_operations.hpp"
+ #include "duckdb/common/sql_identifier.hpp"

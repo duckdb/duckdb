@@ -10,10 +10,12 @@
 
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/constants.hpp"
-#include "duckdb/common/types/hyperloglog.hpp"
+#include "duckdb/common/unique_ptr.hpp"
 
 namespace duckdb {
 class Vector;
+class HyperLogLog;
+struct LogicalType;
 class Serializer;
 class Deserializer;
 
@@ -21,6 +23,7 @@ class DistinctStatistics {
 public:
 	DistinctStatistics();
 	explicit DistinctStatistics(unique_ptr<HyperLogLog> log, idx_t sample_count, idx_t total_count);
+	~DistinctStatistics();
 
 	//! How many values have been sampled into the HLL
 	atomic<idx_t> sample_count;

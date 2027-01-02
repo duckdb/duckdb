@@ -1,4 +1,5 @@
 #include "duckdb/storage/table/table_statistics.hpp"
+#include "duckdb/storage/statistics/distinct_statistics.hpp"
 
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"

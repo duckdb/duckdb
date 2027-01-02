@@ -19,11 +19,13 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/exception/parser_exception.hpp"
-#include "duckdb/execution/operator/csv_scanner/csv_option.hpp"
 #include "duckdb/storage/table/per_column_metadata_blocks.hpp"
 #include "duckdb/storage/table/per_column_metadata_blocks.hpp"
 
 namespace duckdb {
+
+template <typename T>
+struct CSVOption;
 
 class Deserializer {
 protected:

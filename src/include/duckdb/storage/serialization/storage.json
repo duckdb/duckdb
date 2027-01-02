@@ -153,6 +153,7 @@
   {
     "class": "DistinctStatistics",
     "includes": [
+      "duckdb/common/types/hyperloglog.hpp",
       "duckdb/storage/statistics/distinct_statistics.hpp"
     ],
     "members": [

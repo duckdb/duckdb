@@ -10,7 +10,6 @@
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/serializer/serialization_traits.hpp"
-#include "duckdb/common/serializer/serialization_data.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/string_type.hpp"
@@ -21,12 +20,16 @@
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optionally_owned_ptr.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
-#include "duckdb/execution/operator/csv_scanner/csv_option.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
 #include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/storage/table/per_column_metadata_blocks.hpp"
 
 namespace duckdb {
+class AttachedDatabase;
+struct SerializationData;
+template <typename T>
+struct CSVOption;
+
 class SerializationOptions {
 public:
 	SerializationOptions() = default;
@@ -43,11 +46,9 @@ protected:
 	unique_ptr<SerializationData> data;
 
 public:
-	Serializer() = default;
-	explicit Serializer(SerializationOptions options_p) : options(std::move(options_p)) {
-	}
-	virtual ~Serializer() {
-	}
+	DUCKDB_API Serializer();
+	DUCKDB_API explicit Serializer(SerializationOptions options_p);
+	DUCKDB_API virtual ~Serializer();
 
 	bool ShouldSerializeInternal(StorageVersion version_added) const {
 		return options.storage_compatibility.Compare(version_added);
@@ -82,20 +83,8 @@ public:
 	SerializationOptions GetOptions() {
 		return options;
 	}
-	SerializationData &GetSerializationData() {
-		if (!data) {
-			data = make_uniq<SerializationData>();
-		}
-		return *data;
-	}
-
-	void SetSerializationData(const SerializationData &other) {
-		if (data) {
-			*data = other;
-		} else {
-			data = make_uniq<SerializationData>(other);
-		}
-	}
+	DUCKDB_API SerializationData &GetSerializationData();
+	DUCKDB_API void SetSerializationData(const SerializationData &other);
 
 	// Serialize a value
 	template <class T>

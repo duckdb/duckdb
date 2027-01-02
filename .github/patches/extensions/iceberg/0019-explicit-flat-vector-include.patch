@@ -1,0 +1,8 @@
+diff --git a/src/function/metadata/iceberg_history.cpp b/src/function/metadata/iceberg_history.cpp
+index 9661bd06..bd4949f2 100644
+--- a/src/function/metadata/iceberg_history.cpp
++++ b/src/function/metadata/iceberg_history.cpp
+@@ -1,2 +1,3 @@
+ #include "duckdb/function/table_function_input.hpp"
++#include "duckdb/common/vector/flat_vector.hpp"
+ #include "duckdb/main/client_context.hpp"

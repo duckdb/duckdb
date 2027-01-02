@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/serializer/serialization_data.hpp"
 
 #include "duckdb.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"

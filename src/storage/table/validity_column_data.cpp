@@ -1,4 +1,6 @@
 #include "duckdb/storage/table/validity_column_data.hpp"
+#include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"

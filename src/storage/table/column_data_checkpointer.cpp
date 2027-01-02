@@ -1,4 +1,5 @@
 #include "duckdb/storage/table/column_data_checkpointer.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/storage/compression/standard_compression_state.hpp"
 
