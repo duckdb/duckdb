@@ -273,11 +273,6 @@ EXPLAIN SELECT count(*), min(v), max(v) FROM bounds_db.tenants WHERE tenant = 2
 ----
 physical_plan	<!REGEX>:.*Sequential Scan.*
 
-query III
-SELECT count(*), min(v), max(v) FROM bounds_db.tenants WHERE tenant = 2
-----
-2048	4096	6143
-
 # The row group with unloaded deletes still falls back to a scan for COUNT(*) and disables offset pruning.
 query II
 EXPLAIN SELECT count(*) FROM bounds_db.tenants WHERE tenant = 0
@@ -288,6 +283,11 @@ query II
 EXPLAIN ANALYZE SELECT v FROM bounds_db.tenants ORDER BY v LIMIT 2 OFFSET 6143
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 4 / 4.*
+
+query III
+SELECT count(*), min(v), max(v) FROM bounds_db.tenants WHERE tenant = 2
+----
+2048	4096	6143
 
 query III
 SELECT count(*), min(v), max(v) FROM bounds_db.tenants WHERE tenant = 0
