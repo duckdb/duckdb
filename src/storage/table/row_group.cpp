@@ -752,33 +752,34 @@ FilterPropagateResult RowGroup::CheckRowIdFilter(const TableFilter &filter, idx_
 	return expr_filter.CheckStatistics(rowid_stats);
 }
 
-static bool CheckPruningFilters(const RowGroup &row_group, optional_ptr<ClientContext> context,
-                                const vector<ScanFilterPruningState> &filters, idx_t row_start) {
-	for (const auto &filter : filters) {
-		vector<BaseStatistics> input_stats;
-		input_stats.reserve(filter.column_ids.size());
-		bool supported = true;
+bool ScanFilterInfo::CheckPruningFilters(optional_ptr<ClientContext> context, const RowGroup &row_group,
+                                         idx_t row_start) {
+	for (const auto &filter : GetPruningFilters()) {
+		pruning_stats.clear();
+		pruning_stats.reserve(filter.column_ids.size());
 		for (const auto &storage_index : filter.column_ids) {
 			if (storage_index.IsRowIdColumn()) {
-				input_stats.push_back(CreateRowIdStats(row_start, row_start + row_group.count));
+				pruning_stats.push_back(CreateRowIdStats(row_start, row_start + row_group.count));
 				continue;
 			}
 			if (storage_index.IsRowNumberColumn()) {
-				supported = false;
 				break;
+			}
+			if (!storage_index.IsPushdownExtract()) {
+				pruning_stats.push_back(row_group.GetRawColumnData(storage_index).CopyStatistics());
+				continue;
 			}
 			auto column_stats = row_group.GetStatistics(storage_index);
 			if (!column_stats) {
-				supported = false;
 				break;
 			}
-			input_stats.push_back(std::move(*column_stats));
+			pruning_stats.push_back(std::move(*column_stats));
 		}
-		if (!supported) {
+		if (pruning_stats.size() != filter.column_ids.size()) {
 			continue;
 		}
 		const auto prune_result = ExpressionFilter::CheckExpressionStatistics(
-		    context, *filter.expression, array_ptr<const BaseStatistics>(input_stats.data(), input_stats.size()));
+		    context, *filter.expression, array_ptr<const BaseStatistics>(pruning_stats.data(), pruning_stats.size()));
 		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
 			return false;
@@ -817,7 +818,7 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 		}
 	}
 	// A single column can rule out the group before we collect statistics for a multi-column predicate.
-	return CheckPruningFilters(*this, context, filters.GetPruningFilters(), row_start);
+	return filters.CheckPruningFilters(context, *this, row_start);
 }
 
 bool RowGroup::CheckZonemapSegments(CollectionScanState &state) {

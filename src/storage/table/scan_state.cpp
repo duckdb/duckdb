@@ -242,6 +242,7 @@ bool ScanFilterInfo::HasMultiColumnRowFilters() const {
 }
 
 void ScanFilterInfo::ReleaseInputs() {
+	pruning_stats.clear();
 	row_executor.reset();
 	predicate_input.Destroy();
 }

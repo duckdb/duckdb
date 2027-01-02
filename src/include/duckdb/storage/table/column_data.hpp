@@ -245,6 +245,7 @@ public:
 	void MergeStatistics(const BaseStatistics &other);
 	void MergeIntoStatistics(BaseStatistics &other);
 	unique_ptr<BaseStatistics> GetStatistics() const;
+	BaseStatistics CopyStatistics() const;
 	const BaseStatistics &GetStatisticsRef() const;
 
 protected:

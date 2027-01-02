@@ -623,11 +623,15 @@ const BaseStatistics &ColumnData::GetChildStats(const ColumnData &child) const {
 }
 
 unique_ptr<BaseStatistics> ColumnData::GetStatistics() const {
+	return make_uniq<BaseStatistics>(CopyStatistics());
+}
+
+BaseStatistics ColumnData::CopyStatistics() const {
 	if (!stats) {
 		throw InternalException("ColumnData::GetStatistics called on a column without stats");
 	}
 	lock_guard<mutex> l(stats_lock);
-	return stats->statistics.ToUnique();
+	return stats->statistics.Copy();
 }
 
 void ColumnData::MergeStatistics(const BaseStatistics &other) {

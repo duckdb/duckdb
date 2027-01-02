@@ -20,6 +20,7 @@
 #include "duckdb/parser/parsed_data/sample_options.hpp"
 #include "duckdb/common/enums/scan_options.hpp"
 #include "duckdb/storage/storage_index.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 
 namespace duckdb {
@@ -278,6 +279,7 @@ public:
 private:
 	friend class TableScanState;
 	friend class RowGroup;
+	bool CheckPruningFilters(optional_ptr<ClientContext> context, const RowGroup &row_group, idx_t row_start);
 	idx_t RowFilterPosition(const vector<idx_t> &column_order) const;
 	idx_t SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count);
 	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
@@ -286,6 +288,8 @@ private:
 
 	//! Immutable statistics predicates and storage inputs, shared by states of one scan execution
 	shared_ptr<const PreparedScanFilters> prepared_filters;
+	//! Reuse storage for the statistics of one multi-column predicate at a time.
+	vector<BaseStatistics> pruning_stats;
 	//! The scan context used to create or resume the reader-local row evaluator.
 	optional_ptr<Context> row_context;
 	//! Readers own their mutable executor and selection scratch; the prepared bundle outlives both.
