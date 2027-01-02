@@ -200,6 +200,20 @@ bool CSVSniffer::DialectFitsSetColumns() {
 	bool found_row = false;
 	bool more_values = false;
 	bool fewer_values = false;
+	if (!single_column && comment_guessed && machine_options.comment == '\0') {
+		// The scan can take a comment line that only this file has for a row
+		auto comment_options = machine_options;
+		comment_options.comment.Set('#', false);
+		auto comment_machine = make_shared_ptr<CSVStateMachine>(options, comment_options, state_machine_cache);
+		ColumnCountScanner comment_scanner(buffer_manager, comment_machine, detection_error_handler,
+		                                   CSVReaderOptions::sniff_size, start);
+		auto &lines = comment_scanner.ParseChunk();
+		for (idx_t i = 0; i < lines.result_position; i++) {
+			if (lines[i].is_comment) {
+				return false;
+			}
+		}
+	}
 	idx_t line = 0;
 	for (idx_t i = 0; i < rows.result_position; i++) {
 		auto &row = rows[i];

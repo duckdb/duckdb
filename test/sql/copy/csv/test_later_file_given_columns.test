@@ -621,3 +621,21 @@ pen	1	3001
 pad	2	1
 red_ink	2	1
 blue ink	3	999
+
+# a comment line that only a later file has is no row, also when the scan could read it
+statement ok
+COPY (SELECT unnest(['pen,1', 'ink,2'])) TO '{TEST_DIR}/later_first_plain.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach line,option #_exported,null_padding=true #_exported;5;7,column_count_mismatch='truncate' #_exported;;;,parallel=true
+
+statement ok
+COPY (SELECT unnest([replace('{line}', ';', ','), 'jar,3'])) TO '{TEST_DIR}/later_own_comment.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv(['{TEST_DIR}/later_first_plain.csv', '{TEST_DIR}/later_own_comment.csv'], columns = {'name': 'VARCHAR', 'amount': 'INTEGER'}, {option}) ORDER BY amount;
+----
+pen	1
+ink	2
+jar	3
+
+endloop
