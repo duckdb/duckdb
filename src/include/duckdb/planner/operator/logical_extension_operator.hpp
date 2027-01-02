@@ -15,6 +15,16 @@ namespace duckdb {
 
 class ColumnBindingResolver;
 
+//! Extensions can specify how dependent joins may be pushed into children
+enum class DecorrelationMode {
+	//! The operator is rejected where a correlated subquery has to be decorrelated through it
+	NOT_SUPPORTED,
+	//! The operator has exactly one child and handles each row on its own. It forwards every column of that child with
+	//! its current binding and type, including the key columns that decorrelation adds. Its input holds the rows of all
+	//! outer rows at once, once per distinct key, and can hold keys that no outer row has.
+	SINGLE_CHILD_PASSTHROUGH
+};
+
 struct LogicalExtensionOperator : public LogicalOperator {
 public:
 	LogicalPlanSQLExportResult ToSQL(LogicalPlanSQLExportContext &context,
@@ -42,6 +52,9 @@ public:
 	virtual void ResolveColumnBindings(ColumnBindingResolver &res, vector<ColumnBinding> &bindings);
 	virtual string GetExtensionName() const;
 
+	virtual DecorrelationMode GetDecorrelationMode() const {
+		return DecorrelationMode::NOT_SUPPORTED;
+	}
 	//! By default the largest child estimate, or one row for an operator without children
 	idx_t EstimateCardinality(ClientContext &context) override;
 };

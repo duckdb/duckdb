@@ -1716,6 +1716,19 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 	case LogicalOperatorType::LOGICAL_CTE_REF: {
 		return PushDownCTERef(plan);
 	}
+	case LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR: {
+		auto &ext = plan->Cast<LogicalExtensionOperator>();
+		switch (ext.GetDecorrelationMode()) {
+		case DecorrelationMode::SINGLE_CHILD_PASSTHROUGH:
+			D_ASSERT(plan->children.size() == 1);
+			// the operator is opaque: it can tell a row with only NULL values from no row
+			return PushDownChild(plan, false, std::move(state));
+		case DecorrelationMode::NOT_SUPPORTED:
+			throw BinderException("Extension operator \"%s\" in correlated subqueries is not (yet) supported",
+			                      ext.GetName());
+		}
+		throw InternalException("Flatten dependent joins - unknown decorrelation mode");
+	}
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
 		throw BinderException("Nested lateral joins or lateral joins in correlated subqueries are not (yet) supported");
 	}
