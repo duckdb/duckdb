@@ -1775,7 +1775,7 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 			return PushDownChild(plan, false, std::move(state));
 		case DecorrelationMode::NOT_SUPPORTED:
 			throw BinderException("Extension operator \"%s\" in correlated subqueries is not (yet) supported",
-			                      ext.GetExtensionName());
+			                      ext.GetName());
 		}
 	}
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
