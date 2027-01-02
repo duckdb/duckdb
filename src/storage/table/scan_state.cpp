@@ -342,20 +342,53 @@ void ColumnScanState::NextInternal(idx_t count) {
 		return;
 	}
 	offset_in_column += count;
-	while (offset_in_column >= current->GetRowStart() + current->GetNode().count) {
-		current = segment_tree->GetNextSegment(*current);
-		initialized = false;
-		segment_checked = false;
-		if (!current) {
+	while (offset_in_column >= current_segment_row_start + current->count) {
+		if (!AdvanceSegment()) {
+			current.reset();
 			break;
 		}
+		initialized = false;
+		segment_checked = false;
 	}
-	D_ASSERT(!current || (offset_in_column >= current->GetRowStart() &&
-	                      offset_in_column < current->GetRowStart() + current->GetNode().count));
+	D_ASSERT(!current || (offset_in_column >= current_segment_row_start &&
+	                      offset_in_column < current_segment_row_start + current->count));
 }
 
 idx_t ColumnScanState::GetPositionInSegment() const {
-	return offset_in_column - (current ? current->GetRowStart() : 0);
+	return offset_in_column - (current ? current_segment_row_start : 0);
+}
+
+void ColumnScanState::SetCurrentSegment(optional_ptr<SegmentNode<ColumnSegment>> segment) {
+	current = segment ? segment->ReferenceNode() : nullptr;
+	current_segment_row_start = segment ? segment->GetRowStart() : 0;
+	current_segment_index = segment ? segment->GetIndex() : 0;
+}
+
+bool ColumnScanState::AdvanceSegment() {
+	if (!current || !segment_tree) {
+		return false;
+	}
+	auto lock = segment_tree->Lock();
+	auto node = segment_tree->GetSegmentByIndex(lock, UnsafeNumericCast<int64_t>(current_segment_index));
+	if (!node || node->ReferenceNode().get() != current.get()) {
+		current.reset();
+		return false;
+	}
+	auto next = segment_tree->GetSegmentByIndex(lock, UnsafeNumericCast<int64_t>(current_segment_index + 1));
+	if (!next) {
+		return false;
+	}
+	SetCurrentSegment(next);
+	return true;
+}
+
+bool ColumnScanState::HasCurrentSegment() const {
+	if (!current || !segment_tree) {
+		return false;
+	}
+	auto lock = segment_tree->Lock();
+	auto node = segment_tree->GetSegmentByIndex(lock, UnsafeNumericCast<int64_t>(current_segment_index));
+	return node && node->ReferenceNode().get() == current.get();
 }
 
 void ColumnScanState::Next(idx_t count) {
@@ -367,6 +400,8 @@ void ColumnScanState::Next(idx_t count) {
 
 void ColumnScanState::ReleasePins() {
 	current = nullptr;
+	current_segment_row_start = 0;
+	current_segment_index = 0;
 	initialized = false;
 	scan_state.reset();
 	previous_states.clear();

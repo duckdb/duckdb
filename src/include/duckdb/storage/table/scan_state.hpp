@@ -111,7 +111,10 @@ struct ColumnScanState {
 	//! The context for this scan
 	reference<Context> context;
 	//! The column segment that is currently being scanned
-	optional_ptr<SegmentNode<ColumnSegment>> current;
+	shared_ptr<ColumnSegment> current;
+	//! Position of current in the segment tree
+	idx_t current_segment_row_start = 0;
+	idx_t current_segment_index = 0;
 	//! Column segment tree
 	ColumnSegmentTree *segment_tree = nullptr;
 	//! The current row offset in the column
@@ -145,6 +148,9 @@ struct ColumnScanState {
 	StringScanType string_scan_type = StringScanType::STANDARD;
 
 public:
+	void SetCurrentSegment(optional_ptr<SegmentNode<ColumnSegment>> segment);
+	bool AdvanceSegment();
+	bool HasCurrentSegment() const;
 	void PushDownCast(const LogicalType &original_type, const LogicalType &cast_type);
 
 public:

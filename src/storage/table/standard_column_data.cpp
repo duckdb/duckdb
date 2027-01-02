@@ -93,7 +93,7 @@ void StandardColumnData::Filter(TransactionData transaction, idx_t vector_index,
 	    has_filter && validity_has_filter && scan_entire_vector && !verify_fetch_row && filter_state.can_cache;
 	if (use_specialized_filter && !filter_includes_validity) {
 		lock_guard<mutex> guard(stats_lock);
-		use_specialized_filter = !state.current->GetNode().GetStats().CanHaveNull();
+		use_specialized_filter = !state.current->GetStats().CanHaveNull();
 	}
 	if (!use_specialized_filter) {
 		// Avoid constructing dictionary selections when few rows remain or only validity is tested.

@@ -64,7 +64,7 @@ TEST_CASE("Sparse DICT_FSST filtering retains strings from an already decoded di
 	const auto input_count = selected_count;
 	{
 		ColumnScanState state(nullptr, *con.context);
-		state.current = node;
+		state.SetCurrentSegment(node);
 		state.offset_in_column = node->GetRowStart();
 		segment.InitializeScan(state);
 		auto &scan = state.scan_state->Cast<dict_fsst::CompressedStringScanState>();
@@ -127,7 +127,7 @@ TEST_CASE("A singleton filter result keeps a plain native dictionary block pinne
 		Vector result(LogicalType::VARCHAR);
 		{
 			ColumnScanState state(nullptr, *con.context);
-			state.current = node;
+			state.SetCurrentSegment(node);
 			state.offset_in_column = node->GetRowStart();
 			segment.InitializeScan(state);
 			auto &scan = state.scan_state->Cast<dict_fsst::CompressedStringScanState>();

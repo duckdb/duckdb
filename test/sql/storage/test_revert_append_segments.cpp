@@ -8,6 +8,7 @@
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 #include "test_helpers.hpp"
@@ -61,14 +62,18 @@ void FailCommit(Connection &writer, bool conflict) {
 
 } // namespace
 
-TEST_CASE("Fetch skips a reverted append", "[storage]") {
+TEST_CASE("Scans and fetches skip a reverted append", "[storage]") {
 	const idx_t offset = GENERATE(1U, STANDARD_VECTOR_SIZE, STANDARD_VECTOR_SIZE + 1);
 	const bool conflict = GENERATE(false, true);
+	const bool prepare_only = GENERATE(false, true);
 	const bool regrow = GENERATE(false, true);
-	const bool late_reader = offset == 1 && GENERATE(false, true);
+	const bool detached = offset == 1 && !prepare_only;
+	const bool late_reader = detached && GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection writer(db), reader(db);
-	const string rows = "SELECT i FROM ";
+	// One BIGINT fills the first segment. Skipping the nested columns also reads their list offsets.
+	REQUIRE_NO_FAIL(writer.Query("SET initial_column_segment_size = 8"));
+	const string rows = "SELECT i, [i] AS l, map([i], [i]) AS m, {'a': [i]} AS s FROM ";
 	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE t AS " + rows + "range(" + to_string(offset) + ") r(i)"));
 	const idx_t append_count = offset == 1 ? 2 * STANDARD_VECTOR_SIZE : 1;
 	const auto insert = "INSERT INTO t " + rows + "range(-" + to_string(append_count) + ", 0) r(i)";
@@ -76,8 +81,28 @@ TEST_CASE("Fetch skips a reverted append", "[storage]") {
 	auto &tx = DuckTransaction::Get(*reader.context, storage.GetAttached());
 	auto group = storage.GetRowGroupCollection()->GetRowGroup(0);
 	REQUIRE(group->count == offset + append_count);
+
+	TableScanState scan;
+	storage.InitializeScan(*reader.context, tx, scan,
+	                       {StorageIndex(0), StorageIndex(1), StorageIndex(2), StorageIndex(3)});
+	DataChunk result;
+	result.Initialize(Allocator::DefaultAllocator(), storage.GetTypes());
+	REQUIRE(group->PrepareScan(TransactionData(tx), scan.table_state));
+	if (!prepare_only) {
+		storage.Scan(tx, result, scan);
+		REQUIRE(result.size() == MinValue<idx_t>(offset, STANDARD_VECTOR_SIZE));
+	}
+	auto &tree = group->GetRawColumnData(0).GetSegmentTree();
+	auto &current = scan.table_state.column_scans[0].current;
+	weak_ptr<ColumnSegment> segment = current;
+	weak_ptr<ColumnSegment> tail = tree.GetSegment(group->count - 1)->ReferenceNode();
 	FailCommit(writer, conflict);
 	REQUIRE(group->count == offset);
+	REQUIRE_FALSE(segment.expired());
+	if (offset == 1) {
+		// No scan reached the last segment of this multi-vector append.
+		CHECK(tail.expired());
+	}
 
 	// A checkpoint can compress insert IDs while the reader still holds the row IDs.
 	group->CompressVersionInfo(tx.GetSnapshotView().visibility_bound);
@@ -91,11 +116,16 @@ TEST_CASE("Fetch skips a reverted append", "[storage]") {
 	if (regrow) {
 		REQUIRE_NO_FAIL(writer.Query(insert));
 		REQUIRE(group->count == offset + append_count);
+		if (detached) {
+			CHECK_FALSE(scan.table_state.column_scans[0].AdvanceSegment());
+		}
 		group->CompressVersionInfo(tx.GetSnapshotView().visibility_bound);
 		CHECK(group->Fetch(tx, offsets, 1, batch) == 0);
 		auto replacement = writer.Query("SELECT min(rowid) FROM t WHERE i < 0");
 		REQUIRE(CHECK_COLUMN(replacement, 0, {Value::BIGINT(offset)}));
 	}
+	scan.ReleasePins();
+	CHECK(segment.expired() == detached);
 	reader.Commit();
 }
 
