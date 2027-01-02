@@ -42,3 +42,28 @@ select * from random_double;
 query I sort r1
 select * from random_alp_double;
 ----
+
+# Later samples can favor different exponent and factor pairs even when the first sample costs zero bits.
+statement ok
+CREATE TABLE repeated_values AS
+SELECT CASE
+    WHEN i < 40960 THEN 0.0
+    WHEN i < 81920 THEN 10.11
+    ELSE 100.25
+END::DOUBLE AS data
+FROM range(122880) tbl(i);
+
+statement ok
+CHECKPOINT;
+
+query T
+SELECT DISTINCT compression FROM pragma_storage_info('repeated_values') WHERE segment_type = 'DOUBLE';
+----
+ALP
+
+query RI
+SELECT data, count(*) FROM repeated_values GROUP BY data ORDER BY data;
+----
+0.0	40960
+10.11	40960
+100.25	40960
