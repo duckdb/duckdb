@@ -444,6 +444,41 @@ void RegisterFunction(Connection &con, const ScalarFunction &function, const cha
 	    [&]() { Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info); });
 }
 
+//! Run the callback when the index scan tests whether a filter rejects a NULL key.
+template <class FUNC>
+void RegisterOnNull(Connection &con, FUNC callback) {
+	auto on_null = [callback](DataChunk &args, ExpressionState &, Vector &result) {
+		if (args.size() == 1 && !args.data[0].Validity().IsValid(0)) {
+			callback();
+		}
+		result.Reference(args.data[0]);
+	};
+	ScalarFunction gate("on_null", {LogicalType::INTEGER}, LogicalType::INTEGER, on_null);
+	gate.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	RegisterFunction(con, gate);
+}
+
+unique_ptr<QueryResult> QueryWithConcurrentWrite(Connection &reader, Connection &writer, const string &operation,
+                                                 const string &query) {
+	std::future<unique_ptr<QueryResult>> write;
+	bool finished = false;
+	RegisterOnNull(reader, [&]() {
+		if (write.valid()) {
+			return;
+		}
+		write = std::async(std::launch::async, [&]() { return writer.Query(operation); });
+		finished = write.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+		if (!finished) {
+			throw IOException("Writer blocked by index scan filter");
+		}
+	});
+
+	auto result = reader.Query(query);
+	REQUIRE(finished);
+	REQUIRE_NO_FAIL(write.get());
+	return result;
+}
+
 //! Registers bucket_equal(a, b) and bucket_between(input, lower, upper)
 void RegisterBucketFunctions(Connection &con) {
 	const auto integer = LogicalType::INTEGER;
@@ -938,29 +973,34 @@ TEST_CASE("Index scan filters run without the index entry lock", "[index_scan]")
 		REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (1)"));
 	}
 
-	// Only the NULL-key check sees a NULL. The writer must finish before index_key runs.
-	std::future<unique_ptr<QueryResult>> write;
-	bool finished = false;
-	auto on_null = [&](DataChunk &args, ExpressionState &, Vector &result) {
-		if (args.size() == 1 && !args.data[0].Validity().IsValid(0) && !write.valid()) {
-			write = std::async(std::launch::async, [&]() { return writer.Query(operation); });
-			finished = write.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
-			if (!finished) {
-				throw IOException("Writer blocked by index scan filter");
-			}
-		}
-		result.Reference(args.data[0]);
-	};
-	ScalarFunction gate("write_on_null", {LogicalType::INTEGER}, LogicalType::INTEGER, on_null);
-	gate.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
-	RegisterFunction(reader, gate);
-
 	auto result =
-	    reader.Query("SELECT count(*) FROM t WHERE i < 10 AND "
-	                 "octet_length(index_key({'table':'t', 'index':'idx'}, coalesce(write_on_null(i), 0))) > 0");
-	REQUIRE(finished);
-	REQUIRE_NO_FAIL(write.get());
+	    QueryWithConcurrentWrite(reader, writer, operation,
+	                             "SELECT count(*) FROM t WHERE i < 10 AND "
+	                             "octet_length(index_key({'table':'t', 'index':'idx'}, coalesce(on_null(i), 0))) > 0");
 	REQUIRE(CHECK_COLUMN(result, 0, {10}));
+}
+
+TEST_CASE("Index scan rechecks the index after filter evaluation", "[index_scan]") {
+	DuckDB db(nullptr);
+	Connection reader(db);
+	auto info = RegisterBucketIndexType(db);
+	CreateTable(reader);
+
+	const string query = "SELECT v FROM tbl WHERE k = 42 AND on_null(k) = 42";
+	unique_ptr<QueryResult> result;
+	SECTION("A concurrent delete removes a visible row from an index without deltas") {
+		Connection writer(db);
+		result = QueryWithConcurrentWrite(reader, writer, "DELETE FROM tbl WHERE v = 84", query);
+	}
+	SECTION("The index stops supporting scans") {
+		RegisterOnNull(reader, [info]() { info->supports_index_scan = false; });
+		result = reader.Query(query);
+		REQUIRE_FALSE(info->supports_index_scan);
+	}
+
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE(info->OfferedCount() == 0);
+	REQUIRE(info->scan_count == 0);
 }
 
 TEST_CASE("Index scans of one index run concurrently", "[index_scan]") {

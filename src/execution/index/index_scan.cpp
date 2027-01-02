@@ -512,13 +512,9 @@ vector<IndexScanKey> GetScanKeys(ClientContext &context, const IndexType &index_
 	for (auto &predicate : predicates) {
 		auto expr = ExpressionIterator::PreorderReplace(std::move(predicate.expression), fold_constant);
 		vector<bool> uses_key(key_count, false);
-		idx_t used_key_count = 0;
-		ExpressionIterator::VisitExpression<BoundReferenceExpression>(*expr, [&](const BoundReferenceExpression &key) {
-			if (!uses_key[key.Index()]) {
-				uses_key[key.Index()] = true;
-				used_key_count++;
-			}
-		});
+		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
+		    *expr, [&](const BoundReferenceExpression &key) { uses_key[key.Index()] = true; });
+		const auto used_key_count = std::count(uses_key.begin(), uses_key.end(), true);
 		if (used_key_count == 0 || !RejectsNullKeys(context, *expr, used_key_count)) {
 			continue;
 		}
@@ -614,7 +610,7 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, IndexTypeSet &index_ty
 	}
 
 	auto handle = entry.TryGetReadHandle<BoundIndex>();
-	if (!handle) {
+	if (!handle || !(*handle)->SupportsIndexScan()) {
 		return false;
 	}
 	auto &index = **handle;
