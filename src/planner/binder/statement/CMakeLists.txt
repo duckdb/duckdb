@@ -1,6 +1,6 @@
 # Keep membership explicit so unrelated groups retain their cached objects.
-set(BIND_STATEMENT_DDL bind_alter.cpp bind_create.cpp bind_create_table.cpp
-                       bind_drop.cpp bind_vacuum.cpp)
+set(BIND_STATEMENT_DDL bind_alter.cpp bind_create_table.cpp bind_drop.cpp
+                       bind_vacuum.cpp)
 set_source_files_properties(${BIND_STATEMENT_DDL} PROPERTIES UNITY_GROUP ddl)
 
 set(BIND_STATEMENT_DML bind_delete.cpp bind_insert.cpp bind_merge_into.cpp
@@ -24,6 +24,7 @@ set(BIND_STATEMENT_QUERY
     bind_logical_plan.cpp
     bind_pragma.cpp
     bind_prepare.cpp
+    bind_select.cpp
     bind_set.cpp
     bind_summarize.cpp
     legacy_case.cpp)
@@ -34,7 +35,7 @@ set(BIND_STATEMENT_REMOTE bind_remote.cpp remote_bind_analyzer.cpp)
 set_source_files_properties(${BIND_STATEMENT_REMOTE} PROPERTIES UNITY_GROUP
                                                                 remote)
 
-set_source_files_properties(bind_copy.cpp bind_select.cpp
+set_source_files_properties(bind_copy.cpp bind_create.cpp
                             PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 
 add_library_unity(
@@ -47,7 +48,7 @@ add_library_unity(
   ${BIND_STATEMENT_QUERY}
   ${BIND_STATEMENT_REMOTE}
   bind_copy.cpp
-  bind_select.cpp)
+  bind_create.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_bind_statement>
     PARENT_SCOPE)

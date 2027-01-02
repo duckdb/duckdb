@@ -25,14 +25,14 @@ set(STORAGE_TABLE_CHECKPOINT
 set_source_files_properties(${STORAGE_TABLE_CHECKPOINT} PROPERTIES UNITY_GROUP
                                                                    checkpoint)
 
-set(STORAGE_TABLE_ROW_GROUPS
-    chunk_info.cpp row_group_collection.cpp row_group_reorderer.cpp
-    row_version_manager.cpp table_statistics.cpp)
+set(STORAGE_TABLE_ROW_GROUPS chunk_info.cpp row_group_reorderer.cpp
+                             row_version_manager.cpp table_statistics.cpp)
 set_source_files_properties(${STORAGE_TABLE_ROW_GROUPS} PROPERTIES UNITY_GROUP
                                                                    row_groups)
 
-set_source_files_properties(row_group.cpp update_segment.cpp
-                            PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+set_source_files_properties(
+  row_group.cpp row_group_collection.cpp update_segment.cpp
+  PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 
 add_library_unity(
   duckdb_storage_table
@@ -42,6 +42,7 @@ add_library_unity(
   ${STORAGE_TABLE_CHECKPOINT}
   ${STORAGE_TABLE_ROW_GROUPS}
   row_group.cpp
+  row_group_collection.cpp
   update_segment.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_storage_table>

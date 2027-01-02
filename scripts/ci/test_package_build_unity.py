@@ -28,21 +28,12 @@ class TestPackageUnitySources(unittest.TestCase):
 
     def test_packaged_named_groups_keep_all_sources(self):
         root = Path(__file__).resolve().parents[2]
-        directories = [
-            'src/optimizer',
-            'src/planner/operator',
-            'src/function/table/system',
-            'src/common',
-            'src/execution/physical_plan',
-            'src/main/capi/v2',
-            'src/common/types',
-            'src/main',
-            'src/parser/parsed_data',
-            'src/parser/peg/transformer',
-            'src/planner/binder/statement',
-            'src/storage',
-            'src/storage/table',
-        ]
+        directories = sorted(
+            path.parent.relative_to(root).as_posix()
+            for path in (root / 'src').rglob('CMakeLists.txt')
+            if re.search(r'\bUNITY_GROUP\b', path.read_text())
+        )
+        self.assertTrue(directories)
         with tempfile.TemporaryDirectory() as directory:
             sources, _, _ = package_build.build_package(directory, [])
             for source_directory in directories:
