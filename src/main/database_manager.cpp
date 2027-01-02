@@ -1,4 +1,5 @@
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/file_system.hpp"
 

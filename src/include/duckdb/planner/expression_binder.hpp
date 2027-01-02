@@ -22,6 +22,7 @@
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/function/scalar_function_decl.hpp"
 #include "duckdb/planner/column_binding.hpp"
+#include "duckdb/planner/bind_result.hpp"
 #include "duckdb/common/enums/collation_type.hpp"
 
 namespace duckdb {
@@ -65,29 +66,6 @@ struct ColumnResolution {
 	//! The qualified replacement produced by the resolving scope
 	unique_ptr<ParsedExpression> qualified;
 	//! The errors of every probed scope, combined - only set when the name is not found
-	ErrorData error;
-};
-
-struct BindResult {
-	BindResult() {
-	}
-	explicit BindResult(const Exception &ex) : error(ex) {
-	}
-	explicit BindResult(const string &error_msg) : error(ExceptionType::BINDER, error_msg) {
-	}
-	explicit BindResult(ErrorData error) : error(std::move(error)) {
-	}
-	explicit BindResult(unique_ptr<Expression> expr) : expression(std::move(expr)) {
-	}
-
-	bool HasError() const {
-		return error.HasError();
-	}
-	void SetError(const string &error_message) {
-		error = ErrorData(ExceptionType::BINDER, error_message);
-	}
-
-	unique_ptr<Expression> expression;
 	ErrorData error;
 };
 

@@ -1,4 +1,5 @@
 #include "duckdb/function/built_in_functions.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/database_manager.hpp"

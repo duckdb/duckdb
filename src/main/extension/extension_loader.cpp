@@ -1,4 +1,6 @@
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 
 #include "duckdb/function/scalar_function.hpp"
