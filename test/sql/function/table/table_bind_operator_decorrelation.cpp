@@ -183,6 +183,7 @@ TEST_CASE("Extension operator that doesn't support decorrelation", "[tablefuncti
 	                        "                                             WHERE inner_i.i <= outer_i.i))) "
 	                        "FROM integers AS outer_i");
 	REQUIRE(result->HasError());
+	REQUIRE(result->GetErrorType() == ExceptionType::BINDER);
 	REQUIRE(StringUtil::Contains(result->GetError(), "logical_not_supported_passthrough"));
 	REQUIRE(StringUtil::Contains(result->GetError(), "not (yet) supported"));
 }
