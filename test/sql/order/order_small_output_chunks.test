@@ -72,37 +72,37 @@ FROM (
 	FROM (SELECT i, k, v, lst, st, arr FROM t WHERE i < $1 ORDER BY k ASC NULLS FIRST, i DESC) ordered
 ) numbered;
 
-query IIIIB
+query IIIII
 EXECUTE small_to_large_order(0);
 ----
 0	NULL	NULL	NULL	NULL
 
-query IIIIB
+query IIIII
 EXECUTE small_to_large_order(1);
 ----
 1	0	0	0	true
 
-query IIIIB
+query IIIII
 EXECUTE small_to_large_order(5);
 ----
 5	10	0	4	true
 
-query IIIIB
+query IIIII
 EXECUTE small_to_large_order(2048);
 ----
 2048	2096128	2045	2047	true
 
-query IIIIB
+query IIIII
 EXECUTE small_to_large_order(2049);
 ----
 2049	2098176	2045	2048	true
 
-query IIIIB
+query IIIII
 EXECUTE small_to_large_order(4100);
 ----
 4100	8402950	4095	4099	true
 
-query IIIIB
+query IIIII
 EXECUTE small_to_large_order(2);
 ----
 2	1	0	1	true
@@ -111,7 +111,7 @@ statement ok
 DEALLOCATE small_to_large_order;
 
 # Recursive CTE with ORDER BY inside the recursive member whose frontier grows past STANDARD_VECTOR_SIZE
-query IIIIIB
+query IIIIII
 WITH RECURSIVE r(iter, v, payload, rn) AS (
 	SELECT 0, 0, 'p_0', 1::BIGINT
 	UNION ALL
@@ -137,7 +137,7 @@ ORDER BY iter;
 6	4096	8386560	4096	4096	true
 
 # Recursive CTE with ORDER BY whose frontier fluctuates below STANDARD_VECTOR_SIZE
-query IIIIIB
+query IIIIII
 WITH RECURSIVE r(iter, v, payload, rn) AS (
 	SELECT 0, i, 'p_' || CAST(i AS VARCHAR), (6 - i)::BIGINT
 	FROM range(6) tbl(i)
