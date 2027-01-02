@@ -27,14 +27,30 @@ unique_ptr<LogicalOperator> CTEInlining::Optimize(unique_ptr<LogicalOperator> op
 
 static idx_t CountBaseTableReferences(const LogicalOperator &op) {
 	idx_t number_of_references = 0;
-	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_GET:
+	case LogicalOperatorType::LOGICAL_CTE_REF:
+	case LogicalOperatorType::LOGICAL_CHUNK_GET:
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+	case LogicalOperatorType::LOGICAL_DELIM_GET:
 		number_of_references++;
+		break;
+	default:
+		break;
 	}
 	for (auto &child : op.children) {
 		number_of_references += CountBaseTableReferences(*child);
 	}
 
 	return number_of_references;
+}
+
+static idx_t CountOperators(const LogicalOperator &op) {
+	idx_t count = 1;
+	for (auto &child : op.children) {
+		count += CountOperators(*child);
+	}
+	return count;
 }
 
 static idx_t CountCTEReferences(const LogicalOperator &op, TableIndex cte_index) {
@@ -210,14 +226,22 @@ void CTEInlining::TryInlining(unique_ptr<LogicalOperator> &op) {
 				return;
 			}
 
+			// Check how many base table references and operator nodes the CTE has
+			auto base_table_references = CountBaseTableReferences(*op->children[0]);
+			auto operator_count = CountOperators(*op->children[0]);
+
 			bool is_cheap_to_inline = op->children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT ||
 			                          op->children[0]->type == LogicalOperatorType::LOGICAL_CTE_REF ||
 			                          EndsInDummyScan(*op->children[0]);
+			if (is_cheap_to_inline && base_table_references > 0 && operator_count > 32 / ref_count) {
+				is_cheap_to_inline = false;
+			}
 
-			// Check how many base table references the CTE has
-			auto base_table_references = CountBaseTableReferences(*op->children[0]);
+			if (operator_count > 128 / ref_count) {
+				return;
+			}
 
-			if (!is_cheap_to_inline && base_table_references > 2 && base_table_references * ref_count > 10) {
+			if (!is_cheap_to_inline && base_table_references > 10 / ref_count) {
 				return;
 			}
 
