@@ -1532,6 +1532,9 @@ SettingLookupResult ClientContext::TryGetCurrentSetting(const Identifier &key, V
 		result = option->get_setting(*this);
 		return SettingLookupResult(SettingScope::LOCAL);
 	}
+	if (!option && !setting_index.IsValid()) {
+		return SettingLookupResult();
+	}
 	// setting is not set - get the default value
 	return db_config.TryGetDefaultValue(key, option, result);
 }

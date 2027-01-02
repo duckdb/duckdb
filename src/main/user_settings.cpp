@@ -158,8 +158,12 @@ void GlobalUserSettings::ClearSetting(idx_t setting_index) {
 }
 
 bool GlobalUserSettings::IsSet(idx_t setting_index) const {
+#ifndef __MINGW32__
+	return GetSettings().settings.IsSet(setting_index);
+#else
 	lock_guard<mutex> guard(lock);
 	return settings_map.IsSet(setting_index);
+#endif
 }
 
 SettingLookupResult GlobalUserSettings::TryGetSetting(idx_t setting_index, Value &result_value) const {
@@ -180,8 +184,13 @@ SettingLookupResult GlobalUserSettings::TryGetSetting(idx_t setting_index, Value
 }
 
 bool GlobalUserSettings::HasExtensionOption(const Identifier &name) const {
+#ifndef __MINGW32__
+	auto &extension_options = GetSettings().extension_options;
+	return extension_options.find(name) != extension_options.end();
+#else
 	lock_guard<mutex> l(lock);
 	return extension_parameters.find(name) != extension_parameters.end();
+#endif
 }
 
 idx_t GlobalUserSettings::AddExtensionOption(const Identifier &name, ExtensionOption extension_option) {
@@ -215,14 +224,34 @@ bool GlobalUserSettings::TryGetExtensionOption(const Identifier &name, Extension
 	return true;
 }
 
+bool GlobalUserSettings::TryGetExtensionDefaultValue(const Identifier &name, Value &result) const {
+#ifndef __MINGW32__
+	auto &extension_options = GetSettings().extension_options;
+	auto entry = extension_options.find(name);
+	if (entry == extension_options.end() || entry->second.default_value.IsNull()) {
+		return false;
+	}
+	result = entry->second.default_value;
+	return true;
+#else
+	lock_guard<mutex> l(lock);
+	auto entry = extension_parameters.find(name);
+	if (entry == extension_parameters.end() || entry->second.default_value.IsNull()) {
+		return false;
+	}
+	result = entry->second.default_value;
+	return true;
+#endif
+}
+
 optional_idx GlobalUserSettings::TryGetExtensionSettingIndex(const Identifier &name) const {
 #ifndef __MINGW32__
-	auto &extension_setting_indexes = GetSettings().extension_setting_indexes;
-	auto entry = extension_setting_indexes.find(name);
-	if (entry == extension_setting_indexes.end()) {
+	auto &extension_options = GetSettings().extension_options;
+	auto entry = extension_options.find(name);
+	if (entry == extension_options.end()) {
 		return optional_idx();
 	}
-	return entry->second;
+	return entry->second.setting_index;
 #else
 	lock_guard<mutex> l(lock);
 	auto entry = extension_parameters.find(name);
@@ -304,9 +333,10 @@ CachedGlobalSettings::CachedGlobalSettings(const GlobalUserSettings &global_user
                                            const identifier_map_t<ExtensionOption> &extension_parameters)
     : global_user_settings(global_user_settings_p), version(version), settings(std::move(settings_p)),
       uuid(global_user_settings_p.GetUUID()) {
-	extension_setting_indexes.reserve(extension_parameters.size());
+	extension_options.reserve(extension_parameters.size());
 	for (auto &entry : extension_parameters) {
-		extension_setting_indexes.emplace(entry.first, entry.second.setting_index.GetIndex());
+		extension_options.emplace(
+		    entry.first, CachedExtensionOption {entry.second.setting_index.GetIndex(), entry.second.default_value});
 	}
 }
 

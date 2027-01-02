@@ -39,6 +39,11 @@ private:
 
 struct GlobalUserSettings;
 
+struct CachedExtensionOption {
+	idx_t setting_index;
+	Value default_value;
+};
+
 struct CachedGlobalSettings {
 	CachedGlobalSettings();
 	CachedGlobalSettings(const GlobalUserSettings &global_user_settings, idx_t version, UserSettingsMap settings,
@@ -47,7 +52,7 @@ struct CachedGlobalSettings {
 	optional_ptr<const GlobalUserSettings> global_user_settings;
 	idx_t version;
 	UserSettingsMap settings;
-	identifier_map_t<idx_t> extension_setting_indexes;
+	identifier_map_t<CachedExtensionOption> extension_options;
 	hugeint_t uuid;
 };
 
@@ -89,6 +94,7 @@ public:
 	idx_t AddExtensionOption(const Identifier &name, ExtensionOption extension_option);
 	identifier_map_t<ExtensionOption> GetExtensionSettings() const;
 	bool TryGetExtensionOption(const Identifier &name, ExtensionOption &result) const;
+	bool TryGetExtensionDefaultValue(const Identifier &name, Value &result) const;
 	optional_idx TryGetExtensionSettingIndex(const Identifier &name) const;
 	hugeint_t GetUUID() const;
 
