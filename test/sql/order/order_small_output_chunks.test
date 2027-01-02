@@ -1,0 +1,165 @@
+# name: test/sql/order/order_small_output_chunks.test
+# description: Test PhysicalOrder output and scan buffer sizing across small, multi-batch, prepared, and recursive sorts
+# group: [order]
+
+statement ok
+CREATE TABLE t AS
+SELECT i,
+       CASE WHEN i % 5 = 0 THEN NULL ELSE 'key_' || lpad(CAST(i AS VARCHAR), 4, '0') END AS k,
+       'payload_' || repeat('x', 20) || '_' || CAST(i AS VARCHAR) AS v,
+       [i, i + 1] AS lst,
+       {'a': i, 'b': 's_' || CAST(i AS VARCHAR)} AS st,
+       [i::INTEGER, (i + 1)::INTEGER]::INTEGER[2] AS arr
+FROM range(4100) tbl(i);
+
+# Empty sort (0 rows)
+query ITTTTT
+SELECT i, k, v, lst, st, arr FROM t WHERE i < 0 ORDER BY k;
+----
+
+# Single-row sort with key, wide VARCHAR, and nested payload types
+query ITTTTT
+SELECT i, k, v, lst, st, arr FROM t WHERE i = 1 ORDER BY k;
+----
+1	key_0001	payload_xxxxxxxxxxxxxxxxxxxx_1	[1, 2]	{'a': 1, 'b': s_1}	[1, 2]
+
+# Small 5-row sort with NULL key, mixed key + payload
+query ITTTTT
+SELECT i, k, v, lst, st, arr FROM t WHERE i < 5 ORDER BY k ASC NULLS FIRST;
+----
+0	NULL	payload_xxxxxxxxxxxxxxxxxxxx_0	[0, 1]	{'a': 0, 'b': s_0}	[0, 1]
+1	key_0001	payload_xxxxxxxxxxxxxxxxxxxx_1	[1, 2]	{'a': 1, 'b': s_1}	[1, 2]
+2	key_0002	payload_xxxxxxxxxxxxxxxxxxxx_2	[2, 3]	{'a': 2, 'b': s_2}	[2, 3]
+3	key_0003	payload_xxxxxxxxxxxxxxxxxxxx_3	[3, 4]	{'a': 3, 'b': s_3}	[3, 4]
+4	key_0004	payload_xxxxxxxxxxxxxxxxxxxx_4	[4, 5]	{'a': 4, 'b': s_4}	[4, 5]
+
+# Key-only small sort
+query T
+SELECT k FROM t WHERE i < 4 ORDER BY k DESC NULLS LAST;
+----
+key_0003
+key_0002
+key_0001
+NULL
+
+# Payload-only small sort
+query T
+SELECT v FROM t WHERE i < 3 ORDER BY k DESC NULLS FIRST;
+----
+payload_xxxxxxxxxxxxxxxxxxxx_0
+payload_xxxxxxxxxxxxxxxxxxxx_2
+payload_xxxxxxxxxxxxxxxxxxxx_1
+
+# Nested sort keys (LIST, STRUCT, ARRAY) with small decoded_key capacity
+query ITTT
+SELECT i, lst, st, arr FROM t WHERE i < 4 ORDER BY lst DESC, st, arr;
+----
+3	[3, 4]	{'a': 3, 'b': s_3}	[3, 4]
+2	[2, 3]	{'a': 2, 'b': s_2}	[2, 3]
+1	[1, 2]	{'a': 1, 'b': s_1}	[1, 2]
+0	[0, 1]	{'a': 0, 'b': s_0}	[0, 1]
+
+# Prepared statement re-execution across empty, small, exact vector boundary, and multi-batch row counts
+statement ok
+PREPARE small_to_large_order AS
+SELECT count(*),
+       sum(i),
+       min(CASE WHEN rn = 1 THEN i END),
+       min(CASE WHEN rn = $1 THEN i END),
+       bool_and(v = 'payload_' || repeat('x', 20) || '_' || CAST(i AS VARCHAR) AND lst[1] = i AND st.a = i AND arr[2] = i + 1)
+FROM (
+	SELECT i, v, lst, st, arr, row_number() OVER () AS rn
+	FROM (SELECT i, k, v, lst, st, arr FROM t WHERE i < $1 ORDER BY k ASC NULLS FIRST, i DESC) ordered
+) numbered;
+
+query IIIII
+EXECUTE small_to_large_order(0);
+----
+0	NULL	NULL	NULL	NULL
+
+query IIIII
+EXECUTE small_to_large_order(1);
+----
+1	0	0	0	true
+
+query IIIII
+EXECUTE small_to_large_order(5);
+----
+5	10	0	4	true
+
+query IIIII
+EXECUTE small_to_large_order(2048);
+----
+2048	2096128	2045	2047	true
+
+query IIIII
+EXECUTE small_to_large_order(2049);
+----
+2049	2098176	2045	2048	true
+
+query IIIII
+EXECUTE small_to_large_order(4100);
+----
+4100	8402950	4095	4099	true
+
+query IIIII
+EXECUTE small_to_large_order(2);
+----
+2	1	0	1	true
+
+statement ok
+DEALLOCATE small_to_large_order;
+
+# Recursive CTE with ORDER BY inside the recursive member whose frontier grows past STANDARD_VECTOR_SIZE
+query IIIIII
+WITH RECURSIVE r(iter, v, payload, rn) AS (
+	SELECT 0, 0, 'p_0', 1::BIGINT
+	UNION ALL
+	SELECT iter, v, payload, row_number() OVER () AS rn
+	FROM (
+		SELECT r.iter + 1 AS iter, r.v * 4 + c.k AS v, 'p_' || CAST(r.v * 4 + c.k AS VARCHAR) AS payload
+		FROM r, range(4) c(k)
+		WHERE r.iter < 6
+		ORDER BY v DESC
+	) s
+)
+SELECT iter, count(*), sum(v), min(v + rn), max(v + rn), bool_and(payload = 'p_' || CAST(v AS VARCHAR))
+FROM r
+GROUP BY iter
+ORDER BY iter;
+----
+0	1	0	1	1	true
+1	4	6	4	4	true
+2	16	120	16	16	true
+3	64	2016	64	64	true
+4	256	32640	256	256	true
+5	1024	523776	1024	1024	true
+6	4096	8386560	4096	4096	true
+
+# Recursive CTE with ORDER BY whose frontier fluctuates below STANDARD_VECTOR_SIZE
+query IIIIII
+WITH RECURSIVE r(iter, v, payload, rn) AS (
+	SELECT 0, i, 'p_' || CAST(i AS VARCHAR), (6 - i)::BIGINT
+	FROM range(6) tbl(i)
+	UNION ALL
+	SELECT iter, v, payload, row_number() OVER () AS rn
+	FROM (
+		SELECT r.iter + 1 AS iter,
+		       CASE WHEN r.iter % 2 = 0 THEN r.v ELSE r.v * 2 + c.k END AS v,
+		       'p_' || CAST(CASE WHEN r.iter % 2 = 0 THEN r.v ELSE r.v * 2 + c.k END AS VARCHAR) AS payload
+		FROM r, range(2) c(k)
+		WHERE r.iter < 5 AND (r.iter % 2 = 1 OR (c.k = 0 AND r.v < 3))
+		ORDER BY v DESC
+	) s
+)
+SELECT iter, count(*), sum(v), min(v + rn), max(v + rn), bool_and(payload = 'p_' || CAST(v AS VARCHAR))
+FROM r
+GROUP BY iter
+ORDER BY iter;
+----
+0	6	15	6	6	true
+1	3	3	3	3	true
+2	6	15	6	6	true
+3	3	3	3	3	true
+4	6	15	6	6	true
+5	3	3	3	3	true

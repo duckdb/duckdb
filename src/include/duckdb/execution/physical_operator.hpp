@@ -91,9 +91,14 @@ public:
 		return false;
 	}
 
+	//! Capacity to initialize this operator's output chunk with
+	virtual idx_t OutputChunkCapacity() const {
+		return STANDARD_VECTOR_SIZE;
+	}
+
 	//! Initialize the vectors this operator uses for its output
 	virtual void InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const {
-		chunk.Initialize(allocator, types);
+		chunk.Initialize(allocator, types, OutputChunkCapacity());
 	}
 
 	//! Functions to help decide how to set up pipeline dependencies
